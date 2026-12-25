@@ -5,6 +5,8 @@ gradle-ci-home/
 .tmp-wrapper/
 build/
 app/build/
+graphify-out/
+*.phvault
 *.iml
 .idea/
 local.properties

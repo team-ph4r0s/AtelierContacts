@@ -1,0 +1,46 @@
+PharosContacts and the Pharos Suite
+Attribution & Community Support Notice
+======================================
+
+Licensed under the GNU General Public License v3.0 or later
+(SPDX-License-Identifier: GPL-3.0-or-later) with Section 7(b) Additional Terms.
+See the LICENSE file for the full text.
+
+Original Project
+----------------
+Repository: https://github.com/team-ph4r0s/AtelierContacts
+Organization: Pharos Team (https://github.com/team-ph4r0s)
+
+Authors & Maintainers:
+  - @team-ph4r0s
+  - @Johnny-Wickky
+  - @ph4r0s-team
+  - @bezpaniki-arch
+  - @ghostoftheeleven
+
+Required Legal & Attribution Preservation (GPL-3.0 Section 7(b))
+----------------------------------------------------------------
+Forks, mirrors, and derivative works must preserve the copyright notice,
+the GPL-3.0-or-later license text, the original repository URL above, and
+attribution to Pharos Team and the listed authors in source code,
+documentation, and the application's Appropriate Legal Notices (including
+the About screen and README).
+
+Community Support Request
+-------------------------
+Pharos Suite is maintained as independent open-source software. If you fork,
+republish, or redistribute this project, we respectfully ask that you keep
+the Pharos Team support link in your README and in the application About
+screen:
+
+  https://app.lava.top/pharosteam
+
+This support link is strictly voluntary for end users and is requested as a
+matter of community goodwill; it is separate from the binding terms of the
+GNU General Public License and does not restrict your freedom to modify or
+redistribute the software.
+
+Privacy & Open-Source Commitment
+--------------------------------
+Pharos Suite is 100% open-source software with zero telemetry, zero
+analytics, zero crash reporting SDKs, and zero advertisements.

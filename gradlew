@@ -1,4 +1,5 @@
 #!/bin/sh
+# Pharos Suite Gradle wrapper
 APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -n "${JAVA_HOME:-}" ]; then
   JAVA_EXEC="$JAVA_HOME/bin/java"

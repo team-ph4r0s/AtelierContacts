@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PharosClock</string>
+    <string name="app_tagline">Reliable alarms, timers, and world time.</string>
+    <string name="version_label">Version %1$s</string>
+    <string name="edition_offline">Offline edition</string>
+    <string name="edition_standard">Standard edition</string>
+</resources>

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PharosContacts</string>
+    <string name="app_tagline">Приватная адресная книга, очистка и хранилище vCard.</string>
+    <string name="version_label">Версия %1$s</string>
+    <string name="edition_offline">Офлайн-версия</string>
+    <string name="edition_standard">Стандартная версия</string>
+</resources>

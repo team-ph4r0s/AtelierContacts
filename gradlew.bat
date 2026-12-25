@@ -1,4 +1,4 @@
-@rem Atelier Contacts Gradle wrapper
+@rem Pharos Suite Gradle wrapper
 @echo off
 set DIR=%~dp0
 if not defined JAVA_HOME goto findJavaFromPath

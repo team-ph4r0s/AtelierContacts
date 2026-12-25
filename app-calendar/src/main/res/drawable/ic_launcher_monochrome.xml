@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Calendar body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M37,37 L71,37 C74.3,37 77,39.7 77,43 L77,69 C77,72.3 74.3,75 71,75 L37,75 C33.7,75 31,72.3 31,69 L31,43 C31,39.7 33.7,37 37,37 Z"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- Header divider and binding rings -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,47 L77,47 M42,32 L42,41 M66,32 L66,41"
+        android:strokeWidth="3.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Highlighted day cell -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M39,61 L46,61 L46,68 L39,68 Z" />
+    <!-- Secondary grid cells -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M39,52 L46,52 L46,58 L39,58 Z M50.5,52 L57.5,52 L57.5,58 L50.5,58 Z M62,52 L69,52 L69,58 L62,58 Z M50.5,61 L57.5,61 L57.5,68 L50.5,68 Z M62,61 L69,61 L69,68 L62,68 Z" />
+</vector>

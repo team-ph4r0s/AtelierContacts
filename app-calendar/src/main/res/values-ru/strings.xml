@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PharosCalendar</string>
+    <string name="app_tagline">Локальное расписание, события и обмен ICS.</string>
+    <string name="version_label">Версия %1$s</string>
+    <string name="edition_offline">Офлайн-версия</string>
+    <string name="edition_standard">Стандартная версия</string>
+</resources>

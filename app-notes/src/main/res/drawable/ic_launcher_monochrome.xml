@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document frame with folded corner -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,46 L68,39 L59,30 L37,30 C35.3,30 34,31.3 34,33 L34,75 C34,76.7 35.3,78 37,78 L65,78 C66.7,78 68,76.7 68,75 L68,62"
+        android:strokeWidth="3.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Corner fold -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59,30 L59,39 L68,39"
+        android:strokeWidth="3.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- Text lines -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M42,46 L60,46 M42,54 L60,54 M42,62 L53,62"
+        android:strokeWidth="3.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Angled pen nib and shaft -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M58,67 L66,59 L70,63 L62,71 L54,73 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M68,57 L74.5,50.5 C75.7,49.3 77.6,49.3 78.8,50.5 C80,51.7 80,53.6 78.8,54.8 L72,61 Z" />
+</vector>

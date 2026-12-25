@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Folder silhouette with lighthouse beam cutout -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M31,36 L47,36 L52,41 L77,41 L77,47 L57,52 L57,59 L77,64 L77,72 L59,72 L56,52 L50,53.5 L47,72 L31,72 Z" />
+    <!-- Center lighthouse tower accent -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.6"
+        android:pathData="M50.5,53.5 L55.5,52 L58,72 L48,72 Z" />
+</vector>

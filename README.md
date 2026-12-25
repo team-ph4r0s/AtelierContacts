@@ -1,8 +1,8 @@
 <div align="center">
 
-# Atelier Contacts
+# PharosContacts & Pharos Suite
 
-**Privacy-first contact cleanup for Android**
+**Open-source, zero-telemetry Android workspace with offline-first design and opt-in E2EE sync**
 
 <a href="#русская-версия"><img src="https://img.shields.io/badge/Русский-2E7D6F?style=for-the-badge" alt="Русская версия"></a>
 <a href="#english-version"><img src="https://img.shields.io/badge/English-1D1D1F?style=for-the-badge" alt="English version"></a>
@@ -11,47 +11,73 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-315A9D?style=for-the-badge" alt="GPL-3.0-or-later"></a>
 
 <p>
-  <a href="https://github.com/team-ph4r0s/AtelierContacts/actions"><strong>CI</strong></a>
-  · <a href="https://github.com/team-ph4r0s/AtelierContacts/releases"><strong>Download APK</strong></a>
-  · <a href="SECURITY_AUDIT.md"><strong>Security audit</strong></a>
+  <a href="https://github.com/team-ph4r0s/AtelierContacts/releases"><strong>Releases</strong></a>
+  · <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a>
+  · <a href="docs/OAUTH_SETUP.md"><strong>OAuth Setup</strong></a>
+  · <a href="SECURITY_AUDIT.md"><strong>Security Audit</strong></a>
   · <a href="PRIVACY_POLICY.md"><strong>Privacy</strong></a>
+  · <a href="https://app.lava.top/pharosteam"><strong>Support</strong></a>
 </p>
 
 </div>
+
+---
+
+## Pharos Suite
+
+| Icon | Module | Purpose |
+| --- | --- | --- |
+| <img src="docs/assets/icons/contacts.png" width="36" alt="PharosContacts"> | **PharosContacts** | Local-first address book cleanup, duplicate merging, birthdays, vCard RFC portability, encrypted vault |
+| <img src="docs/assets/icons/dialer.png" width="36" alt="PharosDialer"> | **PharosDialer** | T9 search, call history, SIM selection, 3-tier call recording |
+| <img src="docs/assets/icons/calendar.png" width="36" alt="PharosCalendar"> | **PharosCalendar** | Offline calendar, recurring events, birthday sync markers |
+| <img src="docs/assets/icons/notes.png" width="36" alt="PharosNotes"> | **PharosNotes** | Plain-text and Markdown notes with encrypted vault sync |
+| <img src="docs/assets/icons/clock.png" width="36" alt="PharosClock"> | **PharosClock** | Alarms, timers, stopwatch, world clock |
+| <img src="docs/assets/icons/files.png" width="36" alt="PharosFiles"> | **PharosFiles** | Local file manager and encrypted backup archive access |
+
+---
 
 <a id="русская-версия"></a>
 
 ## Русская версия
 
-Atelier Contacts — спокойное локальное рабочее место для адресной книги. Оно помогает найти дубликаты, привести имена и телефоны в порядок, сохранить контекст, не забыть дни рождения и сделать переносимый или зашифрованный бэкап.
+**PharosContacts** — ядро открытого пакета **Pharos Suite** от [Pharos Team](https://github.com/team-ph4r0s). Это рабочее пространство для адресной книги, звонков, календаря, заметок, часов и файлов без телеметрии, рекламы, аналитики, Firebase и Google Play Services.
 
-Проект разработан [Pharos Team](https://github.com/team-ph4r0s) и рассчитан на F-Droid, RuStore и воспроизводимые сборки сообщества.
+### Варианты сборки (flavors)
 
-### Возможности
+- **`offline`** — ноль сетевых разрешений (`INTERNET` и `ACCESS_NETWORK_STATE` отсутствуют в манифесте). Подходит для строго локального использования, F-Droid и полностью изолированных устройств.
+- **`standard`** — добровольная сквозная зашифрованная (E2EE) синхронизация только с выбранным пользователем провайдером и встроенный журнал сетевых запросов (Network Audit Log). По умолчанию синхронизация выключена.
 
-| Раздел | Что умеет |
-| --- | --- |
-| Контакты | Поиск по имени, телефону, заметке и тегам с русско-английской транслитерацией |
-| Очистка | Поиск неаккуратных имён, пропущенного контекста, дней рождения и неформатированных номеров |
-| Дубликаты | Кластеры по E.164, суффиксу номера, переставленным словам и нечёткому совпадению |
-| Дни рождения | Ежегодные события календаря с устойчивым маркером без повторов |
-| Перенос | UTF-8 vCard с экранированием полей RFC |
-| Vault | AES-256-GCM + PBKDF2-HMAC-SHA256, 600 000 итераций, authenticated header |
-| Интерфейс | 10 бутиковых тем, плавные переходы, haptic feedback и Compose UI |
+### Сквозная шифрованная синхронизация (E2EE)
 
-В приложении нет разрешений `INTERNET` и `ACCESS_NETWORK_STATE`, рекламы, аналитики, Firebase, Google Play Services и облачной синхронизации контактов. Внешняя ссылка только одна — добровольная поддержка Pharos Team.
+Данные шифруются на устройстве до отправки в хранилище. Сервер провайдера видит только зашифрованный контейнер.
 
-### Экраны
+| Провайдер | Режим | Особенности |
+| --- | --- | --- |
+| Google Drive | `appDataFolder` | OAuth 2.0 PKCE без Google Play Services |
+| Яндекс Диск | `app:/` и WebDAV | OAuth 2.0 PKCE (`cloud_api:disk.app_folder`) или пароль приложения WebDAV |
+| Nextcloud / WebDAV | Пользовательский URL | Self-hosted сервер, проверка TLS, выбор папки |
+| Proton Drive | SAF Bridge | Экспорт и импорт `.phvault` через системный Storage Access Framework |
 
-- **Контакты** — поиск, избранное, health score и локальный demo fallback.
-- **Поток** — triage-карточки с подсказками очистки и прогрессом.
-- **Дубликаты** — просмотр кластеров с сохранением уникальных телефонов, заметок, тегов и дат.
-- **Календарь** — лента дней рождения и идемпотентная синхронизация.
-- **Бутик** — темы, privacy status, vCard export и support link.
+### Трёхуровневая запись звонков (PharosDialer)
+
+1. **Уровень 1 — системный аудиоисточник**: попытка захвата стандартными средствами Android (`VOICE_CALL` / `VOICE_COMMUNICATION` / `MIC`) в зависимости от возможностей устройства и политики ОС.
+2. **Уровень 2 — системный / OEM / root-путь**: интеграция с поддерживаемыми прошивками и системными профилями, если пользователь явно включил этот режим.
+3. **Уровень 3 — внешний SAF-импорт и громкая связь**: явный резервный вариант при аппаратных или системных ограничениях Android.
+
+Запись отключена по умолчанию; пользователь обязан соблюдать применимое законодательство о согласии на запись разговоров.
+
+### Возможности PharosContacts
+
+- Поиск по имени, телефону, заметке и тегам с русско-английской транслитерацией.
+- Кластеризация дубликатов по E.164, суффиксу номера, переставленным словам и нечёткому совпадению.
+- Очистка неаккуратных имён, недостающего контекста, дней рождения и неформатированных номеров.
+- Ежегодные события дней рождения в календаре с устойчивым маркером без дубликатов.
+- Импорт и экспорт UTF-8 vCard с ограничением размера и экранированием полей по RFC.
+- Зашифрованный vault (`AES-256-GCM`, аутентифицированный заголовок, очистка паролей `CharArray`).
 
 ### Сборка
 
-Нужны JDK 17+, Android SDK platform 35+ и рабочий Gradle Wrapper:
+Требования: JDK 17+, Android SDK platform 35+, Gradle Wrapper.
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -60,52 +86,60 @@ Atelier Contacts — спокойное локальное рабочее мес
 ./gradlew assembleRelease
 ```
 
-Для локальной подписи задаются только через переменные окружения:
+Секреты подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли нельзя коммитить. Настройка публичных OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
-```text
-SIGNING_KEYSTORE_PATH
-SIGNING_STORE_PASSWORD
-SIGNING_KEY_ALIAS
-SIGNING_KEY_PASSWORD
-```
+### Атрибуция форков и поддержка
 
-Keystore и пароли запрещено коммитить. GitHub Actions получает их из Repository Secrets и публикует APK только для тегов `v*`.
+Проект распространяется по лицензии **GPL-3.0-or-later с дополнительными условиями Section 7(b)**. Форки и производные работы обязаны сохранять уведомления об авторских правах, ссылку на исходный репозиторий `https://github.com/team-ph4r0s/AtelierContacts` и атрибуцию Pharos Team (`@team-ph4r0s`, `@Johnny-Wickky`, `@ph4r0s-team`, `@bezpaniki-arch`, `@ghostoftheeleven`) в исходном коде, README и на экране «О приложении».
+
+Поддержать разработку Pharos Team можно добровольно: [https://app.lava.top/pharosteam](https://app.lava.top/pharosteam). Мы просим форки также сохранять эту ссылку (подробности в [NOTICE](NOTICE)).
 
 <a href="#english-version"><img src="https://img.shields.io/badge/English%20version-1D1D1F?style=for-the-badge" alt="English version"></a>
+
+---
 
 <a id="english-version"></a>
 
 ## English version
 
-Atelier Contacts is a calm, local-first workspace for turning a messy address book into something you can trust. It combines cleanup, duplicate review, birthday context, vCard portability, and an encrypted vault in a boutique Compose interface.
+**PharosContacts** is the flagship module of the **Pharos Suite** by [Pharos Team](https://github.com/team-ph4r0s). It provides personal contacts, dialer, calendar, notes, clock, and file tools with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
 
-The project is built by [Pharos Team](https://github.com/team-ph4r0s) for F-Droid, RuStore, and reproducible community builds.
+### Distribution flavors
 
-### Features
+- **`offline`**: zero network permissions (`INTERNET` and `ACCESS_NETWORK_STATE` are absent from the merged manifest). Built for air-gapped use, F-Droid, and strictly local operation.
+- **`standard`**: opt-in end-to-end encrypted (E2EE) sync restricted to the single provider the user explicitly configures, plus a local Network Audit Log. Sync is disabled by default.
 
-| Area | Capability |
-| --- | --- |
-| Contacts | Search by name, phone, note, tag, or transliterated Russian/English text |
-| Cleanup | Detect messy names, missing context, missing birthdays, and unnormalized numbers |
-| Duplicates | Group exact E.164 matches, suffix matches, and reversed/fuzzy names before merging |
-| Birthdays | Upsert annual calendar events with stable markers and no duplicate sync entries |
-| Portability | Import/export UTF-8 vCard data with escaped RFC fields |
-| Vault | AES-256-GCM with PBKDF2-HMAC-SHA256 at 600,000 iterations and authenticated metadata |
-| Design | Ten Atelier palettes, animated transitions, haptics, and adaptive Compose UI |
+### End-to-end encrypted sync
 
-Atelier Contacts has no `INTERNET` or `ACCESS_NETWORK_STATE` permission, advertising ID, telemetry, Firebase, Google Play Services, or cloud contact sync. The optional Pharos Team support action is the only external link.
+All payloads are encrypted locally before upload. Storage providers only ever hold ciphertext containers.
 
-### Security design
+| Provider | Mode | Notes |
+| --- | --- | --- |
+| Google Drive | `appDataFolder` | OAuth 2.0 PKCE without Google Play Services |
+| Yandex Disk | `app:/` and WebDAV | OAuth 2.0 PKCE (`cloud_api:disk.app_folder`) or WebDAV app password |
+| Nextcloud / WebDAV | Custom endpoint | Self-hosted server, TLS required, configurable remote folder |
+| Proton Drive | SAF Bridge | Export/import `.phvault` containers through Android Storage Access Framework |
 
-```text
-ATEL01 | KDF id | iterations | 32-byte salt | 12-byte IV | AES-GCM ciphertext + tag
-```
+### 3-tier call recording (PharosDialer)
 
-The complete header is bound as AES-GCM additional authenticated data. Changing KDF metadata, salt, IV, or ciphertext fails authentication. Passwords enter the API as `CharArray` and are wiped in `finally` blocks. vCard input is size-bounded, escaped, and parsed without dynamic SQL or provider selections.
+1. **Tier 1 — standard Android audio capture**: uses OS-permitted audio sources (`VOICE_CALL`, `VOICE_COMMUNICATION`, or `MIC`) depending on device and OS version.
+2. **Tier 2 — OEM / system / root path**: optional integration for devices that expose a supported recording path, enabled only explicitly.
+3. **Tier 3 — speakerphone / SAF import fallback**: manual fallback where Android restricts direct call audio capture.
 
-Read [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for the full review.
+Call recording is off by default. Users are responsible for complying with local call-recording consent laws.
 
-### Build and CI
+### PharosContacts highlights
+
+- Contact search across names, phone numbers, notes, tags, and Russian/English transliteration.
+- Duplicate detection by E.164 normalization, suffix matching, reordered tokens, and fuzzy similarity.
+- Cleanup queue for messy names, missing context, missing birthdays, and unformatted numbers.
+- Idempotent annual birthday calendar sync with stable markers.
+- Size-bounded UTF-8 vCard import/export with RFC field escaping.
+- Encrypted vault using `AES-256-GCM`, authenticated header metadata, and `CharArray` password zeroing.
+
+### Build
+
+Requirements: JDK 17+, Android SDK platform 35+, Gradle Wrapper.
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -114,30 +148,21 @@ Read [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and [PRIVACY_POLICY.md](PRIVACY_POLI
 ./gradlew assembleRelease
 ```
 
-`.github/workflows/android.yml` runs tests, lint, debug/release assembly, secret-material checks, and artifact upload for pushes and pull requests. A tag such as `v0.1.0` additionally creates a GitHub Release with the APKs and generated notes.
+Release signing uses environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
-Release signing uses:
+### Architecture & security documentation
 
-```text
-SIGNING_KEYSTORE_PATH
-SIGNING_STORE_PASSWORD
-SIGNING_KEY_ALIAS
-SIGNING_KEY_PASSWORD
-```
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — monorepo module layout (`:core:*` and `:app-*`).
+- [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) — 2-minute OAuth PKCE setup for Google Drive and Yandex Disk.
+- [SECURITY_AUDIT.md](SECURITY_AUDIT.md) — vault envelope (`PHAR02` planned / `ATEL01` compat), AAD, backup exclusion, and threat boundaries.
+- [PRIVACY_POLICY.md](PRIVACY_POLICY.md) — `offline` vs `standard` permissions and data handling.
 
-Never commit a keystore, private key, or password.
+### License, attribution & support
 
-### Project structure
+Licensed under **GPL-3.0-or-later with Section 7(b) Additional Terms** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-```text
-app/src/main/java/team/pharos/ateliercontacts/
-├── core/   crypto, vCard, normalization, duplicate and health engines
-├── data/   Room journal, provider writes, repository and calendar sync
-└── ui/     themes, haptics and preferences
-```
+Forks and derivative works must retain copyright notices, the original repository URL `https://github.com/team-ph4r0s/AtelierContacts`, and attribution to Pharos Team (`@team-ph4r0s`, `@Johnny-Wickky`, `@ph4r0s-team`, `@bezpaniki-arch`, `@ghostoftheeleven`) in source code, README, and the app About screen.
+
+Optional community support link: [https://app.lava.top/pharosteam](https://app.lava.top/pharosteam). Forks are respectfully asked to keep this support link (see [NOTICE](NOTICE)).
 
 <a href="#русская-версия"><img src="https://img.shields.io/badge/Русская%20версия-2E7D6F?style=for-the-badge" alt="Русская версия"></a>
-
-## License
-
-Atelier Contacts is licensed under [GPL-3.0-or-later](LICENSE).

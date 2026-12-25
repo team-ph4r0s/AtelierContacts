@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PharosDialer</string>
+    <string name="app_tagline">Fast, quiet calling with smart T9 lookup.</string>
+    <string name="version_label">Version %1$s</string>
+    <string name="edition_offline">Offline edition</string>
+    <string name="edition_standard">Standard edition</string>
+</resources>
