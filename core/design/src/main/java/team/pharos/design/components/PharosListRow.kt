@@ -1,0 +1,169 @@
+package team.pharos.design.components
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosSpacing
+
+private val SlotSpacing = 14.dp
+private val HairlineThickness = 0.5.dp
+
+@Composable
+fun PharosListRow(
+    title: String,
+    subtitle: String? = null,
+    meta: String? = null,
+    leading: @Composable (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    titleColor: Color = Color.Unspecified,
+    singleLineTitle: Boolean = true
+) {
+    val resolvedTitleColor = if (titleColor != Color.Unspecified) {
+        titleColor
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val interactionModifier = if (onClick != null) {
+        modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        modifier
+    }
+
+    Row(
+        modifier = interactionModifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
+            .padding(horizontal = PharosSpacing.md, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leading != null) {
+            Box(contentAlignment = Alignment.Center) {
+                leading()
+            }
+            Spacer(modifier = Modifier.width(SlotSpacing))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = resolvedTitleColor,
+                maxLines = if (singleLineTitle) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (!meta.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(PharosSpacing.sm))
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (trailing != null) {
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Box(contentAlignment = Alignment.Center) {
+                trailing()
+            }
+        }
+    }
+}
+
+@Composable
+fun PharosInsetDivider(
+    startIndent: Dp = PharosSpacing.listInsetStart,
+    endIndent: Dp = 0.dp,
+    modifier: Modifier = Modifier
+) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = startIndent, end = endIndent),
+        thickness = HairlineThickness,
+        color = PharosTheme.colors.hairline
+    )
+}
+
+@Composable
+fun PharosSectionHeader(
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .padding(
+                start = PharosSpacing.md,
+                end = if (actionLabel != null && onAction != null) PharosSpacing.xxs else PharosSpacing.md
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() }
+        )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
