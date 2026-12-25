@@ -1,0 +1,6 @@
+<resources>
+    <plurals name="recents_missed_count">
+        <item quantity="one">%d missed call</item>
+        <item quantity="other">%d missed calls</item>
+    </plurals>
+</resources>

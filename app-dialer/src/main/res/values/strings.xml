@@ -4,4 +4,86 @@
     <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
+
+    <!-- Navigation tabs -->
+    <string name="tab_keypad">Keypad</string>
+    <string name="tab_recents">Recents</string>
+    <string name="tab_recordings">Recordings</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Actions -->
+    <string name="action_call">Call</string>
+    <string name="action_message">Message</string>
+    <string name="action_add_contact">Add contact</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_save">Save</string>
+    <string name="action_clear">Clear</string>
+    <string name="permission_grant_action">Allow access</string>
+    <string name="search_clear">Clear search</string>
+
+    <!-- Keypad -->
+    <string name="keypad_backspace">Delete digit</string>
+    <string name="keypad_clear">Clear number</string>
+    <string name="keypad_speed_dial">Speed dial</string>
+    <string name="keypad_sim_label">SIM %1$s</string>
+    <string name="keypad_no_matches">No matching contacts</string>
+    <string name="keypad_dial_hint">Enter a number or T9 name</string>
+    <string name="dialer_set_default">Set default</string>
+    <string name="dialer_is_default">Default phone app</string>
+
+    <!-- Recents and filters -->
+    <string name="recents_permission_title">Access to call log</string>
+    <string name="recents_permission_desc">Allow access to view recent calls, filter missed calls, and call back directly from this device.</string>
+    <string name="recents_search_hint">Search calls</string>
+    <string name="recents_empty_title">No recent calls</string>
+    <string name="recents_empty_desc">Your incoming, outgoing, and missed calls will appear here.</string>
+    <string name="recents_no_results_title">No matching calls</string>
+    <string name="recents_no_results_desc">Try a different search query or reset the active filter.</string>
+    <string name="recents_reset_filters">Reset filters</string>
+    <string name="filter_all">All</string>
+    <string name="filter_missed">Missed</string>
+    <string name="filter_incoming">Incoming</string>
+    <string name="filter_outgoing">Outgoing</string>
+    <string name="filter_recorded">Recorded</string>
+    <string name="recents_unknown">Unknown number</string>
+    <string name="recents_block_number">Block number</string>
+    <string name="recents_delete_entry">Delete from history</string>
+    <string name="recents_open_recording">Open recording</string>
+    <string name="recents_call_with_sim">Call with %1$s</string>
+
+    <!-- Speed dial -->
+    <string name="speed_dial_title">Speed dial</string>
+    <string name="speed_dial_empty_slot">Empty</string>
+    <string name="speed_dial_slot_label">Key %1$d</string>
+    <string name="speed_dial_number_label">Phone number</string>
+    <string name="speed_dial_name_label">Contact name</string>
+    <string name="speed_dial_pick_contact">Pick a contact</string>
+
+    <!-- Recordings placeholder -->
+    <string name="recordings_placeholder_title">No recordings yet</string>
+    <string name="recordings_placeholder_desc">Local call recordings and transcripts will appear here in an upcoming update.</string>
+
+    <!-- Settings -->
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme_mode">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Dynamic colors</string>
+    <string name="settings_haptics">Haptic feedback</string>
+    <string name="settings_dialer_section">Calling</string>
+    <string name="settings_default_dialer">Default phone app</string>
+    <string name="settings_about_section">About</string>
+    <string name="settings_about_support">About and support</string>
+    <string name="settings_support_link">Support Pharos Team</string>
+    <string name="settings_support_desc">Help keep private, ad-free apps maintained.</string>
+    <string name="settings_version_row">Version</string>
+    <string name="settings_edition_row">Edition</string>
+
+    <!-- Feedback -->
+    <string name="number_blocked_message">Number added to blocklist</string>
+    <string name="speed_dial_empty_hint">No speed dial assigned to this key</string>
+    <string name="call_log_deleted">Call removed from history</string>
 </resources>

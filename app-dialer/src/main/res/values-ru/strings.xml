@@ -4,4 +4,86 @@
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
+
+    <!-- Вкладки -->
+    <string name="tab_keypad">Набор</string>
+    <string name="tab_recents">Журнал</string>
+    <string name="tab_recordings">Записи</string>
+    <string name="tab_settings">Настройки</string>
+
+    <!-- Действия -->
+    <string name="action_call">Позвонить</string>
+    <string name="action_message">Сообщение</string>
+    <string name="action_add_contact">Добавить контакт</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_clear">Очистить</string>
+    <string name="permission_grant_action">Разрешить доступ</string>
+    <string name="search_clear">Очистить поиск</string>
+
+    <!-- Клавиатура -->
+    <string name="keypad_backspace">Удалить цифру</string>
+    <string name="keypad_clear">Очистить номер</string>
+    <string name="keypad_speed_dial">Быстрый набор</string>
+    <string name="keypad_sim_label">SIM %1$s</string>
+    <string name="keypad_no_matches">Подходящих контактов нет</string>
+    <string name="keypad_dial_hint">Введите номер или имя (T9)</string>
+    <string name="dialer_set_default">По умолчанию</string>
+    <string name="dialer_is_default">Телефон по умолчанию</string>
+
+    <!-- Журнал вызовов и фильтры -->
+    <string name="recents_permission_title">Доступ к журналу вызовов</string>
+    <string name="recents_permission_desc">Разрешите доступ, чтобы просматривать недавние вызовы, фильтровать пропущенные и перезванивать прямо с устройства.</string>
+    <string name="recents_search_hint">Поиск в журнале</string>
+    <string name="recents_empty_title">Вызовов пока нет</string>
+    <string name="recents_empty_desc">Здесь появятся входящие, исходящие и пропущенные вызовы.</string>
+    <string name="recents_no_results_title">Ничего не найдено</string>
+    <string name="recents_no_results_desc">Попробуйте изменить запрос или сбросить активный фильтр.</string>
+    <string name="recents_reset_filters">Сбросить фильтры</string>
+    <string name="filter_all">Все</string>
+    <string name="filter_missed">Пропущенные</string>
+    <string name="filter_incoming">Входящие</string>
+    <string name="filter_outgoing">Исходящие</string>
+    <string name="filter_recorded">С записью</string>
+    <string name="recents_unknown">Неизвестный номер</string>
+    <string name="recents_block_number">Заблокировать номер</string>
+    <string name="recents_delete_entry">Удалить из журнала</string>
+    <string name="recents_open_recording">Открыть запись</string>
+    <string name="recents_call_with_sim">Позвонить с %1$s</string>
+
+    <!-- Быстрый набор -->
+    <string name="speed_dial_title">Быстрый набор</string>
+    <string name="speed_dial_empty_slot">Пусто</string>
+    <string name="speed_dial_slot_label">Клавиша %1$d</string>
+    <string name="speed_dial_number_label">Номер телефона</string>
+    <string name="speed_dial_name_label">Имя контакта</string>
+    <string name="speed_dial_pick_contact">Выбрать контакт</string>
+
+    <!-- Заглушка записей -->
+    <string name="recordings_placeholder_title">Записей пока нет</string>
+    <string name="recordings_placeholder_desc">Локальные записи разговоров и расшифровки появятся здесь в ближайшем обновлении.</string>
+
+    <!-- Настройки -->
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme_mode">Тема</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Динамические цвета</string>
+    <string name="settings_haptics">Тактильный отклик</string>
+    <string name="settings_dialer_section">Вызовы</string>
+    <string name="settings_default_dialer">Телефон по умолчанию</string>
+    <string name="settings_about_section">О приложении</string>
+    <string name="settings_about_support">О проекте и поддержка</string>
+    <string name="settings_support_link">Поддержать Pharos Team</string>
+    <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
+    <string name="settings_version_row">Версия</string>
+    <string name="settings_edition_row">Редакция</string>
+
+    <!-- Уведомления -->
+    <string name="number_blocked_message">Номер добавлен в чёрный список</string>
+    <string name="speed_dial_empty_hint">Для этой клавиши номер не назначен</string>
+    <string name="call_log_deleted">Запись удалена из журнала</string>
 </resources>

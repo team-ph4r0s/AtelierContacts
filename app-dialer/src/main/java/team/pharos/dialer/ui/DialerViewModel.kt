@@ -1,0 +1,498 @@
+package team.pharos.dialer.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import team.pharos.common.PhoneNormalizer
+import team.pharos.dialer.data.BlocklistRuleEntity
+import team.pharos.dialer.data.CallDirection
+import team.pharos.dialer.data.CallLogEntry
+import team.pharos.dialer.data.CallLogFilter
+import team.pharos.dialer.data.CallLogGrouper
+import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.data.DialerRepository
+import team.pharos.dialer.data.PharosDialerDatabase
+import team.pharos.dialer.data.SpeedDialEntity
+import team.pharos.dialer.telecom.BlockMatchType
+import team.pharos.dialer.telecom.BlocklistMatcher
+import team.pharos.dialer.telecom.DefaultDialerHelper
+import team.pharos.dialer.telecom.SimAccountInfo
+
+class DialerViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val repository = DialerRepository(appContext.contentResolver)
+    private val dao = PharosDialerDatabase.getInstance(appContext).dialerDao()
+
+    private val _uiState = MutableStateFlow(
+        DialerUiState(
+            hasContactsPermission = hasPermission(Manifest.permission.READ_CONTACTS),
+            hasCallLogPermission = hasPermission(Manifest.permission.READ_CALL_LOG)
+        )
+    )
+    val uiState: StateFlow<DialerUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var latestRecordings: List<CallRecordingEntity> = emptyList()
+    private var refreshJob: Job? = null
+    private var t9Job: Job? = null
+    private var recordingsReloadJob: Job? = null
+
+    init {
+        observeSpeedDials()
+        observeRecordings()
+        refreshAll()
+    }
+
+    fun selectTab(tab: PharosDialerTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun updatePermissions(hasContacts: Boolean, hasCallLog: Boolean) {
+        val current = _uiState.value
+        val changed = current.hasContactsPermission != hasContacts ||
+            current.hasCallLogPermission != hasCallLog
+        _uiState.update {
+            it.copy(
+                hasContactsPermission = hasContacts,
+                hasCallLogPermission = hasCallLog
+            )
+        }
+        if (changed) {
+            refreshAll()
+        }
+    }
+
+    fun refreshAll() {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+
+            val snapshot = _uiState.value
+            val isDefault = withContext(Dispatchers.Default) {
+                DefaultDialerHelper.isDefaultDialer(appContext)
+            }
+            val simAccounts = withContext(Dispatchers.Default) {
+                DefaultDialerHelper.listSimAccounts(appContext)
+            }
+            val contacts = if (snapshot.hasContactsPermission) {
+                repository.loadContactsForDialer()
+            } else {
+                emptyList()
+            }
+            val callLog = if (snapshot.hasCallLogPermission) {
+                repository.loadCallLog(recordedNumbersOrTimes = latestRecordings)
+            } else {
+                emptyList()
+            }
+
+            val latestInput = _uiState.value.dialInput
+            val latestFilter = _uiState.value.callLogFilter
+            val latestQuery = _uiState.value.callLogQuery
+            val (grouped, missedCount, t9Matches) = withContext(Dispatchers.Default) {
+                Triple(
+                    CallLogGrouper.group(
+                        entries = callLog,
+                        filter = latestFilter,
+                        query = latestQuery
+                    ),
+                    countUnreadMissed(callLog),
+                    if (latestInput.isBlank()) {
+                        emptyList()
+                    } else {
+                        DialerT9Engine.matchContacts(latestInput, contacts)
+                    }
+                )
+            }
+
+            _uiState.update { state ->
+                val boundedSimIndex = if (simAccounts.isEmpty()) {
+                    0
+                } else {
+                    state.selectedSimIndex.coerceIn(0, simAccounts.lastIndex)
+                }
+                state.copy(
+                    isDefaultDialer = isDefault,
+                    simAccounts = simAccounts,
+                    selectedSimIndex = boundedSimIndex,
+                    contacts = contacts,
+                    callLog = callLog,
+                    groupedCallLog = grouped,
+                    missedCount = missedCount,
+                    t9Matches = t9Matches,
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    fun setDialInput(value: String) {
+        val bounded = value.take(MAX_DIAL_INPUT_LENGTH)
+        updateDialInput(bounded)
+    }
+
+    fun appendDigit(ch: Char) {
+        val current = _uiState.value.dialInput
+        if (current.length >= MAX_DIAL_INPUT_LENGTH) return
+        updateDialInput(current + ch)
+    }
+
+    fun backspaceDigit() {
+        val current = _uiState.value.dialInput
+        if (current.isEmpty()) return
+        updateDialInput(current.dropLast(1))
+    }
+
+    fun clearDialInput() {
+        t9Job?.cancel()
+        _uiState.update {
+            it.copy(
+                dialInput = "",
+                t9Matches = emptyList()
+            )
+        }
+    }
+
+    fun selectSimIndex(index: Int) {
+        _uiState.update { state ->
+            val bounded = if (state.simAccounts.isEmpty()) {
+                0
+            } else {
+                index.coerceIn(0, state.simAccounts.lastIndex)
+            }
+            state.copy(selectedSimIndex = bounded)
+        }
+    }
+
+    fun selectCallLogFilter(filter: CallLogFilter) {
+        _uiState.update { state ->
+            state.copy(
+                callLogFilter = filter,
+                groupedCallLog = CallLogGrouper.group(
+                    entries = state.callLog,
+                    filter = filter,
+                    query = state.callLogQuery
+                )
+            )
+        }
+    }
+
+    fun onCallLogQueryChange(query: String) {
+        val bounded = query.take(MAX_QUERY_LENGTH)
+        _uiState.update { state ->
+            state.copy(
+                callLogQuery = bounded,
+                groupedCallLog = CallLogGrouper.group(
+                    entries = state.callLog,
+                    filter = state.callLogFilter,
+                    query = bounded
+                )
+            )
+        }
+    }
+
+    fun placeCall(rawNumber: String, simOverride: SimAccountInfo? = null) {
+        val number = rawNumber.trim()
+        if (number.isEmpty()) {
+            postSnackbar(
+                if (isRussianLocale()) "Введите номер телефона" else "Enter a phone number"
+            )
+            return
+        }
+        val state = _uiState.value
+        val selectedSim = simOverride ?: state.simAccounts.getOrNull(state.selectedSimIndex)
+        val launched = DefaultDialerHelper.placeCall(
+            context = appContext,
+            rawNumber = number,
+            phoneAccountHandle = selectedSim?.handle
+        )
+        if (!launched) {
+            postSnackbar(
+                if (isRussianLocale()) "Не удалось совершить вызов" else "Unable to place call"
+            )
+        }
+    }
+
+    fun triggerSpeedDial(slot: Int) {
+        if (slot !in MIN_SPEED_DIAL_SLOT..MAX_SPEED_DIAL_SLOT) return
+        val cached = _uiState.value.speedDials.firstOrNull { it.slot == slot }
+        if (cached != null && cached.phoneNumber.isNotBlank()) {
+            placeCall(cached.phoneNumber)
+            return
+        }
+        viewModelScope.launch {
+            val stored = withContext(Dispatchers.IO) { dao.getSpeedDial(slot) }
+            if (stored != null && stored.phoneNumber.isNotBlank()) {
+                placeCall(stored.phoneNumber)
+            } else {
+                postSnackbar(
+                    if (isRussianLocale()) {
+                        "Быстрый набор $slot не назначен"
+                    } else {
+                        "Speed dial $slot is not assigned"
+                    }
+                )
+            }
+        }
+    }
+
+    fun saveSpeedDial(slot: Int, phoneNumber: String, displayName: String) {
+        if (slot !in MIN_SPEED_DIAL_SLOT..MAX_SPEED_DIAL_SLOT) return
+        val trimmedNumber = phoneNumber.trim()
+        if (trimmedNumber.isEmpty() || trimmedNumber.length > MAX_PHONE_LENGTH) {
+            postSnackbar(
+                if (isRussianLocale()) "Некорректный номер телефона" else "Invalid phone number"
+            )
+            return
+        }
+        val trimmedName = displayName.trim().take(MAX_LABEL_LENGTH)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.upsertSpeedDial(
+                    SpeedDialEntity(
+                        slot = slot,
+                        phoneNumber = trimmedNumber,
+                        displayName = trimmedName
+                    )
+                )
+            }
+            postSnackbar(
+                if (isRussianLocale()) {
+                    "Быстрый набор $slot сохранён"
+                } else {
+                    "Speed dial $slot saved"
+                }
+            )
+        }
+    }
+
+    fun clearSpeedDial(slot: Int) {
+        if (slot !in MIN_SPEED_DIAL_SLOT..MAX_SPEED_DIAL_SLOT) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.deleteSpeedDial(slot)
+            }
+        }
+    }
+
+    fun blockNumber(rawNumber: String, label: String = "") {
+        val trimmed = rawNumber.trim()
+        if (!BlocklistMatcher.isValidPattern(trimmed)) {
+            postSnackbar(
+                if (isRussianLocale()) "Некорректный номер для блокировки" else "Invalid number to block"
+            )
+            return
+        }
+        val pattern = PhoneNormalizer.normalize(trimmed) ?: trimmed
+        val cleanLabel = label.trim().take(MAX_LABEL_LENGTH)
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                val existing = dao.getAllBlocklistRules()
+                val alreadyBlocked = existing.any { rule ->
+                    !rule.isAllowlist &&
+                        rule.matchType == BlockMatchType.EXACT.name &&
+                        rule.pattern == pattern
+                }
+                if (alreadyBlocked) {
+                    false
+                } else {
+                    dao.upsertBlocklistRule(
+                        BlocklistRuleEntity(
+                            pattern = pattern,
+                            matchType = BlockMatchType.EXACT.name,
+                            label = cleanLabel,
+                            isAllowlist = false,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    true
+                }
+            }
+            postSnackbar(
+                when {
+                    added && isRussianLocale() -> "Номер заблокирован"
+                    added -> "Number blocked"
+                    isRussianLocale() -> "Номер уже в чёрном списке"
+                    else -> "Number is already blocked"
+                }
+            )
+        }
+    }
+
+    fun deleteCallLogGroup(entryIds: List<Long>) {
+        if (entryIds.isEmpty()) return
+        val idsToRemove = entryIds.filter { it > 0L }.distinct()
+        if (idsToRemove.isEmpty()) return
+
+        viewModelScope.launch {
+            val deleted = repository.deleteCallLogEntries(idsToRemove)
+            if (deleted > 0) {
+                val idSet = idsToRemove.toSet()
+                _uiState.update { state ->
+                    val updatedLog = state.callLog.filterNot { it.id in idSet }
+                    state.copy(
+                        callLog = updatedLog,
+                        groupedCallLog = CallLogGrouper.group(
+                            entries = updatedLog,
+                            filter = state.callLogFilter,
+                            query = state.callLogQuery
+                        ),
+                        missedCount = countUnreadMissed(updatedLog)
+                    )
+                }
+            } else {
+                postSnackbar(
+                    if (isRussianLocale()) {
+                        "Не удалось удалить запись из журнала"
+                    } else {
+                        "Could not delete call log entry"
+                    }
+                )
+            }
+        }
+    }
+
+    fun markMissedRead() {
+        if (!_uiState.value.hasCallLogPermission) return
+        viewModelScope.launch {
+            repository.markMissedCallsRead()
+            _uiState.update { state ->
+                val updatedLog = state.callLog.map { entry ->
+                    if (entry.direction == CallDirection.MISSED && !entry.isRead) {
+                        entry.copy(isRead = true)
+                    } else {
+                        entry
+                    }
+                }
+                state.copy(
+                    callLog = updatedLog,
+                    groupedCallLog = CallLogGrouper.group(
+                        entries = updatedLog,
+                        filter = state.callLogFilter,
+                        query = state.callLogQuery
+                    ),
+                    missedCount = countUnreadMissed(updatedLog)
+                )
+            }
+        }
+    }
+
+    fun clearSnackbar() {
+        _uiState.update { it.copy(pendingSnackbarMessage = null) }
+    }
+
+    private fun observeSpeedDials() {
+        viewModelScope.launch {
+            dao.observeSpeedDials().collect { speedDials ->
+                _uiState.update { it.copy(speedDials = speedDials) }
+            }
+        }
+    }
+
+    private fun observeRecordings() {
+        viewModelScope.launch {
+            dao.observeRecordings().collect { recordings ->
+                latestRecordings = recordings
+                _uiState.update { it.copy(recordingsCount = recordings.size) }
+                if (_uiState.value.hasCallLogPermission) {
+                    reloadCallLogForRecordings(recordings)
+                }
+            }
+        }
+    }
+
+    private fun reloadCallLogForRecordings(recordings: List<CallRecordingEntity>) {
+        recordingsReloadJob?.cancel()
+        recordingsReloadJob = viewModelScope.launch {
+            val callLog = repository.loadCallLog(recordedNumbersOrTimes = recordings)
+            val state = _uiState.value
+            val (grouped, missedCount) = withContext(Dispatchers.Default) {
+                CallLogGrouper.group(
+                    entries = callLog,
+                    filter = state.callLogFilter,
+                    query = state.callLogQuery
+                ) to countUnreadMissed(callLog)
+            }
+            _uiState.update { current ->
+                current.copy(
+                    callLog = callLog,
+                    groupedCallLog = grouped,
+                    missedCount = missedCount
+                )
+            }
+        }
+    }
+
+    private fun updateDialInput(nextInput: String) {
+        t9Job?.cancel()
+        val contactsSnapshot = _uiState.value.contacts
+        if (nextInput.isBlank() || contactsSnapshot.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    dialInput = nextInput,
+                    t9Matches = emptyList()
+                )
+            }
+            return
+        }
+
+        if (contactsSnapshot.size <= SYNC_T9_THRESHOLD) {
+            val matches = DialerT9Engine.matchContacts(nextInput, contactsSnapshot)
+            _uiState.update {
+                it.copy(
+                    dialInput = nextInput,
+                    t9Matches = matches
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(dialInput = nextInput) }
+        t9Job = viewModelScope.launch {
+            val matches = withContext(Dispatchers.Default) {
+                DialerT9Engine.matchContacts(nextInput, contactsSnapshot)
+            }
+            _uiState.update { state ->
+                if (state.dialInput == nextInput) {
+                    state.copy(t9Matches = matches)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private fun postSnackbar(message: String) {
+        _uiState.update { it.copy(pendingSnackbarMessage = message) }
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun countUnreadMissed(entries: List<CallLogEntry>): Int =
+        entries.count { it.direction == CallDirection.MISSED && !it.isRead }
+
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
+    companion object {
+        const val MAX_DIAL_INPUT_LENGTH = 32
+        private const val MAX_QUERY_LENGTH = 64
+        private const val MAX_PHONE_LENGTH = 64
+        private const val MAX_LABEL_LENGTH = 80
+        private const val MIN_SPEED_DIAL_SLOT = 1
+        private const val MAX_SPEED_DIAL_SLOT = 9
+        private const val SYNC_T9_THRESHOLD = 400
+    }
+}
