@@ -1,0 +1,14 @@
+<resources>
+    <plurals name="contacts_count_subtitle">
+        <item quantity="one">%d contact</item>
+        <item quantity="other">%d contacts</item>
+    </plurals>
+    <plurals name="selected_contacts_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <plurals name="delete_selected_count">
+        <item quantity="one">Move %d contact to trash?</item>
+        <item quantity="other">Move %d contacts to trash?</item>
+    </plurals>
+</resources>

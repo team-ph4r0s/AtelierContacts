@@ -1,0 +1,20 @@
+<resources>
+    <plurals name="contacts_count_subtitle">
+        <item quantity="one">%d контакт</item>
+        <item quantity="few">%d контакта</item>
+        <item quantity="many">%d контактов</item>
+        <item quantity="other">%d контакта</item>
+    </plurals>
+    <plurals name="selected_contacts_count">
+        <item quantity="one">Выбран %d</item>
+        <item quantity="few">Выбрано %d</item>
+        <item quantity="many">Выбрано %d</item>
+        <item quantity="other">Выбрано %d</item>
+    </plurals>
+    <plurals name="delete_selected_count">
+        <item quantity="one">Переместить %d контакт в корзину?</item>
+        <item quantity="few">Переместить %d контакта в корзину?</item>
+        <item quantity="many">Переместить %d контактов в корзину?</item>
+        <item quantity="other">Переместить %d контакта в корзину?</item>
+    </plurals>
+</resources>

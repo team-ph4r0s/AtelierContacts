@@ -4,4 +4,86 @@
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
+
+    <!-- Экран разрешения -->
+    <string name="permission_title">Доступ к контактам</string>
+    <string name="permission_desc">Разрешите доступ, чтобы просматривать, искать и приводить в порядок адресную книгу прямо на устройстве.</string>
+    <string name="permission_denied_retry_desc">Для отображения адресной книги нужен доступ к контактам. Разрешите доступ, чтобы продолжить.</string>
+    <string name="permission_denied_permanent_desc">Доступ к контактам отключён. Откройте настройки системы и включите разрешение для контактов.</string>
+    <string name="permission_grant_action">Разрешить доступ</string>
+    <string name="permission_grant_retry">Повторить запрос</string>
+    <string name="permission_open_settings">Открыть настройки</string>
+    <string name="permission_privacy_header">Приватность по умолчанию</string>
+    <string name="permission_point_local_title">Остаётся на устройстве</string>
+    <string name="permission_point_local_desc">Хранится локально в памяти Android.</string>
+    <string name="permission_point_no_telemetry_title">Без трекеров и аналитики</string>
+    <string name="permission_point_no_telemetry_desc">Данные не собираются и никуда не уходят.</string>
+    <string name="permission_point_offline_title">Работает офлайн</string>
+    <string name="permission_point_offline_desc">Поиск и очистка работают без интернета.</string>
+
+    <!-- Поиск, фильтры и состояния списка -->
+    <string name="search_contacts_hint">Поиск контактов</string>
+    <string name="search_clear">Очистить поиск</string>
+    <string name="filter_all">Все</string>
+    <string name="filter_favorites">Избранные</string>
+    <string name="filter_groups">Группы</string>
+    <string name="filter_needs_attention">Требуют внимания</string>
+    <string name="filter_accounts">Аккаунты</string>
+    <string name="contacts_empty_title">Контактов пока нет</string>
+    <string name="contacts_empty_desc">Добавьте первый контакт или импортируйте файл vCard, чтобы наполнить адресную книгу.</string>
+    <string name="contacts_no_results_title">Ничего не найдено</string>
+    <string name="contacts_no_results_desc">Попробуйте изменить запрос или сбросить активные фильтры.</string>
+    <string name="contacts_reset_filters">Сбросить фильтры</string>
+    <string name="contacts_error_title">Не удалось загрузить контакты</string>
+    <string name="contacts_retry">Повторить</string>
+    <string name="contacts_unnamed">Без имени</string>
+
+    <!-- Вкладки -->
+    <string name="tab_contacts">Контакты</string>
+    <string name="tab_hygiene">Очистка</string>
+    <string name="tab_birthdays">Дни рождения</string>
+    <string name="tab_settings">Настройки</string>
+
+    <!-- Действия -->
+    <string name="action_call">Позвонить</string>
+    <string name="action_message">Сообщение</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_select_all">Выбрать все</string>
+    <string name="action_favorite">В избранное</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="action_undo">Отменить</string>
+    <string name="action_sort_last_name">По фамилии</string>
+    <string name="action_sort_first_name">По имени</string>
+    <string name="action_add_contact">Добавить контакт</string>
+    <string name="action_copy_phone">Копировать номер</string>
+
+    <!-- Диалоги и уведомления -->
+    <string name="delete_selected_title">Переместить контакты в корзину?</string>
+    <string name="delete_selected_message">Выбранные контакты будут удалены из адресной книги. Действие можно сразу отменить.</string>
+    <string name="editor_coming_next_wave">Редактор контактов появится в ближайшем обновлении.</string>
+    <string name="phone_copied">Номер скопирован</string>
+
+    <!-- Очистка и дни рождения -->
+    <string name="hygiene_section_summary">Сводка</string>
+    <string name="hygiene_attention_row">Контакты, требующие внимания</string>
+    <string name="hygiene_duplicates_row">Возможные группы дубликатов</string>
+    <string name="hygiene_preview_note">Подробные инструменты очистки, объединения и нормализации появятся в ближайшем обновлении.</string>
+    <string name="birthdays_empty_title">Ближайших дней рождения нет</string>
+    <string name="birthdays_empty_desc">Добавьте даты рождения в карточки контактов, чтобы отслеживать их здесь.</string>
+
+    <!-- Настройки -->
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme_mode">Тема</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Динамические цвета</string>
+    <string name="settings_haptics">Тактильный отклик</string>
+    <string name="settings_about_section">О приложении</string>
+    <string name="settings_about_support">О проекте и поддержка</string>
+    <string name="settings_version_row">Версия</string>
+    <string name="settings_support_link">Поддержать Pharos Team</string>
+    <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
 </resources>

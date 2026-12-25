@@ -4,4 +4,86 @@
     <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
+
+    <!-- Permission screen -->
+    <string name="permission_title">Access to contacts</string>
+    <string name="permission_desc">Allow access to view, search, and organize your address book directly on this device.</string>
+    <string name="permission_denied_retry_desc">Contacts permission is required to show your address book. Allow access to continue.</string>
+    <string name="permission_denied_permanent_desc">Contacts permission was disabled. Open system settings and allow access to contacts to continue.</string>
+    <string name="permission_grant_action">Allow access</string>
+    <string name="permission_grant_retry">Try again</string>
+    <string name="permission_open_settings">Open settings</string>
+    <string name="permission_privacy_header">Privacy by default</string>
+    <string name="permission_point_local_title">Stays on your device</string>
+    <string name="permission_point_local_desc">Stored locally on your device.</string>
+    <string name="permission_point_no_telemetry_title">No tracking or analytics</string>
+    <string name="permission_point_no_telemetry_desc">Nothing is collected, logged, or shared.</string>
+    <string name="permission_point_offline_title">Works offline</string>
+    <string name="permission_point_offline_desc">Search and cleanup work offline.</string>
+
+    <!-- Search, filters, and list states -->
+    <string name="search_contacts_hint">Search contacts</string>
+    <string name="search_clear">Clear search</string>
+    <string name="filter_all">All</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="filter_groups">Groups</string>
+    <string name="filter_needs_attention">Needs attention</string>
+    <string name="filter_accounts">Accounts</string>
+    <string name="contacts_empty_title">No contacts yet</string>
+    <string name="contacts_empty_desc">Add your first contact or import a vCard file to build your address book.</string>
+    <string name="contacts_no_results_title">No matching contacts</string>
+    <string name="contacts_no_results_desc">Try a different search query or clear the active filters.</string>
+    <string name="contacts_reset_filters">Reset filters</string>
+    <string name="contacts_error_title">Could not load contacts</string>
+    <string name="contacts_retry">Retry</string>
+    <string name="contacts_unnamed">Unnamed contact</string>
+
+    <!-- Navigation tabs -->
+    <string name="tab_contacts">Contacts</string>
+    <string name="tab_hygiene">Cleanup</string>
+    <string name="tab_birthdays">Birthdays</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Actions -->
+    <string name="action_call">Call</string>
+    <string name="action_message">Message</string>
+    <string name="action_close">Close</string>
+    <string name="action_select_all">Select all</string>
+    <string name="action_favorite">Favorite</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_sort_last_name">Sort by last name</string>
+    <string name="action_sort_first_name">Sort by first name</string>
+    <string name="action_add_contact">Add contact</string>
+    <string name="action_copy_phone">Copy phone</string>
+
+    <!-- Dialogs and feedback -->
+    <string name="delete_selected_title">Move contacts to trash?</string>
+    <string name="delete_selected_message">Selected contacts will be removed from your address book. You can undo this right away.</string>
+    <string name="editor_coming_next_wave">Contact editor will be available in an upcoming update.</string>
+    <string name="phone_copied">Phone number copied</string>
+
+    <!-- Cleanup and birthdays -->
+    <string name="hygiene_section_summary">Summary</string>
+    <string name="hygiene_attention_row">Contacts needing attention</string>
+    <string name="hygiene_duplicates_row">Potential duplicate groups</string>
+    <string name="hygiene_preview_note">Detailed cleanup tools, merging, and normalization are coming in an upcoming update.</string>
+    <string name="birthdays_empty_title">No upcoming birthdays</string>
+    <string name="birthdays_empty_desc">Add birth dates to your contacts to keep track of upcoming dates here.</string>
+
+    <!-- Settings -->
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme_mode">Theme</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Dynamic colors</string>
+    <string name="settings_haptics">Haptic feedback</string>
+    <string name="settings_about_section">About</string>
+    <string name="settings_about_support">About and support</string>
+    <string name="settings_version_row">Version</string>
+    <string name="settings_support_link">Support Pharos Team</string>
+    <string name="settings_support_desc">Help keep private, ad-free apps maintained.</string>
 </resources>
