@@ -2,15 +2,15 @@ package team.pharos.contacts.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,39 +18,32 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Cake
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SortByAlpha
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,9 +86,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import team.pharos.common.ContactRecord
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.contacts.BuildConfig
 import team.pharos.contacts.R
+import team.pharos.contacts.core.VCardSerializer
+import team.pharos.contacts.data.ContactActionsHelper
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
@@ -140,6 +136,7 @@ fun PharosContactsApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val blockedNumbers by viewModel.blockedNumbers.collectAsStateWithLifecycle()
 
     val permissionPrefs = remember(context) {
         (context.applicationContext ?: context)
@@ -152,7 +149,16 @@ fun PharosContactsApp(
     val selectedTab = uiState.activeTab
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
-    var quickViewContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var detailContactId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editingContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var isCreatingContact by remember { mutableStateOf(false) }
+    var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var ringtoneTargetContact by remember { mutableStateOf<ContactRecord?>(null) }
+
+    val detailContact = detailContactId?.let { targetId ->
+        uiState.allContacts.firstOrNull { it.id == targetId }
+    }
+    val isEditorOpen = isCreatingContact || editingContact != null
 
     val latestHasRequested by rememberUpdatedState(hasRequestedPermission)
     val refreshPermissionStatus = remember(context, viewModel) {
@@ -170,6 +176,31 @@ fun PharosContactsApp(
         refreshPermissionStatus(true)
     }
 
+    val ringtoneLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val target = ringtoneTargetContact
+        ringtoneTargetContact = null
+        if (result.resultCode == Activity.RESULT_OK && target != null) {
+            val pickedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            viewModel.setContactRingtone(target, pickedUri?.toString())
+        }
+    }
+
+    BackHandler(enabled = isEditorOpen) {
+        editingContact = null
+        isCreatingContact = false
+    }
+
+    BackHandler(enabled = !isEditorOpen && detailContact != null && showQrForContact == null) {
+        detailContactId = null
+    }
+
     LaunchedEffect(Unit) {
         refreshPermissionStatus(latestHasRequested)
     }
@@ -185,8 +216,8 @@ fun PharosContactsApp(
     }
 
     val undoLabel = stringResource(R.string.action_undo)
-    val editorComingSoonMsg = stringResource(R.string.editor_coming_next_wave)
     val phoneCopiedMsg = stringResource(R.string.phone_copied)
+    val shortcutRequestedMsg = stringResource(R.string.contact_shortcut_requested)
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
 
     LaunchedEffect(uiState.pendingSnackbarMessage, uiState.canUndo) {
@@ -234,131 +265,226 @@ fun PharosContactsApp(
     val isPermissionGranted = uiState.permissionStatus == ContactsPermissionStatus.GRANTED
     val showContactsSubtitle = isPermissionGranted && !uiState.isLoading
 
-    PharosScaffold(
-        topBar = {
-            PharosContactsTopBar(
-                selectedTab = selectedTab,
-                appName = appName,
-                uiState = uiState,
-                showContactsSubtitle = showContactsSubtitle,
-                onClearSelection = { viewModel.clearSelection() },
-                onSelectAll = { viewModel.selectAllVisible() },
-                onFavoriteSelected = {
-                    val allFavorite = uiState.allContacts
-                        .filter { it.id in uiState.selectedIds }
-                        .let { list -> list.isNotEmpty() && list.all { it.favorite } }
-                    haptics.confirm()
-                    viewModel.setSelectedFavorite(!allFavorite)
-                },
-                onRequestDeleteSelected = { showDeleteDialog = true },
-                onToggleSortByLastName = {
-                    haptics.tick()
-                    viewModel.toggleSortByLastName()
-                }
-            )
-        },
-        floatingActionButton = {
-            if (selectedTab == PharosContactsTab.CONTACTS && isPermissionGranted && !uiState.isMultiSelectActive) {
-                FloatingActionButton(
-                    onClick = {
-                        haptics.tick()
-                        scope.launch { snackbarHostState.showSnackbar(editorComingSoonMsg) }
+    val hasOverlayScreen = detailContact != null || isEditorOpen
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        PharosScaffold(
+            topBar = {
+                PharosContactsTopBar(
+                    selectedTab = selectedTab,
+                    appName = appName,
+                    uiState = uiState,
+                    showContactsSubtitle = showContactsSubtitle,
+                    onClearSelection = { viewModel.clearSelection() },
+                    onSelectAll = { viewModel.selectAllVisible() },
+                    onFavoriteSelected = {
+                        val allFavorite = uiState.allContacts
+                            .filter { it.id in uiState.selectedIds }
+                            .let { list -> list.isNotEmpty() && list.all { it.favorite } }
+                        haptics.confirm()
+                        viewModel.setSelectedFavorite(!allFavorite)
                     },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PersonAdd,
-                        contentDescription = stringResource(R.string.action_add_contact)
-                    )
-                }
-            }
-        },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        navItems = navItems,
-        selectedNavId = selectedTab.name,
-        onNavSelect = { nextId ->
-            val nextTab = tabFromId(nextId)
-            if (nextTab != selectedTab) {
-                haptics.tick()
-                viewModel.selectTab(nextTab)
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when (selectedTab) {
-                PharosContactsTab.CONTACTS -> {
-                    if (!isPermissionGranted) {
-                        ContactsPermissionScreen(
-                            status = uiState.permissionStatus,
-                            onRequestPermission = { permissionLauncher.launch(CONTACTS_PERMISSIONS) },
-                            onOpenAppSettings = { openAppSettings(context) }
-                        )
-                    } else {
-                        ContactsListScreen(
-                            uiState = uiState,
-                            onSearchQueryChange = viewModel::onSearchQueryChange,
-                            onSelectFilter = viewModel::selectFilter,
-                            onContactClick = { contact ->
-                                if (uiState.isMultiSelectActive) {
-                                    viewModel.toggleSelection(contact.id)
-                                } else {
-                                    quickViewContact = contact
-                                }
-                            },
-                            onToggleSelection = { contactId ->
-                                haptics.confirm()
-                                viewModel.toggleSelection(contactId)
-                            },
-                            onCallClick = { phone -> dialNumber(context, phone) },
-                            onSmsClick = { phone -> sendSms(context, phone) },
-                            onToggleFavorite = { contact ->
-                                haptics.tick()
-                                viewModel.toggleFavorite(contact)
-                            },
-                            onRefresh = { viewModel.refreshContacts() }
+                    onRequestDeleteSelected = { showDeleteDialog = true },
+                    onToggleSortByLastName = {
+                        haptics.tick()
+                        viewModel.toggleSortByLastName()
+                    }
+                )
+            },
+            floatingActionButton = {
+                if (selectedTab == PharosContactsTab.CONTACTS && isPermissionGranted && !uiState.isMultiSelectActive) {
+                    FloatingActionButton(
+                        onClick = {
+                            haptics.tick()
+                            editingContact = null
+                            isCreatingContact = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PersonAdd,
+                            contentDescription = stringResource(R.string.action_add_contact)
                         )
                     }
                 }
-
-                PharosContactsTab.HYGIENE -> {
-                    HygieneSummaryTab(
-                        needsAttentionCount = uiState.needsAttentionCount,
-                        duplicateClusterCount = uiState.duplicateClusterCount
-                    )
+            },
+            snackbarHost = {
+                if (!hasOverlayScreen) {
+                    SnackbarHost(hostState = snackbarHostState)
                 }
-
-                PharosContactsTab.BIRTHDAYS -> {
-                    BirthdaysSummaryTab(
-                        contacts = uiState.allContacts,
-                        unnamedLabel = unnamedLabel,
-                        onContactClick = { contact -> quickViewContact = contact }
-                    )
-                }
-
-                PharosContactsTab.SETTINGS -> {
-                    SettingsTab(
-                        editionLabel = editionLabel,
-                        themeMode = themeMode,
-                        onThemeModeChange = onThemeModeChange,
-                        dynamicColor = dynamicColor,
-                        onDynamicColorChange = onDynamicColorChange,
-                        hapticsEnabled = hapticsEnabled,
-                        onHapticsEnabledChange = onHapticsEnabledChange,
-                        onOpenAboutSheet = { showAboutSheet = true },
-                        onOpenSupportUrl = {
-                            if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
-                                copyToClipboard(context, SupportLinks.DONATION_URL, SupportLinks.DONATION_URL)
-                                scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
-                            }
-                        }
-                    )
+            },
+            navItems = navItems,
+            selectedNavId = selectedTab.name,
+            onNavSelect = { nextId ->
+                val nextTab = tabFromId(nextId)
+                if (nextTab != selectedTab) {
+                    haptics.tick()
+                    viewModel.selectTab(nextTab)
                 }
             }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (selectedTab) {
+                    PharosContactsTab.CONTACTS -> {
+                        if (!isPermissionGranted) {
+                            ContactsPermissionScreen(
+                                status = uiState.permissionStatus,
+                                onRequestPermission = { permissionLauncher.launch(CONTACTS_PERMISSIONS) },
+                                onOpenAppSettings = { openAppSettings(context) }
+                            )
+                        } else {
+                            ContactsListScreen(
+                                uiState = uiState,
+                                onSearchQueryChange = viewModel::onSearchQueryChange,
+                                onSelectFilter = viewModel::selectFilter,
+                                onContactClick = { contact ->
+                                    if (uiState.isMultiSelectActive) {
+                                        viewModel.toggleSelection(contact.id)
+                                    } else {
+                                        detailContactId = contact.id
+                                    }
+                                },
+                                onToggleSelection = { contactId ->
+                                    haptics.confirm()
+                                    viewModel.toggleSelection(contactId)
+                                },
+                                onCallClick = { phone -> ContactActionsHelper.dial(context, phone) },
+                                onSmsClick = { phone -> ContactActionsHelper.sendSms(context, phone) },
+                                onToggleFavorite = { contact ->
+                                    haptics.tick()
+                                    viewModel.toggleFavorite(contact)
+                                },
+                                onRefresh = { viewModel.refreshContacts() }
+                            )
+                        }
+                    }
+
+                    PharosContactsTab.HYGIENE -> {
+                        HygieneSummaryTab(
+                            needsAttentionCount = uiState.needsAttentionCount,
+                            duplicateClusterCount = uiState.duplicateClusterCount
+                        )
+                    }
+
+                    PharosContactsTab.BIRTHDAYS -> {
+                        BirthdaysSummaryTab(
+                            contacts = uiState.allContacts,
+                            unnamedLabel = unnamedLabel,
+                            onContactClick = { contact -> detailContactId = contact.id }
+                        )
+                    }
+
+                    PharosContactsTab.SETTINGS -> {
+                        SettingsTab(
+                            editionLabel = editionLabel,
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
+                            hapticsEnabled = hapticsEnabled,
+                            onHapticsEnabledChange = onHapticsEnabledChange,
+                            onOpenAboutSheet = { showAboutSheet = true },
+                            onOpenSupportUrl = {
+                                if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
+                                    ContactActionsHelper.copyToClipboard(
+                                        context,
+                                        SupportLinks.DONATION_URL,
+                                        SupportLinks.DONATION_URL
+                                    )
+                                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (detailContact != null) {
+            val isBlocked = remember(detailContact, blockedNumbers) {
+                detailContact.effectivePhones().any { entry ->
+                    val normalized = PhoneNormalizer.normalize(entry.number) ?: entry.number.trim()
+                    normalized.isNotEmpty() && normalized in blockedNumbers
+                }
+            }
+            ContactDetailScreen(
+                contact = detailContact,
+                isBlocked = isBlocked,
+                onBack = { detailContactId = null },
+                onEdit = {
+                    isCreatingContact = false
+                    editingContact = detailContact
+                },
+                onCall = { phone -> ContactActionsHelper.dial(context, phone) },
+                onSms = { phone -> ContactActionsHelper.sendSms(context, phone) },
+                onEmail = { email -> ContactActionsHelper.sendEmail(context, email) },
+                onOpenMap = { address -> ContactActionsHelper.openMaps(context, address) },
+                onOpenWebsite = { url -> ContactActionsHelper.openWebsite(context, url) },
+                onCopy = { label, value ->
+                    ContactActionsHelper.copyToClipboard(context, label, value)
+                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                },
+                onToggleFavorite = { viewModel.toggleFavorite(detailContact) },
+                onShowQr = { showQrForContact = detailContact },
+                onShareVCard = {
+                    val vCardText = runCatching {
+                        String(VCardSerializer.serialize(listOf(detailContact)), Charsets.UTF_8)
+                    }.getOrNull()
+                    if (vCardText != null) {
+                        ContactActionsHelper.shareVCard(context, detailContact, vCardText)
+                    }
+                },
+                onShareText = { ContactActionsHelper.shareText(context, detailContact) },
+                onPinShortcut = {
+                    if (ContactActionsHelper.pinContactShortcut(context, detailContact)) {
+                        scope.launch { snackbarHostState.showSnackbar(shortcutRequestedMsg) }
+                    }
+                },
+                onPickRingtone = {
+                    ringtoneTargetContact = detailContact
+                    runCatching {
+                        ringtoneLauncher.launch(
+                            ContactActionsHelper.createRingtonePickerIntent(detailContact.ringtoneUri)
+                        )
+                    }.onFailure {
+                        ringtoneTargetContact = null
+                    }
+                },
+                onToggleBlock = { viewModel.toggleBlockContact(detailContact) },
+                onDeleteToTrash = {
+                    viewModel.deleteContactToTrash(detailContact)
+                    detailContactId = null
+                }
+            )
+        }
+
+        if (isEditorOpen) {
+            ContactEditorScreen(
+                initialContact = editingContact,
+                onSave = { contact, photoBytes ->
+                    viewModel.saveContact(contact, photoBytes)
+                    editingContact = null
+                    isCreatingContact = false
+                },
+                onCancel = {
+                    editingContact = null
+                    isCreatingContact = false
+                }
+            )
+        }
+
+        if (hasOverlayScreen) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
         }
     }
 
@@ -405,28 +531,31 @@ fun PharosContactsApp(
         )
     }
 
-    val activeContact = quickViewContact?.let { current ->
+    val activeQrContact = showQrForContact?.let { current ->
         uiState.allContacts.firstOrNull { it.id == current.id } ?: current
     }
-    if (activeContact != null) {
+    if (activeQrContact != null) {
+        val qrPayload = remember(activeQrContact) {
+            ContactActionsHelper.buildCompactQrVCard(activeQrContact)
+        }
+        val qrName = activeQrContact.displayName.ifBlank { unnamedLabel }
         ModalBottomSheet(
-            onDismissRequest = { quickViewContact = null },
+            onDismissRequest = { showQrForContact = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
-            ContactQuickSummarySheet(
-                contact = activeContact,
-                unnamedLabel = unnamedLabel,
-                onCall = { phone -> dialNumber(context, phone) },
-                onMessage = { phone -> sendSms(context, phone) },
-                onCopyPhone = { phone ->
-                    copyToClipboard(context, activeContact.displayName.ifBlank { unnamedLabel }, phone)
+            QrContactSheetContent(
+                contactName = qrName,
+                vCardPayload = qrPayload,
+                onCopyVCard = {
+                    ContactActionsHelper.copyToClipboard(context, qrName, qrPayload)
                     scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
                 },
-                onToggleFavorite = {
-                    haptics.tick()
-                    viewModel.toggleFavorite(activeContact)
-                }
+                onShareQrImage = { bitmap ->
+                    ContactActionsHelper.shareQrBitmap(context, qrName, bitmap)
+                    showQrForContact = null
+                },
+                onDismiss = { showQrForContact = null }
             )
         }
     }
@@ -443,12 +572,12 @@ fun PharosContactsApp(
                 editionLabel = editionLabel,
                 onOpenUrl = { url ->
                     if (!openExternalUrl(context, url)) {
-                        copyToClipboard(context, url, url)
+                        ContactActionsHelper.copyToClipboard(context, url, url)
                         scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
                     }
                 },
                 onCopyText = { label, text ->
-                    copyToClipboard(context, label, text)
+                    ContactActionsHelper.copyToClipboard(context, label, text)
                     scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
                 }
             )
@@ -806,168 +935,6 @@ private fun ThemeModeSelectorRow(
     }
 }
 
-@Composable
-private fun ContactQuickSummarySheet(
-    contact: ContactRecord,
-    unnamedLabel: String,
-    onCall: (String) -> Unit,
-    onMessage: (String) -> Unit,
-    onCopyPhone: (String) -> Unit,
-    onToggleFavorite: () -> Unit
-) {
-    val resolvedName = contact.displayName.ifBlank { unnamedLabel }
-    val primaryPhone = remember(contact) {
-        contact.effectivePhones().firstOrNull { it.number.isNotBlank() }?.number
-    }
-    val primaryEmail = remember(contact) {
-        contact.effectiveEmails().firstOrNull { it.address.isNotBlank() }?.address
-    }
-    val subtitleParts = listOfNotNull(
-        contact.title.takeIf { it.isNotBlank() },
-        contact.organization.takeIf { it.isNotBlank() }
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PharosAvatar(
-                name = resolvedName,
-                size = 52.dp,
-                isStarred = contact.favorite
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.sm))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = resolvedName,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (subtitleParts.isNotEmpty()) {
-                    Text(
-                        text = subtitleParts.joinToString(separator = " · "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            IconButton(onClick = onToggleFavorite) {
-                Icon(
-                    imageVector = if (contact.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                    contentDescription = stringResource(R.string.action_favorite),
-                    tint = if (contact.favorite) {
-                        PharosTheme.colors.warning
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                )
-            }
-        }
-
-        if (primaryPhone != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                FilledTonalButton(
-                    onClick = { onCall(primaryPhone) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Call,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_call),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                FilledTonalButton(
-                    onClick = { onMessage(primaryPhone) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Message,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_message),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        val hasDetails = primaryPhone != null || primaryEmail != null || !contact.birthday.isNullOrBlank()
-        if (hasDetails) {
-            PharosGroupedSection {
-                var needsDivider = false
-                if (primaryPhone != null) {
-                    PharosListRow(
-                        title = primaryPhone,
-                        trailing = {
-                            IconButton(onClick = { onCopyPhone(primaryPhone) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = stringResource(R.string.action_copy_phone),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        },
-                        onClick = { onCopyPhone(primaryPhone) }
-                    )
-                    needsDivider = true
-                }
-                if (primaryEmail != null) {
-                    if (needsDivider) {
-                        PharosInsetDivider(startIndent = PharosSpacing.md)
-                    }
-                    PharosListRow(title = primaryEmail)
-                    needsDivider = true
-                }
-                val birthday = contact.birthday?.takeIf { it.isNotBlank() }
-                if (birthday != null) {
-                    if (needsDivider) {
-                        PharosInsetDivider(startIndent = PharosSpacing.md)
-                    }
-                    PharosListRow(
-                        title = birthday,
-                        leading = {
-                            Icon(
-                                imageVector = Icons.Rounded.Cake,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(PharosSpacing.sm))
-    }
-}
-
 private fun resolveContactsPermissionStatus(
     context: Context,
     hasRequestedBefore: Boolean
@@ -1005,29 +972,6 @@ private fun openAppSettings(context: Context) {
         }
         context.startActivity(intent)
     }
-}
-
-private fun dialNumber(context: Context, phone: String) {
-    val trimmed = phone.trim()
-    if (trimmed.isEmpty()) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(trimmed)))
-        context.startActivity(intent)
-    }
-}
-
-private fun sendSms(context: Context, phone: String) {
-    val trimmed = phone.trim()
-    if (trimmed.isEmpty()) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(trimmed)))
-        context.startActivity(intent)
-    }
-}
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

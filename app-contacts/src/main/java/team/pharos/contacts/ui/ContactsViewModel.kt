@@ -1,21 +1,28 @@
 package team.pharos.contacts.ui
 
 import android.app.Application
+import android.provider.ContactsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.ContactRecord
 import team.pharos.common.DuplicateDetector
+import team.pharos.common.PhoneNormalizer
+import team.pharos.contacts.R
+import team.pharos.contacts.data.BlockedNumberEntity
 import team.pharos.contacts.data.ContactUndoRepository
 import team.pharos.contacts.data.ContactsLoadResult
 import team.pharos.contacts.data.ContactsRepository
@@ -32,6 +39,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(ContactsUiState())
     val uiState: StateFlow<ContactsUiState> = _uiState.asStateFlow()
+
+    val blockedNumbers: StateFlow<Set<String>> = dao.observeBlockedNumbers()
+        .map { entries -> entries.mapTo(HashSet(), BlockedNumberEntity::normalizedNumber) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptySet()
+        )
 
     @Volatile
     private var cachedAttentionIds: Set<Long> = emptySet()
@@ -324,6 +339,129 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun saveContact(contact: ContactRecord, photoBytes: ByteArray?) {
+        viewModelScope.launch {
+            val isCreate = contact.id <= 0L
+            val originalSnapshot = if (!isCreate) {
+                _uiState.value.allContacts.firstOrNull { it.id == contact.id } ?: contact
+            } else {
+                null
+            }
+            val result = withContext(Dispatchers.IO) {
+                val writeResult = if (isCreate) {
+                    writeManager.createContact(contact)
+                } else {
+                    writeManager.updateContactResult(contact)
+                }
+                if (writeResult is WriteResult.Success) {
+                    if (originalSnapshot != null) {
+                        undoRepository.recordUndo(UNDO_EDIT, originalSnapshot)
+                    }
+                    if (photoBytes != null && photoBytes.isNotEmpty()) {
+                        val targetContactId = if (writeResult.contactId > 0L) {
+                            writeResult.contactId
+                        } else {
+                            contact.id
+                        }
+                        val rawContactId = contact.rawContactId?.takeIf { it > 0L }
+                            ?: resolveRawContactId(targetContactId)
+                        if (rawContactId != null) {
+                            writeManager.updateContactPhoto(rawContactId, photoBytes)
+                        }
+                    }
+                }
+                writeResult
+            }
+            when (result) {
+                is WriteResult.Success -> {
+                    val savedMsg = getApplication<Application>().getString(R.string.contact_saved)
+                    _uiState.update { it.copy(pendingSnackbarMessage = savedMsg) }
+                    refreshContacts()
+                }
+
+                is WriteResult.Failure -> {
+                    _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                }
+            }
+        }
+    }
+
+    fun deleteContactToTrash(contact: ContactRecord) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                val trashId = undoRepository.moveToTrash(contact)
+                val ok = writeManager.deleteContact(contact.id)
+                if (ok) {
+                    undoRepository.recordUndo(UNDO_DELETE, contact)
+                    true
+                } else {
+                    dao.deleteTrashedContact(trashId)
+                    false
+                }
+            }
+            val message = if (deleted) {
+                getApplication<Application>().getString(R.string.contact_deleted)
+            } else {
+                localized("Не удалось удалить контакт", "Failed to delete contact")
+            }
+            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+            if (deleted) {
+                refreshContacts()
+            }
+        }
+    }
+
+    fun toggleBlockContact(contact: ContactRecord) {
+        val normalizedPhones = contact.effectivePhones()
+            .mapNotNull { entry ->
+                PhoneNormalizer.normalize(entry.number) ?: entry.number.trim().takeIf(String::isNotEmpty)
+            }
+            .distinct()
+        if (normalizedPhones.isEmpty()) return
+
+        viewModelScope.launch {
+            val nowBlocked = withContext(Dispatchers.IO) {
+                val currentlyBlocked = normalizedPhones.any { dao.isNumberBlocked(it) }
+                if (currentlyBlocked) {
+                    normalizedPhones.forEach { dao.deleteBlockedNumber(it) }
+                    false
+                } else {
+                    val label = contact.displayName.trim()
+                    normalizedPhones.forEach { number ->
+                        dao.upsertBlockedNumber(
+                            BlockedNumberEntity(
+                                normalizedNumber = number,
+                                label = label
+                            )
+                        )
+                    }
+                    true
+                }
+            }
+            val messageRes = if (nowBlocked) R.string.contact_blocked else R.string.contact_unblocked
+            val message = getApplication<Application>().getString(messageRes)
+            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+        }
+    }
+
+    fun setContactRingtone(contact: ContactRecord, ringtoneUri: String?) {
+        if (contact.id <= 0L) return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                writeManager.setRingtone(contact.id, ringtoneUri)
+            }
+            val message = if (updated) {
+                getApplication<Application>().getString(R.string.contact_ringtone_updated)
+            } else {
+                localized("Не удалось обновить мелодию", "Failed to update ringtone")
+            }
+            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+            if (updated) {
+                refreshContacts()
+            }
+        }
+    }
+
     fun undoLastAction() {
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -389,6 +527,22 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resolveRawContactId(contactId: Long): Long? {
+        if (contactId <= 0L) return null
+        val resolver = getApplication<Application>().contentResolver
+        return runCatching {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(ContactsContract.RawContacts._ID),
+                "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+                arrayOf(contactId.toString()),
+                "${ContactsContract.RawContacts._ID} ASC"
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0).takeIf { it > 0L } else null
+            }
+        }.getOrNull()
+    }
+
     private fun localized(ru: String, en: String): String =
         if (Locale.getDefault().language == "ru") ru else en
 
@@ -402,6 +556,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     private companion object {
         const val UNDO_FAVORITE = "favorite"
+        const val UNDO_EDIT = "edit"
         const val UNDO_DELETE = "delete"
     }
 }

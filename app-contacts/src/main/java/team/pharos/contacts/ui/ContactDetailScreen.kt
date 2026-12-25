@@ -1,0 +1,996 @@
+package team.pharos.contacts.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.util.Locale
+import team.pharos.common.ContactFieldType
+import team.pharos.common.ContactRecord
+import team.pharos.common.DateTimeFormatters
+import team.pharos.common.EmailEntry
+import team.pharos.common.PhoneEntry
+import team.pharos.common.PhoneNormalizer
+import team.pharos.common.PostalAddressEntry
+import team.pharos.contacts.R
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.components.PharosAvatar
+import team.pharos.design.components.PharosGroupedSection
+import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
+
+private val HeroAvatarSize = 84.dp
+private val LeadingIconSize = 22.dp
+private val LeadingIconSlotSpacing = 14.dp
+private val IconRowDividerIndent = 52.dp
+private val QuickActionIconSize = 20.dp
+private val QuickActionMinHeight = 62.dp
+private val HairlineWidth = 0.5.dp
+private const val DISABLED_ACTION_ALPHA = 0.42f
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val TagShape = RoundedCornerShape(PharosCornerRadius.chip)
+
+@Composable
+fun ContactDetailScreen(
+    contact: ContactRecord,
+    isBlocked: Boolean,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onCall: (String) -> Unit,
+    onSms: (String) -> Unit,
+    onEmail: (String) -> Unit,
+    onOpenMap: (String) -> Unit,
+    onOpenWebsite: (String) -> Unit,
+    onCopy: (String, String) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShowQr: () -> Unit,
+    onShareVCard: () -> Unit,
+    onShareText: () -> Unit,
+    onPinShortcut: () -> Unit,
+    onPickRingtone: () -> Unit,
+    onToggleBlock: () -> Unit,
+    onDeleteToTrash: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberPharosHaptics()
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    val unnamedLabel = stringResource(R.string.contacts_unnamed)
+    val displayName = contact.displayName.trim().ifBlank { unnamedLabel }
+    val heroSubtitle = remember(contact.organization, contact.title) {
+        buildHeroSubtitle(contact.organization, contact.title)
+    }
+    val phones = remember(contact.phoneEntries, contact.phones) {
+        contact.effectivePhones().filter { it.number.isNotBlank() }
+    }
+    val emails = remember(contact.emailEntries, contact.emails) {
+        contact.effectiveEmails().filter { it.address.isNotBlank() }
+    }
+    val addresses = remember(contact.addresses) {
+        contact.addresses.filter { it.formatted.isNotBlank() }
+    }
+    val websites = remember(contact.websites) {
+        contact.websites.filter { it.isNotBlank() }
+    }
+    val groupsAndTags = remember(contact.groups, contact.tags) {
+        collectGroupsAndTags(contact.groups, contact.tags)
+    }
+    val primaryPhone = phones.firstOrNull { it.isPrimary }?.number ?: phones.firstOrNull()?.number
+    val birthdayText = contact.birthday?.trim().orEmpty()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        DetailTopBar(
+            isFavorite = contact.favorite,
+            isBlocked = isBlocked,
+            onBack = onBack,
+            onToggleFavorite = {
+                haptics.tick()
+                onToggleFavorite()
+            },
+            onEdit = onEdit,
+            onShareVCard = onShareVCard,
+            onShareText = onShareText,
+            onPinShortcut = onPinShortcut,
+            onPickRingtone = onPickRingtone,
+            onToggleBlock = {
+                haptics.tick()
+                onToggleBlock()
+            },
+            onRequestDelete = { showDeleteDialog = true }
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = PharosSpacing.screenHorizontal)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
+        ) {
+            if (isBlocked) {
+                BlockedBanner()
+            }
+
+            DetailHero(
+                name = displayName,
+                subtitle = heroSubtitle,
+                isFavorite = contact.favorite
+            )
+
+            DetailQuickActions(
+                hasPhone = primaryPhone != null,
+                onCall = { primaryPhone?.let(onCall) },
+                onSms = { primaryPhone?.let(onSms) },
+                onShowQr = onShowQr,
+                onShareVCard = onShareVCard,
+                onShareText = onShareText
+            )
+
+            if (phones.isNotEmpty()) {
+                PhonesSection(
+                    phones = phones,
+                    onCall = onCall,
+                    onSms = onSms,
+                    onCopy = onCopy
+                )
+            }
+
+            if (emails.isNotEmpty()) {
+                EmailsSection(
+                    emails = emails,
+                    onEmail = onEmail,
+                    onCopy = onCopy
+                )
+            }
+
+            if (birthdayText.isNotEmpty()) {
+                BirthdaySection(
+                    rawBirthday = birthdayText,
+                    onCopy = onCopy
+                )
+            }
+
+            if (addresses.isNotEmpty()) {
+                AddressesSection(
+                    addresses = addresses,
+                    onOpenMap = onOpenMap,
+                    onCopy = onCopy
+                )
+            }
+
+            if (websites.isNotEmpty()) {
+                WebsitesSection(
+                    websites = websites,
+                    onOpenWebsite = onOpenWebsite,
+                    onCopy = onCopy
+                )
+            }
+
+            if (groupsAndTags.isNotEmpty()) {
+                GroupsTagsSection(items = groupsAndTags)
+            }
+
+            if (contact.note.isNotBlank()) {
+                NotesSection(note = contact.note.trim())
+            }
+
+            Spacer(modifier = Modifier.height(PharosSpacing.lg))
+        }
+    }
+
+    if (showDeleteDialog) {
+        DeleteContactDialog(
+            onConfirm = {
+                showDeleteDialog = false
+                haptics.warning()
+                onDeleteToTrash()
+            },
+            onDismiss = { showDeleteDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun DetailTopBar(
+    isFavorite: Boolean,
+    isBlocked: Boolean,
+    onBack: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onEdit: () -> Unit,
+    onShareVCard: () -> Unit,
+    onShareText: () -> Unit,
+    onPinShortcut: () -> Unit,
+    onPickRingtone: () -> Unit,
+    onToggleBlock: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    PharosTopBar(
+        title = "",
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.detail_back),
+        actions = {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    contentDescription = stringResource(R.string.action_favorite),
+                    tint = if (isFavorite) {
+                        PharosTheme.colors.warning
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = stringResource(R.string.detail_edit),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.detail_more_options),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.detail_share_vcard)) },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShareVCard()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.detail_share_text)) },
+                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShareText()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.detail_pin_shortcut)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPinShortcut()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.detail_ringtone)) },
+                        leadingIcon = { Icon(Icons.Rounded.NotificationsNone, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPickRingtone()
+                        }
+                    )
+                    HorizontalDivider(
+                        thickness = HairlineWidth,
+                        color = PharosTheme.colors.hairline
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isBlocked) R.string.detail_unblock_number else R.string.detail_block_number
+                                )
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleBlock()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.action_delete),
+                                color = PharosTheme.colors.danger
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = PharosTheme.colors.danger
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestDelete()
+                        }
+                    )
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun BlockedBanner() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ControlShape)
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Block,
+            contentDescription = null,
+            tint = PharosTheme.colors.danger,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = stringResource(R.string.detail_blocked_banner),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DetailHero(
+    name: String,
+    subtitle: String?,
+    isFavorite: Boolean
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = PharosSpacing.xs, bottom = PharosSpacing.xs),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+    ) {
+        PharosAvatar(
+            name = name,
+            size = HeroAvatarSize,
+            isStarred = isFavorite
+        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+            modifier = Modifier.padding(horizontal = PharosSpacing.sm)
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailQuickActions(
+    hasPhone: Boolean,
+    onCall: () -> Unit,
+    onSms: () -> Unit,
+    onShowQr: () -> Unit,
+    onShareVCard: () -> Unit,
+    onShareText: () -> Unit
+) {
+    var shareMenuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        DetailActionTile(
+            icon = Icons.Rounded.Call,
+            label = stringResource(R.string.action_call),
+            enabled = hasPhone,
+            onClick = onCall,
+            modifier = Modifier.weight(1f)
+        )
+        DetailActionTile(
+            icon = Icons.Rounded.Sms,
+            label = stringResource(R.string.action_message),
+            enabled = hasPhone,
+            onClick = onSms,
+            modifier = Modifier.weight(1f)
+        )
+        DetailActionTile(
+            icon = Icons.Rounded.QrCode2,
+            label = stringResource(R.string.detail_qr),
+            enabled = true,
+            onClick = onShowQr,
+            modifier = Modifier.weight(1f)
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            DetailActionTile(
+                icon = Icons.Rounded.Share,
+                label = stringResource(R.string.detail_share),
+                enabled = true,
+                onClick = { shareMenuExpanded = true },
+                modifier = Modifier.fillMaxWidth()
+            )
+            DropdownMenu(
+                expanded = shareMenuExpanded,
+                onDismissRequest = { shareMenuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.detail_share_vcard)) },
+                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                    onClick = {
+                        shareMenuExpanded = false
+                        onShareVCard()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.detail_share_text)) },
+                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                    onClick = {
+                        shareMenuExpanded = false
+                        onShareText()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailActionTile(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = PharosTheme.colors.isDark
+    val border = if (!isDark) {
+        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+    val contentColor = if (enabled) {
+        PharosTheme.colors.accentInk
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .defaultMinSize(minHeight = QuickActionMinHeight)
+            .alpha(if (enabled) 1f else DISABLED_ACTION_ALPHA),
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.xxs, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(QuickActionIconSize)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhonesSection(
+    phones: List<PhoneEntry>,
+    onCall: (String) -> Unit,
+    onSms: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_phones)
+    val primaryLabel = stringResource(R.string.detail_primary_label)
+    val smsLabel = stringResource(R.string.action_message)
+
+    PharosGroupedSection(title = sectionTitle) {
+        phones.forEachIndexed { index, entry ->
+            val formatted = remember(entry.number) { PhoneNormalizer.format(entry.number) }
+            val typeLabel = buildFieldSubtitle(
+                typeLabel = fieldTypeLabel(entry.type, entry.label),
+                isPrimary = entry.isPrimary,
+                primaryLabel = primaryLabel
+            )
+
+            DetailIconRow(
+                icon = Icons.Rounded.Call,
+                title = formatted,
+                titleStyle = PharosTextStyles.tabularNumberBody,
+                subtitle = typeLabel,
+                onClick = { onCall(entry.number) },
+                onLongClick = { onCopy(sectionTitle, entry.number) },
+                trailing = {
+                    IconButton(
+                        onClick = { onSms(entry.number) },
+                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sms,
+                            contentDescription = smsLabel,
+                            tint = PharosTheme.colors.accentInk,
+                            modifier = Modifier.size(QuickActionIconSize)
+                        )
+                    }
+                }
+            )
+
+            if (index < phones.lastIndex) {
+                PharosInsetDivider(startIndent = IconRowDividerIndent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmailsSection(
+    emails: List<EmailEntry>,
+    onEmail: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_emails)
+    val primaryLabel = stringResource(R.string.detail_primary_label)
+    val emailActionDescription = stringResource(R.string.detail_email_action)
+
+    PharosGroupedSection(title = sectionTitle) {
+        emails.forEachIndexed { index, entry ->
+            val typeLabel = buildFieldSubtitle(
+                typeLabel = fieldTypeLabel(entry.type, entry.label),
+                isPrimary = entry.isPrimary,
+                primaryLabel = primaryLabel
+            )
+
+            DetailIconRow(
+                icon = Icons.Rounded.Email,
+                title = entry.address.trim(),
+                subtitle = typeLabel,
+                onClick = { onEmail(entry.address) },
+                onLongClick = { onCopy(sectionTitle, entry.address) },
+                clickLabel = emailActionDescription
+            )
+
+            if (index < emails.lastIndex) {
+                PharosInsetDivider(startIndent = IconRowDividerIndent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BirthdaySection(
+    rawBirthday: String,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_birthday)
+    val todayLabel = stringResource(R.string.detail_birthday_today)
+    val locale = Locale.getDefault()
+    val today = remember { LocalDate.now() }
+
+    val formattedDate = remember(rawBirthday, locale) {
+        DateTimeFormatters.formatBirthday(rawBirthday, locale) ?: rawBirthday
+    }
+    val subtitle = remember(rawBirthday, today, locale, todayLabel) {
+        formatBirthdaySubtitle(
+            birthdayIso = rawBirthday,
+            today = today,
+            locale = locale,
+            todayLabel = todayLabel
+        )
+    }
+
+    PharosGroupedSection(title = sectionTitle) {
+        DetailIconRow(
+            icon = Icons.Rounded.Cake,
+            title = formattedDate,
+            subtitle = subtitle,
+            onClick = null,
+            onLongClick = { onCopy(sectionTitle, formattedDate) }
+        )
+    }
+}
+
+@Composable
+private fun AddressesSection(
+    addresses: List<PostalAddressEntry>,
+    onOpenMap: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_addresses)
+
+    PharosGroupedSection(title = sectionTitle) {
+        addresses.forEachIndexed { index, entry ->
+            val typeLabel = fieldTypeLabel(entry.type, entry.label)
+
+            DetailIconRow(
+                icon = Icons.Rounded.LocationOn,
+                title = entry.formatted.trim(),
+                subtitle = typeLabel,
+                maxTitleLines = 4,
+                onClick = { onOpenMap(entry.formatted) },
+                onLongClick = { onCopy(sectionTitle, entry.formatted) }
+            )
+
+            if (index < addresses.lastIndex) {
+                PharosInsetDivider(startIndent = IconRowDividerIndent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebsitesSection(
+    websites: List<String>,
+    onOpenWebsite: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_websites)
+
+    PharosGroupedSection(title = sectionTitle) {
+        websites.forEachIndexed { index, rawUrl ->
+            val trimmed = rawUrl.trim()
+
+            DetailIconRow(
+                icon = Icons.Rounded.Language,
+                title = trimmed,
+                maxTitleLines = 2,
+                onClick = { onOpenWebsite(trimmed) },
+                onLongClick = { onCopy(sectionTitle, trimmed) }
+            )
+
+            if (index < websites.lastIndex) {
+                PharosInsetDivider(startIndent = IconRowDividerIndent)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupsTagsSection(items: List<String>) {
+    PharosGroupedSection(title = stringResource(R.string.detail_section_groups)) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            items.forEach { label ->
+                Box(
+                    modifier = Modifier
+                        .clip(TagShape)
+                        .background(PharosTheme.colors.surfaceSubtle)
+                        .padding(horizontal = PharosSpacing.sm, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesSection(note: String) {
+    PharosGroupedSection(title = stringResource(R.string.detail_section_notes)) {
+        SelectionContainer {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DetailIconRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    titleStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    maxTitleLines: Int = 1,
+    clickLabel: String? = null,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null
+) {
+    val hapticFeedback = LocalHapticFeedback.current
+    val interactionModifier = if (onClick != null || onLongClick != null) {
+        Modifier.combinedClickable(
+            role = if (onClick != null) Role.Button else null,
+            onClickLabel = clickLabel,
+            onClick = { onClick?.invoke() },
+            onLongClick = if (onLongClick != null) {
+                {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            } else {
+                null
+            }
+        )
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = interactionModifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
+            .padding(
+                start = PharosSpacing.md,
+                end = if (trailing != null) PharosSpacing.xxs else PharosSpacing.md,
+                top = 10.dp,
+                bottom = 10.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LeadingIconSize)
+        )
+        Spacer(modifier = Modifier.width(LeadingIconSlotSpacing))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = titleStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = maxTitleLines,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (trailing != null) {
+            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+            trailing()
+        }
+    }
+}
+
+@Composable
+private fun DeleteContactDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.detail_delete_title)) },
+        text = { Text(stringResource(R.string.detail_delete_message)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text = stringResource(R.string.action_delete),
+                    color = PharosTheme.colors.danger
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun fieldTypeLabel(type: ContactFieldType, customLabel: String?): String {
+    val trimmedCustom = customLabel?.trim().orEmpty()
+    if (trimmedCustom.isNotEmpty()) return trimmedCustom
+
+    return when (type) {
+        ContactFieldType.MOBILE -> stringResource(R.string.field_type_mobile)
+        ContactFieldType.HOME -> stringResource(R.string.field_type_home)
+        ContactFieldType.WORK -> stringResource(R.string.field_type_work)
+        ContactFieldType.MAIN -> stringResource(R.string.field_type_main)
+        ContactFieldType.OTHER -> stringResource(R.string.field_type_other)
+    }
+}
+
+private fun buildFieldSubtitle(
+    typeLabel: String,
+    isPrimary: Boolean,
+    primaryLabel: String
+): String = if (isPrimary) "$typeLabel · $primaryLabel" else typeLabel
+
+private fun buildHeroSubtitle(organization: String, title: String): String? {
+    val parts = listOf(title.trim(), organization.trim()).filter { it.isNotEmpty() }
+    return if (parts.isEmpty()) null else parts.joinToString(" · ")
+}
+
+private fun collectGroupsAndTags(groups: Set<String>, tags: Set<String>): List<String> =
+    (groups + tags)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .sortedBy { it.lowercase() }
+
+private fun formatBirthdaySubtitle(
+    birthdayIso: String,
+    today: LocalDate,
+    locale: Locale,
+    todayLabel: String
+): String? {
+    val daysUntil = DateTimeFormatters.daysUntilBirthday(birthdayIso, today) ?: return null
+    val turningAge = DateTimeFormatters.ageOnNextBirthday(birthdayIso, today)
+    val isRussian = locale.language.equals("ru", ignoreCase = true)
+
+    val countdown = when (daysUntil) {
+        0 -> todayLabel
+        1 -> if (isRussian) "Завтра" else "Tomorrow"
+        else -> if (isRussian) {
+            "Через $daysUntil ${resolveRussianDayWord(daysUntil)}"
+        } else {
+            "In $daysUntil days"
+        }
+    }
+
+    return if (turningAge != null) {
+        val ageText = if (isRussian) "исполняется $turningAge" else "turning $turningAge"
+        "$countdown · $ageText"
+    } else {
+        countdown
+    }
+}
+
+private fun resolveRussianDayWord(days: Int): String {
+    val mod100 = days % 100
+    val mod10 = days % 10
+    return when {
+        mod100 in 11..14 -> "дней"
+        mod10 == 1 -> "день"
+        mod10 in 2..4 -> "дня"
+        else -> "дней"
+    }
+}

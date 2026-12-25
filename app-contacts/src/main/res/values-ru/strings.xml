@@ -86,4 +86,84 @@
     <string name="settings_version_row">Версия</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
     <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
+
+    <!-- Карточка контакта -->
+    <string name="detail_edit">Изменить</string>
+    <string name="detail_qr">QR-код</string>
+    <string name="detail_share">Поделиться</string>
+    <string name="detail_share_vcard">Отправить как vCard</string>
+    <string name="detail_share_text">Отправить как текст</string>
+    <string name="detail_pin_shortcut">Добавить на рабочий стол</string>
+    <string name="detail_ringtone">Мелодия звонка</string>
+    <string name="detail_block_number">Заблокировать номер</string>
+    <string name="detail_unblock_number">Разблокировать номер</string>
+    <string name="detail_blocked_banner">Контакт заблокирован локально</string>
+    <string name="detail_section_phones">Телефоны</string>
+    <string name="detail_section_emails">Эл. почта</string>
+    <string name="detail_section_birthday">День рождения</string>
+    <string name="detail_section_addresses">Адреса</string>
+    <string name="detail_section_websites">Сайты</string>
+    <string name="detail_section_groups">Группы</string>
+    <string name="detail_section_notes">Заметки</string>
+    <string name="detail_delete_title">Переместить контакт в корзину?</string>
+    <string name="detail_delete_message">Контакт будет удалён из адресной книги. Действие можно сразу отменить.</string>
+    <string name="detail_more_options">Ещё действия</string>
+    <string name="detail_back">Назад</string>
+    <string name="detail_email_action">Письмо</string>
+    <string name="detail_birthday_today">Сегодня</string>
+    <string name="detail_primary_label">Основной</string>
+
+    <!-- Типы полей -->
+    <string name="field_type_mobile">Мобильный</string>
+    <string name="field_type_home">Домашний</string>
+    <string name="field_type_work">Рабочий</string>
+    <string name="field_type_main">Основной</string>
+    <string name="field_type_other">Другой</string>
+
+    <!-- Редактор контакта -->
+    <string name="editor_title_new">Новый контакт</string>
+    <string name="editor_title_edit">Редактировать контакт</string>
+    <string name="editor_save">Сохранить</string>
+    <string name="editor_name_label">Полное имя</string>
+    <string name="editor_phone_label">Телефон</string>
+    <string name="editor_add_phone">Добавить телефон</string>
+    <string name="editor_email_label">Эл. почта</string>
+    <string name="editor_add_email">Добавить почту</string>
+    <string name="editor_org_label">Организация</string>
+    <string name="editor_job_title_label">Должность</string>
+    <string name="editor_birthday_label">День рождения</string>
+    <string name="editor_birthday_pick">Выбрать дату</string>
+    <string name="editor_birthday_clear">Очистить дату</string>
+    <string name="editor_address_label">Адрес</string>
+    <string name="editor_add_address">Добавить адрес</string>
+    <string name="editor_website_label">Сайт</string>
+    <string name="editor_add_website">Добавить сайт</string>
+    <string name="editor_note_label">Заметка</string>
+    <string name="editor_photo_change">Сменить фото</string>
+    <string name="editor_photo_remove">Убрать фото</string>
+    <string name="editor_validation_empty">Введите имя или хотя бы один номер телефона или адрес почты.</string>
+    <string name="editor_discard_title">Отменить изменения?</string>
+    <string name="editor_discard_message">Несохранённые изменения контакта будут потеряны.</string>
+    <string name="editor_discard_confirm">Не сохранять</string>
+    <string name="editor_keep_editing">Продолжить</string>
+    <string name="editor_remove_field">Удалить поле</string>
+    <string name="editor_primary_toggle">Основной</string>
+    <string name="editor_section_identity">Основное</string>
+    <string name="editor_section_work">Работа</string>
+    <string name="editor_section_more">Дополнительно</string>
+
+    <!-- QR-код -->
+    <string name="qr_title">QR-код контакта</string>
+    <string name="qr_copy_vcard">Копировать vCard</string>
+    <string name="qr_share_image">Отправить QR-код</string>
+    <string name="qr_payload_too_large">Слишком много данных для QR-кода. Отправьте контакт файлом vCard.</string>
+    <string name="qr_scan_hint">Отсканируйте камерой другого устройства, чтобы добавить контакт офлайн.</string>
+
+    <!-- Уведомления -->
+    <string name="contact_saved">Контакт сохранён</string>
+    <string name="contact_deleted">Контакт перемещён в корзину</string>
+    <string name="contact_blocked">Контакт заблокирован локально</string>
+    <string name="contact_unblocked">Контакт разблокирован</string>
+    <string name="contact_shortcut_requested">Запрошено добавление ярлыка на экран</string>
+    <string name="contact_ringtone_updated">Мелодия звонка обновлена</string>
 </resources>
