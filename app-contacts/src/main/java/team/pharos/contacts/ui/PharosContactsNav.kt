@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -37,11 +38,14 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -49,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -75,6 +80,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -107,6 +116,10 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.ui.SyncSetupScreen
+import team.pharos.sync.ui.WebDavDialog
+import team.pharos.sync.ui.WebDavTestState
 
 private const val PERMISSION_PREFS_NAME = "pharos_contacts_permissions"
 private const val KEY_CONTACTS_PERMISSION_REQUESTED = "contacts_permission_requested"
@@ -137,6 +150,13 @@ fun PharosContactsApp(
     val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val blockedNumbers by viewModel.blockedNumbers.collectAsStateWithLifecycle()
+    val duplicateClusters by viewModel.duplicateClusters.collectAsStateWithLifecycle()
+    val trashedContacts by viewModel.trashedContacts.collectAsStateWithLifecycle()
+    val undoHistory by viewModel.undoHistory.collectAsStateWithLifecycle()
+    val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
+    val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
 
     val permissionPrefs = remember(context) {
         (context.applicationContext ?: context)
@@ -154,6 +174,25 @@ fun PharosContactsApp(
     var isCreatingContact by remember { mutableStateOf(false) }
     var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
     var ringtoneTargetContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var showDuplicates by rememberSaveable { mutableStateOf(false) }
+    var showTrash by rememberSaveable { mutableStateOf(false) }
+    var showVaultBackup by rememberSaveable { mutableStateOf(false) }
+    var showCloudSync by rememberSaveable { mutableStateOf(false) }
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    var webDavTestState by remember { mutableStateOf<WebDavTestState>(WebDavTestState.Idle) }
+    var showSyncPassphraseDialog by remember { mutableStateOf(false) }
+    var pendingVaultExportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pendingVaultImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingVaultExportPassphrase?.fill('\u0000')
+            pendingVaultExportPassphrase = null
+            pendingVaultImportPassphrase?.fill('\u0000')
+            pendingVaultImportPassphrase = null
+        }
+    }
 
     val detailContact = detailContactId?.let { targetId ->
         uiState.allContacts.firstOrNull { it.id == targetId }
@@ -192,6 +231,62 @@ fun PharosContactsApp(
         }
     }
 
+    val exportVCardLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/vcard")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportVCardToUri(uri)
+        }
+    }
+
+    val importVCardLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importVCardFromUri(uri)
+        }
+    }
+
+    val exportVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val passphrase = pendingVaultExportPassphrase
+        pendingVaultExportPassphrase = null
+        if (uri != null && passphrase != null) {
+            try {
+                viewModel.exportVaultToUri(uri, passphrase)
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        } else {
+            passphrase?.fill('\u0000')
+        }
+    }
+
+    val importVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val passphrase = pendingVaultImportPassphrase
+        pendingVaultImportPassphrase = null
+        if (uri != null && passphrase != null) {
+            try {
+                viewModel.importVaultFromUri(uri, passphrase)
+            } finally {
+                passphrase.fill('\u0000')
+            }
+        } else {
+            passphrase?.fill('\u0000')
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveSafFolder(uri)
+        }
+    }
+
     BackHandler(enabled = isEditorOpen) {
         editingContact = null
         isCreatingContact = false
@@ -199,6 +294,34 @@ fun PharosContactsApp(
 
     BackHandler(enabled = !isEditorOpen && detailContact != null && showQrForContact == null) {
         detailContactId = null
+    }
+
+    BackHandler(enabled = !isEditorOpen && detailContact == null && showAuditLog) {
+        showAuditLog = false
+    }
+
+    BackHandler(enabled = !isEditorOpen && detailContact == null && !showAuditLog && showCloudSync) {
+        showCloudSync = false
+    }
+
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync && showVaultBackup
+    ) {
+        showVaultBackup = false
+    }
+
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
+            !showVaultBackup && showTrash
+    ) {
+        showTrash = false
+    }
+
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
+            !showVaultBackup && !showTrash && showDuplicates
+    ) {
+        showDuplicates = false
     }
 
     LaunchedEffect(Unit) {
@@ -259,13 +382,20 @@ fun PharosContactsApp(
     )
 
     val appName = stringResource(R.string.app_name)
+    val isOfflineFlavor = BuildConfig.FLAVOR == "offline"
     val editionLabel = stringResource(
-        if (BuildConfig.FLAVOR == "offline") R.string.edition_offline else R.string.edition_standard
+        if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
     )
     val isPermissionGranted = uiState.permissionStatus == ContactsPermissionStatus.GRANTED
     val showContactsSubtitle = isPermissionGranted && !uiState.isLoading
 
-    val hasOverlayScreen = detailContact != null || isEditorOpen
+    val hasOverlayScreen = detailContact != null ||
+        isEditorOpen ||
+        showDuplicates ||
+        showTrash ||
+        showVaultBackup ||
+        showCloudSync ||
+        showAuditLog
 
     Box(modifier = Modifier.fillMaxSize()) {
         PharosScaffold(
@@ -365,9 +495,18 @@ fun PharosContactsApp(
                     }
 
                     PharosContactsTab.HYGIENE -> {
-                        HygieneSummaryTab(
-                            needsAttentionCount = uiState.needsAttentionCount,
-                            duplicateClusterCount = uiState.duplicateClusterCount
+                        HygieneScreen(
+                            contacts = uiState.allContacts,
+                            duplicateClusterCount = uiState.duplicateClusterCount,
+                            trashCount = trashedContacts.size,
+                            undoCount = undoHistory.size,
+                            onOpenDuplicates = { showDuplicates = true },
+                            onOpenTrash = { showTrash = true },
+                            onOpenContact = { contact -> detailContactId = contact.id },
+                            onApplyPhoneFormatFixes = viewModel::applyPhoneFormatFixes,
+                            onApplyNameSuggestions = viewModel::applyNameSuggestions,
+                            onApplySinglePhoneFix = { contact -> viewModel.applyPhoneFormatFixes(listOf(contact)) },
+                            onApplySingleNameFix = { contact -> viewModel.applyNameSuggestions(listOf(contact)) }
                         )
                     }
 
@@ -388,6 +527,7 @@ fun PharosContactsApp(
                             onDynamicColorChange = onDynamicColorChange,
                             hapticsEnabled = hapticsEnabled,
                             onHapticsEnabledChange = onHapticsEnabledChange,
+                            onOpenVaultBackup = { showVaultBackup = true },
                             onOpenAboutSheet = { showAboutSheet = true },
                             onOpenSupportUrl = {
                                 if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
@@ -403,6 +543,102 @@ fun PharosContactsApp(
                     }
                 }
             }
+        }
+
+        if (showDuplicates) {
+            DuplicatesScreen(
+                clusters = duplicateClusters,
+                onBack = { showDuplicates = false },
+                onMergeCluster = viewModel::mergeDuplicateCluster
+            )
+        }
+
+        if (showTrash) {
+            TrashAndUndoScreen(
+                trashedItems = trashedContacts,
+                undoHistory = undoHistory,
+                onBack = { showTrash = false },
+                onRestoreTrash = viewModel::restoreTrashedContact,
+                onPurgeTrashItem = viewModel::purgeTrashItem,
+                onEmptyTrash = viewModel::emptyTrash,
+                onUndoLatest = viewModel::undoLastAction
+            )
+        }
+
+        if (showVaultBackup) {
+            VaultBackupScreen(
+                contactCount = uiState.allContacts.size,
+                isOfflineFlavor = isOfflineFlavor,
+                isBusy = isBackupBusy,
+                statusMessage = backupStatusMessage,
+                onBack = { showVaultBackup = false },
+                onExportVault = { passphrase ->
+                    pendingVaultExportPassphrase?.fill('\u0000')
+                    pendingVaultExportPassphrase = passphrase.copyOf()
+                    passphrase.fill('\u0000')
+                    exportVaultLauncher.launch("pharos-contacts.phvault")
+                },
+                onImportVault = { passphrase ->
+                    pendingVaultImportPassphrase?.fill('\u0000')
+                    pendingVaultImportPassphrase = passphrase.copyOf()
+                    passphrase.fill('\u0000')
+                    importVaultLauncher.launch(arrayOf("*/*"))
+                },
+                onExportVCard = {
+                    exportVCardLauncher.launch("pharos-contacts.vcf")
+                },
+                onImportVCard = {
+                    importVCardLauncher.launch(arrayOf("*/*"))
+                },
+                onOpenCloudSync = {
+                    viewModel.refreshSyncSetupState()
+                    showCloudSync = true
+                },
+                onOpenAuditLog = { showAuditLog = true }
+            )
+        }
+
+        if (showCloudSync) {
+            SyncSetupScreen(
+                state = syncSetupState,
+                onBack = { showCloudSync = false },
+                onConnectGoogleDrive = {
+                    if (!viewModel.syncController.isGoogleDriveOAuthConfigured) {
+                        viewModel.showOAuthNotConfiguredMessage()
+                    }
+                },
+                onConnectYandexDisk = {
+                    if (!viewModel.syncController.isYandexDiskOAuthConfigured) {
+                        viewModel.showOAuthNotConfiguredMessage()
+                    }
+                },
+                onOpenWebDavSetup = {
+                    webDavTestState = WebDavTestState.Idle
+                    showWebDavDialog = true
+                },
+                onPickSafFolder = { safFolderLauncher.launch(null) },
+                onDisconnect = viewModel::disconnectSync,
+                onSyncNow = {
+                    if (viewModel.syncController.getSavedSafFolderUri() == null) {
+                        safFolderLauncher.launch(null)
+                    } else {
+                        showSyncPassphraseDialog = true
+                    }
+                },
+                onSetupPassphrase = { showSyncPassphraseDialog = true },
+                onToggleWifiOnly = viewModel::toggleWifiOnly,
+                onToggleChargingOnly = viewModel::toggleChargingOnly,
+                onOpenConflicts = {},
+                onOpenAuditLog = { showAuditLog = true }
+            )
+        }
+
+        if (showAuditLog) {
+            NetworkAuditLogScreen(
+                entries = auditEntries,
+                onBack = { showAuditLog = false },
+                onClearLog = viewModel::clearAuditLog
+            )
         }
 
         if (detailContact != null) {
@@ -560,6 +796,37 @@ fun PharosContactsApp(
         }
     }
 
+    if (showWebDavDialog) {
+        val webDavUnavailableMessage = stringResource(R.string.sync_failed)
+        WebDavDialog(
+            testState = webDavTestState,
+            onDismiss = {
+                showWebDavDialog = false
+                webDavTestState = WebDavTestState.Idle
+            },
+            onTestConnection = { _ ->
+                webDavTestState = WebDavTestState.Error(webDavUnavailableMessage)
+            },
+            onSave = { _ ->
+                webDavTestState = WebDavTestState.Error(webDavUnavailableMessage)
+            }
+        )
+    }
+
+    if (showSyncPassphraseDialog) {
+        SyncPassphrasePromptDialog(
+            onDismiss = { showSyncPassphraseDialog = false },
+            onConfirm = { passphrase ->
+                showSyncPassphraseDialog = false
+                try {
+                    viewModel.syncNowWithSaf(passphrase)
+                } finally {
+                    passphrase.fill('\u0000')
+                }
+            }
+        )
+    }
+
     if (showAboutSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAboutSheet = false },
@@ -684,32 +951,107 @@ private fun PharosContactsTopBar(
 }
 
 @Composable
-private fun HygieneSummaryTab(
-    needsAttentionCount: Int,
-    duplicateClusterCount: Int
+private fun SyncPassphrasePromptDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
-    ) {
-        PharosGroupedSection(
-            title = stringResource(R.string.hygiene_section_summary),
-            footer = stringResource(R.string.hygiene_preview_note)
-        ) {
-            PharosListRow(
-                title = stringResource(R.string.hygiene_attention_row),
-                meta = needsAttentionCount.toString()
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.hygiene_duplicates_row),
-                meta = duplicateClusterCount.toString()
-            )
+    var passphraseText by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var showEmptyError by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            passphraseText = ""
         }
     }
+
+    AlertDialog(
+        onDismissRequest = {
+            passphraseText = ""
+            onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.vault_dialog_import_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                Text(
+                    text = stringResource(R.string.vault_dialog_import_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphraseText,
+                    onValueChange = { updated ->
+                        passphraseText = updated
+                        showEmptyError = false
+                    },
+                    label = { Text(stringResource(R.string.vault_passphrase_label)) },
+                    singleLine = true,
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = stringResource(
+                                    if (visible) R.string.vault_passphrase_hide else R.string.vault_passphrase_show
+                                )
+                            )
+                        }
+                    },
+                    isError = showEmptyError,
+                    supportingText = if (showEmptyError) {
+                        { Text(stringResource(R.string.vault_passphrase_error_empty)) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (passphraseText.isEmpty()) {
+                        showEmptyError = true
+                        return@TextButton
+                    }
+                    val chars = passphraseText.toCharArray()
+                    passphraseText = ""
+                    onConfirm(chars)
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.vault_dialog_export_action),
+                    color = PharosTheme.colors.accentInk
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphraseText = ""
+                    onDismiss()
+                }
+            ) {
+                Text(text = stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable
@@ -777,6 +1119,7 @@ private fun SettingsTab(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
+    onOpenVaultBackup: () -> Unit,
     onOpenAboutSheet: () -> Unit,
     onOpenSupportUrl: () -> Unit
 ) {
@@ -787,6 +1130,30 @@ private fun SettingsTab(
             .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
+        PharosGroupedSection(title = stringResource(R.string.vault_screen_title)) {
+            PharosListRow(
+                title = stringResource(R.string.settings_backup_sync),
+                subtitle = stringResource(R.string.settings_backup_sync_desc),
+                leading = {
+                    Icon(
+                        imageVector = Icons.Rounded.EnhancedEncryption,
+                        contentDescription = null,
+                        tint = PharosTheme.colors.accentInk,
+                        modifier = Modifier.size(22.dp)
+                    )
+                },
+                trailing = {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                onClick = onOpenVaultBackup
+            )
+        }
+
         PharosGroupedSection(title = stringResource(R.string.settings_appearance)) {
             Column(
                 modifier = Modifier

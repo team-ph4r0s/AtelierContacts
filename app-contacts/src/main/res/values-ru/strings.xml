@@ -166,4 +166,104 @@
     <string name="contact_unblocked">Контакт разблокирован</string>
     <string name="contact_shortcut_requested">Запрошено добавление ярлыка на экран</string>
     <string name="contact_ringtone_updated">Мелодия звонка обновлена</string>
+
+    <!-- Очистка и корзина -->
+    <string name="hygiene_title_duplicates">Дубликаты</string>
+    <string name="hygiene_title_phone_format">Формат номеров</string>
+    <string name="hygiene_title_name_cleanup">Очистка имён</string>
+    <string name="hygiene_title_incomplete">Неполные контакты</string>
+    <string name="hygiene_title_trash">Корзина и история</string>
+    <string name="hygiene_apply">Применить</string>
+    <string name="hygiene_apply_all">Применить все</string>
+    <string name="hygiene_clean_title">Адресная книга в порядке</string>
+    <string name="hygiene_clean_desc">Дубликатов, ошибок формата и неполных карточек не найдено.</string>
+    <string name="hygiene_section_overview">Обзор</string>
+    <string name="hygiene_section_phone_items">Форматирование номеров</string>
+    <string name="hygiene_section_name_items">Предложения по именам</string>
+    <string name="hygiene_section_incomplete_items">Неполные контакты</string>
+    <string name="hygiene_note_prefix">Заметка</string>
+    <string name="hygiene_missing_contact_info">Нет телефона и почты</string>
+    <string name="trash_title">Корзина и история</string>
+    <string name="trash_section_deleted">Удалённые контакты</string>
+    <string name="trash_section_undo">Недавние изменения</string>
+    <string name="trash_empty_action">Очистить корзину</string>
+    <string name="trash_empty_confirm_title">Очистить корзину?</string>
+    <string name="trash_empty_confirm_message">Все удалённые контакты в корзине будут удалены безвозвратно.</string>
+    <string name="trash_restore">Восстановить</string>
+    <string name="trash_delete_forever">Удалить навсегда</string>
+    <string name="trash_none_title">Корзина пуста</string>
+    <string name="trash_none_desc">Удалённые контакты попадают сюда, чтобы их можно было восстановить.</string>
+    <string name="trash_undo_latest">Отменить последнее</string>
+    <string name="undo_op_edit">Контакт изменён</string>
+    <string name="undo_op_delete">Контакт удалён</string>
+    <string name="undo_op_merge">Контакты объединены</string>
+    <string name="undo_op_cleanup">Очистка применена</string>
+    <string name="undo_op_favorite">Избранное изменено</string>
+    <string name="undo_op_generic">Изменение записано</string>
+
+    <!-- Дубликаты -->
+    <string name="duplicates_title">Дубликаты</string>
+    <string name="duplicates_empty_title">Дубликатов нет</string>
+    <string name="duplicates_empty_desc">Все контакты в адресной книге уникальны.</string>
+    <string name="duplicates_records_meta">Записей: %1$d</string>
+    <string name="duplicates_preview_title">Объединение</string>
+    <string name="duplicates_choose_name">Основное имя</string>
+    <string name="duplicates_preview_result">Итоговый контакт</string>
+    <string name="duplicates_merge_confirm">Объединить</string>
+    <string name="duplicates_undo_hint">Исходные контакты сохраняются в истории отмен перед объединением.</string>
+    <string name="duplicates_reason_exact_phone">Одинаковый номер</string>
+    <string name="duplicates_reason_phone_suffix">Совпадает окончание номера</string>
+    <string name="duplicates_reason_exact_email">Одинаковая почта</string>
+    <string name="duplicates_reason_similar_name">Похожее имя</string>
+
+    <!-- Зашифрованный архив и синхронизация -->
+    <string name="vault_screen_title">Резервные копии и синхронизация</string>
+    <string name="vault_section_encrypted">Зашифрованный архив</string>
+    <string name="vault_section_encrypted_footer">Копия шифруется на устройстве вашей парольной фразой перед сохранением.</string>
+    <string name="vault_export_title">Экспорт зашифрованной копии</string>
+    <string name="vault_export_subtitle">Сохранить контакты в защищённый файл .phvault</string>
+    <string name="vault_import_title">Импорт зашифрованной копии</string>
+    <string name="vault_import_subtitle">Восстановить контакты из файла .phvault</string>
+    <string name="vault_section_vcard">Файлы vCard</string>
+    <string name="vault_vcard_export_title">Экспорт vCard (.vcf)</string>
+    <string name="vault_vcard_export_subtitle">Сохранить контактов: %1$d в стандартном формате vCard</string>
+    <string name="vault_vcard_import_title">Импорт vCard (.vcf)</string>
+    <string name="vault_vcard_import_subtitle">Добавить контакты из файла .vcf</string>
+    <string name="vault_section_sync">Синхронизация и контроль</string>
+    <string name="vault_offline_sync_title">Сетевая синхронизация отключена</string>
+    <string name="vault_offline_sync_subtitle">Офлайн-версия сохраняет копии только в выбранные локальные файлы.</string>
+    <string name="vault_cloud_sync_title">Синхронизация и папки</string>
+    <string name="vault_cloud_sync_subtitle">Настройка папки SAF, WebDAV и облачного хранилища</string>
+    <string name="vault_audit_log_title">Журнал сети</string>
+    <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без токенов и содержимого</string>
+    <string name="vault_dialog_export_title">Шифрование копии</string>
+    <string name="vault_dialog_export_desc">Задайте парольную фразу длиной не менее %1$d символов. Сохраните её — восстановление невозможно.</string>
+    <string name="vault_dialog_import_title">Расшифровка копии</string>
+    <string name="vault_dialog_import_desc">Введите парольную фразу, которой был зашифрован файл .phvault.</string>
+    <string name="vault_dialog_export_action">Продолжить</string>
+    <string name="vault_dialog_import_action">Расшифровать</string>
+    <string name="vault_passphrase_label">Парольная фраза</string>
+    <string name="vault_passphrase_confirm_label">Подтвердите фразу</string>
+    <string name="vault_passphrase_min_hint">Не менее %1$d символов</string>
+    <string name="vault_passphrase_show">Показать фразу</string>
+    <string name="vault_passphrase_hide">Скрыть фразу</string>
+    <string name="vault_passphrase_error_min_length">Введите не менее %1$d символов</string>
+    <string name="vault_passphrase_error_mismatch">Фразы не совпадают</string>
+    <string name="vault_passphrase_error_empty">Введите парольную фразу</string>
+
+    <!-- Интеграция и уведомления -->
+    <string name="hygiene_applied">Изменения очистки применены</string>
+    <string name="duplicates_merged">Дубликаты объединены</string>
+    <string name="trash_restored">Контакт восстановлен</string>
+    <string name="trash_emptied">Корзина очищена</string>
+    <string name="vcard_exported">Файл vCard сохранён</string>
+    <string name="vcard_imported">Контакты из vCard импортированы</string>
+    <string name="vault_exported">Зашифрованная копия сохранена</string>
+    <string name="vault_imported">Зашифрованная копия импортирована</string>
+    <string name="sync_completed">Синхронизация завершена</string>
+    <string name="sync_failed">Ошибка синхронизации</string>
+    <string name="oauth_not_configured">OAuth client ID не задан в этой сборке</string>
+    <string name="saf_folder_saved">Папка синхронизации сохранена</string>
+    <string name="settings_backup_sync">Резервные копии и синхронизация</string>
+    <string name="settings_backup_sync_desc">Зашифрованный архив, файлы vCard, папка синхронизации и журнал сети</string>
 </resources>
