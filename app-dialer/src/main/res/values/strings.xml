@@ -86,4 +86,85 @@
     <string name="number_blocked_message">Number added to blocklist</string>
     <string name="speed_dial_empty_hint">No speed dial assigned to this key</string>
     <string name="call_log_deleted">Call removed from history</string>
+    <string name="settings_blocklist_desc">Manage blocked numbers, masks, and hidden callers</string>
+    <string name="blocklist_exported">Blocklist rules exported</string>
+    <string name="blocklist_imported">Blocklist rules imported</string>
+
+    <!-- In-call screen -->
+    <string name="incall_action_answer">Answer</string>
+    <string name="incall_action_audio">Audio</string>
+    <string name="incall_action_decline">Decline</string>
+    <string name="incall_action_end_call">End call</string>
+    <string name="incall_action_hold">Hold</string>
+    <string name="incall_action_keypad">Keypad</string>
+    <string name="incall_action_mute">Mute</string>
+    <string name="incall_action_record">Record</string>
+    <string name="incall_action_resume">Resume</string>
+    <string name="incall_action_stop_recording">Stop recording</string>
+    <string name="incall_recording_active">Recording</string>
+    <string name="incall_status_conference">Conference call</string>
+    <string name="incall_status_connecting">Connecting…</string>
+    <string name="incall_status_dialing">Calling…</string>
+    <string name="incall_status_ended">Call ended</string>
+    <string name="incall_status_ending">Ending call…</string>
+    <string name="incall_status_incoming">Incoming call</string>
+
+    <!-- Call notifications and overlays -->
+    <string name="call_action_answer">Answer</string>
+    <string name="call_action_decline">Decline</string>
+    <string name="call_action_hangup">Hang up</string>
+    <string name="call_action_mute">Mute</string>
+    <string name="call_action_unmute">Unmute</string>
+    <string name="call_notif_channel_incoming_desc">Alerts for incoming phone calls</string>
+    <string name="call_notif_channel_incoming_name">Incoming calls</string>
+    <string name="call_notif_channel_ongoing_desc">Controls for active and held calls</string>
+    <string name="call_notif_channel_ongoing_name">Ongoing calls</string>
+    <string name="call_notif_incoming">Incoming call</string>
+    <string name="call_notif_ongoing">Ongoing call</string>
+    <string name="call_status_dialing">Calling…</string>
+    <string name="call_status_holding">On hold</string>
+    <string name="incall_action_merge">Merge</string>
+    <string name="incall_action_swap">Swap</string>
+    <string name="incall_audio_bluetooth">Bluetooth</string>
+    <string name="incall_audio_earpiece">Earpiece</string>
+    <string name="incall_audio_route_title">Audio output</string>
+    <string name="incall_audio_speaker">Speaker</string>
+    <string name="incall_audio_wired_headset">Wired headset</string>
+    <string name="incall_conference_other_call">Other call</string>
+    <string name="incall_dtmf_hint">Tap keys to send tones</string>
+    <string name="incall_keypad_title">Keypad</string>
+
+    <!-- Blocklist and call screening -->
+    <string name="blocklist_title">Blocklist &amp; call screening</string>
+    <string name="blocklist_back">Back</string>
+    <string name="blocklist_more_actions">More actions</string>
+    <string name="blocklist_import_rules">Import rules</string>
+    <string name="blocklist_export_rules">Export rules</string>
+    <string name="blocklist_section_screening">Call screening</string>
+    <string name="blocklist_block_hidden">Block hidden numbers</string>
+    <string name="blocklist_block_hidden_desc">Reject private, restricted, and unknown caller IDs automatically</string>
+    <string name="blocklist_section_tester">Rule tester</string>
+    <string name="blocklist_tester_label">Test a phone number</string>
+    <string name="blocklist_tester_placeholder">+7 900 123-45-67</string>
+    <string name="blocklist_test_blocked_hidden">Blocked as a hidden number</string>
+    <string name="blocklist_test_blocked_rule">Blocked by rule: %1$s</string>
+    <string name="blocklist_test_allowed_rule">Allowed by rule: %1$s</string>
+    <string name="blocklist_test_not_blocked">Not blocked by any rule</string>
+    <string name="blocklist_section_blocked">Blocked rules</string>
+    <string name="blocklist_section_allowed">Allowed exceptions</string>
+    <string name="blocklist_match_exact">Exact</string>
+    <string name="blocklist_match_prefix">Prefix</string>
+    <string name="blocklist_match_mask">Mask</string>
+    <string name="blocklist_delete_rule">Delete rule</string>
+    <string name="blocklist_empty_title">No screening rules yet</string>
+    <string name="blocklist_empty_desc">Add numbers, prefixes, or wildcard masks to block spam calls or allow trusted callers.</string>
+    <string name="blocklist_add_rule">Add rule</string>
+    <string name="blocklist_dialog_pattern_label">Number or pattern</string>
+    <string name="blocklist_dialog_match_type">Match type</string>
+    <string name="blocklist_dialog_hint_exact">Matches this exact phone number</string>
+    <string name="blocklist_dialog_hint_prefix">Matches any number starting with these digits</string>
+    <string name="blocklist_dialog_hint_mask">Use * for any digits and ? for a single digit</string>
+    <string name="blocklist_dialog_label_field">Label (optional)</string>
+    <string name="blocklist_dialog_allowlist">Allow exception</string>
+    <string name="blocklist_dialog_allowlist_desc">Always let matching calls through, overriding block rules</string>
 </resources>

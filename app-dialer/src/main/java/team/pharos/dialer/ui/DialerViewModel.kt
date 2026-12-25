@@ -2,10 +2,14 @@ package team.pharos.dialer.ui
 
 import android.Manifest
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +20,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
+import team.pharos.dialer.R
+import team.pharos.dialer.data.BlocklistCodec
 import team.pharos.dialer.data.BlocklistRuleEntity
 import team.pharos.dialer.data.CallDirection
 import team.pharos.dialer.data.CallLogEntry
@@ -26,14 +32,20 @@ import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.data.PharosDialerDatabase
 import team.pharos.dialer.data.SpeedDialEntity
 import team.pharos.dialer.telecom.BlockMatchType
+import team.pharos.dialer.telecom.BlockRule
 import team.pharos.dialer.telecom.BlocklistMatcher
 import team.pharos.dialer.telecom.DefaultDialerHelper
+import team.pharos.dialer.telecom.PharosCallScreeningService
 import team.pharos.dialer.telecom.SimAccountInfo
 
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val repository = DialerRepository(appContext.contentResolver)
     private val dao = PharosDialerDatabase.getInstance(appContext).dialerDao()
+    private val prefs = appContext.getSharedPreferences(
+        PharosCallScreeningService.PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
 
     private val _uiState = MutableStateFlow(
         DialerUiState(
@@ -42,6 +54,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         )
     )
     val uiState: StateFlow<DialerUiState> = _uiState.asStateFlow()
+
+    private val _blocklistRules = MutableStateFlow<List<BlocklistRuleEntity>>(emptyList())
+    val blocklistRules: StateFlow<List<BlocklistRuleEntity>> = _blocklistRules.asStateFlow()
+
+    private val _blockHiddenNumbers = MutableStateFlow(
+        prefs.getBoolean(PharosCallScreeningService.KEY_BLOCK_HIDDEN_NUMBERS, false)
+    )
+    val blockHiddenNumbers: StateFlow<Boolean> = _blockHiddenNumbers.asStateFlow()
 
     @Volatile
     private var latestRecordings: List<CallRecordingEntity> = emptyList()
@@ -52,6 +72,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     init {
         observeSpeedDials()
         observeRecordings()
+        observeBlocklistRules()
         refreshAll()
     }
 
@@ -330,6 +351,171 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setBlockHiddenNumbers(enabled: Boolean) {
+        prefs.edit { putBoolean(PharosCallScreeningService.KEY_BLOCK_HIDDEN_NUMBERS, enabled) }
+        _blockHiddenNumbers.value = enabled
+    }
+
+    fun addBlocklistRule(
+        pattern: String,
+        matchType: BlockMatchType,
+        label: String,
+        isAllowlist: Boolean
+    ) {
+        val trimmed = pattern.trim()
+        if (!BlocklistMatcher.isValidPattern(trimmed)) {
+            postSnackbar(
+                if (isRussianLocale()) "Некорректный шаблон правила" else "Invalid rule pattern"
+            )
+            return
+        }
+        val storedPattern = if (matchType == BlockMatchType.EXACT) {
+            PhoneNormalizer.normalize(trimmed) ?: trimmed
+        } else {
+            trimmed
+        }
+        val cleanLabel = label.trim().take(MAX_LABEL_LENGTH)
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                val existing = dao.getAllBlocklistRules()
+                val duplicate = existing.any { rule ->
+                    rule.isAllowlist == isAllowlist &&
+                        rule.matchType == matchType.name &&
+                        rule.pattern == storedPattern
+                }
+                if (duplicate) {
+                    false
+                } else {
+                    dao.upsertBlocklistRule(
+                        BlocklistRuleEntity(
+                            pattern = storedPattern,
+                            matchType = matchType.name,
+                            label = cleanLabel,
+                            isAllowlist = isAllowlist,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    true
+                }
+            }
+            if (!added) {
+                postSnackbar(
+                    if (isRussianLocale()) "Такое правило уже существует" else "Rule already exists"
+                )
+            }
+        }
+    }
+
+    fun deleteBlocklistRule(id: Long) {
+        if (id <= 0L) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dao.deleteBlocklistRule(id)
+            }
+        }
+    }
+
+    fun exportBlocklistToUri(uri: Uri) {
+        viewModelScope.launch {
+            val succeeded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rules = dao.getAllBlocklistRules().mapNotNull { entity ->
+                        val type = BlockMatchType.entries.firstOrNull {
+                            it.name.equals(entity.matchType, ignoreCase = true)
+                        } ?: return@mapNotNull null
+                        BlockRule(
+                            id = entity.id,
+                            pattern = entity.pattern,
+                            matchType = type,
+                            label = entity.label,
+                            isAllowlist = entity.isAllowlist
+                        )
+                    }
+                    val json = BlocklistCodec.encodeJson(rules)
+                    val stream = appContext.contentResolver.openOutputStream(uri)
+                        ?: error("Unable to open output stream")
+                    stream.use { output ->
+                        output.write(json.toByteArray(Charsets.UTF_8))
+                        output.flush()
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            postSnackbar(
+                if (succeeded) {
+                    appContext.getString(R.string.blocklist_exported)
+                } else if (isRussianLocale()) {
+                    "Не удалось экспортировать правила"
+                } else {
+                    "Could not export blocklist rules"
+                }
+            )
+        }
+    }
+
+    fun importBlocklistFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: return@runCatching ImportResult.ERROR
+                    val bytes = stream.use { readBoundedBytes(it, BlocklistCodec.MAX_PAYLOAD_BYTES) }
+                        ?: return@runCatching ImportResult.TOO_LARGE
+                    val raw = bytes.toString(Charsets.UTF_8)
+                    val trimmed = raw.removePrefix("\uFEFF").trimStart()
+                    val parsed = if (trimmed.startsWith('[')) {
+                        BlocklistCodec.decodeJson(raw)
+                    } else {
+                        BlocklistCodec.decodePlainLines(raw)
+                    }
+                    if (parsed.isEmpty()) {
+                        return@runCatching ImportResult.EMPTY
+                    }
+                    val existingKeys = dao.getAllBlocklistRules()
+                        .map { Triple(it.isAllowlist, it.matchType, it.pattern) }
+                        .toMutableSet()
+                    val now = System.currentTimeMillis()
+                    for (rule in parsed) {
+                        if (!BlocklistMatcher.isValidPattern(rule.pattern)) continue
+                        val key = Triple(rule.isAllowlist, rule.matchType.name, rule.pattern)
+                        if (existingKeys.add(key)) {
+                            dao.upsertBlocklistRule(
+                                BlocklistRuleEntity(
+                                    pattern = rule.pattern,
+                                    matchType = rule.matchType.name,
+                                    label = rule.label.take(MAX_LABEL_LENGTH),
+                                    isAllowlist = rule.isAllowlist,
+                                    createdAtMillis = now
+                                )
+                            )
+                        }
+                    }
+                    ImportResult.SUCCESS
+                }.getOrDefault(ImportResult.ERROR)
+            }
+            postSnackbar(
+                when (result) {
+                    ImportResult.SUCCESS -> appContext.getString(R.string.blocklist_imported)
+                    ImportResult.TOO_LARGE -> if (isRussianLocale()) {
+                        "Файл слишком большой (макс. 1 МБ)"
+                    } else {
+                        "File is too large (max 1 MiB)"
+                    }
+                    ImportResult.EMPTY -> if (isRussianLocale()) {
+                        "Не найдено корректных правил"
+                    } else {
+                        "No valid rules found"
+                    }
+                    ImportResult.ERROR -> if (isRussianLocale()) {
+                        "Не удалось импортировать правила"
+                    } else {
+                        "Could not import blocklist rules"
+                    }
+                }
+            )
+        }
+    }
+
     fun deleteCallLogGroup(entryIds: List<Long>) {
         if (entryIds.isEmpty()) return
         val idsToRemove = entryIds.filter { it > 0L }.distinct()
@@ -410,6 +596,35 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    private fun observeBlocklistRules() {
+        viewModelScope.launch {
+            dao.observeBlocklistRules().collect { rules ->
+                _blocklistRules.value = rules
+            }
+        }
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(IMPORT_BUFFER_BYTES)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+
+    private enum class ImportResult {
+        SUCCESS,
+        TOO_LARGE,
+        EMPTY,
+        ERROR
     }
 
     private fun reloadCallLogForRecordings(recordings: List<CallRecordingEntity>) {
@@ -494,5 +709,6 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         private const val MIN_SPEED_DIAL_SLOT = 1
         private const val MAX_SPEED_DIAL_SLOT = 9
         private const val SYNC_T9_THRESHOLD = 400
+        private const val IMPORT_BUFFER_BYTES = 8 * 1024
     }
 }

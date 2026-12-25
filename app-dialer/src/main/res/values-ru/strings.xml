@@ -86,4 +86,85 @@
     <string name="number_blocked_message">Номер добавлен в чёрный список</string>
     <string name="speed_dial_empty_hint">Для этой клавиши номер не назначен</string>
     <string name="call_log_deleted">Запись удалена из журнала</string>
+    <string name="settings_blocklist_desc">Заблокированные номера, маски и скрытые вызовы</string>
+    <string name="blocklist_exported">Правила фильтрации экспортированы</string>
+    <string name="blocklist_imported">Правила фильтрации импортированы</string>
+
+    <!-- Экран вызова -->
+    <string name="incall_action_answer">Ответить</string>
+    <string name="incall_action_audio">Аудио</string>
+    <string name="incall_action_decline">Отклонить</string>
+    <string name="incall_action_end_call">Завершить</string>
+    <string name="incall_action_hold">Удержать</string>
+    <string name="incall_action_keypad">Клавиши</string>
+    <string name="incall_action_mute">Микрофон</string>
+    <string name="incall_action_record">Запись</string>
+    <string name="incall_action_resume">Продолжить</string>
+    <string name="incall_action_stop_recording">Остановить запись</string>
+    <string name="incall_recording_active">Идёт запись</string>
+    <string name="incall_status_conference">Конференция</string>
+    <string name="incall_status_connecting">Соединение…</string>
+    <string name="incall_status_dialing">Вызов…</string>
+    <string name="incall_status_ended">Вызов завершён</string>
+    <string name="incall_status_ending">Завершение…</string>
+    <string name="incall_status_incoming">Входящий вызов</string>
+
+    <!-- Уведомления вызова и оверлеи -->
+    <string name="call_action_answer">Ответить</string>
+    <string name="call_action_decline">Отклонить</string>
+    <string name="call_action_hangup">Сбросить</string>
+    <string name="call_action_mute">Без звука</string>
+    <string name="call_action_unmute">Включить микрофон</string>
+    <string name="call_notif_channel_incoming_desc">Оповещения о входящих вызовах</string>
+    <string name="call_notif_channel_incoming_name">Входящие вызовы</string>
+    <string name="call_notif_channel_ongoing_desc">Управление активными и удерживаемыми вызовами</string>
+    <string name="call_notif_channel_ongoing_name">Текущие вызовы</string>
+    <string name="call_notif_incoming">Входящий вызов</string>
+    <string name="call_notif_ongoing">Текущий вызов</string>
+    <string name="call_status_dialing">Вызов…</string>
+    <string name="call_status_holding">На удержании</string>
+    <string name="incall_action_merge">Объединить</string>
+    <string name="incall_action_swap">Переключить</string>
+    <string name="incall_audio_bluetooth">Bluetooth</string>
+    <string name="incall_audio_earpiece">Разговорный динамик</string>
+    <string name="incall_audio_route_title">Вывод звука</string>
+    <string name="incall_audio_speaker">Громкая связь</string>
+    <string name="incall_audio_wired_headset">Проводная гарнитура</string>
+    <string name="incall_conference_other_call">Другой вызов</string>
+    <string name="incall_dtmf_hint">Нажмите клавиши для ввода тонов</string>
+    <string name="incall_keypad_title">Клавиатура</string>
+
+    <!-- Чёрный список и фильтрация -->
+    <string name="blocklist_title">Чёрный список и фильтр</string>
+    <string name="blocklist_back">Назад</string>
+    <string name="blocklist_more_actions">Другие действия</string>
+    <string name="blocklist_import_rules">Импортировать правила</string>
+    <string name="blocklist_export_rules">Экспортировать правила</string>
+    <string name="blocklist_section_screening">Фильтрация вызовов</string>
+    <string name="blocklist_block_hidden">Блокировать скрытые номера</string>
+    <string name="blocklist_block_hidden_desc">Автоматически отклонять скрытые и неопределённые номера</string>
+    <string name="blocklist_section_tester">Проверка правила</string>
+    <string name="blocklist_tester_label">Проверить номер</string>
+    <string name="blocklist_tester_placeholder">+7 900 123-45-67</string>
+    <string name="blocklist_test_blocked_hidden">Заблокирован как скрытый номер</string>
+    <string name="blocklist_test_blocked_rule">Заблокирован правилом: %1$s</string>
+    <string name="blocklist_test_allowed_rule">Разрешён правилом: %1$s</string>
+    <string name="blocklist_test_not_blocked">Не блокируется ни одним правилом</string>
+    <string name="blocklist_section_blocked">Заблокированные</string>
+    <string name="blocklist_section_allowed">Исключения (разрешённые)</string>
+    <string name="blocklist_match_exact">Точный</string>
+    <string name="blocklist_match_prefix">Префикс</string>
+    <string name="blocklist_match_mask">Маска</string>
+    <string name="blocklist_delete_rule">Удалить правило</string>
+    <string name="blocklist_empty_title">Правил фильтрации пока нет</string>
+    <string name="blocklist_empty_desc">Добавьте номера, префиксы или маски, чтобы блокировать нежелательные вызовы или разрешать доверенные.</string>
+    <string name="blocklist_add_rule">Добавить правило</string>
+    <string name="blocklist_dialog_pattern_label">Номер или шаблон</string>
+    <string name="blocklist_dialog_match_type">Тип совпадения</string>
+    <string name="blocklist_dialog_hint_exact">Совпадение с точным номером телефона</string>
+    <string name="blocklist_dialog_hint_prefix">Совпадение по начальным цифрам номера</string>
+    <string name="blocklist_dialog_hint_mask">Используйте * для любых цифр и ? для одной цифры</string>
+    <string name="blocklist_dialog_label_field">Метка (необязательно)</string>
+    <string name="blocklist_dialog_allowlist">Разрешить как исключение</string>
+    <string name="blocklist_dialog_allowlist_desc">Всегда пропускать совпадающие вызовы поверх правил блокировки</string>
 </resources>
