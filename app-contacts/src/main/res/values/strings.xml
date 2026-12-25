@@ -266,4 +266,51 @@
     <string name="saf_folder_saved">Sync folder saved</string>
     <string name="settings_backup_sync">Backup and encrypted sync</string>
     <string name="settings_backup_sync_desc">Encrypted vault, vCard files, sync folder, and network log</string>
+
+    <!-- Birthdays -->
+    <string name="birthdays_bucket_today">Today</string>
+    <string name="birthdays_bucket_this_week">This week</string>
+    <string name="birthdays_bucket_this_month">This month</string>
+    <string name="birthdays_bucket_later">Later</string>
+    <string name="birthdays_sync_calendar">Sync to calendar</string>
+    <string name="birthdays_turning_age">Turning %1$d</string>
+    <string name="birthdays_tomorrow">Tomorrow</string>
+    <string name="birthdays_in_days">In %1$d d.</string>
+
+    <!-- SIM import -->
+    <string name="sim_import_title">Import from SIM</string>
+    <string name="sim_import_loading">Reading SIM card contacts…</string>
+    <string name="sim_import_unavailable_title">SIM card unavailable</string>
+    <string name="sim_import_unavailable_desc">This device did not provide a readable SIM contacts directory.</string>
+    <string name="sim_import_empty_title">No contacts on SIM</string>
+    <string name="sim_import_empty_desc">Your SIM card does not contain any saved contacts to import.</string>
+    <string name="sim_import_already_exists">Already saved</string>
+    <string name="sim_import_summary">%1$d new of %2$d</string>
+    <string name="sim_import_clear_selection">Clear selection</string>
+    <string name="sim_import_action_count">Import (%1$d)</string>
+
+    <!-- Widgets -->
+    <string name="widget_permission_needed">Allow contacts access in PharosContacts</string>
+    <string name="widget_no_favorites">No favorite contacts yet</string>
+    <string name="widget_quick_contact_title">Quick contact</string>
+
+    <!-- Settings and support banner -->
+    <string name="settings_about_license">About and license</string>
+    <string name="settings_about_license_desc">Project details, privacy note, and open-source license</string>
+    <string name="settings_account_filter">Visible accounts</string>
+    <string name="settings_contacts_section">Contacts</string>
+    <string name="settings_data_privacy_section">Data and privacy</string>
+    <string name="settings_edition_row">Edition</string>
+    <string name="settings_project_support_section">Project and support</string>
+    <string name="settings_sim_import">Import from SIM</string>
+    <string name="settings_sim_import_desc">Copy saved numbers from your SIM card</string>
+    <string name="support_banner_body">PharosContacts stays free, local, and ad-free. If it helps you, consider supporting the team.</string>
+    <string name="support_banner_cta">Support</string>
+    <string name="support_banner_dismiss_forever">Don\'t show again</string>
+    <string name="support_banner_title">Support independent development</string>
+
+    <!-- Stage II feedback -->
+    <string name="birthdays_synced">Synced %1$d birthdays to calendar</string>
+    <string name="birthdays_sync_unavailable">Could not sync birthdays to calendar</string>
+    <string name="sim_contacts_imported">Imported %1$d contacts from SIM</string>
 </resources>

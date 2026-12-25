@@ -1,13 +1,16 @@
 package team.pharos.contacts.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.ContactsContract
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,14 +26,17 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.DuplicateCluster
 import team.pharos.common.DuplicateDetector
 import team.pharos.common.NameAndNoteNormalizer
+import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
 import team.pharos.contacts.R
 import team.pharos.contacts.core.VCardParser
 import team.pharos.contacts.core.VCardSerializer
+import team.pharos.contacts.data.BirthdayCalendarSyncManager
 import team.pharos.contacts.data.BlockedNumberEntity
 import team.pharos.contacts.data.ContactUndoRepository
 import team.pharos.contacts.data.ContactsLoadResult
@@ -38,6 +44,9 @@ import team.pharos.contacts.data.ContactsRepository
 import team.pharos.contacts.data.ContactsSyncController
 import team.pharos.contacts.data.ContactsSystemWriteManager
 import team.pharos.contacts.data.PharosContactsDatabase
+import team.pharos.contacts.data.SimContactItem
+import team.pharos.contacts.data.SimContactsReader
+import team.pharos.contacts.data.SimReadResult
 import team.pharos.contacts.data.TrashedContactEntity
 import team.pharos.contacts.data.UndoOperationLogEntity
 import team.pharos.contacts.data.WriteResult
@@ -89,6 +98,16 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     private val _backupStatusMessage = MutableStateFlow<String?>(null)
     val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
 
+    private val _simReadResult = MutableStateFlow<SimReadResult?>(null)
+    val simReadResult: StateFlow<SimReadResult?> = _simReadResult.asStateFlow()
+
+    private val _isSimLoading = MutableStateFlow(false)
+    val isSimLoading: StateFlow<Boolean> = _isSimLoading.asStateFlow()
+
+    private val supportPrefs = application.getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
+    private val _showSupportBanner = MutableStateFlow(false)
+    val showSupportBanner: StateFlow<Boolean> = _showSupportBanner.asStateFlow()
+
     val blockedNumbers: StateFlow<Set<String>> = dao.observeBlockedNumbers()
         .map { entries -> entries.mapTo(HashSet(), BlockedNumberEntity::normalizedNumber) }
         .stateIn(
@@ -109,6 +128,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             }
             .launchIn(viewModelScope)
         refreshSyncSetupState()
+        recordLaunchAndEvaluateSupportBanner()
     }
 
     fun selectTab(tab: PharosContactsTab) {
@@ -954,6 +974,101 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         postSnackbar(getStringRes(R.string.oauth_not_configured))
     }
 
+    fun loadSimContacts() {
+        if (_isSimLoading.value) return
+        val existingContacts = _uiState.value.allContacts
+        viewModelScope.launch {
+            _isSimLoading.value = true
+            val result = try {
+                SimContactsReader(getApplication<Application>().contentResolver)
+                    .readContacts(existingContacts)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                SimReadResult.Unavailable(error.message.orEmpty())
+            } finally {
+                _isSimLoading.value = false
+            }
+            _simReadResult.value = result
+        }
+    }
+
+    fun importSimContacts(items: List<SimContactItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val importedCount = withContext(Dispatchers.IO) {
+                var inserted = 0
+                for (item in items) {
+                    val cleanPhone = item.phone.trim()
+                    if (cleanPhone.isEmpty()) continue
+                    val record = ContactRecord(
+                        id = 0L,
+                        displayName = item.name.trim(),
+                        phones = listOf(cleanPhone),
+                        phoneEntries = listOf(
+                            PhoneEntry(
+                                number = cleanPhone,
+                                type = ContactFieldType.MOBILE,
+                                isPrimary = true
+                            )
+                        )
+                    )
+                    if (writeManager.createContact(record) is WriteResult.Success) {
+                        inserted++
+                    }
+                }
+                inserted
+            }
+            val message = getApplication<Application>().getString(
+                R.string.sim_contacts_imported,
+                importedCount
+            )
+            postSnackbar(message)
+            if (importedCount > 0) {
+                refreshContacts()
+            }
+        }
+    }
+
+    fun syncBirthdaysToCalendar() {
+        val contactsSnapshot = _uiState.value.allContacts
+        val year = LocalDate.now().year
+        viewModelScope.launch {
+            val syncedCount = withContext(Dispatchers.IO) {
+                BirthdayCalendarSyncManager(getApplication<Application>().contentResolver)
+                    .syncAllBirthdays(contactsSnapshot, year)
+            }
+            val message = if (syncedCount > 0) {
+                getApplication<Application>().getString(R.string.birthdays_synced, syncedCount)
+            } else {
+                getStringRes(R.string.birthdays_sync_unavailable)
+            }
+            postSnackbar(message)
+        }
+    }
+
+    fun onSupportBannerLater() {
+        val now = System.currentTimeMillis()
+        supportPrefs.edit { putLong(KEY_SUPPORT_LAST_SHOWN_OR_LATER_MILLIS, now) }
+        _showSupportBanner.value = false
+    }
+
+    fun onSupportBannerDismissForever() {
+        supportPrefs.edit { putBoolean(KEY_SUPPORT_DISMISSED_FOREVER, true) }
+        _showSupportBanner.value = false
+    }
+
+    private fun recordLaunchAndEvaluateSupportBanner() {
+        val nextCount = supportPrefs.getInt(KEY_SUPPORT_LAUNCH_COUNT, 0) + 1
+        supportPrefs.edit { putInt(KEY_SUPPORT_LAUNCH_COUNT, nextCount) }
+        val dismissedForever = supportPrefs.getBoolean(KEY_SUPPORT_DISMISSED_FOREVER, false)
+        val lastShownOrLater = supportPrefs.getLong(KEY_SUPPORT_LAST_SHOWN_OR_LATER_MILLIS, 0L)
+        val elapsed = System.currentTimeMillis() - lastShownOrLater
+        _showSupportBanner.value = !dismissedForever &&
+            nextCount >= MIN_LAUNCHES_FOR_SUPPORT_BANNER &&
+            elapsed >= SUPPORT_COOLDOWN_MILLIS
+    }
+
     fun clearSnackbar() {
         _uiState.update { it.copy(pendingSnackbarMessage = null) }
     }
@@ -1042,5 +1157,11 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         const val UNDO_CLEANUP = "cleanup"
         const val MAX_VCARD_BYTES = 4 * 1024 * 1024
         const val IO_BUFFER_BYTES = 8 * 1024
+        const val SUPPORT_PREFS_NAME = "pharos_support_prefs"
+        const val KEY_SUPPORT_DISMISSED_FOREVER = "dismissed_forever"
+        const val KEY_SUPPORT_LAST_SHOWN_OR_LATER_MILLIS = "last_shown_or_later_millis"
+        const val KEY_SUPPORT_LAUNCH_COUNT = "launch_count"
+        const val MIN_LAUNCHES_FOR_SUPPORT_BANNER = 5
+        const val SUPPORT_COOLDOWN_MILLIS = 30L * 24L * 60L * 60L * 1000L
     }
 }

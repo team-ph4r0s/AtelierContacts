@@ -1,5 +1,6 @@
 package team.pharos.contacts
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,14 +13,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import team.pharos.contacts.ui.ContactsViewModel
 import team.pharos.contacts.ui.PharosContactsApp
+import team.pharos.contacts.widget.FavoritesWidgetProvider
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 
 class MainActivity : ComponentActivity() {
+    private var initialContactId by mutableStateOf<Long?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        initialContactId = extractContactId(intent)
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -56,9 +61,19 @@ class MainActivity : ComponentActivity() {
                         dynamicColor = next
                         prefs.dynamicColor = next
                         haptics.tick()
-                    }
+                    },
+                    initialContactId = initialContactId
                 )
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        initialContactId = extractContactId(intent)
+    }
+
+    private fun extractContactId(intent: Intent?): Long? =
+        intent?.getLongExtra(FavoritesWidgetProvider.EXTRA_CONTACT_ID, -1L)?.takeIf { it > 0L }
 }

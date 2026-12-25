@@ -3,9 +3,137 @@ package team.pharos.contacts.data
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.provider.CalendarContract
+import java.time.DateTimeException
 import java.time.LocalDate
+import java.time.MonthDay
+import java.time.Year
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.TimeZone
 import team.pharos.common.ContactRecord
+
+enum class BirthdayBucket {
+    TODAY,
+    THIS_WEEK,
+    THIS_MONTH,
+    LATER
+}
+
+data class UpcomingBirthday(
+    val contact: ContactRecord,
+    val month: Int,
+    val day: Int,
+    val birthYear: Int?,
+    val nextDate: LocalDate,
+    val daysUntil: Int,
+    val turningAge: Int?,
+    val bucket: BirthdayBucket
+)
+
+object BirthdaysHelper {
+    private const val FEBRUARY = 2
+    private const val LEAP_DAY = 29
+    private const val NON_LEAP_FALLBACK_DAY = 28
+    private const val WEEK_END_DAYS = 7
+    private const val MONTH_END_DAYS = 30
+
+    private val FULL_ISO_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
+    private val MONTH_DAY_REGEX = Regex("^--(\\d{2})-(\\d{2})$")
+    private val COMPACT_ISO_REGEX = Regex("^(\\d{4})(\\d{2})(\\d{2})$")
+
+    fun parseBirthday(raw: String?): Triple<Int?, Int, Int>? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+
+        MONTH_DAY_REGEX.matchEntire(value)?.let { match ->
+            val month = match.groupValues[1].toIntOrNull() ?: return null
+            val day = match.groupValues[2].toIntOrNull() ?: return null
+            return try {
+                val monthDay = MonthDay.of(month, day)
+                Triple(null, monthDay.monthValue, monthDay.dayOfMonth)
+            } catch (_: DateTimeException) {
+                null
+            }
+        }
+
+        FULL_ISO_REGEX.matchEntire(value)?.let { match ->
+            return parseFullDate(match)
+        }
+
+        COMPACT_ISO_REGEX.matchEntire(value)?.let { match ->
+            return parseFullDate(match)
+        }
+
+        return null
+    }
+
+    fun resolveDateInYear(month: Int, day: Int, year: Int): LocalDate {
+        if (month == FEBRUARY && day == LEAP_DAY && !Year.isLeap(year.toLong())) {
+            return LocalDate.of(year, FEBRUARY, NON_LEAP_FALLBACK_DAY)
+        }
+        return LocalDate.of(year, month, day)
+    }
+
+    fun bucketFor(daysUntil: Int): BirthdayBucket = when {
+        daysUntil <= 0 -> BirthdayBucket.TODAY
+        daysUntil <= WEEK_END_DAYS -> BirthdayBucket.THIS_WEEK
+        daysUntil <= MONTH_END_DAYS -> BirthdayBucket.THIS_MONTH
+        else -> BirthdayBucket.LATER
+    }
+
+    fun computeUpcoming(
+        contacts: List<ContactRecord>,
+        today: LocalDate
+    ): List<UpcomingBirthday> {
+        if (contacts.isEmpty()) return emptyList()
+
+        val result = ArrayList<UpcomingBirthday>()
+        for (contact in contacts) {
+            val (birthYear, month, day) = parseBirthday(contact.birthday) ?: continue
+            val candidate = resolveDateInYear(month, day, today.year)
+            val nextDate = if (candidate.isBefore(today)) {
+                resolveDateInYear(month, day, today.year + 1)
+            } else {
+                candidate
+            }
+            val daysUntil = ChronoUnit.DAYS.between(today, nextDate).toInt()
+            val turningAge = birthYear?.let { year -> (nextDate.year - year).takeIf { it >= 0 } }
+            result.add(
+                UpcomingBirthday(
+                    contact = contact,
+                    month = month,
+                    day = day,
+                    birthYear = birthYear,
+                    nextDate = nextDate,
+                    daysUntil = daysUntil,
+                    turningAge = turningAge,
+                    bucket = bucketFor(daysUntil)
+                )
+            )
+        }
+
+        return result.sortedWith(
+            compareBy(
+                { it.daysUntil },
+                { it.contact.displayName.lowercase(Locale.ROOT) },
+                { it.contact.id }
+            )
+        )
+    }
+
+    private fun parseFullDate(match: MatchResult): Triple<Int?, Int, Int>? {
+        val year = match.groupValues[1].toIntOrNull() ?: return null
+        if (year < 1) return null
+        val month = match.groupValues[2].toIntOrNull() ?: return null
+        val day = match.groupValues[3].toIntOrNull() ?: return null
+        return try {
+            val date = LocalDate.of(year, month, day)
+            Triple(date.year, date.monthValue, date.dayOfMonth)
+        } catch (_: DateTimeException) {
+            null
+        }
+    }
+}
 
 data class BirthdayEvent(
     val contactId: Long,
@@ -16,20 +144,21 @@ data class BirthdayEvent(
 
 class BirthdayCalendarSyncManager(private val resolver: ContentResolver) {
     fun eventFor(contact: ContactRecord, currentYear: Int): BirthdayEvent? {
-        val birthday = contact.birthday ?: return null
-        val monthDay = birthday.takeLast(5).takeIf { it.matches(MONTH_DAY_REGEX) } ?: return null
-        val year = birthday.takeIf { it.length >= 10 }?.take(4)?.toIntOrNull()
+        val (birthYear, month, day) = BirthdaysHelper.parseBirthday(contact.birthday) ?: return null
+        val monthDay = String.format(Locale.ROOT, "%02d-%02d", month, day)
         return BirthdayEvent(
             contactId = contact.id,
             title = "День рождения: ${contact.displayName}",
             monthDay = monthDay,
-            age = year?.let { currentYear - it }
+            age = birthYear?.let { currentYear - it }
         )
     }
 
     fun upsert(event: BirthdayEvent, calendarId: Long, year: Int): Boolean = runCatching {
+        val (_, month, day) = BirthdaysHelper.parseBirthday("--${event.monthDay}")
+            ?: return@runCatching false
         val marker = "$EVENT_UID_PREFIX${event.contactId}"
-        val startDate = LocalDate.parse("$year-${event.monthDay}")
+        val startDate = BirthdaysHelper.resolveDateInYear(month, day, year)
         val values = ContentValues().apply {
             put(CalendarContract.Events.CALENDAR_ID, calendarId)
             put(CalendarContract.Events.TITLE, event.title)
@@ -59,9 +188,63 @@ class BirthdayCalendarSyncManager(private val resolver: ContentResolver) {
         }
     }.getOrDefault(false)
 
+    fun findPrimaryWritableCalendarId(): Long? = runCatching {
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.IS_PRIMARY,
+            CalendarContract.Calendars.VISIBLE
+        )
+        val selection = "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
+        val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
+
+        resolver.query(
+            CalendarContract.Calendars.CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            null
+        )?.use { cursor ->
+            var fallbackId: Long? = null
+            var visibleId: Long? = null
+            var primaryId: Long? = null
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val isPrimary = cursor.getInt(1) == 1
+                val isVisible = cursor.getInt(2) == 1
+
+                if (isPrimary && isVisible) {
+                    return@use id
+                }
+                if (isPrimary && primaryId == null) {
+                    primaryId = id
+                }
+                if (isVisible && visibleId == null) {
+                    visibleId = id
+                }
+                if (fallbackId == null) {
+                    fallbackId = id
+                }
+            }
+
+            primaryId ?: visibleId ?: fallbackId
+        }
+    }.getOrNull()
+
+    fun syncAllBirthdays(contacts: List<ContactRecord>, year: Int): Int = runCatching {
+        val calendarId = findPrimaryWritableCalendarId() ?: return@runCatching 0
+        var syncedCount = 0
+        for (contact in contacts) {
+            val event = eventFor(contact, year) ?: continue
+            if (upsert(event, calendarId, year)) {
+                syncedCount++
+            }
+        }
+        syncedCount
+    }.getOrDefault(0)
+
     private companion object {
         const val EVENT_UID_PREFIX = "pharos_contact_birthday_"
         const val MILLIS_PER_DAY = 86_400_000L
-        val MONTH_DAY_REGEX = Regex("\\d{2}-\\d{2}")
     }
 }

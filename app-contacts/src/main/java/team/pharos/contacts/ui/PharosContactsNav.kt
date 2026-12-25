@@ -13,32 +13,20 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Cake
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
@@ -58,7 +46,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -74,18 +61,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -105,16 +87,10 @@ import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
-import team.pharos.design.components.PharosAvatar
-import team.pharos.design.components.PharosEmptyState
-import team.pharos.design.components.PharosGroupedSection
-import team.pharos.design.components.PharosInsetDivider
-import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
-import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
@@ -141,7 +117,8 @@ fun PharosContactsApp(
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
     dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit
+    onDynamicColorChange: (Boolean) -> Unit,
+    initialContactId: Long? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -157,6 +134,9 @@ fun PharosContactsApp(
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+    val simReadResult by viewModel.simReadResult.collectAsStateWithLifecycle()
+    val isSimLoading by viewModel.isSimLoading.collectAsStateWithLifecycle()
+    val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
 
     val permissionPrefs = remember(context) {
         (context.applicationContext ?: context)
@@ -169,7 +149,9 @@ fun PharosContactsApp(
     val selectedTab = uiState.activeTab
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
+    var showSimImportSheet by remember { mutableStateOf(false) }
     var detailContactId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var consumedInitialContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingContact by remember { mutableStateOf<ContactRecord?>(null) }
     var isCreatingContact by remember { mutableStateOf(false) }
     var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
@@ -204,6 +186,17 @@ fun PharosContactsApp(
         { requested: Boolean ->
             val status = resolveContactsPermissionStatus(context, requested)
             viewModel.onPermissionStatusChanged(status)
+        }
+    }
+
+    val calendarPermissionDeniedMsg = stringResource(R.string.birthdays_sync_unavailable)
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.syncBirthdaysToCalendar()
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(calendarPermissionDeniedMsg) }
         }
     }
 
@@ -326,6 +319,15 @@ fun PharosContactsApp(
 
     LaunchedEffect(Unit) {
         refreshPermissionStatus(latestHasRequested)
+    }
+
+    LaunchedEffect(initialContactId, uiState.allContacts) {
+        val targetId = initialContactId ?: return@LaunchedEffect
+        if (targetId == consumedInitialContactId) return@LaunchedEffect
+        if (uiState.allContacts.any { it.id == targetId }) {
+            detailContactId = targetId
+            consumedInitialContactId = targetId
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -511,24 +513,55 @@ fun PharosContactsApp(
                     }
 
                     PharosContactsTab.BIRTHDAYS -> {
-                        BirthdaysSummaryTab(
+                        BirthdaysScreen(
                             contacts = uiState.allContacts,
-                            unnamedLabel = unnamedLabel,
-                            onContactClick = { contact -> detailContactId = contact.id }
+                            onContactClick = { contact -> detailContactId = contact.id },
+                            onCallClick = { phone -> ContactActionsHelper.dial(context, phone) },
+                            onSmsClick = { phone -> ContactActionsHelper.sendSms(context, phone) },
+                            onSyncToCalendar = {
+                                val hasWriteCalendar = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.WRITE_CALENDAR
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasWriteCalendar) {
+                                    viewModel.syncBirthdaysToCalendar()
+                                } else {
+                                    calendarPermissionLauncher.launch(Manifest.permission.WRITE_CALENDAR)
+                                }
+                            }
                         )
                     }
 
                     PharosContactsTab.SETTINGS -> {
-                        SettingsTab(
+                        ContactsSettingsScreen(
                             editionLabel = editionLabel,
+                            versionName = BuildConfig.VERSION_NAME,
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
                             dynamicColor = dynamicColor,
                             onDynamicColorChange = onDynamicColorChange,
                             hapticsEnabled = hapticsEnabled,
                             onHapticsEnabledChange = onHapticsEnabledChange,
-                            onOpenVaultBackup = { showVaultBackup = true },
-                            onOpenAboutSheet = { showAboutSheet = true },
+                            sortByLastName = uiState.sortByLastName,
+                            onToggleSortByLastName = {
+                                haptics.tick()
+                                viewModel.toggleSortByLastName()
+                            },
+                            accounts = uiState.accounts,
+                            selectedAccountKey = uiState.selectedAccountKey,
+                            onSelectAccountFilter = { accountKey ->
+                                if (accountKey == null) {
+                                    viewModel.selectFilter(ContactFilter.ALL)
+                                } else {
+                                    viewModel.selectFilter(ContactFilter.ACCOUNT, accountKey = accountKey)
+                                }
+                            },
+                            onOpenSimImport = {
+                                showSimImportSheet = true
+                                viewModel.loadSimContacts()
+                            },
+                            onOpenBackupSync = { showVaultBackup = true },
+                            onOpenAuditLog = { showAuditLog = true },
                             onOpenSupportUrl = {
                                 if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
                                     ContactActionsHelper.copyToClipboard(
@@ -538,7 +571,11 @@ fun PharosContactsApp(
                                     )
                                     scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
                                 }
-                            }
+                            },
+                            onOpenAbout = { showAboutSheet = true },
+                            showSupportBanner = showSupportBanner,
+                            onSupportBannerLater = viewModel::onSupportBannerLater,
+                            onSupportBannerDismissForever = viewModel::onSupportBannerDismissForever
                         )
                     }
                 }
@@ -827,6 +864,25 @@ fun PharosContactsApp(
         )
     }
 
+    if (showSimImportSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSimImportSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            SimImportSheetContent(
+                simReadResult = simReadResult,
+                isLoading = isSimLoading,
+                onImportSelected = { selected ->
+                    showSimImportSheet = false
+                    viewModel.importSimContacts(selected)
+                },
+                onRetry = { viewModel.loadSimContacts() },
+                onDismiss = { showSimImportSheet = false }
+            )
+        }
+    }
+
     if (showAboutSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAboutSheet = false },
@@ -1052,254 +1108,6 @@ private fun SyncPassphrasePromptDialog(
             }
         }
     )
-}
-
-@Composable
-private fun BirthdaysSummaryTab(
-    contacts: List<ContactRecord>,
-    unnamedLabel: String,
-    onContactClick: (ContactRecord) -> Unit
-) {
-    val withBirthdays = remember(contacts) {
-        contacts
-            .filter { !it.birthday.isNullOrBlank() }
-            .sortedWith(compareBy({ it.birthday.orEmpty() }, { it.displayName.lowercase() }))
-    }
-
-    if (withBirthdays.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            PharosEmptyState(
-                icon = Icons.Rounded.Cake,
-                title = stringResource(R.string.birthdays_empty_title),
-                description = stringResource(R.string.birthdays_empty_desc)
-            )
-        }
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
-    ) {
-        PharosGroupedSection {
-            withBirthdays.forEachIndexed { index, contact ->
-                val resolvedName = contact.displayName.ifBlank { unnamedLabel }
-                PharosListRow(
-                    title = resolvedName,
-                    subtitle = contact.organization.takeIf { it.isNotBlank() },
-                    meta = contact.birthday,
-                    leading = {
-                        PharosAvatar(
-                            name = resolvedName,
-                            isStarred = contact.favorite
-                        )
-                    },
-                    onClick = { onContactClick(contact) }
-                )
-                if (index < withBirthdays.lastIndex) {
-                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsTab(
-    editionLabel: String,
-    themeMode: PharosThemeMode,
-    onThemeModeChange: (PharosThemeMode) -> Unit,
-    dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    hapticsEnabled: Boolean,
-    onHapticsEnabledChange: (Boolean) -> Unit,
-    onOpenVaultBackup: () -> Unit,
-    onOpenAboutSheet: () -> Unit,
-    onOpenSupportUrl: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
-    ) {
-        PharosGroupedSection(title = stringResource(R.string.vault_screen_title)) {
-            PharosListRow(
-                title = stringResource(R.string.settings_backup_sync),
-                subtitle = stringResource(R.string.settings_backup_sync_desc),
-                leading = {
-                    Icon(
-                        imageVector = Icons.Rounded.EnhancedEncryption,
-                        contentDescription = null,
-                        tint = PharosTheme.colors.accentInk,
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                onClick = onOpenVaultBackup
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_appearance)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_theme_mode),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                ThemeModeSelectorRow(
-                    selected = themeMode,
-                    onSelect = onThemeModeChange
-                )
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = stringResource(R.string.settings_dynamic_color),
-                    trailing = {
-                        Switch(
-                            checked = dynamicColor,
-                            onCheckedChange = onDynamicColorChange
-                        )
-                    },
-                    onClick = { onDynamicColorChange(!dynamicColor) }
-                )
-            }
-
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_haptics),
-                trailing = {
-                    Switch(
-                        checked = hapticsEnabled,
-                        onCheckedChange = onHapticsEnabledChange
-                    )
-                },
-                onClick = { onHapticsEnabledChange(!hapticsEnabled) }
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_about_section)) {
-            PharosListRow(
-                title = editionLabel,
-                meta = BuildConfig.VERSION_NAME
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_version_row),
-                meta = BuildConfig.VERSION_NAME
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_about_support),
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                onClick = onOpenAboutSheet
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_support_link),
-                subtitle = stringResource(R.string.settings_support_desc),
-                trailing = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                onClick = onOpenSupportUrl
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThemeModeSelectorRow(
-    selected: PharosThemeMode,
-    onSelect: (PharosThemeMode) -> Unit
-) {
-    val options = listOf(
-        PharosThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-        PharosThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-        PharosThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-        PharosThemeMode.AMOLED to stringResource(R.string.settings_theme_amoled)
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup()
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
-            .background(PharosTheme.colors.surfaceSubtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.forEach { (mode, label) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(
-                        if (isSelected) {
-                            PharosTheme.colors.accentSoft
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0f)
-                        }
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(horizontal = PharosSpacing.xxs, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
 }
 
 private fun resolveContactsPermissionStatus(
