@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.dialer.recording.CallRecordingManager
+import team.pharos.dialer.recording.RecordingStatus
 import team.pharos.dialer.telecom.AudioRoute
 import team.pharos.dialer.telecom.CallController
 import team.pharos.dialer.telecom.CallStatus
@@ -55,6 +57,8 @@ class InCallActivity : ComponentActivity() {
             val prefs = remember { PharosDesignPreferences(this) }
             val themeMode = remember(prefs) { prefs.themeMode }
             val callState by CallController.callState.collectAsStateWithLifecycle()
+            val recordingManager = remember { CallRecordingManager.getInstance(applicationContext) }
+            val recState by recordingManager.recordingState.collectAsStateWithLifecycle()
 
             PharosTheme(
                 accent = PharosAppAccent.EMERALD,
@@ -63,6 +67,9 @@ class InCallActivity : ComponentActivity() {
             ) {
                 InCallScreen(
                     state = callState,
+                    isRecording = recState.status == RecordingStatus.RECORDING,
+                    recordingElapsedSeconds = recState.elapsedSeconds,
+                    recordingLevel = recState.currentLevel,
                     onAnswer = { callId -> CallController.answer(callId) },
                     onReject = { callId -> CallController.reject(callId) },
                     onDisconnect = { callId -> CallController.disconnect(callId) },
@@ -72,7 +79,16 @@ class InCallActivity : ComponentActivity() {
                     onPlayDtmf = { callId, digit -> playShortDtmf(callId, digit) },
                     onSwapCalls = { CallController.swapCalls() },
                     onMergeConference = { CallController.mergeConference() },
-                    onToggleRecording = {}
+                    onToggleRecording = {
+                        callState.primaryCall?.let { call ->
+                            recordingManager.toggleRecording(
+                                call.callId,
+                                call.number,
+                                call.displayName,
+                                if (call.isIncoming) "INCOMING" else "OUTGOING"
+                            )
+                        }
+                    }
                 )
             }
         }

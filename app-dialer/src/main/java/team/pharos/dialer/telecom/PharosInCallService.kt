@@ -9,17 +9,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import team.pharos.common.PhoneNormalizer
+import team.pharos.dialer.data.DialerRepository
+import team.pharos.dialer.recording.AutoRecordMode
+import team.pharos.dialer.recording.CallRecordingManager
 import team.pharos.dialer.ui.InCallActivity
 
 class PharosInCallService : InCallService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var recordingManager: CallRecordingManager
+    private val autoRecordEvaluatedCallIds = mutableSetOf<String>()
 
     override fun onCreate() {
         super.onCreate()
+        recordingManager = CallRecordingManager.getInstance(this)
         CallController.attachService(this)
         serviceScope.launch {
             CallController.callState.collect { state ->
                 if (state.calls.isEmpty()) {
+                    autoRecordEvaluatedCallIds.clear()
+                    recordingManager.stopAndSeal()
                     CallNotificationManager.cancelAll(this@PharosInCallService)
                 } else {
                     CallNotificationManager.updateForState(
@@ -27,12 +37,15 @@ class PharosInCallService : InCallService() {
                         state = state,
                         fullScreenActivity = InCallActivity::class.java
                     )
+                    maybeEvaluateAutoRecord(state.primaryCall)
                 }
             }
         }
     }
 
     override fun onDestroy() {
+        autoRecordEvaluatedCallIds.clear()
+        recordingManager.stopAndSeal()
         serviceScope.cancel()
         CallNotificationManager.cancelAll(this)
         CallController.detachService(this)
@@ -49,7 +62,19 @@ class PharosInCallService : InCallService() {
     }
 
     override fun onCallRemoved(call: Call) {
+        val beforeCallIds = CallController.callState.value.calls.mapTo(HashSet()) { it.callId }
         CallController.onCallRemoved(call)
+        val afterState = CallController.callState.value
+        val afterCallIds = afterState.calls.mapTo(HashSet()) { it.callId }
+        val removedCallIds = beforeCallIds - afterCallIds
+        autoRecordEvaluatedCallIds.removeAll(removedCallIds)
+
+        val activeRecordingCallId = recordingManager.recordingState.value.activeCallId
+        val removedRecordedCall = activeRecordingCallId != null && activeRecordingCallId in removedCallIds
+        val noActiveCallsRemain = afterState.calls.none { it.status == CallStatus.ACTIVE }
+        if (removedRecordedCall || noActiveCallsRemain) {
+            recordingManager.stopAndSeal()
+        }
         super.onCallRemoved(call)
     }
 
@@ -57,5 +82,62 @@ class PharosInCallService : InCallService() {
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         super.onCallAudioStateChanged(audioState)
         CallController.onCallAudioStateChanged(audioState)
+    }
+
+    private fun maybeEvaluateAutoRecord(primary: ActiveCallUi?) {
+        if (primary == null || primary.status != CallStatus.ACTIVE) return
+        if (!autoRecordEvaluatedCallIds.add(primary.callId)) return
+
+        val quickKnownContact = primary.displayName.isNotBlank() && primary.displayName != primary.number
+        val direction = if (primary.isIncoming) DIRECTION_INCOMING else DIRECTION_OUTGOING
+        val needsDirectoryLookup =
+            recordingManager.config.value.autoRecordMode == AutoRecordMode.UNKNOWN_ONLY && !quickKnownContact
+
+        if (needsDirectoryLookup) {
+            serviceScope.launch {
+                val isKnownContact = resolveIsKnownContact(primary)
+                val stillActive = CallController.callState.value.calls.any {
+                    it.callId == primary.callId && it.status == CallStatus.ACTIVE
+                }
+                if (stillActive) {
+                    recordingManager.maybeAutoRecord(
+                        callId = primary.callId,
+                        phoneNumber = primary.number,
+                        contactName = primary.displayName,
+                        direction = direction,
+                        isKnownContact = isKnownContact
+                    )
+                }
+            }
+        } else {
+            recordingManager.maybeAutoRecord(
+                callId = primary.callId,
+                phoneNumber = primary.number,
+                contactName = primary.displayName,
+                direction = direction,
+                isKnownContact = quickKnownContact
+            )
+        }
+    }
+
+    private suspend fun resolveIsKnownContact(call: ActiveCallUi): Boolean {
+        val normalizedTarget = PhoneNormalizer.normalize(call.number)
+        val suffixTarget = PhoneNormalizer.suffix10(call.number)
+        if (normalizedTarget.isNullOrEmpty() && suffixTarget.isNullOrEmpty()) return false
+
+        return withContext(Dispatchers.IO) {
+            val contacts = DialerRepository(contentResolver).loadContactsForDialer()
+            contacts.any { contact ->
+                contact.phones.any { phone ->
+                    (!normalizedTarget.isNullOrEmpty() && PhoneNormalizer.normalize(phone) == normalizedTarget) ||
+                        (!suffixTarget.isNullOrEmpty() && PhoneNormalizer.suffix10(phone) == suffixTarget)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val DIRECTION_INCOMING = "INCOMING"
+        const val DIRECTION_OUTGOING = "OUTGOING"
     }
 }
