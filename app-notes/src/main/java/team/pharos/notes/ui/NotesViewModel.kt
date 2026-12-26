@@ -6,7 +6,7 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.notes.core.AttachmentKind
@@ -1124,31 +1125,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
-                    val resolver = appContext.contentResolver
-                    val stream = try {
-                        resolver.openOutputStream(uri, "wt")
-                    } catch (_: IllegalArgumentException) {
-                        resolver.openOutputStream(uri, "w")
-                    } catch (_: UnsupportedOperationException) {
-                        resolver.openOutputStream(uri, "w")
-                    } ?: throw IOException("Unable to open output stream")
-
-                    stream.use { output ->
+                    SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
                         when (format) {
-                            NoteExportFormat.MARKDOWN -> {
-                                output.write(NoteExportEngine.exportMarkdown(exportNote).toByteArray(Charsets.UTF_8))
-                                output.flush()
-                            }
-                            NoteExportFormat.PLAIN_TEXT -> {
-                                output.write(NoteExportEngine.exportPlainText(exportNote).toByteArray(Charsets.UTF_8))
-                                output.flush()
-                            }
-                            NoteExportFormat.HTML -> {
-                                output.write(NoteExportEngine.exportHtml(exportNote).toByteArray(Charsets.UTF_8))
-                                output.flush()
-                            }
+                            NoteExportFormat.MARKDOWN ->
+                                NoteExportEngine.exportMarkdown(exportNote).toByteArray(Charsets.UTF_8)
+                            NoteExportFormat.PLAIN_TEXT ->
+                                NoteExportEngine.exportPlainText(exportNote).toByteArray(Charsets.UTF_8)
+                            NoteExportFormat.HTML ->
+                                NoteExportEngine.exportHtml(exportNote).toByteArray(Charsets.UTF_8)
                             NoteExportFormat.PDF -> {
-                                NotePdfExporter.writeNotePdf(exportNote, output).getOrThrow()
+                                ByteArrayOutputStream().use { buffer ->
+                                    NotePdfExporter.writeNotePdf(exportNote, buffer).getOrThrow()
+                                    buffer.toByteArray()
+                                }
                             }
                         }
                     }
@@ -1198,6 +1187,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 LockedNoteCrypto.wipeChars(passphraseCopy)
             }
+        }.invokeOnCompletion {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
         }
     }
 
@@ -1248,6 +1239,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 LockedNoteCrypto.wipeChars(passphraseCopy)
             }
+        }.invokeOnCompletion {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
         }
     }
 
@@ -1870,15 +1863,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun writeBytesToUri(uri: Uri, payload: ByteArray) {
-        val resolver = appContext.contentResolver
-        val stream = try {
-            resolver.openOutputStream(uri, "wt")
-        } catch (_: IllegalArgumentException) {
-            resolver.openOutputStream(uri, "w")
-        } catch (_: UnsupportedOperationException) {
-            resolver.openOutputStream(uri, "w")
-        } ?: throw IOException("Unable to open output stream")
-        stream.use { output ->
+        SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri).use { output ->
             output.write(payload)
             output.flush()
         }

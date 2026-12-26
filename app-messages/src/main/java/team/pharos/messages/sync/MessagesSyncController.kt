@@ -774,23 +774,11 @@ class MessagesSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) {
-                localized("Файл резервной копии пуст", "Backup file is empty")
-            }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                localized(
-                    "Размер резервной копии превышает допустимый предел",
-                    "Backup file exceeds maximum allowed size"
-                )
-            }
+            require(bytes.isNotEmpty()) { localizedEmptyBackupError() }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) { localizedSizeExceededError() }
             require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException(
-                    localized(
-                        "Неподдерживаемый формат резервной копии",
-                        "Unsupported backup format"
-                    )
-                )
+                throw DecryptionAuthException(localizedUnsupportedFormatError())
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             MessagesSyncCodec.decode(plainBytes)
@@ -885,16 +873,10 @@ class MessagesSyncController(
     suspend fun importFromSaf(uri: Uri, passphrase: CharArray): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         try {
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(
-                    IOException(
-                        localized(
-                            "Не удалось открыть выбранный файл",
-                            "Unable to open selected file"
-                        )
-                    )
-                )
+                ?: return@withContext Result.failure(IOException(localizedUnableToOpenFileError()))
 
             inputStream.use { stream ->
                 importEncryptedVault(passphraseCopy, stream)
@@ -1221,33 +1203,34 @@ class MessagesSyncController(
     ): MessagesBackupPayload {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Файл резервной копии повреждён или неполный",
-                    "Backup file is incomplete or damaged"
-                )
-            )
+            throw DecryptionAuthException(localizedIncompleteBackupError())
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Неподдерживаемый формат резервной копии",
-                    "Unsupported backup format"
-                )
-            )
+            throw DecryptionAuthException(localizedUnsupportedFormatError())
         }
 
+        val boundedInput = BoundedInputStream(inputStream, MAX_VAULT_BYTES - PHAR02_MAGIC.size)
         val combinedInput = SequenceInputStream(
             ByteArrayInputStream(headerMagic),
-            BoundedInputStream(inputStream, MAX_VAULT_BYTES - PHAR02_MAGIC.size)
+            boundedInput
         )
         val plainOutput = BoundedByteArrayOutputStream(MessagesSyncCodec.MAX_PAYLOAD_BYTES)
         var plainBytes = ByteArray(0)
         val passphraseCopy = passphrase.copyOf()
         return try {
-            PharosVaultStream.decryptStream(combinedInput, plainOutput, passphraseCopy)
+            PharosVaultStream.decryptStream(
+                input = combinedInput,
+                output = plainOutput,
+                password = passphraseCopy,
+                maxPlaintextBytes = MessagesSyncCodec.MAX_PAYLOAD_BYTES.toLong()
+            )
             plainBytes = plainOutput.toByteArray()
             MessagesSyncCodec.decode(plainBytes)
+        } catch (error: DecryptionAuthException) {
+            if (boundedInput.limitExceeded || plainOutput.limitExceeded) {
+                throw IOException(localizedSizeExceededError(), error)
+            }
+            throw error
         } finally {
             plainBytes.fill(0)
             plainOutput.wipe()
@@ -1309,6 +1292,8 @@ class MessagesSyncController(
         private val maxBytes: Long
     ) : InputStream() {
         private var readBytes: Long = 0L
+        var limitExceeded: Boolean = false
+            private set
 
         override fun read(): Int {
             val value = delegate.read()
@@ -1329,18 +1314,16 @@ class MessagesSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
-                throw IOException(
-                    if (isRussianLocale()) {
-                        "Размер резервной копии превышает допустимый предел"
-                    } else {
-                        "Backup file exceeds maximum allowed size"
-                    }
-                )
+                limitExceeded = true
+                throw IOException(localizedSizeExceededError())
             }
         }
     }
 
     private class BoundedByteArrayOutputStream(private val maxBytes: Int) : ByteArrayOutputStream() {
+        var limitExceeded: Boolean = false
+            private set
+
         override fun write(b: Int) {
             ensureRoom(1)
             super.write(b)
@@ -1358,13 +1341,8 @@ class MessagesSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
-                throw IOException(
-                    if (isRussianLocale()) {
-                        "Размер резервной копии превышает допустимый предел"
-                    } else {
-                        "Backup file exceeds maximum allowed size"
-                    }
-                )
+                limitExceeded = true
+                throw IOException(localizedSizeExceededError())
             }
         }
     }
@@ -1458,7 +1436,8 @@ class MessagesSyncController(
             isRussian: Boolean = isRussianLocale()
         ): Exception {
             val raw = error.message?.trim().orEmpty()
-            if (raw.isNotEmpty() && !TECHNICAL_JARGON_REGEX.containsMatchIn(raw) &&
+            if (raw.isNotEmpty() &&
+                raw in knownSafeVaultMessages(isRussian) &&
                 (error is DecryptionAuthException || error is IllegalArgumentException || error is IOException)
             ) {
                 return error
@@ -1483,6 +1462,46 @@ class MessagesSyncController(
             }
             return IOException(safeMessage)
         }
+
+        private fun knownSafeVaultMessages(isRussian: Boolean): Set<String> = setOf(
+            localizedPassphraseRequired(isRussian),
+            localizedEmptyBackupError(isRussian),
+            localizedSizeExceededError(isRussian),
+            localizedUnsupportedFormatError(isRussian),
+            localizedIncompleteBackupError(isRussian),
+            localizedUnableToOpenFileError(isRussian)
+        )
+
+        private fun localizedEmptyBackupError(isRussian: Boolean = isRussianLocale()): String =
+            localized(isRussian, "Файл резервной копии пуст", "Backup file is empty")
+
+        private fun localizedSizeExceededError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Размер резервной копии превышает допустимый предел",
+                "Backup file exceeds maximum allowed size"
+            )
+
+        private fun localizedUnsupportedFormatError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Неподдерживаемый формат резервной копии",
+                "Unsupported backup format"
+            )
+
+        private fun localizedIncompleteBackupError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Файл резервной копии повреждён или неполный",
+                "Backup file is incomplete or damaged"
+            )
+
+        private fun localizedUnableToOpenFileError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Не удалось открыть выбранный файл",
+                "Unable to open selected file"
+            )
 
         private fun sanitizeUnknownFailureMessage(raw: String, isRussian: Boolean): String {
             val trimmed = raw.trim()

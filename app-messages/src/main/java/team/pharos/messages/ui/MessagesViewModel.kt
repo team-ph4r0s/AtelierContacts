@@ -65,8 +65,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     )
 
     private val sendGuard = IdempotentActionGuard()
-    private val backupGuard = IdempotentActionGuard()
-    private val syncGuard = IdempotentActionGuard()
+    private val transferGuard = IdempotentActionGuard()
 
     private val contactNameCache = LinkedHashMap<String, String>()
     private var metadataByAddressKey: Map<String, ThreadMetadataEntity> = emptyMap()
@@ -801,8 +800,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     fun exportEncryptedBackup(uri: Uri, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         passphrase.fill('\u0000')
-        viewModelScope.launch {
-            val executed = backupGuard.runOrSkip {
+        val job = viewModelScope.launch {
+            val executed = transferGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 try {
                     syncController.exportToSaf(uri, passphraseCopy)
@@ -839,13 +838,14 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun importEncryptedBackup(uri: Uri, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         passphrase.fill('\u0000')
-        viewModelScope.launch {
-            val executed = backupGuard.runOrSkip {
+        val job = viewModelScope.launch {
+            val executed = transferGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 try {
                     syncController.importFromSaf(uri, passphraseCopy)
@@ -883,13 +883,14 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun syncNow(provider: SyncProviderType, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         passphrase.fill('\u0000')
-        viewModelScope.launch {
-            val executed = syncGuard.runOrSkip {
+        val job = viewModelScope.launch {
+            val executed = transferGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 try {
                     if (provider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
@@ -925,22 +926,33 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                             refreshEnvironmentAndThreads()
                         }
                         is SyncResult.Skipped -> {
+                            val notice = sanitizeUiMessage(
+                                raw = result.reason,
+                                fallback = localized("Синхронизация пропущена", "Sync skipped"),
+                            )
                             _uiState.update {
                                 it.copy(
                                     isBusy = false,
-                                    noticeMessage = result.reason,
+                                    noticeMessage = notice,
                                 )
                             }
                             refreshSyncSetupState()
                         }
                         is SyncResult.Failure -> {
+                            val message = sanitizeUiMessage(
+                                raw = result.message,
+                                fallback = localized(
+                                    "Не удалось завершить синхронизацию. Попробуйте снова.",
+                                    "Sync didn't finish. Please try again.",
+                                ),
+                            )
                             _uiState.update {
                                 it.copy(
                                     isBusy = false,
-                                    errorMessage = result.message,
+                                    errorMessage = message,
                                 )
                             }
-                            refreshSyncSetupState(inlineError = result.message)
+                            refreshSyncSetupState(inlineError = message)
                         }
                     }
                 } finally {
@@ -951,6 +963,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun clearAuditLog() {
@@ -1306,35 +1319,56 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         }
 
         for (rule in payload.spamRules) {
-            if (rule.uid in tombstones.spamRuleUids) continue
-            val existing = runCatchingCancellable { dao.getSpamRuleByUid(rule.uid) }.getOrNull()
-            val saved = repository.upsertSpamRule(
-                pattern = rule.pattern,
-                matchType = rule.matchType,
-                action = rule.action,
-                label = rule.label,
-                uid = rule.uid,
-                id = existing?.id ?: 0L,
-            )
+            val cleanUid = rule.uid.trim()
+            if (cleanUid.isEmpty() || cleanUid in tombstones.spamRuleUids) continue
+            val cleanPattern = rule.pattern.trim()
+            val normalizedMatchType = SmsRepository.normalizeMatchType(rule.matchType) ?: continue
+            val normalizedAction = SmsRepository.normalizeRuleAction(rule.action) ?: continue
+            if (cleanPattern.isEmpty() || cleanPattern.length > MAX_BACKUP_RULE_PATTERN_LENGTH) continue
+            val cleanLabel = rule.label.trim().take(MAX_BACKUP_RULE_LABEL_LENGTH)
+            val saved = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    val existing = dao.getSpamRuleByUid(cleanUid)
+                    dao.upsertSpamRule(
+                        SpamRuleEntity(
+                            id = existing?.id ?: 0L,
+                            uid = cleanUid,
+                            pattern = cleanPattern,
+                            matchType = normalizedMatchType,
+                            action = normalizedAction,
+                            label = cleanLabel,
+                            createdAtMillis = rule.createdAtMillis.coerceAtLeast(0L),
+                        )
+                    )
+                }
+            }
             if (saved.isSuccess) applied++
         }
 
         for (meta in payload.threadMeta) {
             val key = SmsRepository.canonicalAddressKey(meta.addressKey)
             if (key.isEmpty() || key in tombstones.threadAddressKeys) continue
-            val existing = runCatchingCancellable { dao.getThreadMetadata(key) }.getOrNull()
-            if (existing == null || meta.updatedAtMillis >= existing.updatedAtMillis) {
-                val saved = repository.upsertThreadMetadata(
-                    ThreadMetadataEntity(
-                        addressKey = key,
-                        isPinned = meta.isPinned,
-                        isArchived = meta.isArchived,
-                        isMuted = meta.isMuted,
-                        updatedAtMillis = meta.updatedAtMillis,
-                    )
-                )
-                if (saved.isSuccess) applied++
+            val preservedUpdatedAt = meta.updatedAtMillis.coerceAtLeast(0L)
+            val saved = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    val existing = dao.getThreadMetadata(key)
+                    if (existing == null || preservedUpdatedAt >= existing.updatedAtMillis) {
+                        dao.upsertThreadMetadata(
+                            ThreadMetadataEntity(
+                                addressKey = key,
+                                isPinned = meta.isPinned,
+                                isArchived = meta.isArchived,
+                                isMuted = meta.isMuted,
+                                updatedAtMillis = preservedUpdatedAt,
+                            )
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
+            if (saved.getOrDefault(false)) applied++
         }
 
         if (repository.isDefaultSmsApp() && payload.messages.isNotEmpty()) {
@@ -1443,13 +1477,24 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private fun safeErrorMessage(error: Throwable, fallback: String): String {
-        val message = error.message?.trim().orEmpty()
-        return message.ifEmpty { fallback }
+    private fun safeErrorMessage(error: Throwable, fallback: String): String =
+        sanitizeUiMessage(error.message, fallback)
+
+    private fun sanitizeUiMessage(raw: String?, fallback: String): String {
+        val message = raw?.trim().orEmpty()
+        if (message.isEmpty()) return fallback
+        if (TECHNICAL_ERROR_REGEX.containsMatchIn(message)) return fallback
+        if (isRussianLocale() && message.none { it in '\u0400'..'\u04FF' || it in '\u0500'..'\u052F' }) {
+            return fallback
+        }
+        return message
     }
 
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
     private fun localized(ru: String, en: String): String =
-        if (Locale.getDefault().language == "ru") ru else en
+        if (isRussianLocale()) ru else en
 
     companion object {
         private const val PREFS_NAME = "pharos_messages_prefs"
@@ -1459,6 +1504,14 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         private const val MAX_CONTACT_CACHE_SIZE = 500
         private const val MAX_BACKUP_MESSAGES = 5_000
         private const val MAX_BACKUP_SIM_SLOT = 15
+        private const val MAX_BACKUP_RULE_PATTERN_LENGTH = 128
+        private const val MAX_BACKUP_RULE_LABEL_LENGTH = 80
+        private val TECHNICAL_ERROR_REGEX = Regex(
+            "(?:\\b(?:SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|PHMSG1|SQLite|Exception|Throwable|IOException|" +
+                "ENOENT|EACCES|EPERM|EIO|ENOSPC|constraint|permission)\\b|" +
+                "(?:content|file)://|/storage/|/data/|\\b(?:java|kotlin|android|androidx)\\.)",
+            RegexOption.IGNORE_CASE,
+        )
 
         private fun filterAndSortThreads(
             threads: List<SmsThreadSummary>,

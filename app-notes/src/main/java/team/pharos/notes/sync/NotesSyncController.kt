@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
@@ -830,31 +831,39 @@ class NotesSyncController(
 
     suspend fun exportToSaf(uri: Uri, passphrase: CharArray): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
+        val encryptedOutput = BoundedByteArrayOutputStream(MAX_VAULT_BYTES.toInt())
+        var encryptedBytes = ByteArray(0)
         try {
-            val resolver = appContext.contentResolver
+            val exportedCount = exportEncryptedVault(passphraseCopy, encryptedOutput)
+                .getOrElse { error -> return@withContext Result.failure(error) }
+            encryptedBytes = encryptedOutput.toByteArray()
+            encryptedOutput.wipe()
+
             val outputStream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (_: IllegalArgumentException) {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: UnsupportedOperationException) {
-                resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(
-                IOException(
-                    localized(
-                        "Не удалось открыть выбранный файл для записи",
-                        "Unable to open destination file"
+                SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri)
+            } catch (_: IOException) {
+                return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл для записи",
+                            "Unable to open destination file"
+                        )
                     )
                 )
-            )
+            }
 
             outputStream.use { stream ->
-                exportEncryptedVault(passphraseCopy, stream)
+                stream.write(encryptedBytes)
+                stream.flush()
             }
+            Result.success(exportedCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Result.failure(error)
         } finally {
+            encryptedBytes.fill(0)
+            encryptedOutput.wipe()
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }

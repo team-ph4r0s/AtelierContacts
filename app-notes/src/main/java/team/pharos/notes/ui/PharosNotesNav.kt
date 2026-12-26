@@ -110,12 +110,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import team.pharos.common.SafFileHelper
 import team.pharos.common.SupportLinks
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
@@ -566,18 +566,8 @@ private fun PharosNotesAppImpl(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
-                    val zipBytes = NoteExportEngine.exportZipBytes(snapshot)
-                    val resolver = appContext.contentResolver
-                    val stream = try {
-                        resolver.openOutputStream(uri, "wt")
-                    } catch (_: IllegalArgumentException) {
-                        resolver.openOutputStream(uri, "w")
-                    } catch (_: UnsupportedOperationException) {
-                        resolver.openOutputStream(uri, "w")
-                    } ?: throw IOException("Unable to open destination file")
-                    stream.use { output ->
-                        output.write(zipBytes)
-                        output.flush()
+                    SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
+                        NoteExportEngine.exportZipBytes(snapshot)
                     }
                 }
             }
@@ -1401,7 +1391,10 @@ private fun PharosNotesAppImpl(
                         onUnlockRemoveLock = { noteId, passphrase ->
                             viewModel.removeLock(noteId, passphrase) { result ->
                                 result.onSuccess { decryptedPlaintext ->
-                                    val unlocked = activeEditingNote?.copy(
+                                    if (!showEditor) return@onSuccess
+                                    val currentNote = latestEditorNote?.takeIf { it.id == noteId }
+                                        ?: return@onSuccess
+                                    val unlocked = currentNote.copy(
                                         isLocked = false,
                                         hasEncryptedPayload = false,
                                         contentMarkdown = decryptedPlaintext,
@@ -1573,6 +1566,8 @@ private fun PharosNotesAppImpl(
                             R.string.notes_unlock_dialog_error
                         }
                     }
+                }.invokeOnCompletion {
+                    LockedNoteCrypto.wipeChars(passphraseChars)
                 }
             },
             onDismiss = {
@@ -1777,6 +1772,8 @@ private fun PharosNotesAppImpl(
                                     } finally {
                                         LockedNoteCrypto.wipeChars(passphraseCopy)
                                     }
+                                }.invokeOnCompletion {
+                                    LockedNoteCrypto.wipeChars(passphraseCopy)
                                 }
                             }
                         } else {
