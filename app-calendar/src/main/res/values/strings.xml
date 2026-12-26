@@ -65,9 +65,6 @@
     <string name="action_find_free_time">Find free time</string>
     <string name="action_jump_today">Jump to today</string>
     <string name="action_close">Close</string>
-    <string name="grid_placeholder_title">Week grid view</string>
-    <string name="grid_placeholder_desc">Day and week time-grid scheduling is coming in the next update. Use Agenda or Month in the meantime.</string>
-    <string name="editor_coming_next_wave">Event editor will arrive in the next update.</string>
 
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme_mode">Theme</string>
@@ -81,10 +78,8 @@
     <string name="settings_start_monday">Start week on Monday</string>
     <string name="settings_show_week_numbers">Show week numbers</string>
     <string name="settings_show_birthdays">Contact birthdays</string>
-    <string name="settings_about_section">About</string>
     <string name="settings_about_support">About &amp; license</string>
     <string name="settings_support_link">Support Pharos Team</string>
-    <string name="settings_support_desc">Voluntary support via lava.top</string>
     <string name="settings_version_row">Version</string>
     <string name="settings_edition_row">Edition</string>
 

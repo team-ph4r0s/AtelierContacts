@@ -65,9 +65,6 @@
     <string name="action_find_free_time">Свободное время</string>
     <string name="action_jump_today">К сегодняшнему дню</string>
     <string name="action_close">Закрыть</string>
-    <string name="grid_placeholder_title">Почасовая сетка</string>
-    <string name="grid_placeholder_desc">Представление дня и недели появится в следующем обновлении. Пока используйте Повестку или Месяц.</string>
-    <string name="editor_coming_next_wave">Редактор событий появится в следующем обновлении.</string>
 
     <string name="settings_appearance">Оформление</string>
     <string name="settings_theme_mode">Тема</string>
@@ -81,10 +78,8 @@
     <string name="settings_start_monday">Неделя с понедельника</string>
     <string name="settings_show_week_numbers">Показывать номера недель</string>
     <string name="settings_show_birthdays">Дни рождения из контактов</string>
-    <string name="settings_about_section">О приложении</string>
     <string name="settings_about_support">О приложении и лицензия</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
-    <string name="settings_support_desc">Добровольная поддержка на lava.top</string>
     <string name="settings_version_row">Версия</string>
     <string name="settings_edition_row">Издание</string>
 

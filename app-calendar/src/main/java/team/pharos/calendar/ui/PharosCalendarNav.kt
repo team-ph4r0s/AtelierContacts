@@ -70,7 +70,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
+import java.util.UUID
 import kotlinx.coroutines.launch
 import team.pharos.calendar.BuildConfig
 import team.pharos.calendar.R
@@ -91,6 +93,7 @@ import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
@@ -98,6 +101,12 @@ import team.pharos.sync.ui.SyncSetupScreen
 private const val DEFAULT_ICS_FILENAME = "pharos-calendar.ics"
 private const val DEFAULT_VAULT_FILENAME = "pharos-calendar.phvault"
 private const val FLAVOR_OFFLINE = "offline"
+private const val DEFAULT_LOCAL_CALENDAR_ID = "local:1"
+private const val DEFAULT_LOCAL_CALENDAR_COLOR_ARGB: Int = 0xFF0F766E.toInt()
+private const val MIN_DEEP_LINK_YEAR = 1970
+private const val MAX_DEEP_LINK_YEAR = 2100
+private const val DEFAULT_DEEP_LINK_FALLBACK_HOUR = 9
+private const val DEFAULT_DEEP_LINK_DURATION_HOURS = 1L
 private val ICS_IMPORT_MIME_TYPES = arrayOf("text/calendar", "application/ics", "*/*")
 private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
 private val DialogChevronSize = 20.dp
@@ -118,7 +127,9 @@ fun PharosCalendarApp(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
-    haptics: PharosHaptics
+    haptics: PharosHaptics,
+    pendingDeepLink: PharosDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -256,6 +267,70 @@ fun PharosCalendarApp(
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.clearSnackbar()
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        when (link) {
+            is PharosDeepLink.OpenCalendarDate -> {
+                val epochDay = link.epochDay
+                val targetDate = if (epochDay != null) {
+                    safeEpochDayToLocalDate(epochDay)
+                } else {
+                    LocalDate.now()
+                }
+                if (targetDate != null) {
+                    viewModel.selectDate(targetDate)
+                    if (uiState.activeTab == PharosCalendarTab.SETTINGS) {
+                        viewModel.selectTab(PharosCalendarTab.AGENDA)
+                    }
+                }
+            }
+            is PharosDeepLink.CreateCalendarEvent -> {
+                val epochDay = link.epochDay
+                val resolvedDate = if (epochDay != null) {
+                    safeEpochDayToLocalDate(epochDay)
+                } else {
+                    uiState.selectedDate
+                }
+                if (resolvedDate != null) {
+                    if (epochDay != null) {
+                        viewModel.selectDate(resolvedDate)
+                    }
+                    val title = link.title?.trim().orEmpty()
+                    val prefill = if (title.isNotEmpty()) {
+                        val defaultCalendar = uiState.calendars.firstOrNull {
+                            it.source == CalendarSource.LOCAL && it.isWritable && it.isDefault
+                        } ?: uiState.calendars.firstOrNull {
+                            it.source == CalendarSource.LOCAL && it.isWritable
+                        }
+                        val zone = ZoneId.systemDefault()
+                        val nowHour = LocalTime.now(zone).hour
+                        val startHour = if (nowHour < 23) nowHour + 1 else DEFAULT_DEEP_LINK_FALLBACK_HOUR
+                        val startZdt = resolvedDate.atTime(startHour, 0).atZone(zone)
+                        val endZdt = startZdt.plusHours(DEFAULT_DEEP_LINK_DURATION_HOURS)
+                        CalendarEvent(
+                            id = "",
+                            uid = "${UUID.randomUUID()}@pharos.local",
+                            calendarId = defaultCalendar?.id ?: DEFAULT_LOCAL_CALENDAR_ID,
+                            title = title,
+                            startEpochMillis = startZdt.toInstant().toEpochMilli(),
+                            endEpochMillis = endZdt.toInstant().toEpochMilli(),
+                            timeZoneId = zone.id,
+                            isAllDay = false,
+                            reminderMinutes = uiState.preferences.defaultReminderMinutes.takeIf { it >= 0 },
+                            colorArgb = defaultCalendar?.colorArgb ?: DEFAULT_LOCAL_CALENDAR_COLOR_ARGB,
+                            source = CalendarSource.LOCAL
+                        )
+                    } else {
+                        null
+                    }
+                    openEditor(prefill, resolvedDate, null)
+                }
+            }
+            else -> Unit
+        }
+        onDeepLinkConsumed()
     }
 
     val linkCopiedMessage = stringResource(R.string.snackbar_link_copied)
@@ -1084,6 +1159,14 @@ private fun VaultPassphraseDialog(
         }
     )
 }
+
+private fun safeEpochDayToLocalDate(epochDay: Long): LocalDate? =
+    runCatching { LocalDate.ofEpochDay(epochDay) }
+        .getOrNull()
+        ?.let { date ->
+            val boundedYear = date.year.coerceIn(MIN_DEEP_LINK_YEAR, MAX_DEEP_LINK_YEAR)
+            if (date.year == boundedYear) date else date.withYear(boundedYear)
+        }
 
 private fun hasRuntimePermission(context: Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED

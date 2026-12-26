@@ -1,5 +1,6 @@
 package team.pharos.clock
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,11 +18,18 @@ import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
+    private var pendingDeepLink by mutableStateOf<PharosDeepLink?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            handleDeepLinkIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -57,9 +65,26 @@ class MainActivity : ComponentActivity() {
                         prefs.hapticsEnabled = next
                         if (next) haptics.tick()
                     },
-                    haptics = haptics
+                    haptics = haptics,
+                    pendingDeepLink = pendingDeepLink,
+                    onDeepLinkConsumed = { pendingDeepLink = null }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val rawUri = intent?.dataString ?: return
+        val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return
+        when (parsed) {
+            is PharosDeepLink.OpenClockTab -> pendingDeepLink = parsed
+            else -> Unit
         }
     }
 }

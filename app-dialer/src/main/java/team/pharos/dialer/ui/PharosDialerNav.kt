@@ -122,7 +122,9 @@ fun PharosDialerApp(
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     initialDialNumber: String? = null,
-    onInitialDialConsumed: () -> Unit = {}
+    onInitialDialConsumed: () -> Unit = {},
+    initialOpenRecordings: Boolean = false,
+    onInitialOpenRecordingsConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -274,6 +276,12 @@ fun PharosDialerApp(
         viewModel.setDialInput(number)
         viewModel.selectTab(PharosDialerTab.KEYPAD)
         onInitialDialConsumed()
+    }
+
+    LaunchedEffect(initialOpenRecordings) {
+        if (!initialOpenRecordings) return@LaunchedEffect
+        viewModel.selectTab(PharosDialerTab.RECORDINGS)
+        onInitialOpenRecordingsConsumed()
     }
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {

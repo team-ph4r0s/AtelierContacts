@@ -127,6 +127,7 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.PharosDeepLink
 import team.pharos.notes.BuildConfig
 import team.pharos.notes.R
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
@@ -186,6 +187,8 @@ fun PharosNotesApp(
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
+    pendingDeepLink: PharosDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -460,6 +463,67 @@ fun PharosNotesApp(
             ?: uiState.notebooks.firstOrNull { it.isDefault }?.id
             ?: uiState.notebooks.firstOrNull()?.id
             ?: 0L
+    }
+
+    LaunchedEffect(pendingDeepLink, uiState.isLoading, uiState.allNonTrashedNotes, defaultNotebookId) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        if (uiState.isLoading) return@LaunchedEffect
+        when (link) {
+            is PharosDeepLink.OpenNote -> {
+                showAuditLog = false
+                showCloudSync = false
+                showGraph = false
+                showTemplatesSheet = false
+                showAboutSheet = false
+                viewModel.selectFilterMode(NoteFilterMode.ALL)
+                viewModel.selectTab(PharosNotesTab.NOTES)
+                val targetUid = link.noteUid?.trim()?.takeIf { it.isNotEmpty() }
+                val targetTitle = link.title?.trim()?.takeIf { it.isNotEmpty() }
+                val match = (if (targetUid != null) {
+                    uiState.allNonTrashedNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
+                } else {
+                    null
+                }) ?: if (targetTitle != null) {
+                    uiState.allNonTrashedNotes.firstOrNull {
+                        !it.isTrashed && it.title.trim().equals(targetTitle, ignoreCase = true)
+                    }
+                } else {
+                    null
+                }
+                if (match != null) {
+                    openNoteForEditing(match)
+                }
+            }
+
+            is PharosDeepLink.CreateNote -> {
+                showAuditLog = false
+                showCloudSync = false
+                showGraph = false
+                showTemplatesSheet = false
+                showAboutSheet = false
+                viewModel.selectFilterMode(NoteFilterMode.ALL)
+                viewModel.selectTab(PharosNotesTab.NOTES)
+                val currentId = editingNote?.id ?: 0L
+                if (currentId > 0L) {
+                    viewModel.clearUnlockedSession(currentId)
+                }
+                val draft = NoteItem(
+                    id = 0L,
+                    uid = "${UUID.randomUUID()}@pharos.local",
+                    notebookId = defaultNotebookId,
+                    title = link.title.orEmpty(),
+                    contentMarkdown = link.body.orEmpty(),
+                )
+                editingNote = draft
+                editorPlaintext = draft.contentMarkdown
+                latestEditorNote = draft
+                latestEditorPlaintext = draft.contentMarkdown
+                showEditor = true
+            }
+
+            else -> Unit
+        }
+        onDeepLinkConsumed()
     }
 
     when {

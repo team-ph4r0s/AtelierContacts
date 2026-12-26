@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalTime
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.launch
 import team.pharos.clock.BuildConfig
@@ -93,6 +94,7 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
@@ -122,7 +124,9 @@ fun PharosClockApp(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
-    haptics: PharosHaptics
+    haptics: PharosHaptics,
+    pendingDeepLink: PharosDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -200,6 +204,44 @@ fun PharosClockApp(
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.clearSnackbar()
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        if (link is PharosDeepLink.OpenClockTab) {
+            val handled = when (link.tab.trim().lowercase(Locale.ROOT)) {
+                "alarms", "alarm", "clock" -> {
+                    viewModel.selectTab(PharosClockTab.CLOCK)
+                    viewModel.selectClockSubTab(ClockSubTab.ALARMS)
+                    true
+                }
+                "world", "worldclock", "world_clock", "world-clock" -> {
+                    viewModel.selectTab(PharosClockTab.CLOCK)
+                    viewModel.selectClockSubTab(ClockSubTab.WORLD)
+                    true
+                }
+                "timers", "timer" -> {
+                    viewModel.selectTab(PharosClockTab.TIMERS)
+                    true
+                }
+                "stopwatch" -> {
+                    viewModel.selectTab(PharosClockTab.STOPWATCH)
+                    true
+                }
+                "settings" -> {
+                    viewModel.selectTab(PharosClockTab.SETTINGS)
+                    true
+                }
+                else -> false
+            }
+            if (handled) {
+                showAuditLog = false
+                showCloudSync = false
+                showAboutSheet = false
+                showVaultBackupDialog = false
+            }
+        }
+        onDeepLinkConsumed()
     }
 
     val appName = stringResource(R.string.app_name)

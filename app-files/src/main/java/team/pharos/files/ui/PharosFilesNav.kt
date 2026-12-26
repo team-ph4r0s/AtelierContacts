@@ -86,6 +86,7 @@ import team.pharos.files.R
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.ui.NetworkAuditLogScreen
 
 private const val FLAVOR_OFFLINE = "offline"
@@ -105,7 +106,9 @@ fun PharosFilesApp(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
-    haptics: PharosHaptics
+    haptics: PharosHaptics,
+    pendingDeepLink: PharosDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -136,6 +139,26 @@ fun PharosFilesApp(
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.clearSnackbar()
+    }
+
+    LaunchedEffect(pendingDeepLink, uiState.workspaceRootPath) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        val rootPath = uiState.workspaceRootPath
+        if (rootPath.isBlank()) return@LaunchedEffect
+        if (link is PharosDeepLink.OpenFilesPath) {
+            showAuditLog = false
+            showAboutSheet = false
+            viewModel.setActiveTab(PharosFilesTab.BROWSE)
+            val relative = link.relativePath?.trim()?.trimEnd('/')
+            when {
+                relative.isNullOrEmpty() -> viewModel.navigateTo(rootPath)
+                isSafeDeepLinkRelativePath(relative) -> {
+                    // Pure string join; FilesViewModel.navigateTo enforces canonical containment on Dispatchers.IO.
+                    viewModel.navigateTo(File(rootPath, relative).path)
+                }
+            }
+        }
+        onDeepLinkConsumed()
     }
 
     val appName = stringResource(R.string.app_name)
@@ -643,6 +666,13 @@ private fun openSafFolder(
     if (!launched) {
         onFallback(fallbackMessage)
     }
+}
+
+private fun isSafeDeepLinkRelativePath(relativePath: String): Boolean {
+    if (relativePath.startsWith('/') || relativePath.startsWith('\\')) return false
+    if (relativePath.contains('\\') || relativePath.contains(':')) return false
+    if (relativePath.any { it in '\u0000'..'\u001F' || it == '\u007F' }) return false
+    return relativePath.split('/').none { it == ".." || it == "." }
 }
 
 private fun containedParentPath(entryPath: String, workspaceRootPath: String): String {

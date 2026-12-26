@@ -60,10 +60,6 @@
     <string name="speed_dial_name_label">Имя контакта</string>
     <string name="speed_dial_pick_contact">Выбрать контакт</string>
 
-    <!-- Заглушка записей -->
-    <string name="recordings_placeholder_title">Записей пока нет</string>
-    <string name="recordings_placeholder_desc">Локальные записи разговоров и расшифровки появятся здесь в ближайшем обновлении.</string>
-
     <!-- Настройки -->
     <string name="settings_appearance">Оформление</string>
     <string name="settings_theme_mode">Тема</string>

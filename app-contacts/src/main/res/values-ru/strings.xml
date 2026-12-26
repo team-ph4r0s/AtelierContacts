@@ -61,7 +61,6 @@
     <!-- Диалоги и уведомления -->
     <string name="delete_selected_title">Переместить контакты в корзину?</string>
     <string name="delete_selected_message">Выбранные контакты будут удалены из адресной книги. Действие можно сразу отменить.</string>
-    <string name="editor_coming_next_wave">Редактор контактов появится в ближайшем обновлении.</string>
     <string name="phone_copied">Номер скопирован</string>
     <string name="copied_to_clipboard">Скопировано</string>
 
@@ -69,7 +68,6 @@
     <string name="hygiene_section_summary">Сводка</string>
     <string name="hygiene_attention_row">Контакты, требующие внимания</string>
     <string name="hygiene_duplicates_row">Возможные группы дубликатов</string>
-    <string name="hygiene_preview_note">Подробные инструменты очистки, объединения и нормализации появятся в ближайшем обновлении.</string>
     <string name="birthdays_empty_title">Ближайших дней рождения нет</string>
     <string name="birthdays_empty_desc">Добавьте даты рождения в карточки контактов, чтобы отслеживать их здесь.</string>
 

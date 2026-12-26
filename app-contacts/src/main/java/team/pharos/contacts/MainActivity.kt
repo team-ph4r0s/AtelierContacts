@@ -19,6 +19,8 @@ import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
     private var initialContactId by mutableStateOf<Long?>(null)
@@ -73,9 +75,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        initialContactId = extractContactId(intent)
+        extractContactId(intent)?.let { contactId ->
+            initialContactId = contactId
+        }
     }
 
-    private fun extractContactId(intent: Intent?): Long? =
-        intent?.getLongExtra(FavoritesWidgetProvider.EXTRA_CONTACT_ID, -1L)?.takeIf { it > 0L }
+    private fun extractContactId(intent: Intent?): Long? {
+        if (intent == null) return null
+        val widgetContactId = intent
+            .getLongExtra(FavoritesWidgetProvider.EXTRA_CONTACT_ID, -1L)
+            .takeIf { it > 0L }
+        if (widgetContactId != null) return widgetContactId
+
+        val rawUri = intent.dataString ?: return null
+        val deepLink = PharosDeepLinkParser.parse(rawUri) ?: return null
+        return when (deepLink) {
+            is PharosDeepLink.OpenContact ->
+                deepLink.contactLookupOrId?.toLongOrNull()?.takeIf { it > 0L }
+            is PharosDeepLink.CreateContact -> null
+            else -> null
+        }
+    }
 }

@@ -18,15 +18,18 @@ import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.dialer.ui.DialerViewModel
 import team.pharos.dialer.ui.PharosDialerApp
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
     private var initialDialNumber by mutableStateOf<String?>(null)
+    private var initialOpenRecordings by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            initialDialNumber = extractDialNumber(intent)
+            applyIncomingIntent(intent)
         }
         enableEdgeToEdge()
         setContent {
@@ -66,7 +69,9 @@ class MainActivity : ComponentActivity() {
                         haptics.tick()
                     },
                     initialDialNumber = initialDialNumber,
-                    onInitialDialConsumed = { initialDialNumber = null }
+                    onInitialDialConsumed = { initialDialNumber = null },
+                    initialOpenRecordings = initialOpenRecordings,
+                    onInitialOpenRecordingsConsumed = { initialOpenRecordings = false }
                 )
             }
         }
@@ -75,13 +80,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractDialNumber(intent)?.let { number ->
+        applyIncomingIntent(intent)
+    }
+
+    private fun applyIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        extractTelNumber(intent)?.let { number ->
             initialDialNumber = number
+            return
+        }
+
+        val rawUri = intent.dataString ?: return
+        val deepLink = PharosDeepLinkParser.parse(rawUri) ?: return
+        when (deepLink) {
+            is PharosDeepLink.DialNumber -> {
+                sanitizeDialablePhone(deepLink.phone)?.let { sanitized ->
+                    initialDialNumber = sanitized
+                }
+            }
+            is PharosDeepLink.OpenRecordings -> {
+                initialOpenRecordings = true
+            }
+            else -> Unit
         }
     }
 
-    private fun extractDialNumber(intent: Intent?): String? {
-        if (intent == null) return null
+    private fun extractTelNumber(intent: Intent): String? {
         val action = intent.action
         if (action != Intent.ACTION_DIAL && action != Intent.ACTION_VIEW) return null
         val data = intent.data ?: return null
@@ -92,6 +116,17 @@ class MainActivity : ComponentActivity() {
                 if (ch >= ' ' && ch != '\u007F') append(ch)
             }
         }.trim()
+        return sanitized.takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizeDialablePhone(raw: String): String? {
+        val sanitized = buildString(raw.length) {
+            for (ch in raw) {
+                if (ch in '0'..'9' || ch == '+' || ch == '*' || ch == '#') {
+                    append(ch)
+                }
+            }
+        }
         return sanitized.takeIf { it.isNotEmpty() }
     }
 }

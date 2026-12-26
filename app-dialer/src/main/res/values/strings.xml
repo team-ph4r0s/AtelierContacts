@@ -60,10 +60,6 @@
     <string name="speed_dial_name_label">Contact name</string>
     <string name="speed_dial_pick_contact">Pick a contact</string>
 
-    <!-- Recordings placeholder -->
-    <string name="recordings_placeholder_title">No recordings yet</string>
-    <string name="recordings_placeholder_desc">Local call recordings and transcripts will appear here in an upcoming update.</string>
-
     <!-- Settings -->
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme_mode">Theme</string>

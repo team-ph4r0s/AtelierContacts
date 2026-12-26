@@ -61,7 +61,6 @@
     <!-- Dialogs and feedback -->
     <string name="delete_selected_title">Move contacts to trash?</string>
     <string name="delete_selected_message">Selected contacts will be removed from your address book. You can undo this right away.</string>
-    <string name="editor_coming_next_wave">Contact editor will be available in an upcoming update.</string>
     <string name="phone_copied">Phone number copied</string>
     <string name="copied_to_clipboard">Copied</string>
 
@@ -69,7 +68,6 @@
     <string name="hygiene_section_summary">Summary</string>
     <string name="hygiene_attention_row">Contacts needing attention</string>
     <string name="hygiene_duplicates_row">Potential duplicate groups</string>
-    <string name="hygiene_preview_note">Detailed cleanup tools, merging, and normalization are coming in an upcoming update.</string>
     <string name="birthdays_empty_title">No upcoming birthdays</string>
     <string name="birthdays_empty_desc">Add birth dates to your contacts to keep track of upcoming dates here.</string>
 

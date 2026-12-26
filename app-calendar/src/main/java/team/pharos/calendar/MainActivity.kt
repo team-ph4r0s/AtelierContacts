@@ -1,5 +1,6 @@
 package team.pharos.calendar
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,11 +18,18 @@ import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
+    private var pendingDeepLink by mutableStateOf<PharosDeepLink?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            pendingDeepLink = extractCalendarDeepLink(intent)
+        }
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -57,9 +65,29 @@ class MainActivity : ComponentActivity() {
                         prefs.hapticsEnabled = next
                         if (next) haptics.tick()
                     },
-                    haptics = haptics
+                    haptics = haptics,
+                    pendingDeepLink = pendingDeepLink,
+                    onDeepLinkConsumed = { pendingDeepLink = null }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractCalendarDeepLink(intent)?.let { link ->
+            pendingDeepLink = link
+        }
+    }
+
+    private fun extractCalendarDeepLink(intent: Intent?): PharosDeepLink? {
+        val rawUri = intent?.dataString ?: return null
+        val parsed = PharosDeepLinkParser.parse(rawUri) ?: return null
+        return when (parsed) {
+            is PharosDeepLink.OpenCalendarDate,
+            is PharosDeepLink.CreateCalendarEvent -> parsed
+            else -> null
         }
     }
 }
