@@ -1,17 +1,18 @@
 <div align="center">
 
-# PharosContacts & Pharos Suite
+# Pharos Suite
 
-**Open-source Android workspace: offline-first core, zero telemetry, opt-in E2EE sync**
+**Open-source Android suite: offline-first core, zero telemetry, opt-in E2EE sync**
 
 <a href="#русская-версия"><img src="https://img.shields.io/badge/Русский-2E7D6F?style=for-the-badge" alt="Русская версия"></a>
 <a href="#english-version"><img src="https://img.shields.io/badge/English-1D1D1F?style=for-the-badge" alt="English version"></a>
-<a href="https://github.com/team-ph4r0s/AtelierContacts/actions"><img src="https://img.shields.io/github/actions/workflow/status/team-ph4r0s/AtelierContacts/android.yml?branch=main&style=for-the-badge&label=CI" alt="CI"></a>
-<a href="https://github.com/team-ph4r0s/AtelierContacts/releases"><img src="https://img.shields.io/github/v/release/team-ph4r0s/AtelierContacts?style=for-the-badge&label=Releases" alt="Releases"></a>
+<a href="https://github.com/team-ph4r0s/PharosSuite/actions"><img src="https://img.shields.io/github/actions/workflow/status/team-ph4r0s/PharosSuite/android.yml?branch=main&style=for-the-badge&label=CI" alt="CI"></a>
+<a href="https://github.com/team-ph4r0s/PharosSuite/releases"><img src="https://img.shields.io/github/v/release/team-ph4r0s/PharosSuite?style=for-the-badge&label=Releases" alt="Releases"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-315A9D?style=for-the-badge" alt="GPL-3.0-or-later"></a>
 
 <p>
-  <a href="https://github.com/team-ph4r0s/AtelierContacts/releases"><strong>Releases</strong></a>
+  <a href="https://github.com/team-ph4r0s/PharosSuite/releases"><strong>Releases</strong></a>
+  · <a href="docs/EDITIONS.md"><strong>Standard vs Offline</strong></a>
   · <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a>
   · <a href="docs/OAUTH_SETUP.md"><strong>OAuth Setup</strong></a>
   · <a href="SECURITY_AUDIT.md"><strong>Security Audit</strong></a>
@@ -25,49 +26,70 @@
 
 ---
 
-## Pharos Suite
-
-| Icon | Module | Accent | Purpose |
-| --- | --- | --- | --- |
-| <img src="docs/assets/icons/contacts.png" width="36" alt="PharosContacts"> | **PharosContacts** (`:app-contacts`) | `COBALT` (`#1D5BD6`) | Address book cleanup, duplicate clustering, birthdays sync, vCard, QR sharing, SIM import, encrypted vault |
-| <img src="docs/assets/icons/dialer.png" width="36" alt="PharosDialer"> | **PharosDialer** (`:app-dialer`) | `EMERALD` (`#0B7550`) | Cyrillic/Latin T9 keypad, call history, call screening & blocklist, in-call UI, 3-tier call recording |
-| <img src="docs/assets/icons/calendar.png" width="36" alt="PharosCalendar"> | **PharosCalendar** (`:app-calendar`) | `TEAL` (`#0B7A8C`) | Agenda, month, time grid & year heatmap, RFC 5545 (`.ics`), RU/EN natural-language entry, widgets |
-| <img src="docs/assets/icons/notes.png" width="36" alt="PharosNotes"> | **PharosNotes** (`:app-notes`) | `AMBER` (`#9C580C`) | FTS4 search, Markdown tables & templates, wikilinks graph, locked notes, sketches, voice memos, export |
-| <img src="docs/assets/icons/clock.png" width="36" alt="PharosClock"> | **PharosClock** (`:app-clock`) | `INDIGO` (`#3B4FD8`) | Alarms with dismiss tasks & boot reschedule, world clock, timers, stopwatch |
-| <img src="docs/assets/icons/files.png" width="36" alt="PharosFiles"> | **PharosFiles** (`:app-files`) | `SLATE` (`#334155`) | Multi-tab local browser, ZIP/TAR archives, `.phvault` inspection, SHA-256 / SHA-512 checksums |
-
-## Screenshots
-
-Captured directly on OnePlus 8 Pro (Android, 100% display scale, light and dark themes).
-
-| PharosContacts | PharosDialer | PharosCalendar |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/contacts-light.png" width="220" alt="PharosContacts main screen (light)"> | <img src="docs/screenshots/dialer-keypad.png" width="220" alt="PharosDialer T9 keypad (light)"> | <img src="docs/screenshots/calendar-month.png" width="220" alt="PharosCalendar month view (light)"> |
-| Contacts tab, light (`COBALT`) | T9 keypad (RU/EN), light (`EMERALD`) | Month view, light (`TEAL`) |
-
-| PharosNotes | PharosClock | PharosFiles |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/notes-dark.png" width="220" alt="PharosNotes main screen (dark)"> | <img src="docs/screenshots/clock-alarms.png" width="220" alt="PharosClock alarms (light)"> | <img src="docs/screenshots/files-browse.png" width="220" alt="PharosFiles browser (light)"> |
-| Notes list & filters, dark (`AMBER`) | Alarms & world clock, light (`INDIGO`) | Local file browser, light (`SLATE`) |
-
----
-
 <a id="русская-версия"></a>
 
 ## Русская версия
 
-**PharosContacts** — основное приложение открытого пакета **Pharos Suite** от [Pharos Team](https://github.com/team-ph4r0s). Шесть модулей используют общие библиотеки `:core:design`, `:core:common`, `:core:crypto`, `:core:sync` и `:core:interop`. В приложениях нет телеметрии, рекламы, аналитики, crash-репортеров, Firebase и Google Play Services.
+**Pharos Suite** v2.0.0 — набор из семи Android-приложений с общими библиотеками `:core:design`, `:core:common`, `:core:crypto`, `:core:sync` и `:core:interop`. Во всех модулях отсутствуют телеметрия, реклама, аналитика, crash-репортеры, Firebase и Google Play Services.
 
-### Варианты сборки (flavors)
+Пакет разрабатывают **3 разработчика** — [`@Johnny-Wickky`](https://github.com/Johnny-Wickky), [`@bezpaniki-arch`](https://github.com/bezpaniki-arch) и [`@ghostoftheeleven`](https://github.com/ghostoftheeleven) — в рамках **Pharos Team** (две организации на GitHub: [`@team-ph4r0s`](https://github.com/team-ph4r0s) и [`@ph4r0s-team`](https://github.com/ph4r0s-team)).
 
-| Вариант | Разрешения в манифесте | Назначение |
+### Приложения пакета
+
+#### <img src="docs/assets/icons/contacts.png" width="26" height="26" alt="PharosContacts"> PharosContacts (`:app-contacts` · `#1D5BD6`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/contacts-light.png" width="180" alt="PharosContacts (светлая тема)"> | Поиск по имени, номеру, заметкам и тегам с RU/EN-транслитерацией; кластеризация дубликатов; очередь очистки данных; идемпотентная синхронизация дней рождения с календарём; импорт и экспорт UTF-8 vCard; QR-обмен контактами; импорт с SIM; корзина и отмена действий; виджеты избранного и быстрого контакта; шифрованный vault (`PHAR02` / `ATEL01`); действие «Создать заметку» для перехода в `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosContacts/releases/latest/download/app-contacts-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-1D5BD6?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosContacts/releases/latest/download/app-contacts-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosContacts/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosContacts"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/dialer.png" width="26" height="26" alt="PharosDialer"> PharosDialer (`:app-dialer` · `#0B7550`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/dialer-keypad.png" width="180" alt="PharosDialer (клавиатура T9)"> | Клавиатура T9 (кириллица и латиница); быстрый набор; журнал звонков; режим звонилки по умолчанию и фильтрация вызовов (`PharosCallScreeningService`); чёрный список; экран активного вызова; зашифрованное хранилище записей; экран диагностики; трёхуровневая запись звонков (выключена по умолчанию: стандартные аудиоисточники Android, системный/OEM/root-путь при явном включении, громкая связь / ручной SAF-импорт); действие «Создать заметку» для перехода в `PharosNotes`. Пользователь обязан соблюдать законы о согласии на запись разговоров.<br><br><a href="https://github.com/team-ph4r0s/PharosDialer/releases/latest/download/app-dialer-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-0B7550?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosDialer/releases/latest/download/app-dialer-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosDialer/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosDialer"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/messages.png" width="26" height="26" alt="PharosMessages"> PharosMessages (`:app-messages` · `#2563EB`)
+
+| Изображение | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/messages-logo.png" width="180" alt="PharosMessages"> | Клиент SMS/MMS по умолчанию: список диалогов, просмотр и отправка сообщений, заблокированные сообщения и настраиваемый спам-фильтр; извлечение одноразовых кодов (OTP) для RU/EN с фильтрацией ложных срабатываний; локальная проверка безопасности ссылок без сетевых запросов и DNS; расчёт кодировки и сегментов GSM-7 / UCS-2; действие «Создать заметку» для перехода в `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosMessages/releases/latest/download/app-messages-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-2563EB?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosMessages/releases/latest/download/app-messages-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosMessages/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosMessages"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/calendar.png" width="26" height="26" alt="PharosCalendar"> PharosCalendar (`:app-calendar` · `#0B7A8C`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/calendar-month.png" width="180" alt="PharosCalendar (месяц)"> | Представления «Повестка», «Месяц», временная сетка и годовая тепловая карта; кодек RFC 5545 (`.ics`); повторяющиеся события; быстрый ввод на естественном языке (RU/EN); поиск свободных окон; напоминания; виджеты повестки и компактного месяца; действие «Создать заметку» для перехода в `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosCalendar/releases/latest/download/app-calendar-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-0B7A8C?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar/releases/latest/download/app-calendar-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/notes.png" width="26" height="26" alt="PharosNotes"> PharosNotes (`:app-notes` · `#9C580C`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/notes-dark.png" width="180" alt="PharosNotes (тёмная тема)"> | Полнотекстовый поиск Room FTS4 (`UNICODE61`); Markdown-блоки, таблицы и шаблоны; вики-ссылки с обратными ссылками и графом; **настраиваемые цветные связи графа** (режимы «Авто», «По тегу», «По блокноту», «Направление», 7 цветовых пресетов и пользовательские подписи рёбер); **приём команды «Создать заметку»** из `PharosContacts`, `PharosDialer`, `PharosMessages` и `PharosCalendar` с автоматическими тегами и контекстом; история ревизий; наброски (canvas), голосовые заметки и вложения; шифрование закрытых заметок; экспорт в Markdown (YAML frontmatter), plain text, автономный HTML5 (без JS и внешних ресурсов), ZIP и A4 PDF.<br><br><a href="https://github.com/team-ph4r0s/PharosNotes/releases/latest/download/app-notes-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-9C580C?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosNotes/releases/latest/download/app-notes-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosNotes/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosNotes"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/clock.png" width="26" height="26" alt="PharosClock"> PharosClock (`:app-clock` · `#3B4FD8`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/clock-alarms.png" width="180" alt="PharosClock (будильники)"> | Будильники (повтор по дням, нарастание громкости, задача на выключение, восстановление после перезагрузки); мировое время; таймеры; секундомер.<br><br><a href="https://github.com/team-ph4r0s/PharosClock/releases/latest/download/app-clock-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-3B4FD8?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosClock/releases/latest/download/app-clock-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosClock/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosClock"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/files.png" width="26" height="26" alt="PharosFiles"> PharosFiles (`:app-files` · `#334155`)
+
+| Скриншот | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/screenshots/files-browse.png" width="180" alt="PharosFiles (обзор файлов)"> | Многовкладочный локальный файловый менеджер; поиск и сортировка; архивы ZIP и TAR (с защитой от path traversal); инспекция контейнеров `.phvault`; контрольные суммы SHA-256 и SHA-512. В сборке `standard` добавлены удалённые клиенты **SFTP, FTPS, FTP, WebDAV и SMB**, менеджер **SSH-ключей** и проверка отпечатков хоста **TOFU**; в сборке `offline` сетевой код полностью исключён на этапе компиляции.<br><br><a href="https://github.com/team-ph4r0s/PharosFiles/releases/latest/download/app-files-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-334155?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosFiles/releases/latest/download/app-files-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-475569?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosFiles/releases"><img src="https://img.shields.io/badge/All_Releases-64748B?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosFiles"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+### Варианты сборки: Standard и Offline
+
+Полное сравнение разрешений, зависимостей и исходных деревьев приведено в [docs/EDITIONS.md](docs/EDITIONS.md).
+
+| Вариант | Разрешения и состав | Назначение |
 | --- | --- | --- |
-| `offline` | `INTERNET` отсутствует, `ACCESS_NETWORK_STATE` отсутствует, `USE_EXACT_ALARM` отсутствует | Полностью локальная работа, F-Droid, изолированные устройства |
-| `standard` | `INTERNET` и `ACCESS_NETWORK_STATE` только для добровольной синхронизации | Сквозная зашифрованная (E2EE) синхронизация с выбранным провайдером и локальный Network Audit Log (по умолчанию выключена) |
+| `offline` | Без `INTERNET`, `ACCESS_NETWORK_STATE` и `USE_EXACT_ALARM`; сетевые клиенты `PharosFiles`, E2EE-синхронизация и проверка обновлений исключены | Строго локальная работа, F-Droid, изолированные устройства |
+| `standard` | `INTERNET` и `ACCESS_NETWORK_STATE` только для добровольных операций (выключены по умолчанию) | E2EE-синхронизация, проверка релизов без PII, локальный Network Audit Log и удалённые протоколы в `PharosFiles` |
 
 ### Сквозная шифрованная синхронизация (E2EE)
 
-Полезная нагрузка шифруется на устройстве до передачи (контейнер `PHAR02`, потоковый `AES-256-GCM`, чтение совместимых архивов `ATEL01`). Удалённое хранилище видит только шифротекст.
+Данные шифруются на устройстве до отправки (контейнер `PHAR02`, потоковый `AES-256-GCM`, совместимость чтения с `ATEL01`). Удалённый сервер видит только шифротекст.
 
 | Провайдер | Режим | Особенности |
 | --- | --- | --- |
@@ -76,21 +98,12 @@ Captured directly on OnePlus 8 Pro (Android, 100% display scale, light and dark 
 | Nextcloud / WebDAV | Пользовательский URL | Self-hosted сервер, обязательный TLS, настраиваемая папка |
 | Proton Drive | SAF Bridge | Экспорт и импорт `.phvault` через системный Storage Access Framework |
 
-### Возможности приложений
+### Проверка обновлений и межмодульная интеграция
 
-- **PharosContacts** (`:app-contacts`): поиск по имени, телефону, заметкам и тегам с RU/EN-транслитерацией; кластеризация дубликатов; очередь очистки данных; идемпотентная синхронизация дней рождения с календарём; импорт и экспорт UTF-8 vCard; QR-обмен контактами; импорт с SIM; корзина и отмена действий; виджеты избранного и быстрого контакта; шифрованный vault (`PHAR02` / `ATEL01`).
-- **PharosDialer** (`:app-dialer`): клавиатура с T9 (кириллица и латиница); быстрый набор; журнал звонков; режим звонилки по умолчанию и фильтрация вызовов (`PharosCallScreeningService`); чёрный список; экран активного вызова; зашифрованное хранилище записей; экран диагностики; трёхуровневая запись звонков:
-  1. Уровень 1 — стандартные аудиоисточники Android (`VOICE_CALL`, `VOICE_COMMUNICATION`, `MIC`) в зависимости от возможностей ОС и устройства.
-  2. Уровень 2 — системный / OEM / root-путь (при наличии поддержки и явном включении пользователем).
-  3. Уровень 3 — громкая связь / ручной импорт через SAF при аппаратных ограничениях.
-  Запись выключена по умолчанию; пользователь обязан соблюдать применимое законодательство о согласии на запись разговоров.
-- **PharosCalendar** (`:app-calendar`): представления «Повестка», «Месяц», временная сетка и годовая тепловая карта; кодек RFC 5545 (`.ics`); движок повторяющихся событий; быстрый ввод на естественном языке (RU/EN); поиск свободных окон; напоминания; виджеты повестки и компактного месяца.
-- **PharosNotes** (`:app-notes`): полнотекстовый поиск Room FTS4 (`UNICODE61`); Markdown-блоки, таблицы и шаблоны; вики-ссылки с обратными ссылками и графом; история ревизий; наброски (canvas), голосовые заметки и вложения; шифрование закрытых заметок; экспорт в Markdown (YAML frontmatter), plain text, автономный HTML5 (без JS и внешних ресурсов), ZIP и A4 PDF.
-- **PharosClock** (`:app-clock`): будильники (повтор по дням, нарастание громкости, задача на выключение, восстановление после перезагрузки); мировое время; таймеры; секундомер.
-- **PharosFiles** (`:app-files`): многовкладочный локальный браузер файлов; поиск и сортировка; работа с архивами ZIP и TAR (с защитой путей); инспекция контейнеров `.phvault`; вычисление контрольных сумм SHA-256 и SHA-512.
-- **Межмодульная интеграция** (`:core:interop`): deep links между приложениями пакета (`PharosDeepLink` / `PharosInteropRouter`) и единый формат резервной копии пакета `PHSTE1`, упаковываемый в зашифрованный контейнер `PHAR02`.
+- **Проверка релизов без PII** (только `standard`): обращается исключительно к публичному API релизов GitHub без идентификаторов устройства и аккаунта. Интервал настраивается: каждые `7`, `14`, `21` или `30` дней, только вручную или полностью выключено. В `offline` отключена на уровне сборки.
+- **Межмодульная интеграция** (`:core:interop`): deep links между приложениями (`PharosDeepLink` / `PharosInteropRouter`) и единый формат резервной копии пакета `PHSTE1`, упаковываемый в зашифрованный контейнер `PHAR02`.
 
-### Сборка и размеры R8 release APK
+### Сборка (7 приложений, 14 APK)
 
 Требования: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`), Gradle Wrapper.
 
@@ -101,27 +114,16 @@ Captured directly on OnePlus 8 Pro (Android, 100% display scale, light and dark 
 ./gradlew lintDebug
 ```
 
-Фактический размер R8-сборок `offline` release APK (до подписи): `~1.95–2.44 MB` на приложение.
+Проверенные размеры подписанных релизных APK v2.0.0 и их контрольные суммы публикуются в файле `SHA256SUMS.txt` каждого релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
-| Модуль | Размер (`offline` release, R8) |
-| --- | --- |
-| `app-files` | 1.95 MB (2 047 770 байт) |
-| `app-clock` | 2.13 MB (2 230 254 байт) |
-| `app-notes` | 2.30 MB (2 406 622 байт) |
-| `app-dialer` | 2.30 MB (2 413 562 байт) |
-| `app-contacts` | 2.44 MB (2 557 562 байт) |
-| `app-calendar` | 2.44 MB (2 558 054 байт) |
-
-Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли нельзя коммитить. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
-
-### Лицензия, обязательная атрибуция (GPL-3.0 §7(b)) и поддержка
+### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
 
 Проект распространяется по лицензии **GPL-3.0-or-later с дополнительными условиями Section 7(b) (Appropriate Legal Notices)** — см. [LICENSE](LICENSE) и [NOTICE](NOTICE).
 
-Любой, кто распространяет изменённые версии, форки или производные работы, обязан сохранять:
-- уведомления об авторских правах и текст лицензии GPL-3.0-or-later;
-- ссылку на исходный репозиторий: `https://github.com/team-ph4r0s/AtelierContacts`;
-- упоминание всех 5 участников Pharos Team: `@team-ph4r0s`, `@Johnny-Wickky`, `@ph4r0s-team`, `@bezpaniki-arch`, `@ghostoftheeleven`;
+При распространении изменённых версий, форков и производных работ необходимо сохранять:
+- уведомления об авторских правах и текст GPL-3.0-or-later;
+- ссылку на исходный репозиторий: `https://github.com/team-ph4r0s/PharosSuite` (ранее `AtelierContacts`);
+- атрибуцию Pharos Team: две организации (`@team-ph4r0s`, `@ph4r0s-team`) и три разработчика (`@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`);
 - ссылку поддержки проекта: `https://app.lava.top/pharosteam` (для конечных пользователей поддержка строго добровольна; см. [NOTICE](NOTICE)).
 
 Эти уведомления должны сохраняться в исходном коде, в README и на экране «О приложении» (Appropriate Legal Notices).
@@ -134,18 +136,66 @@ Captured directly on OnePlus 8 Pro (Android, 100% display scale, light and dark 
 
 ## English version
 
-**PharosContacts** is the flagship module of the open-source **Pharos Suite** by [Pharos Team](https://github.com/team-ph4r0s). Six focused Android apps share `:core:design`, `:core:common`, `:core:crypto`, `:core:sync`, and `:core:interop`. Every module ships with zero telemetry, zero ads, zero analytics, zero crash-reporting SDKs, no Firebase, and no Google Play Services.
+**Pharos Suite** v2.0.0 is a suite of seven Android apps built on shared `:core:design`, `:core:common`, `:core:crypto`, `:core:sync`, and `:core:interop` libraries. Every module ships with zero telemetry, zero ads, zero analytics, zero crash-reporting SDKs, no Firebase, and no Google Play Services.
 
-### Distribution flavors
+The suite is built by **3 developers** — [`@Johnny-Wickky`](https://github.com/Johnny-Wickky), [`@bezpaniki-arch`](https://github.com/bezpaniki-arch), and [`@ghostoftheeleven`](https://github.com/ghostoftheeleven) — under **Pharos Team** (two GitHub organization accounts: [`@team-ph4r0s`](https://github.com/team-ph4r0s) and [`@ph4r0s-team`](https://github.com/ph4r0s-team)).
 
-| Flavor | Manifest permissions | Purpose |
+### Applications
+
+#### <img src="docs/assets/icons/contacts.png" width="26" height="26" alt="PharosContacts"> PharosContacts (`:app-contacts` · `#1D5BD6`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/contacts-light.png" width="180" alt="PharosContacts (light theme)"> | Search across names, phone numbers, notes, and tags with RU/EN transliteration; duplicate clustering; data hygiene queue; idempotent birthday calendar sync; UTF-8 vCard import/export; QR contact sharing; SIM import; trash and undo; favorites and quick-contact widgets; encrypted vault (`PHAR02` / `ATEL01`); "Create note" interop action targeting `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosContacts/releases/latest/download/app-contacts-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-1D5BD6?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosContacts/releases/latest/download/app-contacts-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosContacts/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosContacts"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/dialer.png" width="26" height="26" alt="PharosDialer"> PharosDialer (`:app-dialer` · `#0B7550`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/dialer-keypad.png" width="180" alt="PharosDialer (T9 keypad)"> | Cyrillic/Latin T9 keypad; speed dial; call history; default dialer support and call screening (`PharosCallScreeningService`); blocklist; in-call UI; encrypted recording store; recording diagnostics; 3-tier call recording (off by default: standard Android audio sources, OEM/system/root path when explicitly enabled, speakerphone / manual SAF import fallback); "Create note" interop action targeting `PharosNotes`. Users are responsible for complying with local call-recording consent laws.<br><br><a href="https://github.com/team-ph4r0s/PharosDialer/releases/latest/download/app-dialer-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-0B7550?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosDialer/releases/latest/download/app-dialer-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosDialer/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosDialer"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/messages.png" width="26" height="26" alt="PharosMessages"> PharosMessages (`:app-messages` · `#2563EB`)
+
+| Image | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/messages-logo.png" width="180" alt="PharosMessages"> | Default SMS/MMS client: conversation threads, compose and send, blocked messages view, and configurable spam filter; RU/EN OTP verification code extractor with false-positive filtering; offline URL safety inspector (zero network calls, zero DNS lookups); GSM-7 / UCS-2 encoding and segment calculator; "Create note" interop action targeting `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosMessages/releases/latest/download/app-messages-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-2563EB?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosMessages/releases/latest/download/app-messages-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosMessages/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosMessages"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/calendar.png" width="26" height="26" alt="PharosCalendar"> PharosCalendar (`:app-calendar` · `#0B7A8C`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/calendar-month.png" width="180" alt="PharosCalendar (month view)"> | Agenda, month, time grid, and year heatmap views; RFC 5545 (`.ics`) codec; recurrence engine; RU/EN natural-language quick entry; free-slot finder; reminders; agenda and compact month widgets; "Create note" interop action targeting `PharosNotes`.<br><br><a href="https://github.com/team-ph4r0s/PharosCalendar/releases/latest/download/app-calendar-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-0B7A8C?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar/releases/latest/download/app-calendar-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosCalendar"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/notes.png" width="26" height="26" alt="PharosNotes"> PharosNotes (`:app-notes` · `#9C580C`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/notes-dark.png" width="180" alt="PharosNotes (dark theme)"> | Room FTS4 (`UNICODE61`) full-text search; Markdown blocks, tables, and templates; wikilinks with backlinks and graph view; **configurable colored graph links** (Auto, By Tag, By Notebook, and Direction modes, 7 color presets, and custom edge relation labels); **cross-app "Create note" target** from `PharosContacts`, `PharosDialer`, `PharosMessages`, and `PharosCalendar` with pre-filled context and tags; revision history; sketch canvas, voice memos, and attachments; encrypted locked notes; export to Markdown (YAML frontmatter), plain text, self-contained HTML5 (zero JS, zero external resources), ZIP, and A4 PDF.<br><br><a href="https://github.com/team-ph4r0s/PharosNotes/releases/latest/download/app-notes-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-9C580C?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosNotes/releases/latest/download/app-notes-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosNotes/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosNotes"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/clock.png" width="26" height="26" alt="PharosClock"> PharosClock (`:app-clock` · `#3B4FD8`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/clock-alarms.png" width="180" alt="PharosClock (alarms)"> | Alarms (repeat schedule, crescendo, dismiss task, boot reschedule); world clock; timers; stopwatch.<br><br><a href="https://github.com/team-ph4r0s/PharosClock/releases/latest/download/app-clock-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-3B4FD8?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosClock/releases/latest/download/app-clock-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-334155?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosClock/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosClock"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+#### <img src="docs/assets/icons/files.png" width="26" height="26" alt="PharosFiles"> PharosFiles (`:app-files` · `#334155`)
+
+| Screenshot | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/screenshots/files-browse.png" width="180" alt="PharosFiles (browser)"> | Multi-tab local file browser; search and sort; ZIP and TAR archives with path-traversal protection; `.phvault` inspection; SHA-256 and SHA-512 checksums. The `standard` edition adds **SFTP, FTPS, FTP, WebDAV, and SMB** clients, **SSH key management**, and **TOFU host key verification**; the `offline` edition omits all remote networking code at compile time.<br><br><a href="https://github.com/team-ph4r0s/PharosFiles/releases/latest/download/app-files-standard-release.apk"><img src="https://img.shields.io/badge/Standard_APK-334155?style=flat-square" alt="Standard APK"></a> <a href="https://github.com/team-ph4r0s/PharosFiles/releases/latest/download/app-files-offline-release.apk"><img src="https://img.shields.io/badge/Offline_APK-475569?style=flat-square" alt="Offline APK"></a> <a href="https://github.com/team-ph4r0s/PharosFiles/releases"><img src="https://img.shields.io/badge/All_Releases-64748B?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> <a href="https://github.com/team-ph4r0s/PharosFiles"><img src="https://img.shields.io/badge/Standalone_Repo-1E293B?style=flat-square" alt="Standalone Repo"></a> |
+
+### Editions: Standard vs Offline
+
+See [docs/EDITIONS.md](docs/EDITIONS.md) for the full manifest, dependency, and source-set comparison.
+
+| Edition | Permissions & Contents | Intended Use |
 | --- | --- | --- |
-| `offline` | No `INTERNET`, no `ACCESS_NETWORK_STATE`, no `USE_EXACT_ALARM` | Strictly local operation, F-Droid, air-gapped devices |
-| `standard` | `INTERNET` and `ACCESS_NETWORK_STATE` for opt-in sync only | End-to-end encrypted (E2EE) sync to a user-selected provider plus a local Network Audit Log (disabled by default) |
+| `offline` | No `INTERNET`, no `ACCESS_NETWORK_STATE`, no `USE_EXACT_ALARM`; `PharosFiles` remote clients, E2EE sync, and release checker are excluded | Strictly local operation, F-Droid, air-gapped devices |
+| `standard` | `INTERNET` and `ACCESS_NETWORK_STATE` for opt-in actions only (disabled by default) | E2EE sync, zero-PII release checks, local Network Audit Log, and remote protocols in `PharosFiles` |
 
 ### End-to-end encrypted sync
 
-Payloads are encrypted on-device before upload using the streaming `PHAR02` (`AES-256-GCM`) envelope, with read compatibility for legacy `ATEL01` vaults. Remote providers store ciphertext only.
+Payloads are encrypted on-device before upload using the streaming `PHAR02` (`AES-256-GCM`) envelope, with read compatibility for legacy `ATEL01` vaults. Remote storage sees ciphertext only.
 
 | Provider | Mode | Notes |
 | --- | --- | --- |
@@ -154,21 +204,12 @@ Payloads are encrypted on-device before upload using the streaming `PHAR02` (`AE
 | Nextcloud / WebDAV | Custom endpoint | Self-hosted server, TLS required, configurable remote folder |
 | Proton Drive | SAF Bridge | Export/import `.phvault` containers through Android Storage Access Framework |
 
-### Shipped application highlights
+### Update checks & cross-app interop
 
-- **PharosContacts** (`:app-contacts`): search across names, phone numbers, notes, and tags with RU/EN transliteration; duplicate clustering; data hygiene queue; idempotent birthday calendar sync; UTF-8 vCard import/export; QR contact sharing; SIM import; trash and undo; favorites and quick-contact widgets; encrypted vault backup (`PHAR02` / `ATEL01`).
-- **PharosDialer** (`:app-dialer`): Cyrillic/Latin T9 keypad; speed dial; call history; default dialer support and call screening (`PharosCallScreeningService`); blocklist; in-call UI; encrypted recording store; recording diagnostics screen; 3-tier call recording:
-  1. Tier 1 — standard Android audio sources (`VOICE_CALL`, `VOICE_COMMUNICATION`, `MIC`) depending on OS and device support.
-  2. Tier 2 — OEM / system / root path detection when supported and explicitly enabled by the user.
-  3. Tier 3 — speakerphone / manual SAF import fallback where Android restricts direct call audio capture.
-  Call recording is off by default; users are responsible for complying with local call-recording consent laws.
-- **PharosCalendar** (`:app-calendar`): agenda, month, time grid, and year heatmap views; RFC 5545 (`.ics`) codec; recurrence engine; RU/EN natural-language quick entry; free-slot finder; reminders; agenda and compact month widgets.
-- **PharosNotes** (`:app-notes`): Room FTS4 (`UNICODE61`) full-text search; Markdown blocks, tables, and templates; wikilinks with backlinks and graph view; revision history; sketch canvas, voice memos, and attachments; encrypted locked notes; export to Markdown (YAML frontmatter), plain text, self-contained HTML5 (zero JS, zero external resources), ZIP, and A4 PDF.
-- **PharosClock** (`:app-clock`): alarms (repeat schedule, crescendo, dismiss task, boot reschedule); world clock; timers; stopwatch.
-- **PharosFiles** (`:app-files`): multi-tab local browser; search and sort; ZIP and TAR archive engine with path-traversal protection; `.phvault` archive inspection; SHA-256 and SHA-512 checksum verification.
-- **Cross-app interop** (`:core:interop`): suite deep links (`PharosDeepLink` / `PharosInteropRouter`) and unified `PHSTE1` suite backup wrapped inside a `PHAR02` encrypted vault.
+- **Zero-PII update checker** (`standard` only): queries the public GitHub Releases API without device or account identifiers. Configurable interval: every `7`, `14`, `21`, or `30` days, manual only, or disabled. Disabled at build time in `offline`.
+- **Cross-app interop** (`:core:interop`): suite deep links (`PharosDeepLink` / `PharosInteropRouter`) and the unified `PHSTE1` suite backup format wrapped inside a `PHAR02` encrypted vault.
 
-### Build & R8 release APK sizes
+### Building (7 apps, 14 APKs)
 
 Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`), Gradle Wrapper.
 
@@ -179,21 +220,11 @@ Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`
 ./gradlew lintDebug
 ```
 
-Measured R8 `offline` release APK sizes (unsigned): `~1.95–2.44 MB` per app.
-
-| Module | Size (`offline` release, R8) |
-| --- | --- |
-| `app-files` | 1.95 MB (2,047,770 bytes) |
-| `app-clock` | 2.13 MB (2,230,254 bytes) |
-| `app-notes` | 2.30 MB (2,406,622 bytes) |
-| `app-dialer` | 2.30 MB (2,413,562 bytes) |
-| `app-contacts` | 2.44 MB (2,557,562 bytes) |
-| `app-calendar` | 2.44 MB (2,558,054 bytes) |
-
-Release signing uses environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Verified v2.0.0 signed APK sizes and checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Documentation
 
+- [docs/EDITIONS.md](docs/EDITIONS.md) — `standard` vs `offline` permissions, excluded components, and verification.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — monorepo module layout (`:core:*` and `:app-*`).
 - [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) — OAuth 2.0 PKCE setup for Google Drive and Yandex Disk.
 - [SECURITY_AUDIT.md](SECURITY_AUDIT.md) — vault envelope, AAD, backup exclusions, and threat boundaries.
@@ -207,8 +238,8 @@ Licensed under **GPL-3.0-or-later with Section 7(b) Additional Terms (Appropriat
 
 Anyone distributing modified versions, forks, or derivative works must retain:
 - copyright notices and the GPL-3.0-or-later license text;
-- the original repository URL: `https://github.com/team-ph4r0s/AtelierContacts`;
-- attribution to all 5 Pharos Team handles: `@team-ph4r0s`, `@Johnny-Wickky`, `@ph4r0s-team`, `@bezpaniki-arch`, `@ghostoftheeleven`;
+- the original repository URL: `https://github.com/team-ph4r0s/PharosSuite` (formerly `AtelierContacts`);
+- attribution to Pharos Team: two GitHub organization accounts (`@team-ph4r0s`, `@ph4r0s-team`) and three developers (`@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`);
 - the support link: `https://app.lava.top/pharosteam` (strictly voluntary for end users; see [NOTICE](NOTICE)).
 
 These notices must remain preserved in source code, README, and each application's About screen (Appropriate Legal Notices).

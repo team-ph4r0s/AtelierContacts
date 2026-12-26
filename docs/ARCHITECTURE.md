@@ -2,31 +2,37 @@
 
 ## Overview
 
-The **Pharos Suite** monorepo (`rootProject.name = 'PharosSuite'`) comprises 11 Gradle modules: five shared `:core:*` libraries and six standalone Android applications built with Kotlin, Jetpack Compose, Material 3, Room, and zero telemetry, zero ads, no Firebase, and no Google Play Services.
+The **Pharos Suite** monorepo (`rootProject.name = 'PharosSuite'`, v2.0.0, [github.com/team-ph4r0s/PharosSuite](https://github.com/team-ph4r0s/PharosSuite)) comprises **12 Gradle modules**: five shared `:core:*` libraries and seven standalone Android applications built with Kotlin, Jetpack Compose, Material 3, and Room. The suite ships with zero telemetry, zero ads, no Firebase, and no Google Play Services.
+
+It is maintained by Pharos Team (`@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`; GitHub org accounts `@team-ph4r0s` and `@ph4r0s-team`).
 
 ```text
 PharosSuite/
 ├── core/
-│   ├── :core:common     models, normalization, transliteration, T9, duplicate detection,
-│   │                    health analysis, SAF helpers, date/time formatters, support links
+│   ├── :core:common     domain models, normalization, RU/EN transliteration, T9,
+│   │                    duplicate detection, health analysis, SAF helpers, formatters,
+│   │                    support links, StrictMode helper
 │   ├── :core:crypto     PHAR02 streaming AES-256-GCM vault, legacy ATEL01 read compat,
 │   │                    PBKDF2-HMAC-SHA256, Keystore wrapper, biometric helper, buffer hygiene
-│   ├── :core:design     Material 3 theme palettes, 6 app accents, typography, spacing,
-│   │                    shapes, haptics, adaptive navigation, About/Support legal sheet
-│   ├── :core:interop    suite registry, unified pharos:// & pharos-*:// deep-link parser/router,
-│   │                    PHSTE1 binary suite backup codec (wrapped in PHAR02)
+│   ├── :core:design     Material 3 themes, app accents, typography, spacing, shapes,
+│   │                    haptics, adaptive navigation, 120Hz motion & overlay hosts,
+│   │                    privacy shield, app-lock gate, update/help/about UI
+│   ├── :core:interop    suite registry (7 apps), pharos:// & pharos-*:// deep-link
+│   │                    parser/router, PHSTE1 binary suite backup codec (PHAR02-wrapped)
 │   └── :core:sync       opt-in E2EE sync engine, WorkManager worker, HLC merge & conflicts,
 │                        HostAllowlist + PharosHttpClient, NetworkAuditLogger,
-│                        OAuth 2.0 PKCE (Custom Tabs), GDrive / Yandex / WebDAV / Proton SAF
+│                        OAuth 2.0 PKCE (Custom Tabs), GDrive / Yandex / WebDAV / Proton SAF,
+│                        opt-in zero-PII GitHub Releases update checker
 ├── app-contacts/        PharosContacts (address book, cleanup, duplicates, birthdays, vCard)
 ├── app-dialer/          PharosDialer (T9 search, call log, SIM routing, 3-tier call recording)
+├── app-messages/        PharosMessages (default SMS/MMS client, threads, OTP/spam tools)
 ├── app-calendar/        PharosCalendar (offline events, recurrence, birthday markers)
-├── app-notes/           PharosNotes (plain/Markdown notes, locked PHAR02 notes, snapshots)
+├── app-notes/           PharosNotes (plain/Markdown notes, backlinks, color graph, PHAR02 lock)
 ├── app-clock/           PharosClock (alarms, timers, stopwatch, world clock)
-├── app-files/           PharosFiles (local file browser, ZIP/TAR/.phvault inspection)
+├── app-files/           PharosFiles (local browser, archives, .phvault; SFTP/SMB/FTP/WebDAV in standard)
 ├── docs/                architecture, OAuth setup, visual assets
 ├── fastlane/            store metadata (en-US, ru-RU)
-└── scripts/             i18n/manifest audit and icon generation scripts
+└── scripts/             i18n/manifest/security audits, icon generation, APK verification
 ```
 
 ## Module inventory
@@ -37,9 +43,9 @@ PharosSuite/
 | --- | --- | --- | --- |
 | `:core:common` | `team.pharos.common` | — | Shared domain models, phone/name normalization, RU/EN transliteration, `T9Matcher`, `DuplicateDetector`, `ContactHealthAnalyzer`, `SafFileHelper`, `DateTimeFormatters`, `SupportLinks`, `PharosStrictMode` |
 | `:core:crypto` | `team.pharos.crypto` | — | `PharosVaultStream` (`PHAR02`), `CryptoVaultEngine` (legacy `ATEL01` read compat), `KeystoreKeyManager`, `BiometricVaultHelper`, `VaultFileManager` |
-| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent`, contrast ratio helper (WCAG 2.1 AA), tokens, chrome, `PharosAboutSupportSheet`, `PharosSupportBanner` |
-| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps`, `PharosDeepLink` / `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
-| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, shared setup/conflict/audit UI |
+| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent`, WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosSupportBanner`, `PharosUpdateComponents` |
+| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps`, `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
+| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit`, `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker`, `UpdatePreferences`, shared setup/conflict/audit UI |
 
 ### Applications
 
@@ -47,31 +53,64 @@ PharosSuite/
 | --- | --- | --- | --- | --- |
 | `:app-contacts` | `team.pharos.contacts` | `COBALT` | `#1D5BD6` / `#5A93FF` | `pharos://contacts/...`, `pharos-contacts://...` |
 | `:app-dialer` | `team.pharos.dialer` | `EMERALD` | `#0B7550` / `#34D399` | `tel:`, `pharos://dialer/...`, `pharos-dialer://...` |
+| `:app-messages` | `team.pharos.messages` | `COBALT` | `#1D5BD6` / `#5A93FF` | `sms:`, `smsto:`, `mms:`, `mmsto:`, `pharos://messages/...`, `pharos-messages://...` |
 | `:app-calendar` | `team.pharos.calendar` | `TEAL` | `#0B7A8C` / `#38BDF8` | `pharos://calendar/...`, `pharos-calendar://...` |
 | `:app-notes` | `team.pharos.notes` | `AMBER` | `#9C580C` / `#F5A623` | `pharos://notes/...`, `pharos-notes://...` |
 | `:app-clock` | `team.pharos.clock` | `INDIGO` | `#3B4FD8` / `#818CF8` | `pharos://clock/...`, `pharos-clock://...` |
 | `:app-files` | `team.pharos.files` | `SLATE` | `#334155` / `#38BDF8` | `pharos://files/...`, `pharos-files://...` |
 
+## UI motion, navigation, and responsiveness
+
+All seven apps share the `:core:design` motion and navigation primitives tuned for high-refresh displays:
+
+- **Tab switching with preserved state (`PharosTabContainer`)**: wraps `AnimatedContent` with a GPU-composited fade and subtle vertical slide (`TAB_FADE_IN_MS = 140`, `TAB_FADE_OUT_MS = 90`, `TAB_SLIDE_DIVISOR = 48`) and `rememberSaveableStateHolder()` keyed by tab enum name so per-tab scroll positions and saveable state survive tab changes.
+- **GPU-composited overlays (`PharosOverlayHost` and `PharosStateOverlayHost`)**: render sheets, editors, and detail views inside `graphicsLayer` with a horizontal slide + fade (`OVERLAY_ENTER_MS = 200`, `OVERLAY_EXIT_MS = 150`). `PharosStateOverlayHost` retains the exiting non-null item at full bounds during dismissal to avoid blank frames and accepts a `contentKey` so in-place updates do not replay transitions.
+- **Spring-animated navigation pill (`PharosBottomBar` / `PharosNavRail`)**: animates selection progress and icon scale with damped springs (`dampingRatio = 0.78f`, `stiffness = 520f` in both `PharosAdaptiveNavigation.kt` and `PharosMotion`).
+- **Isolated high-frequency streams**:
+  - In `PharosClock`, `ClockViewModel` exposes `stopwatchTickMillis: StateFlow<Long>` and `activeTimerRemainingMillis: StateFlow<Map<Long, Long>>` separately from `uiState`, so elapsed-time ticks never trigger full-screen state emissions or recomposition outside the readout.
+  - In `PharosDialer`, `RecordingDiagnosticScreen` keeps its 10-second microphone/call-recording probe loop isolated and throttles UI bar updates to `PROBE_UI_EMIT_INTERVAL_MS = 100L` across `28` RMS bars instead of pushing raw sample ticks through `DialerViewModel.uiState`.
+- **Off-main-thread computation**: list filtering, search indexing, T9/call-log grouping, calendar occurrence expansion/agenda filtering, file sorting, message thread filtering/metadata mapping, and note graph layout/backlink resolution run on `Dispatchers.Default` (via `withContext(Dispatchers.Default)`, `viewModelScope.launch(Dispatchers.Default)`, or `.flowOn(Dispatchers.Default)`).
+
 ## Cross-app deep links (`:core:interop`)
 
-`PharosDeepLinkParser` supports both the unified `pharos://<app>/<path>` scheme and per-app `pharos-<app>://<path>` schemes:
+`PharosDeepLinkParser` accepts both the unified `pharos://<app>/<path>` scheme and per-app `pharos-<app>://<path>` schemes. `PharosInteropRouter` resolves the target package explicitly (`setPackage(link.app.packageId)`), prefers the unified scheme, and falls back to the per-app scheme when needed.
 
 | App | Paths | Query parameters |
 | --- | --- | --- |
 | `contacts` | `open`, `new` | `id` (`open`); `phone`, `name` (`new`) |
 | `dialer` | `dial`, `recordings` | `phone` (required for `dial`, optional filter for `recordings`) |
-| `calendar` | `date`, `new` | `day` (optional epoch day); `title` (`new`) |
-| `notes` | `open`, `new` | `uid`, `title` (`open`); `title`, `body` (`new`) |
+| `messages` | `thread`, `compose` | `target` (`thread`); `phone`, `body` (`compose`) |
+| `calendar` | `date`, `new` | `day` (optional epoch day); `title`, `day` (`new`) |
+| `notes` | `open`, `new` | `uid`, `title` (`open`); `title`, `body`, `tags`, `label`, `contactRef` (`new`) |
 | `clock` | `tab` | `name` (default `alarms`) |
-| `files` | `browse` | `path` (validated relative path; rejects leading slashes, `:`, `\`, and `..`) |
+| `files` | `browse` | `path` (validated relative path; rejects leading slashes, `\`, `:`, `.`/`..`, trailing dots/spaces, and Windows reserved names) |
 
-Parser bounds reject empty or oversized URIs (`MAX_URI_LENGTH = 512`), oversized query keys/values (`MAX_PARAM_LENGTH = 256`), fragments (`#`), control characters, duplicate query keys, and invalid path traversal segments.
+Key cross-app flows:
+
+- **`CreateNote(title, body, tags, label, contactRef)`**: `PharosInteropRouter.createNote(...)` strips control characters, enforces parameter bounds, and launches `PharosNotes` to prefill a note tagged with context. Trigger sites exist in:
+  - `PharosContacts` (`ContactDetailScreen.kt`, `PharosContactsNav.kt`)
+  - `PharosDialer` (`RecentsScreen.kt`, `PharosDialerNav.kt`)
+  - `PharosMessages` (`ConversationDetailScreen.kt`)
+  - `PharosCalendar` (`EventDetailSheet.kt`)
+- **SMS handoff (`openSmsThread` / `composeSms`)**: targets `PharosMessages` first and falls back to `Intent.ACTION_SENDTO` with `smsto:` when `PharosMessages` is not installed.
+
+Parser validation rejects blank or oversized URIs (`MAX_URI_LENGTH = 512`), oversized query keys or values (`MAX_PARAM_LENGTH = 256`), fragments (`#`), control characters, duplicate query keys, malformed UTF-8 percent escapes, and invalid path segments. Literal `+` signs in phone numbers are preserved during query decoding while `%2B` decodes to `+` and `%20` decodes to space.
+
+## PharosNotes link colors & graph rendering
+
+`PharosNotes` supports configurable coloring and labeling for note-to-note graph edges and wikilinks (`app-notes/src/main/java/team/pharos/notes/core/NoteLinkColorModels.kt` and `data/NoteLinkColorStore.kt`):
+
+- **`NoteLinkColorPreset`**: 7 semantic presets — `SLATE` (Default), `COBALT` (Contact), `EMERALD` (Project), `AMBER` (Idea), `TEAL` (Task), `INDIGO` (Reference), and `ROSE` (Important) — with default tag mappings for cross-app notes (`contact`, `call`, `sms`, `event`).
+- **`NoteLinkColorMode`**: `CUSTOM_OR_TAG` (custom edge color, then edge metadata, then tag color), `BY_TAG`, `BY_NOTEBOOK`, and `DIRECTION`.
+- **`NoteLinkColorStore`**: persists mode, per-edge styles (`uid->uid` preferred, `id->id` fallback) with sanitized relation labels (`MAX_EDGE_RELATION_LABEL_LENGTH = 24`), and tag color overrides.
+- **Backup/sync persistence (`FLAG_HAS_LINK_COLORS = 0x02`)**: inside `NotesSyncCodec` (`PHNOT1`, `app-notes/src/main/java/team/pharos/notes/sync/NotesSyncController.kt`), header flag `0x02` signals that a serialized JSON block of link color preferences is attached to the note snapshot so custom graph colors survive E2EE sync and backup restore.
+- **Precomputed graph geometry (`PreparedGraphGeometry`)**: `BacklinksAndGraphScreen` computes node positions (`computeGraphLayout`), `nodeById` lookup map, edge segments, arrowheads, and measured `TextLayoutResult` labels before entering `Canvas`. The draw pass only iterates over prebuilt immutable geometry lists without allocating layout objects or measuring text per frame.
 
 ## Encrypted container formats
 
 ### `PHAR02` streaming vault (`:core:crypto`)
 
-Primary encrypted format emitted by `PharosVaultStream` for cloud sync snapshots, `.phvault` archives, locked notes (`PharosNotes`), encrypted call recordings (`.phrec` in `PharosDialer`), and suite backups:
+Primary encrypted format written by `PharosVaultStream` for cloud sync snapshots, `.phvault` archives, locked notes (`PharosNotes`), encrypted call recordings (`.phrec` in `PharosDialer`), and suite backups:
 
 ```text
 Header (60B, big-endian):
@@ -86,9 +125,9 @@ Chunks:
 - Default chunk size: `65_536` bytes (accepted range `1_024..4_194_304`).
 - Per-chunk nonce: `baseNonce XOR bigEndian(chunkIndex)` (bytes 4..11).
 - Per-chunk AAD: `headerBytes(60B) || chunkIndex(8B BE) || isFinal(1B)`.
-- Sensitive `CharArray` passphrases and key/plaintext buffers are zeroed in `finally` blocks.
+- Sensitive `CharArray` passphrases, keys, and plaintext buffers are wiped in `finally` blocks.
 
-### Legacy `ATEL01` compatibility (`:core:crypto`)
+### Legacy `ATEL01` read compatibility (`:core:crypto`)
 
 `CryptoVaultEngine.decryptAny` and `PharosVaultStream.decryptStream` detect `PHAR02` first and transparently fall back to buffered `ATEL01` decryption (capped at `128 MiB` in stream fallback):
 
@@ -99,7 +138,7 @@ SALT(32B) | IV(12B) | AES-256-GCM ciphertext + 16B tag
 
 ### `PHSTE1` suite backup (`:core:interop`)
 
-`PharosSuiteBackupCodec` packs snapshots from one or more Pharos Suite apps into a single deterministic binary payload, wrapped inside a `PHAR02` envelope (`MIN_PASSPHRASE_LENGTH = 8`, `MAX_MODULES = 16`, `MAX_TOTAL_PAYLOAD_BYTES = 64 MiB`):
+`PharosSuiteBackupCodec` bundles snapshots from any subset of the 7 apps (`contacts`, `dialer`, `messages`, `calendar`, `notes`, `clock`, `files`) into a single deterministic binary payload wrapped inside a `PHAR02` envelope (`MIN_PASSPHRASE_LENGTH = 8`, `MAX_MODULES = 16`, `MAX_TOTAL_PAYLOAD_BYTES = 64 MiB`):
 
 ```text
 Header (big-endian):
@@ -111,7 +150,16 @@ Per module (sorted by appId):
   SHA256_DIGEST(32B) | PAYLOAD
 ```
 
-`decryptSuiteVault` accepts `PHAR02` envelopes only and verifies every module's `SHA-256` digest before returning plaintext snapshots.
+`decryptSuiteVault` accepts `PHAR02` envelopes only, enforces bounded output size, and verifies every module's `SHA-256` digest before returning plaintext snapshots.
+
+## Opt-in GitHub Releases update checker (`:core:sync`)
+
+`GitHubReleaseUpdateChecker` provides an unauthenticated, zero-PII update check for `standard` builds:
+
+- **Schedule (`UpdateCheckInterval` / `UpdatePreferences`)**: `DISABLED` (0 days / off), `EVERY_7_DAYS` (default), `EVERY_14_DAYS`, `EVERY_21_DAYS`, or `EVERY_30_DAYS`, plus on-demand manual checks. Dismissed release tags and last-check timestamps live in private `SharedPreferences` (`pharos_update_prefs`).
+- **Offline isolation**: when `isOfflineEdition` is `true`, `checkForUpdate()` and `checkIfScheduled()` return `UpdateCheckOutcome.DisabledInOfflineEdition` without opening a socket.
+- **Transport safety**: HTTPS only to `api.github.com` with `followRedirects = false`, static headers (`User-Agent: PharosUpdater/1.0`, `Accept: application/vnd.github+json`), `CONNECT_TIMEOUT_MS = 10_000`, `READ_TIMEOUT_MS = 15_000`, and bounded response reads (`GitHubReleaseParser.MAX_RELEASE_JSON_BYTES`). No device identifiers, tokens, or telemetry are sent.
+- **Auditing**: every check attempt is recorded via `NetworkAuditLogger` under provider type `UPDATE_CHECK`.
 
 ## Distribution flavors & isolation
 
@@ -120,55 +168,50 @@ Every `:app-*` module defines `flavorDimensions += 'distribution'` with two flav
 | Flavor | Manifest network permissions | Target use |
 | --- | --- | --- |
 | `offline` | None (`INTERNET` and `ACCESS_NETWORK_STATE` absent) | Air-gapped devices, F-Droid, strictly local operation |
-| `standard` | `INTERNET`, `ACCESS_NETWORK_STATE` (from `src/standard/AndroidManifest.xml`) | Opt-in E2EE cloud sync to user-selected storage |
+| `standard` | `INTERNET`, `ACCESS_NETWORK_STATE` (from `src/standard/AndroidManifest.xml`) | Opt-in E2EE cloud sync, remote file servers, and optional update checks |
 
-Manifest isolation rules:
+Isolation guarantees:
 
-- Zero `:core:*` manifests declare any permissions.
-- Zero `app-*/src/main/AndroidManifest.xml` files declare `INTERNET`, `ACCESS_NETWORK_STATE`, or `USE_EXACT_ALARM` (enforced by `scripts/audit_i18n_and_manifests.ps1`).
-- Only `app-*/src/standard/AndroidManifest.xml` adds `INTERNET` and `ACCESS_NETWORK_STATE`.
-- All app modules set `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`.
-- Shared `:core:sync` UI/codec types are currently linked via `implementation project(':core:sync')` across the app modules; because `:core:sync` declares zero manifest permissions, `offline` APKs cannot open network sockets at the Android OS level.
+- **Core library manifests**: zero `:core:*` manifests declare any Android permissions.
+- **Base app manifests**: zero `app-*/src/main/AndroidManifest.xml` files declare `INTERNET`, `ACCESS_NETWORK_STATE`, or `USE_EXACT_ALARM` (enforced by `scripts/audit_i18n_and_manifests.ps1`).
+- **Standard-only networking**: only `app-*/src/standard/AndroidManifest.xml` adds `INTERNET` and `ACCESS_NETWORK_STATE`.
+- **Android backup disabled**: all app modules set `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`.
+- **`:app-files` protocol dependency isolation**: SFTP/SMB/FTP/WebDAV libraries are scoped strictly to `standardImplementation` in `app-files/build.gradle`:
+  - `com.github.mwiede:jsch:2.28.10`
+  - `com.hierynomus:smbj:0.15.0` (excluding `org.bouncycastle:bcprov-jdk15on`)
+  - `org.bouncycastle:bcprov-jdk18on:1.87`
+  Remote client implementations (`SftpClient`, `SmbClient`, `FtpClient`, `WebDavRemoteClient`, `SshKeyManager`, `TofuHostKeyStore`, and remote UI sheets) live under `app-files/src/standard/`, while `app-files/src/offline/java/team/pharos/files/remote/RemoteFilesBridgeFactory.kt` supplies a local stub so `offline` APKs contain zero remote-protocol libraries or code.
+- **Shared `:core:sync` linkage**: all apps link `:core:sync` via `implementation project(':core:sync')` for shared sync/conflict/audit UI and codec types; because `:core:sync` declares zero manifest permissions, `offline` APKs cannot open network sockets at the Android OS level.
 
 ## Data flow
 
 ```mermaid
 flowchart LR
-    UI["App UI (:app-*)"] --> DESIGN["Design System (:core:design)"]
+    UI["App UI (:app-*)"] --> DESIGN["Design & Motion (:core:design)"]
     UI --> COMMON["Shared Logic (:core:common)"]
     UI --> INTEROP["Deep Links & PHSTE1 (:core:interop)"]
     COMMON --> DB["Local Room DB / Android Providers"]
     INTEROP --> CRYPTO["Vault Engine (:core:crypto)"]
     COMMON --> CRYPTO
     CRYPTO --> SAF["SAF Export (.phvault / vCard)"]
-    CRYPTO -->|"standard flavor network permission"| SYNC["E2EE Sync (:core:sync)"]
+    CRYPTO -->|"standard flavor network permission"| SYNC["E2EE Sync & Updater (:core:sync)"]
     SYNC --> ALLOW["HostAllowlist & PharosHttpClient"]
     ALLOW --> AUDIT["NetworkAuditLogger"]
     ALLOW --> CLOUD["User Cloud (GDrive / Yandex / WebDAV / Proton SAF)"]
+    ALLOW --> GH["api.github.com (opt-in releases only)"]
 ```
 
-## Build, R8 release configuration & signing
+## Build, release configuration & signing
 
-- Toolchain: JDK 17, AGP `8.12.3`, Kotlin `2.2.21`, KSP `2.2.21-2.0.5`, `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
-- All six app modules enable `minifyEnabled true` and `shrinkResources true` for `release` builds using `proguard-android-optimize.txt`, per-module `proguard-rules.pro` (source path scrubbing via `-renamesourcefileattribute SourceFile`, Room/ViewModel/provider keeps), and `:core:sync/consumer-rules.pro` (WorkManager and `SyncDatabase` keeps).
-- Verified `offline` release unsigned APK sizes:
-
-| Module | `offline` release APK (unsigned) |
-| --- | --- |
-| `:app-files` | `1.95 MB` |
-| `:app-clock` | `2.13 MB` |
-| `:app-dialer` | `2.30 MB` |
-| `:app-notes` | `2.30 MB` |
-| `:app-calendar` | `2.44 MB` |
-| `:app-contacts` | `2.44 MB` |
-
-- Reproducible signing reads `SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, and `SIGNING_KEY_PASSWORD` from the environment only; keystores live outside version control.
-- Public OAuth Client IDs are injected at build time into `BuildConfig.PHAROS_GDRIVE_CLIENT_ID` and `BuildConfig.PHAROS_YANDEX_CLIENT_ID` (see [OAUTH_SETUP.md](OAUTH_SETUP.md)).
+- Toolchain: JDK 17, AGP `8.12.3`, Kotlin `2.2.21`, KSP `2.2.21-2.0.5`, Compose UI/Foundation `1.9.4`, Material 3 `1.4.0-beta01`, Room `2.8.1`, WorkManager `2.10.1`, Coroutines `1.10.2`, `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
+- All 7 app modules configure `minifyEnabled true` and `shrinkResources true` for `release` builds with `proguard-android-optimize.txt`, per-module `proguard-rules.pro` (plus `proguard-rules-standard.pro` in `:app-files` for `standard` remote protocol clients), and `:core:sync/consumer-rules.pro` (WorkManager and `SyncDatabase` keeps).
+- Release signing reads `SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, and `SIGNING_KEY_PASSWORD` from environment variables only; keystores stay outside version control.
+- Public OAuth Client IDs are injected at build time into `BuildConfig.PHAROS_GDRIVE_CLIENT_ID` and `BuildConfig.PHAROS_YANDEX_CLIENT_ID` for all 7 apps (see [OAUTH_SETUP.md](OAUTH_SETUP.md)).
 
 ## Cross-cutting invariants
 
-- **Zero telemetry**: no analytics, crash reporters, ad IDs, Firebase, or Google Play Services in any module.
-- **Encrypted before transport**: `:core:sync` uploads ciphertext envelopes only (`PHAR02` snapshots at `pharos-sync/<appId>/snapshot.phvault`).
-- **Least privilege & strict egress**: `HostAllowlist` permits only HTTPS to documented Google/Yandex endpoints and explicitly configured user WebDAV hosts (optional HTTP only for private RFC 1918 / loopback LAN addresses). `PharosHttpClient` disables automatic redirects and validates every manual hop (max 3).
-- **Safe network audit logging**: `NetworkAuditLogger` records request metadata only — never tokens, passwords, authorization headers, or request/response bodies.
-- **Single-source legal notices**: `SupportLinks` and `PharosAboutSupportSheet` display GPL-3.0-or-later §7(b) attribution to Pharos Team, the original repository URL (`https://github.com/team-ph4r0s/AtelierContacts`), and the voluntary support link (`https://app.lava.top/pharosteam`).
+- **Zero telemetry**: no analytics SDKs, crash reporters, advertising IDs, Firebase, or Google Play Services in any module.
+- **Ciphertext before transport**: `:core:sync` uploads `PHAR02` envelopes only (`pharos-sync/<appId>/snapshot.phvault`).
+- **Strict egress**: `HostAllowlist` permits only HTTPS to documented Google/Yandex endpoints and explicitly configured user WebDAV hosts (plaintext HTTP allowed only when `allowInsecureLocalLan` is enabled for RFC 1918 or loopback addresses). `PharosHttpClient` disables automatic redirects and validates every manual hop.
+- **Safe network auditing**: `NetworkAuditLogger` records request metadata only — never tokens, passwords, authorization headers, or request/response bodies.
+- **Attribution & license**: GPL-3.0-or-later §7(b) attribution lives in `SupportLinks` and `PharosAboutSupportSheet`, referencing Pharos Team (`@team-ph4r0s`, `@Johnny-Wickky`, `@ph4r0s-team`, `@bezpaniki-arch`, `@ghostoftheeleven`), the suite repository (`https://github.com/team-ph4r0s/PharosSuite`), and the voluntary support link (`https://app.lava.top/pharosteam`).

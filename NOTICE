@@ -1,4 +1,4 @@
-PharosContacts and the Pharos Suite
+Pharos Suite
 Attribution & Community Support Notice
 ======================================
 
@@ -8,13 +8,15 @@ See the LICENSE file for the full text.
 
 Original Project
 ----------------
-Repository: https://github.com/team-ph4r0s/AtelierContacts
+Repository: https://github.com/team-ph4r0s/PharosSuite
 Organization: Pharos Team (https://github.com/team-ph4r0s)
 
-Authors & Maintainers:
+Organization Accounts:
   - @team-ph4r0s
-  - @Johnny-Wickky
   - @ph4r0s-team
+
+Developers:
+  - @Johnny-Wickky
   - @bezpaniki-arch
   - @ghostoftheeleven
 
@@ -22,16 +24,16 @@ Required Legal & Attribution Preservation (GPL-3.0 Section 7(b))
 ----------------------------------------------------------------
 Forks, mirrors, and derivative works must preserve the copyright notice,
 the GPL-3.0-or-later license text, the original repository URL above, and
-attribution to Pharos Team and the listed authors in source code,
+attribution to Pharos Team and all five listed handles in source code,
 documentation, and the application's Appropriate Legal Notices (including
 the About screen and README).
 
 Community Support Request
 -------------------------
-Pharos Suite is maintained as independent open-source software. If you fork,
-republish, or redistribute this project, we respectfully ask that you keep
-the Pharos Team support link in your README and in the application About
-screen:
+Pharos Suite is built and maintained independently by three developers under
+the Pharos Team umbrella. If you fork, republish, or redistribute this project,
+we respectfully ask that you keep the voluntary Pharos Team support link in
+your README and in the application About screen:
 
   https://app.lava.top/pharosteam
 
@@ -42,5 +44,5 @@ redistribute the software.
 
 Privacy & Open-Source Commitment
 --------------------------------
-Pharos Suite is 100% open-source software with zero telemetry, zero
-analytics, zero crash reporting SDKs, and zero advertisements.
+Pharos Suite is open-source software with zero telemetry, zero analytics,
+zero crash reporting SDKs, and zero advertisements.
