@@ -95,7 +95,7 @@ class T9AndNormalizerTest {
         val orgMatch = T9Matcher.match(
             digitQuery = "283",
             displayName = "Иван",
-            organization = "Atelier Studio"
+            organization = "Avenue Studio"
         )
         assertTrue(orgMatch.matched)
         assertTrue(orgMatch.highlightRanges.isEmpty())
@@ -225,9 +225,9 @@ class T9AndNormalizerTest {
             id = 42L,
             displayName = "Андрей Соколов",
             phones = listOf("+7 (999) 123-45-67"),
-            emails = listOf("a.sokolov@atelier.dev"),
+            emails = listOf("a.sokolov@pharos.dev"),
             note = "Шиномонтаж",
-            organization = "Atelier Motors",
+            organization = "Pharos Motors",
             title = "Mechanic",
             tags = setOf("VIP")
         )
@@ -242,7 +242,7 @@ class T9AndNormalizerTest {
         assertTrue(NameAndNoteNormalizer.matches("ibyjvjynf;", contact)) // "шиномонтаж"
 
         // Email, organization, title, tag
-        assertTrue(NameAndNoteNormalizer.matches("atelier.dev", contact))
+        assertTrue(NameAndNoteNormalizer.matches("pharos.dev", contact))
         assertTrue(NameAndNoteNormalizer.matches("motors", contact))
         assertTrue(NameAndNoteNormalizer.matches("mechanic", contact))
         assertTrue(NameAndNoteNormalizer.matches("vip", contact))

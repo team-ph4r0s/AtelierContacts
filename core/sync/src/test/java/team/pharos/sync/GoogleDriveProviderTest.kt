@@ -150,7 +150,7 @@ class GoogleDriveProviderTest {
             boundaryGenerator = { "test-boundary-1" }
         )
 
-        val remoteKey = "pharos-sync/atelier-contacts/snapshot.phvault"
+        val remoteKey = "pharos-sync/pharos-contacts/snapshot.phvault"
         val initialCiphertext = byteArrayOf(0x50, 0x48, 0x41, 0x52, 0x30, 0x32, 0x01, 0x7F, -0x01, 0x00)
         val updatedCiphertext = byteArrayOf(0x50, 0x48, 0x41, 0x52, 0x30, 0x32, 0x02, 0x44, -0x10, 0x09)
 
