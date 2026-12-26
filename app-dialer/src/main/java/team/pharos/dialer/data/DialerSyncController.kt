@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
@@ -154,19 +155,18 @@ class DialerSyncController(
             )
             val resolver = appContext.contentResolver
             val outputStream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (_: IllegalArgumentException) {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: UnsupportedOperationException) {
-                resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(
-                IOException(
-                    localized(
-                        "Не удалось открыть выбранный файл для записи",
-                        "Unable to open destination file"
+                SafFileHelper.openTruncatedOutputStream(resolver, uri)
+            } catch (error: IOException) {
+                return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл для записи",
+                            "Unable to open destination file"
+                        ),
+                        error
                     )
                 )
-            )
+            }
 
             outputStream.use { stream ->
                 stream.write(encryptedBytes)
@@ -415,7 +415,7 @@ class DialerSyncController(
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
-            runCatching { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+            runCatchingCancellable { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
                 clock.seed(persisted)
             }
             val localEntities = toSyncEntities(localPayload, clock)

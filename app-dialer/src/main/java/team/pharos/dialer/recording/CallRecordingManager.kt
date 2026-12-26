@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import team.pharos.common.runCatchingCancellable
+import team.pharos.crypto.KeystoreKeyInvalidatedException
 import team.pharos.dialer.data.PharosDialerDatabase
 
 class CallRecordingManager(context: Context) {
@@ -179,12 +181,15 @@ class CallRecordingManager(context: Context) {
                 }
             }
             if (shouldAbort) {
-                runCatching { recorder.cancelAndDelete() }
-                recorder.secureWipeAndDelete(metadata.outputFile)
-                if (metadata.outputFile != tempFile) {
-                    recorder.secureWipeAndDelete(tempFile)
+                try {
+                    runCatchingCancellable { recorder.cancelAndDelete() }
+                } finally {
+                    recorder.secureWipeAndDelete(metadata.outputFile)
+                    if (metadata.outputFile != tempFile) {
+                        recorder.secureWipeAndDelete(tempFile)
+                    }
+                    stopFgsIfIdle()
                 }
-                stopFgsIfIdle()
                 return@launch
             }
 
@@ -332,7 +337,7 @@ class CallRecordingManager(context: Context) {
                 // Ensure any in-flight start() finishes and aborts cleanly before stopping/sealing.
                 snapshot.pendingStartJob?.join()
 
-                val completed = runCatching { recorder.stop() }.getOrNull()
+                val completed = runCatchingCancellable { recorder.stop() }.getOrNull()
                 completedTempFile = completed?.tempFile
                 val targetFile = completed?.tempFile ?: session.tempFile
                 if (completed != null) {
@@ -360,10 +365,17 @@ class CallRecordingManager(context: Context) {
                                 waveformPeaks = completed.waveformPeaks
                             )
                             if (sealResult.isFailure) {
-                                failureMessage = localized(
-                                    "Не удалось зашифровать и сохранить запись.",
-                                    "Failed to encrypt and save recording."
-                                )
+                                failureMessage = if (sealResult.exceptionOrNull() is KeystoreKeyInvalidatedException) {
+                                    localized(
+                                        "Ключ шифрования записей стал недоступен. Запись не сохранена.",
+                                        "Recording encryption key is unavailable. Recording was not saved."
+                                    )
+                                } else {
+                                    localized(
+                                        "Не удалось зашифровать и сохранить запись.",
+                                        "Failed to encrypt and save recording."
+                                    )
+                                }
                             }
                         }
                     }
@@ -412,10 +424,13 @@ class CallRecordingManager(context: Context) {
         if (!snapshot.sealingNow) {
             _recordingState.value = RecordingState(status = RecordingStatus.IDLE)
             scope.launch {
-                snapshot.pendingStartJob?.join()
-                runCatching { recorder.cancelAndDelete() }
-                snapshot.session?.tempFile?.let { recorder.secureWipeAndDelete(it) }
-                stopFgsIfIdle()
+                try {
+                    snapshot.pendingStartJob?.join()
+                    runCatchingCancellable { recorder.cancelAndDelete() }
+                } finally {
+                    snapshot.session?.tempFile?.let { recorder.secureWipeAndDelete(it) }
+                    stopFgsIfIdle()
+                }
             }
         }
     }

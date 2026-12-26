@@ -82,7 +82,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,7 +90,9 @@ import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
 import team.pharos.common.SupportLinks
+import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.BuildConfig
 import team.pharos.contacts.R
 import team.pharos.contacts.core.VCardSerializer
@@ -388,7 +389,7 @@ fun PharosContactsApp(
         scope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingCancellable {
                         writeVCardSelectionToUri(resolver, uri, contactsToExport)
                     }
                 }
@@ -398,8 +399,8 @@ fun PharosContactsApp(
             result.onSuccess { count ->
                 viewModel.clearSelection()
                 showNotice("$vCardExportedLabel ($count)")
-            }.onFailure { error ->
-                showNotice(error.message?.takeIf { it.isNotBlank() } ?: vCardExportFailedMsg)
+            }.onFailure {
+                showNotice(vCardExportFailedMsg)
             }
         }
     }
@@ -1674,7 +1675,11 @@ private fun SyncPassphrasePromptDialog(
                     }
                     val chars = passphraseText.toCharArray()
                     passphraseText = ""
-                    onConfirm(chars)
+                    try {
+                        onConfirm(chars)
+                    } finally {
+                        chars.fill('\u0000')
+                    }
                 }
             ) {
                 Text(
@@ -1828,7 +1833,11 @@ private fun TransferVaultPassphraseDialog(
                     val chars = passphraseText.toCharArray()
                     passphraseText = ""
                     confirmText = ""
-                    onConfirm(chars)
+                    try {
+                        onConfirm(chars)
+                    } finally {
+                        chars.fill('\u0000')
+                    }
                 }
             ) {
                 Text(
@@ -1881,17 +1890,8 @@ private fun writeVCardSelectionToUri(
     uri: Uri,
     contacts: List<ContactRecord>
 ): Int {
-    val bytes = VCardSerializer.serialize(contacts)
-    val outputStream = try {
-        resolver.openOutputStream(uri, "wt")
-    } catch (_: IllegalArgumentException) {
-        resolver.openOutputStream(uri, "w")
-    } catch (_: UnsupportedOperationException) {
-        resolver.openOutputStream(uri, "w")
-    } ?: throw IOException("Unable to open destination file")
-    outputStream.use { stream ->
-        stream.write(bytes)
-        stream.flush()
+    SafFileHelper.writeBytesAfterPrepare(resolver, uri) {
+        VCardSerializer.serialize(contacts)
     }
     return contacts.size
 }

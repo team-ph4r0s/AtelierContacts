@@ -95,6 +95,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import team.pharos.common.runCatchingCancellable
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
@@ -1832,7 +1833,7 @@ private suspend fun measureAudioSource(
         val rawBufferBytes = maxOf(minBufferBytes * 2, minTargetBytes)
         val alignedBufferBytes = if (rawBufferBytes % 2 == 0) rawBufferBytes else rawBufferBytes + 1
 
-        val candidate = runCatching {
+        val candidate = runCatchingCancellable {
             AudioRecord(
                 source.audioSource,
                 candidateRate,
@@ -1850,7 +1851,7 @@ private suspend fun measureAudioSource(
         val attached = recorderGuard.attach(runId, candidate)
             ?: return SourceProbeResult(source = source, status = ProbeSourceStatus.CANCELLED)
 
-        val started = runCatching {
+        val started = runCatchingCancellable {
             attached.startRecording()
             attached.recordingState == AudioRecord.RECORDSTATE_RECORDING
         }.getOrDefault(false)

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import team.pharos.common.ContactRecord
 import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.BuildConfig
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.sync.SyncProviderType
@@ -259,8 +260,8 @@ class ContactsSyncController(
         inlineError: String? = null
     ): SyncSetupUiState = withContext(ioDispatcher) {
         val dao = syncDao()
-        val storedConfig = runCatching { dao.getProviderConfig(APP_ID) }.getOrNull()
-        val conflicts = runCatching { dao.countConflicts(APP_ID) }.getOrDefault(0)
+        val storedConfig = runCatchingCancellable { dao.getProviderConfig(APP_ID) }.getOrNull()
+        val conflicts = runCatchingCancellable { dao.countConflicts(APP_ID) }.getOrDefault(0)
 
         val configuredProvider = getSavedProvider()
             ?: storedConfig
@@ -334,7 +335,7 @@ class ContactsSyncController(
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
-            runCatching { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+            runCatchingCancellable { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
                 clock.seed(persisted)
             }
 
@@ -383,7 +384,7 @@ class ContactsSyncController(
                         saveLastSnapshotHash(rawResult.snapshotHash)
                     }
                     if (rawResult.conflicts.isNotEmpty()) {
-                        runCatching {
+                        runCatchingCancellable {
                             syncDao().upsertConflicts(rawResult.conflicts.map { it.toEntity(APP_ID) })
                         }
                     }
@@ -456,7 +457,7 @@ class ContactsSyncController(
         lastSyncMillis: Long,
         snapshotHash: String?
     ) {
-        runCatching {
+        runCatchingCancellable {
             val dao = syncDao()
             val existing = dao.getProviderConfig(APP_ID)
             val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }

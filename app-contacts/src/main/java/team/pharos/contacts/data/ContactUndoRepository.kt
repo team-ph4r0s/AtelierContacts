@@ -3,6 +3,7 @@ package team.pharos.contacts.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import team.pharos.common.ContactRecord
+import team.pharos.common.runCatchingCancellable
 
 /**
  * Coordinates the Room undo operation journal and soft-delete trash bin using
@@ -110,7 +111,7 @@ class ContactUndoRepository(
     ): Result<ContactRecord> {
         val entry = dao.getTrashedContact(trashId)
             ?: return Result.failure(NoSuchElementException("Trash entry not found"))
-        val decoded = runCatching { ContactSnapshotCodec.decode(entry.snapshotJson) }.getOrNull()
+        val decoded = runCatchingCancellable { ContactSnapshotCodec.decode(entry.snapshotJson) }.getOrNull()
             ?: return Result.failure(IllegalStateException("Trashed contact snapshot is invalid or corrupted"))
         val committed = try {
             commitWrite(decoded)
@@ -132,7 +133,7 @@ class ContactUndoRepository(
     )
     suspend fun restoreFromTrash(trashId: Long): ContactRecord? {
         val entry = dao.getTrashedContact(trashId) ?: return null
-        val decoded = runCatching { ContactSnapshotCodec.decode(entry.snapshotJson) }.getOrNull()
+        val decoded = runCatchingCancellable { ContactSnapshotCodec.decode(entry.snapshotJson) }.getOrNull()
             ?: return null
         dao.deleteTrashedContact(trashId)
         return decoded
@@ -154,7 +155,7 @@ class ContactUndoRepository(
     private fun decodeSnapshotContacts(raw: String): List<ContactRecord>? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        return runCatching {
+        return runCatchingCancellable {
             when (trimmed[0]) {
                 '[' -> ContactSnapshotCodec.decodeList(trimmed)
                 '{' -> listOf(ContactSnapshotCodec.decode(trimmed))

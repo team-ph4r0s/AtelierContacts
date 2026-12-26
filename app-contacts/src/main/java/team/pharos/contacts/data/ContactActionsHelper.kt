@@ -246,17 +246,21 @@ object ContactActionsHelper {
         return runCatchingCancellable {
             val baseName = sanitizeFileName(contact.displayName, "contact")
             val file = createSharedCacheFile(context, "$baseName.vcf") ?: return@runCatchingCancellable false
-            file.writeText(vCardText, Charsets.UTF_8)
-            val shared = shareCacheFile(
-                context = context,
-                file = file,
-                mimeType = "text/x-vcard",
-                chooserTitle = contact.displayName.ifBlank { null }
-            )
-            if (!shared) {
-                runCatching { file.delete() }
+            var shared = false
+            try {
+                file.writeText(vCardText, Charsets.UTF_8)
+                shared = shareCacheFile(
+                    context = context,
+                    file = file,
+                    mimeType = "text/x-vcard",
+                    chooserTitle = contact.displayName.ifBlank { null }
+                )
+                shared
+            } finally {
+                if (!shared) {
+                    runCatching { file.delete() }
+                }
             }
-            shared
         }.getOrDefault(false)
     }
 
@@ -265,23 +269,26 @@ object ContactActionsHelper {
         return runCatchingCancellable {
             val baseName = sanitizeFileName(displayName, "contact_qr")
             val file = createSharedCacheFile(context, "$baseName.png") ?: return@runCatchingCancellable false
-            val saved = FileOutputStream(file).use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            var shared = false
+            try {
+                val saved = FileOutputStream(file).use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+                if (!saved) {
+                    return@runCatchingCancellable false
+                }
+                shared = shareCacheFile(
+                    context = context,
+                    file = file,
+                    mimeType = "image/png",
+                    chooserTitle = displayName.ifBlank { null }
+                )
+                shared
+            } finally {
+                if (!shared) {
+                    runCatching { file.delete() }
+                }
             }
-            if (!saved) {
-                runCatching { file.delete() }
-                return@runCatchingCancellable false
-            }
-            val shared = shareCacheFile(
-                context = context,
-                file = file,
-                mimeType = "image/png",
-                chooserTitle = displayName.ifBlank { null }
-            )
-            if (!shared) {
-                runCatching { file.delete() }
-            }
-            shared
         }.getOrDefault(false)
     }
 

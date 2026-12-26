@@ -103,18 +103,21 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.KeystoreKeyInvalidatedException
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -1407,55 +1410,59 @@ private suspend fun shareDecryptedRecording(
     sourceFile: File,
     recording: CallRecordingEntity,
     chooserTitle: String
-): Result<Unit> = runCatching {
+): Result<Unit> = runCatchingCancellable {
     val appContext = context.applicationContext ?: context
     val format = resolveRecordingFormat(recording.format)
-    val shareFile = withContext(Dispatchers.IO) {
-        val sharedDir = File(appContext.cacheDir, SHARED_DIR_NAME)
-        if (!sharedDir.exists() && !sharedDir.mkdirs() && !sharedDir.isDirectory) {
-            error("Unable to create shared cache directory")
-        }
-        SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CLEANUP_AGE_MS)
+    val createdShareFile = AtomicReference<File?>(null)
+    var handedOffToChooser = false
+    try {
+        val shareFile = withContext(Dispatchers.IO) {
+            val sharedDir = File(appContext.cacheDir, SHARED_DIR_NAME)
+            if (!sharedDir.exists() && !sharedDir.mkdirs() && !sharedDir.isDirectory) {
+                error("Unable to create shared cache directory")
+            }
+            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CLEANUP_AGE_MS)
 
-        val target = File(sharedDir, "pharos_recording_${recording.id}.${format.extension}")
-        try {
+            val target = File(sharedDir, "pharos_recording_${recording.id}.${format.extension}")
+            createdShareFile.set(target)
             BufferedInputStream(FileInputStream(sourceFile), IO_COPY_BUFFER_BYTES).use { input ->
                 BufferedOutputStream(FileOutputStream(target), IO_COPY_BUFFER_BYTES).use { output ->
                     input.copyTo(output, IO_COPY_BUFFER_BYTES)
                 }
             }
-        } catch (error: Exception) {
-            if (target.exists()) {
-                runCatching { target.delete() }
-            }
-            throw error
+            target
         }
-        target
-    }
 
-    val uri = FileProvider.getUriForFile(
-        appContext,
-        "${appContext.packageName}.fileprovider",
-        shareFile
-    )
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = format.mimeType
-        putExtra(Intent.EXTRA_STREAM, uri)
-        clipData = ClipData.newRawUri(shareFile.name, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    try {
+        coroutineContext.ensureActive()
+
+        val uri = FileProvider.getUriForFile(
+            appContext,
+            "${appContext.packageName}.fileprovider",
+            shareFile
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = format.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(shareFile.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        coroutineContext.ensureActive()
         context.startActivity(chooser)
-    } catch (error: Exception) {
-        withContext(Dispatchers.IO) {
-            if (shareFile.exists()) {
-                runCatching { shareFile.delete() }
+        handedOffToChooser = true
+    } finally {
+        if (!handedOffToChooser) {
+            val orphan = createdShareFile.getAndSet(null)
+            if (orphan != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    if (orphan.exists()) {
+                        runCatching { orphan.delete() }
+                    }
+                }
             }
         }
-        throw error
     }
 }
 

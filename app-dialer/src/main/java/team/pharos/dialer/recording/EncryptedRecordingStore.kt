@@ -149,6 +149,7 @@ class EncryptedRecordingStore(
             val insertedId = PharosDialerDatabase.getInstance(appContext)
                 .dialerDao()
                 .insertRecording(entity)
+            destFile = null
             try {
                 purgeExpiredIfConfigured()
             } catch (cancelled: CancellationException) {
@@ -207,7 +208,7 @@ class EncryptedRecordingStore(
                     val peekedBytes = readPrefixBytes(input, headerMagic)
                     input.reset()
 
-                    BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES).use { output ->
+                    FileOutputStream(target).use { output ->
                         if (peekedBytes == FORMAT_MAGIC_BYTES && PharosVaultStream.isPhrk01(headerMagic)) {
                             PharosVaultStream.decryptStreamWithKey(
                                 input = input,
