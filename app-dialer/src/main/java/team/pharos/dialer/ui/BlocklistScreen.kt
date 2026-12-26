@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -446,7 +447,7 @@ private fun RuleTestResultRow(decision: BlockDecision) {
             text = text,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             color = tint,
-            maxLines = if (isLargeFontScale) 4 else 2,
+            maxLines = if (isLargeFontScale) 4 else 3,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -530,7 +531,7 @@ private fun BlocklistRuleRow(
                         text = rule.pattern,
                         style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -545,7 +546,7 @@ private fun BlocklistRuleRow(
                     text = rule.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -583,8 +584,8 @@ private fun MatchTypeBadge(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = tint,
-            maxLines = 1,
-            softWrap = false,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -643,7 +644,7 @@ private fun AddBlocklistRuleDialog(
                             Text(
                                 text = hintText,
                                 modifier = Modifier.weight(1f),
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.width(PharosSpacing.xs))
@@ -855,8 +856,8 @@ private fun MatchTypeSelectorRow(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

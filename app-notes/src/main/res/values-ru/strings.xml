@@ -235,6 +235,8 @@
     <string name="notes_voice_permission_title">Нужен доступ к микрофону</string>
     <string name="notes_voice_permission_body">Записи сохраняются локально внутри этой заметки на вашем устройстве.</string>
     <string name="notes_voice_permission_grant">Разрешить доступ к микрофону</string>
+    <string name="notes_voice_open_settings">Открыть настройки приложения</string>
+    <string name="notes_voice_legal_reminder">Записывайте разговоры с другими людьми только с их согласия — в ряде стран скрытая запись незаконна и ведётся на ваш страх и риск.</string>
     <string name="notes_voice_status_ready">Готово к записи</string>
     <string name="notes_voice_status_recording">Запись</string>
     <string name="notes_voice_status_preview">Готово к прослушиванию</string>
@@ -302,6 +304,14 @@
     <string name="notes_editor_export_txt">Экспорт текста (.txt)</string>
     <string name="notes_editor_export_html">Экспорт HTML (.html)</string>
     <string name="notes_editor_export_pdf">Экспорт PDF (.pdf)</string>
+    <string name="notes_editor_create_calendar_event">Создать событие в календаре</string>
+    <string name="notes_editor_send_message">Отправить через PharosMessages</string>
+    <string name="notes_editor_open_contact">Открыть или создать контакт</string>
+    <string name="notes_editor_open_files">Открыть PharosFiles</string>
+    <string name="notes_interop_calendar_unavailable">PharosCalendar не установлен на этом устройстве</string>
+    <string name="notes_interop_messages_unavailable">На устройстве нет доступного приложения для сообщений</string>
+    <string name="notes_interop_contacts_unavailable">PharosContacts не установлен на этом устройстве</string>
+    <string name="notes_interop_files_unavailable">PharosFiles не установлен на этом устройстве</string>
 
     <!-- Knowledge graph & backlinks -->
     <string name="notes_graph_title">Граф знаний</string>

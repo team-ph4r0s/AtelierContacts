@@ -88,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -119,7 +120,7 @@ private const val MIN_TEMPLATE_DURATION_MINUTES = 15
 private const val MINUTES_PER_HOUR = 60
 private const val MINUTES_PER_DAY = 1440
 private const val ALPHA_MASK_SHIFT = 24
-private const val INPUT_MAX_LINES = 2
+private const val INPUT_MAX_LINES = 3
 private const val DATE_PATTERN_SAME_YEAR = "EEE, d MMM"
 private const val DATE_PATTERN_WITH_YEAR = "EEE, d MMM yyyy"
 private const val TIME_PATTERN_24H = "HH:mm"
@@ -329,7 +330,7 @@ fun QuickEntrySheetContent(
             placeholder = {
                 Text(
                     text = stringResource(R.string.quick_entry_input_placeholder),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
@@ -518,7 +519,7 @@ private fun QuickEntryHeader(
             text = stringResource(R.string.quick_entry_title),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -565,8 +566,7 @@ private fun ParsedPreviewChip(
                     fontFeatureSettings = PharosTextStyles.tabularNumberCaption.fontFeatureSettings
                 ),
                 color = style.contentColor,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -612,7 +612,7 @@ private fun SummaryBanner(
                         fontWeight = FontWeight.Medium
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -629,6 +629,7 @@ private fun SummaryBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CalendarSelectorStrip(
     calendars: List<CalendarDescriptor>,
@@ -644,20 +645,16 @@ private fun CalendarSelectorStrip(
             text = stringResource(R.string.editor_section_calendar),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PharosSpacing.xxs)
         )
-        LazyRow(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-            contentPadding = PaddingValues(horizontal = 0.dp)
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
-            items(
-                items = calendars,
-                key = { it.id },
-                contentType = { "calendar_chip" }
-            ) { calendar ->
+            calendars.forEach { calendar ->
                 val isSelected = calendar.id == selectedCalendarId
                 val dotColor = calendar.colorArgb.toComposeColorOr(fallbackColor)
                 FilterChip(
@@ -678,8 +675,7 @@ private fun CalendarSelectorStrip(
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            maxLines = 1,
-                            softWrap = false,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -703,6 +699,7 @@ private fun CalendarSelectorStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplatesStrip(
     templates: List<EventTemplateEntity>,
@@ -723,21 +720,17 @@ private fun TemplatesStrip(
                 text = stringResource(R.string.quick_entry_templates_label),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = PharosSpacing.xxs)
             )
         }
-        LazyRow(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
-            items(
-                items = templates,
-                key = { it.id },
-                contentType = { "template_chip" }
-            ) { template ->
+            templates.forEach { template ->
                 TemplateChip(
                     template = template,
                     isSelected = template.id == appliedTemplateId,
@@ -745,15 +738,10 @@ private fun TemplatesStrip(
                     onDeleteRequest = { onRequestDeleteTemplate(template) }
                 )
             }
-            item(
-                key = "save_as_template",
-                contentType = "save_as_template_chip"
-            ) {
-                SaveAsTemplateChip(
-                    enabled = canSaveTemplate,
-                    onClick = onSaveCurrentAsTemplate
-                )
-            }
+            SaveAsTemplateChip(
+                enabled = canSaveTemplate,
+                onClick = onSaveCurrentAsTemplate
+            )
         }
     }
 }
@@ -808,9 +796,11 @@ private fun TemplateChip(
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(vertical = PharosSpacing.xxs)
             )
             if (durationLabel.isNotEmpty()) {
                 Text(
@@ -883,8 +873,7 @@ private fun SaveAsTemplateChip(
                 text = stringResource(R.string.quick_entry_save_template),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                 color = contentColor,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -921,8 +910,8 @@ private fun QuickEntryActionRow(
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = stringResource(R.string.quick_entry_more_options),
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -943,8 +932,8 @@ private fun QuickEntryActionRow(
             Text(
                 text = stringResource(R.string.quick_entry_action_add),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -991,8 +980,8 @@ private fun DeleteTemplateConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_delete_confirm),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1007,8 +996,8 @@ private fun DeleteTemplateConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

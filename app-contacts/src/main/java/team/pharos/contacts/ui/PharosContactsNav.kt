@@ -81,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -545,6 +546,9 @@ fun PharosContactsApp(
     }
 
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
+    val calendarNotInstalledMsg = stringResource(R.string.interop_calendar_not_installed)
+    val dialerNotInstalledMsg = stringResource(R.string.interop_dialer_not_installed)
+    val filesNotInstalledMsg = stringResource(R.string.interop_files_not_installed)
     val updateUpToDateMsg = navLocalized(
         "Установлена актуальная версия",
         "You're up to date"
@@ -1074,6 +1078,11 @@ fun PharosContactsApp(
                         viewModel.refreshSyncSetupState()
                         showCloudSync = true
                     }
+                },
+                onOpenPharosFiles = {
+                    if (!PharosInteropRouter.openFilesPath(context)) {
+                        showNotice(filesNotInstalledMsg)
+                    }
                 }
             )
         }
@@ -1107,7 +1116,12 @@ fun PharosContactsApp(
                     viewModel.refreshSyncSetupState()
                     showCloudSync = true
                 },
-                onOpenAuditLog = { showAuditLog = true }
+                onOpenAuditLog = { showAuditLog = true },
+                onOpenPharosFiles = {
+                    if (!PharosInteropRouter.openFilesPath(context)) {
+                        showNotice(filesNotInstalledMsg)
+                    }
+                }
             )
         }
 
@@ -1226,6 +1240,35 @@ fun PharosContactsApp(
                 },
                 onCreateNote = {
                     createNoteForContact = activeDetailContact
+                },
+                onCreateCalendarEvent = {
+                    val eventTitle = activeDetailContact.displayName.trim().ifBlank { unnamedLabel }
+                    val opened = PharosInteropRouter.createCalendarEvent(
+                        context = context,
+                        title = eventTitle,
+                        epochDay = LocalDate.now().toEpochDay()
+                    )
+                    if (!opened) {
+                        showNotice(calendarNotInstalledMsg)
+                    }
+                },
+                onOpenCallRecordings = { primaryPhone ->
+                    val cleanedPhone = primaryPhone.trim()
+                    val opened = if (cleanedPhone.isNotEmpty()) {
+                        try {
+                            PharosInteropRouter.open(
+                                context = context,
+                                link = PharosDeepLink.OpenRecordings(filterPhone = cleanedPhone)
+                            )
+                        } catch (_: IllegalArgumentException) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    if (!opened) {
+                        showNotice(dialerNotInstalledMsg)
+                    }
                 }
             )
         }

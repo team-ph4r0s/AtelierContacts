@@ -1,5 +1,7 @@
 package team.pharos.files.core
 
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -19,6 +21,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
+import team.pharos.interop.PharosSuiteBackupCodec
 
 object ArchiveEngine {
     const val MAX_ENTRIES = 1000
@@ -28,6 +31,8 @@ object ArchiveEngine {
     private const val IO_BUFFER_BYTES = 8 * 1024
     private const val PIPE_BUFFER_BYTES = 64 * 1024
     private const val MAX_VAULT_STREAM_BYTES = MAX_UNCOMPRESSED_BYTES + 16L * 1024L * 1024L
+    private const val MAX_SUITE_PLAINTEXT_BYTES = 65L * 1024L * 1024L
+    private val PHSTE1_MAGIC_BYTES = PharosSuiteBackupCodec.MAGIC_TEXT.toByteArray(Charsets.US_ASCII)
     private const val TAR_BLOCK_SIZE = 512
     private const val MAX_TAR_ARCHIVE_BYTES =
         MAX_UNCOMPRESSED_BYTES + (MAX_ENTRIES + 2L) * TAR_BLOCK_SIZE * 2L
@@ -341,6 +346,10 @@ object ArchiveEngine {
     }
 
     fun listPhVault(vaultFile: File, passphrase: CharArray): List<ArchiveEntryInfo> {
+        return inspectPhVault(vaultFile, passphrase).entries
+    }
+
+    fun inspectPhVault(vaultFile: File, passphrase: CharArray): VaultInspectionResult {
         requireValidPassphrase(passphrase)
         val passwordCopy = passphrase.copyOf()
         var vaultIn: InputStream? = null
@@ -349,7 +358,7 @@ object ArchiveEngine {
         var decryptThread: Thread? = null
         val decryptError = AtomicReference<Throwable?>()
         var consumerError: Throwable? = null
-        var results: List<ArchiveEntryInfo> = emptyList()
+        var results = VaultInspectionResult(entries = emptyList())
 
         try {
             val activeVaultIn = vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
@@ -362,7 +371,8 @@ object ArchiveEngine {
             decryptThread = activeDecryptThread
 
             try {
-                results = listZipStream(activePipedIn)
+                val buffered = BufferedInputStream(activePipedIn, IO_BUFFER_BYTES)
+                results = inspectDecryptedVaultStream(buffered)
             } catch (error: Throwable) {
                 consumerError = error
             } finally {
@@ -476,6 +486,92 @@ object ArchiveEngine {
             zip.finish()
         }
         return entries.size
+    }
+
+    private class WipeableByteArrayOutputStream : ByteArrayOutputStream() {
+        override fun write(b: Int) {
+            ensureZeroedCapacity(count.toLong() + 1L)
+            buf[count] = b.toByte()
+            count += 1
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (off < 0 || off > b.size || len < 0 || len > b.size - off) {
+                throw IndexOutOfBoundsException()
+            }
+            if (len == 0) return
+            ensureZeroedCapacity(count.toLong() + len.toLong())
+            System.arraycopy(b, off, buf, count, len)
+            count += len
+        }
+
+        private fun ensureZeroedCapacity(minCapacity: Long) {
+            require(minCapacity <= Int.MAX_VALUE.toLong()) { "Buffer exceeds supported size" }
+            val target = minCapacity.toInt()
+            if (target <= buf.size) return
+            val doubled = buf.size.toLong() * 2L
+            val newSize = maxOf(doubled, minCapacity).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val next = ByteArray(newSize)
+            System.arraycopy(buf, 0, next, 0, count)
+            buf.fill(0)
+            buf = next
+        }
+
+        fun wipe() {
+            buf.fill(0)
+            reset()
+        }
+    }
+
+    private fun inspectDecryptedVaultStream(buffered: BufferedInputStream): VaultInspectionResult {
+        buffered.mark(PHSTE1_MAGIC_BYTES.size + 2)
+        val header = ByteArray(PHSTE1_MAGIC_BYTES.size)
+        val read = readExactBytes(buffered, header)
+        buffered.reset()
+        if (read == PHSTE1_MAGIC_BYTES.size && header.contentEquals(PHSTE1_MAGIC_BYTES)) {
+            return inspectSuiteBackupStream(buffered)
+        }
+        return VaultInspectionResult(entries = listZipStream(buffered))
+    }
+
+    private fun inspectSuiteBackupStream(input: InputStream): VaultInspectionResult {
+        val output = WipeableByteArrayOutputStream()
+        var plainBytes = ByteArray(0)
+        var backupModules: List<team.pharos.interop.SuiteModuleSnapshot> = emptyList()
+        return try {
+            val buffer = ByteArray(IO_BUFFER_BYTES)
+            var totalRead = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                totalRead += read.toLong()
+                if (totalRead > MAX_SUITE_PLAINTEXT_BYTES) {
+                    throw SecurityException("Suite backup exceeds maximum allowed size")
+                }
+                output.write(buffer, 0, read)
+            }
+            plainBytes = output.toByteArray()
+            output.wipe()
+            val backup = PharosSuiteBackupCodec.decodePlain(plainBytes)
+            backupModules = backup.modules
+            val entries = backupModules.map { module ->
+                ArchiveEntryInfo(
+                    name = "${module.appId} (v${module.schemaVersion})",
+                    sizeBytes = module.payload.size.toLong(),
+                    isDirectory = false
+                )
+            }
+            VaultInspectionResult(
+                entries = entries,
+                ownerAppIds = backupModules.map { it.appId }
+            )
+        } finally {
+            output.wipe()
+            plainBytes.fill(0)
+            for (module in backupModules) {
+                module.payload.fill(0)
+            }
+        }
     }
 
     private fun listZipStream(input: InputStream): List<ArchiveEntryInfo> {

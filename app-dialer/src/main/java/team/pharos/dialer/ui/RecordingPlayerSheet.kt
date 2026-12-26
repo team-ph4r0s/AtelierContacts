@@ -24,6 +24,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -41,14 +43,18 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +88,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -255,9 +262,15 @@ fun RecordingPlayerSheetContent(
     onToggleStar: (CallRecordingEntity) -> Unit,
     onDelete: (CallRecordingEntity) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenContact: (() -> Unit)? = null,
+    onCreateCalendarEvent: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
+    }
     val appContext = context.applicationContext ?: context
     val store = remember(appContext) { EncryptedRecordingStore(appContext) }
     val haptics = rememberPharosHaptics()
@@ -619,6 +632,24 @@ fun RecordingPlayerSheetContent(
             }
         )
 
+        if (onOpenContact != null || onCreateCalendarEvent != null) {
+            InteropActionsRow(
+                isRu = isRu,
+                onOpenContact = onOpenContact?.let { callback ->
+                    {
+                        haptics.tick()
+                        callback()
+                    }
+                },
+                onCreateCalendarEvent = onCreateCalendarEvent?.let { callback ->
+                    {
+                        haptics.tick()
+                        callback()
+                    }
+                }
+            )
+        }
+
         if (shareError != null) {
             Text(
                 text = shareError.orEmpty(),
@@ -743,7 +774,7 @@ private fun RecordingHeader(
                 text = displayTitle,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (recording.contactName.isNotBlank() && formattedPhone.isNotBlank()) {
@@ -751,7 +782,7 @@ private fun RecordingHeader(
                     text = formattedPhone,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -759,7 +790,7 @@ private fun RecordingHeader(
                 text = metadataLine,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1302,6 +1333,81 @@ private fun NoteEditorSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InteropActionsRow(
+    isRu: Boolean,
+    onOpenContact: (() -> Unit)?,
+    onCreateCalendarEvent: (() -> Unit)?
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        if (onOpenContact != null) {
+            AssistChip(
+                onClick = onOpenContact,
+                label = {
+                    Text(
+                        text = if (isRu) "Открыть в PharosContacts" else "Open in PharosContacts",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                },
+                shape = SpeedChipShape,
+                colors = AssistChipDefaults.assistChipColors(
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    leadingIconContentColor = PharosTheme.colors.accentInk
+                ),
+                border = AssistChipDefaults.assistChipBorder(
+                    enabled = true,
+                    borderColor = PharosTheme.colors.hairline
+                ),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            )
+        }
+        if (onCreateCalendarEvent != null) {
+            AssistChip(
+                onClick = onCreateCalendarEvent,
+                label = {
+                    Text(
+                        text = if (isRu) "Событие в PharosCalendar" else "Event in PharosCalendar",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Event,
+                        contentDescription = null,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                },
+                shape = SpeedChipShape,
+                colors = AssistChipDefaults.assistChipColors(
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    leadingIconContentColor = PharosTheme.colors.accentInk
+                ),
+                border = AssistChipDefaults.assistChipBorder(
+                    enabled = true,
+                    borderColor = PharosTheme.colors.hairline
+                ),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            )
+        }
+    }
+}
+
 @Composable
 private fun BottomActionsRow(
     canShare: Boolean,
@@ -1337,7 +1443,8 @@ private fun BottomActionsRow(
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = stringResource(R.string.recording_player_share),
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1356,7 +1463,8 @@ private fun BottomActionsRow(
             Text(
                 text = stringResource(R.string.recording_player_delete),
                 color = PharosTheme.colors.danger,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

@@ -39,6 +39,15 @@
     <string name="clock_alarms_test_math">Проверить задачу</string>
     <string name="clock_alarms_toggle_cd">Переключить будильник на %1$s</string>
     <string name="clock_alarms_untitled">Будильник</string>
+    <string name="clock_alarms_more_actions_cd">Другие действия с будильником</string>
+    <string name="clock_alarms_create_calendar_event">Событие в PharosCalendar</string>
+    <string name="clock_alarms_create_note">Заметка в PharosNotes</string>
+    <string name="clock_alarms_calendar_not_installed">PharosCalendar не установлен на этом устройстве</string>
+    <string name="clock_alarms_notes_not_installed">PharosNotes не установлен на этом устройстве</string>
+    <string name="clock_exact_alarm_banner_title">Точные будильники отключены</string>
+    <string name="clock_exact_alarm_banner_body">Система может задерживать сигналы и таймеры. Разрешите точные будильники, чтобы они срабатывали вовремя.</string>
+    <string name="clock_exact_alarm_banner_action">Разрешить</string>
+    <string name="clock_exact_alarm_settings_unavailable">Не удалось открыть настройки точных будильников</string>
 
     <!-- Days of week -->
     <string name="clock_day_mon_short">Пн</string>

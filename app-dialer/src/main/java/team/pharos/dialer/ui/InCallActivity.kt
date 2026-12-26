@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.dialer.R
 import team.pharos.dialer.recording.CallRecordingManager
 import team.pharos.dialer.recording.RecordingStatus
 import team.pharos.dialer.telecom.ActiveCallUi
@@ -36,10 +37,6 @@ private const val DISCONNECT_FINISH_DELAY_MS = 1_200L
 private const val DTMF_TONE_DURATION_MS = 120L
 private const val PROXIMITY_WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1_000L
 private const val PROXIMITY_WAKE_LOCK_TAG = "PharosDialer:InCallProximity"
-private const val RECORD_AUDIO_DENIED_MESSAGE =
-    "Microphone permission is required to record calls."
-private const val RECORD_AUDIO_SETTINGS_HINT =
-    "Microphone permission is denied. Allow it in app settings to record calls."
 
 class InCallActivity : ComponentActivity() {
     private var proximityWakeLock: PowerManager.WakeLock? = null
@@ -48,6 +45,7 @@ class InCallActivity : ComponentActivity() {
     private var finishJob: Job? = null
     private var stopDtmfJob: Job? = null
     private var pendingRecordCall: ActiveCallUi? = null
+    private var pendingLegalConsentCall by mutableStateOf<ActiveCallUi?>(null)
     private var recordingPermissionError by mutableStateOf<String?>(null)
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
@@ -68,9 +66,9 @@ class InCallActivity : ComponentActivity() {
             recordingPermissionError = if (
                 shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
             ) {
-                RECORD_AUDIO_DENIED_MESSAGE
+                getString(R.string.in_call_mic_permission_denied)
             } else {
-                RECORD_AUDIO_SETTINGS_HINT
+                getString(R.string.in_call_mic_permission_settings)
             }
         }
     }
@@ -129,6 +127,29 @@ class InCallActivity : ComponentActivity() {
                     onAnswerWaiting = { callId -> CallController.answerWaitingCall(callId) },
                     onDeclineWaiting = { callId -> CallController.declineWaitingCall(callId) }
                 )
+
+                val consentCall = pendingLegalConsentCall
+                if (consentCall != null) {
+                    RecordingLegalWarningDialog(
+                        requireConsent = true,
+                        onConfirm = {
+                            pendingLegalConsentCall = null
+                            val currentConfig = recordingManager.config.value
+                            recordingManager.updateConfig(
+                                currentConfig.copy(legalConsentAcknowledged = true)
+                            )
+                            val liveCall = CallController.callState.value.calls
+                                .firstOrNull { it.callId == consentCall.callId }
+                                ?: consentCall
+                            if (liveCall.status != CallStatus.DISCONNECTED) {
+                                proceedWithRecordToggle(liveCall)
+                            }
+                        },
+                        onDismiss = {
+                            pendingLegalConsentCall = null
+                        }
+                    )
+                }
             }
         }
     }
@@ -149,6 +170,7 @@ class InCallActivity : ComponentActivity() {
 
     override fun onDestroy() {
         pendingRecordCall = null
+        pendingLegalConsentCall = null
         finishJob?.cancel()
         stopDtmfJob?.cancel()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -278,6 +300,16 @@ class InCallActivity : ComponentActivity() {
             return
         }
 
+        if (!recordingManager.config.value.legalConsentAcknowledged) {
+            pendingLegalConsentCall = call
+            return
+        }
+
+        proceedWithRecordToggle(call)
+    }
+
+    private fun proceedWithRecordToggle(call: ActiveCallUi) {
+        val recordingManager = CallRecordingManager.getInstance(applicationContext)
         recordingPermissionError = null
         val hasMicPermission = ContextCompat.checkSelfPermission(
             this,

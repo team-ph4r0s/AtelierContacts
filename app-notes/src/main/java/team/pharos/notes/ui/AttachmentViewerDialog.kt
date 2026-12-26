@@ -300,7 +300,7 @@ fun AttachmentViewerDialog(
                         text = displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = ViewerContentColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (scale > RESET_EPSILON && loadState is AttachmentLoadState.Loaded) {

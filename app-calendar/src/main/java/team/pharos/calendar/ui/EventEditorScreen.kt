@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -564,7 +565,8 @@ fun EventEditorScreen(
                         }
                     },
                     enabled = !isReadOnly,
-                    singleLine = true,
+                    singleLine = false,
+                    maxLines = 3,
                     isError = titleError,
                     label = { Text(stringResource(R.string.editor_field_title_label)) },
                     placeholder = { Text(stringResource(R.string.editor_field_title_placeholder)) },
@@ -609,7 +611,7 @@ fun EventEditorScreen(
                                 label = {
                                     Text(
                                         text = calendar.name,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -813,8 +815,7 @@ fun EventEditorScreen(
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontFeatureSettings = TABULAR_NUMBERS
                                         ),
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -949,7 +950,7 @@ fun EventEditorScreen(
                                         label = {
                                             Text(
                                                 text = attendee,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         },
@@ -998,8 +999,8 @@ fun EventEditorScreen(
                             text = stringResource(
                                 if (isTask) R.string.editor_delete_task else R.string.editor_delete_event
                             ),
-                            maxLines = 1,
-                            softWrap = false,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1111,8 +1112,8 @@ fun EventEditorScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_discard),
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1124,8 +1125,8 @@ fun EventEditorScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_keep_editing),
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1162,8 +1163,8 @@ fun EventEditorScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_delete),
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1175,8 +1176,8 @@ fun EventEditorScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_cancel),
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1224,7 +1225,7 @@ private fun EditorTopBar(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
@@ -1242,8 +1243,8 @@ private fun EditorTopBar(
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_save),
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1312,8 +1313,8 @@ private fun TypeSegmentedToggle(
             label = {
                 Text(
                     text = stringResource(R.string.editor_type_event),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1334,8 +1335,8 @@ private fun TypeSegmentedToggle(
             label = {
                 Text(
                     text = stringResource(R.string.editor_type_task),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1364,7 +1365,7 @@ private fun ScheduleEndpointRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
 
@@ -1397,8 +1398,7 @@ private fun ScheduleEndpointRow(
                             fontFeatureSettings = TABULAR_NUMBERS
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1423,8 +1423,7 @@ private fun ScheduleEndpointRow(
                                 fontFeatureSettings = TABULAR_NUMBERS
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1457,8 +1456,8 @@ private fun EditorDatePickerDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_confirm),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1470,8 +1469,8 @@ private fun EditorDatePickerDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1527,8 +1526,8 @@ private fun EditorTimePickerDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_confirm),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1540,8 +1539,8 @@ private fun EditorTimePickerDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1777,8 +1776,7 @@ private fun RecurrencePickerSheet(
                                 label = {
                                     Text(
                                         text = stringResource(labelRes),
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -1872,8 +1870,7 @@ private fun RecurrencePickerSheet(
                                     label = {
                                         Text(
                                             text = stringResource(labelRes),
-                                            maxLines = 1,
-                                            softWrap = false,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     },
@@ -1927,7 +1924,8 @@ private fun RecurrencePickerSheet(
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFeatureSettings = TABULAR_NUMBERS
                                     ),
-                                    maxLines = 1,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1944,8 +1942,8 @@ private fun RecurrencePickerSheet(
                         ) {
                             Text(
                                 text = stringResource(R.string.editor_action_cancel),
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1988,8 +1986,8 @@ private fun RecurrencePickerSheet(
                         ) {
                             Text(
                                 text = stringResource(R.string.editor_action_done),
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

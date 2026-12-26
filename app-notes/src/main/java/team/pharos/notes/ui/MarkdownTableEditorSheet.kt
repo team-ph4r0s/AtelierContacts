@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -250,14 +251,14 @@ private fun TableSheetHeader(
                 text = stringResource(R.string.notes_table_sheet_title),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = stringResource(R.string.notes_table_dimensions, columnCount, rowCount),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -625,10 +626,11 @@ private fun TableStructureActions(
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedButton(
                 onClick = onAddRow,
@@ -644,7 +646,7 @@ private fun TableStructureActions(
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
                     text = stringResource(R.string.notes_table_add_row),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -664,7 +666,7 @@ private fun TableStructureActions(
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
                     text = stringResource(R.string.notes_table_add_column),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -707,7 +709,7 @@ private fun TableSheetFooter(
         ) {
             Text(
                 text = stringResource(R.string.notes_table_insert),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

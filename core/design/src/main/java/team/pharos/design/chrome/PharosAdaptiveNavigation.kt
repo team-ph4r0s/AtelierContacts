@@ -40,13 +40,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,6 +68,9 @@ private val BadgeMinSize = 16.dp
 private val BadgeHorizontalPadding = 4.dp
 private val BadgeOffsetX = 11.dp
 private val BadgeOffsetY = (-3).dp
+private val NavBarOuterHorizontalPadding = 2.dp
+private val NavDestinationHorizontalPadding = 1.dp
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val NAV_ANIMATION_DURATION_MS = 140
 private const val NAV_SPRING_DAMPING = 0.78f
 private const val NAV_SPRING_STIFFNESS = 520f
@@ -109,7 +115,7 @@ fun PharosBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xxs)
+                    .padding(horizontal = NavBarOuterHorizontalPadding, vertical = PharosSpacing.xxs)
                     .selectableGroup(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -166,7 +172,7 @@ fun PharosNavRail(
                     )
                     .selectableGroup()
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = PharosSpacing.sm, horizontal = PharosSpacing.xxs),
+                    .padding(vertical = PharosSpacing.sm, horizontal = NavBarOuterHorizontalPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
@@ -217,6 +223,16 @@ private fun PharosNavDestination(
         label = "navContentColor"
     )
 
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val navLabelStyle = MaterialTheme.typography.labelMedium
+    val compactNavLabelStyle = remember(navLabelStyle) {
+        navLabelStyle.copy(
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            letterSpacing = (-0.2).sp
+        )
+    }
+
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(PharosCornerRadius.control))
@@ -225,7 +241,7 @@ private fun PharosNavDestination(
                 onClick = onClick,
                 role = Role.Tab
             )
-            .padding(vertical = PharosSpacing.xxs, horizontal = 2.dp),
+            .padding(vertical = PharosSpacing.xxs, horizontal = NavDestinationHorizontalPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -271,10 +287,12 @@ private fun PharosNavDestination(
         Spacer(modifier = Modifier.height(PharosSpacing.xxs))
         Text(
             text = item.label,
-            style = MaterialTheme.typography.labelMedium,
+            style = compactNavLabelStyle,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            maxLines = if (isLargeFontScale) 2 else 1,
+            softWrap = isLargeFontScale,
             overflow = TextOverflow.Ellipsis
         )
     }

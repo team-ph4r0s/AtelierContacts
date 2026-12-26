@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import team.pharos.calendar.R
@@ -278,7 +279,7 @@ private fun CalendarManagerHeader(
             text = stringResource(R.string.cal_manager_title),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -419,8 +420,7 @@ private fun DefaultCalendarBadge() {
             text = stringResource(R.string.cal_manager_default_badge),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = badgeFg,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 horizontal = BadgeHorizontalPadding,
@@ -457,7 +457,7 @@ private fun AddCalendarRow(
             text = stringResource(R.string.cal_manager_new_calendar),
             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
             color = accentInk,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -638,7 +638,7 @@ private fun SystemCalendarRow(
                     text = stringResource(R.string.event_detail_read_only),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -752,7 +752,7 @@ private fun CalendarEditorDialog(
                             text = stringResource(R.string.cal_manager_field_color_label),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (selectedSwatch != null) {
@@ -760,7 +760,7 @@ private fun CalendarEditorDialog(
                                 text = stringResource(selectedSwatch.labelResId),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -807,8 +807,8 @@ private fun CalendarEditorDialog(
                             R.string.cal_manager_action_create
                         }
                     ),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -820,8 +820,8 @@ private fun CalendarEditorDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -928,8 +928,8 @@ private fun DeleteCalendarConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_delete_confirm),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -941,8 +941,8 @@ private fun DeleteCalendarConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.editor_action_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

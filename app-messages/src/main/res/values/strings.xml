@@ -125,6 +125,10 @@
     <string name="detail_unarchive_action">Move to inbox</string>
     <string name="detail_block_sender_action">Block sender</string>
     <string name="detail_delete_thread_action">Delete conversation</string>
+    <string name="detail_save_as_note_action">Save as note</string>
+    <string name="detail_create_calendar_event_action">Create event in PharosCalendar</string>
+    <string name="detail_calendar_not_installed">PharosCalendar is not installed on this device</string>
+    <string name="detail_notes_not_installed">PharosNotes is not installed on this device</string>
     <string name="detail_sim_selector_cd">Selected SIM: %1$s</string>
     <string name="detail_sim_label">SIM %1$d · %2$s</string>
     <string name="detail_status_sending">Sending…</string>

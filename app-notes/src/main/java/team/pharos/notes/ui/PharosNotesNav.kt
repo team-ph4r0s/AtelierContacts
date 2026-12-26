@@ -111,6 +111,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -141,6 +142,7 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosInteropRouter
 import team.pharos.notes.BuildConfig
 import team.pharos.notes.R
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
@@ -169,6 +171,9 @@ private const val ALLOWED_RELEASE_HOST = "github.com"
 private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosNotes/"
 private const val DEFAULT_ZIP_FILENAME = "pharos-notes.zip"
 private const val DEFAULT_VAULT_FILENAME = "pharos-notes.phvault"
+private const val MAX_SMS_EXCERPT_CHARS = 180
+private val PHONE_CANDIDATE_REGEX = Regex("""(?<!\d)(?:\+?\(?\d[\d\s\-()]{5,}\d)(?!\d)""")
+private val ISO_DATE_ONLY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
 private val NotebookColorDotSize = 14.dp
 private val DefaultBadgeMaxWidth = 104.dp
@@ -214,6 +219,39 @@ private fun NoteExportFormat.toCleartextExportKind(): CleartextExportKind = when
 
 private fun navLocalized(ru: String, en: String): String =
     if (Locale.getDefault().language == "ru") ru else en
+
+private fun extractPhoneCandidate(title: String, body: String, tags: List<String>): String? {
+    val sources = listOf(title, body, tags.joinToString(" "))
+    for (source in sources) {
+        for (result in PHONE_CANDIDATE_REGEX.findAll(source)) {
+            val match = result.value.trim()
+            if (ISO_DATE_ONLY_REGEX.matches(match)) continue
+            val digitCount = match.count { it.isDigit() }
+            if (digitCount in 7..15) {
+                return match
+            }
+        }
+    }
+    return null
+}
+
+private fun buildNoteMessageExcerpt(title: String, body: String): String {
+    val cleanTitle = title.trim()
+    val cleanBody = body.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+    val combined = when {
+        cleanTitle.isNotEmpty() && cleanBody.isNotEmpty() -> "$cleanTitle — $cleanBody"
+        cleanTitle.isNotEmpty() -> cleanTitle
+        else -> cleanBody
+    }
+    return if (combined.length <= MAX_SMS_EXCERPT_CHARS) {
+        combined
+    } else {
+        combined.take(MAX_SMS_EXCERPT_CHARS - 1).trimEnd() + "…"
+    }
+}
 
 private fun cloudSignInUnavailableMessage(isOfflineFlavor: Boolean): String = if (isOfflineFlavor) {
     navLocalized(
@@ -759,6 +797,10 @@ private fun PharosNotesAppImpl(
     )
     val linkCopiedMessage = stringResource(R.string.notes_snackbar_link_copied)
     val copiedMessage = stringResource(R.string.notes_snackbar_copied)
+    val calendarUnavailableMessage = stringResource(R.string.notes_interop_calendar_unavailable)
+    val messagesUnavailableMessage = stringResource(R.string.notes_interop_messages_unavailable)
+    val contactsUnavailableMessage = stringResource(R.string.notes_interop_contacts_unavailable)
+    val filesUnavailableMessage = stringResource(R.string.notes_interop_files_unavailable)
 
     val showNotice: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -1420,6 +1462,42 @@ private fun PharosNotesAppImpl(
                 onPreviewAttachment = { attachment ->
                     previewAttachment = attachment
                 },
+                onCreateCalendarEvent = { noteTitle ->
+                    val opened = PharosInteropRouter.createCalendarEvent(
+                        context = context,
+                        title = noteTitle.ifBlank { null },
+                        epochDay = LocalDate.now().toEpochDay(),
+                    )
+                    if (!opened) {
+                        showNotice(calendarUnavailableMessage)
+                    }
+                },
+                onSendViaMessages = { noteTitle, noteBody ->
+                    val excerpt = buildNoteMessageExcerpt(noteTitle, noteBody)
+                    val opened = PharosInteropRouter.composeSms(
+                        context = context,
+                        body = excerpt.ifBlank { null },
+                    )
+                    if (!opened) {
+                        showNotice(messagesUnavailableMessage)
+                    }
+                },
+                onOpenOrCreateContact = { noteTitle, noteBody, noteTags ->
+                    val phone = extractPhoneCandidate(noteTitle, noteBody, noteTags)
+                    val opened = PharosInteropRouter.openOrCreateContact(
+                        context = context,
+                        name = noteTitle.ifBlank { null },
+                        phone = phone,
+                    )
+                    if (!opened) {
+                        showNotice(contactsUnavailableMessage)
+                    }
+                },
+                onOpenFiles = {
+                    if (!PharosInteropRouter.openFilesPath(context)) {
+                        showNotice(filesUnavailableMessage)
+                    }
+                },
                 linkColorState = linkColorState,
                 onError = { message ->
                     scope.launch { snackbarHostState.showSnackbar(message) }
@@ -2048,7 +2126,7 @@ private fun NotebookRow(
                     text = notebook.name,
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
@@ -2062,7 +2140,7 @@ private fun NotebookRow(
                             text = stringResource(R.string.notes_notebooks_default_badge),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = PharosTheme.colors.accentInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -2073,7 +2151,7 @@ private fun NotebookRow(
                 text = countLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

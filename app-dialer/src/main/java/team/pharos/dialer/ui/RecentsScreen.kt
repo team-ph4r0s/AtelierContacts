@@ -30,8 +30,10 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.SimCard
@@ -166,7 +168,9 @@ fun RecentsScreen(
     modifier: Modifier = Modifier,
     recordings: List<CallRecordingEntity> = emptyList(),
     onMarkMissedRead: () -> Unit = {},
-    onCreateNoteClick: (title: String, body: String, number: String) -> Unit = { _, _, _ -> }
+    onCreateNoteClick: (title: String, body: String, number: String) -> Unit = { _, _, _ -> },
+    onOpenContact: ((phone: String, name: String?) -> Unit)? = null,
+    onCreateCalendarEvent: ((title: String) -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
@@ -188,6 +192,8 @@ fun RecentsScreen(
     val latestOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
     val latestOnOpenRecording by rememberUpdatedState(onOpenRecording)
     val latestOnCreateNoteClick by rememberUpdatedState(onCreateNoteClick)
+    val latestOnOpenContact by rememberUpdatedState(onOpenContact)
+    val latestOnCreateCalendarEvent by rememberUpdatedState(onCreateCalendarEvent)
 
     val stableOnSelectFilter = remember {
         { filter: CallLogFilter -> latestOnSelectFilter(filter) }
@@ -454,6 +460,32 @@ fun RecentsScreen(
                     haptics.tick()
                     latestOnCreateNoteClick(title, body, number)
                 },
+                onOpenContactClick = if (onOpenContact != null) {
+                    {
+                        if (!actionDispatched) {
+                            actionDispatched = true
+                            val number = activeGroup.primary.number
+                            val name = activeGroup.primary.contactName.trim().takeIf { it.isNotEmpty() }
+                            selectedGroup = null
+                            haptics.tick()
+                            latestOnOpenContact?.invoke(number, name)
+                        }
+                    }
+                } else {
+                    null
+                },
+                onCreateCalendarEventClick = if (onCreateCalendarEvent != null) {
+                    { title ->
+                        if (!actionDispatched) {
+                            actionDispatched = true
+                            selectedGroup = null
+                            haptics.tick()
+                            latestOnCreateCalendarEvent?.invoke(title)
+                        }
+                    }
+                } else {
+                    null
+                },
                 onOpenRecording = { recordingId ->
                     if (actionDispatched) return@CallLogActionsSheet
                     actionDispatched = true
@@ -630,7 +662,7 @@ private fun RecentCallRow(
                         fontWeight = if (isUnreadMissed) FontWeight.SemiBold else FontWeight.Normal
                     ),
                     color = titleColor,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -660,7 +692,7 @@ private fun RecentCallRow(
                     text = metaLine,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -709,6 +741,8 @@ private fun CallLogActionsSheet(
     onSmsClick: () -> Unit,
     onAddContactClick: () -> Unit,
     onCreateNoteClick: (title: String, body: String) -> Unit,
+    onOpenContactClick: (() -> Unit)? = null,
+    onCreateCalendarEventClick: ((title: String) -> Unit)? = null,
     onOpenRecording: (Long) -> Unit,
     onBlockNumberClick: () -> Unit,
     onDeleteGroup: () -> Unit
@@ -736,6 +770,12 @@ private fun CallLogActionsSheet(
     }
     val createNoteLabel = remember(isRu) {
         if (isRu) "Создать заметку" else "Create note"
+    }
+    val openContactLabel = remember(isRu) {
+        if (isRu) "Открыть в PharosContacts" else "Open in PharosContacts"
+    }
+    val createCalendarEventLabel = remember(isRu) {
+        if (isRu) "Событие в PharosCalendar" else "Event in PharosCalendar"
     }
     val noteBody = remember(entry.direction, entry.contactName, formattedPhone, timeSummary, isRu) {
         val directionLabel = directionContentDescription(entry.direction, isRu)
@@ -775,7 +815,7 @@ private fun CallLogActionsSheet(
                     text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = when {
@@ -787,7 +827,7 @@ private fun CallLogActionsSheet(
                     text = subtitle,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -874,6 +914,38 @@ private fun CallLogActionsSheet(
             },
             onClick = { onCreateNoteClick(displayTitle, noteBody) }
         )
+
+        if (hasNumber && onOpenContactClick != null) {
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+            PharosListRow(
+                title = openContactLabel,
+                leading = {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(SheetIconSize)
+                    )
+                },
+                onClick = onOpenContactClick
+            )
+        }
+
+        if (onCreateCalendarEventClick != null) {
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+            PharosListRow(
+                title = createCalendarEventLabel,
+                leading = {
+                    Icon(
+                        imageVector = Icons.Rounded.Event,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(SheetIconSize)
+                    )
+                },
+                onClick = { onCreateCalendarEventClick(displayTitle) }
+            )
+        }
 
         if (groupRecordings.isNotEmpty()) {
             val showTimestamps = groupRecordings.size > 1 || groupRecordings.any { !it.isFromPrimary }

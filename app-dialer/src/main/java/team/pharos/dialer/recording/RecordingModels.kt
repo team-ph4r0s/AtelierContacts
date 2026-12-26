@@ -39,7 +39,8 @@ data class RecordingConfig(
     val preferredTier: RecordingTier = RecordingTier.TIER_1_NATIVE,
     val speakerphoneAssist: Boolean = false,
     val playComplianceTone: Boolean = false,
-    val retentionDays: Int = 0
+    val retentionDays: Int = 0,
+    val legalConsentAcknowledged: Boolean = false
 )
 
 data class RecordingState(

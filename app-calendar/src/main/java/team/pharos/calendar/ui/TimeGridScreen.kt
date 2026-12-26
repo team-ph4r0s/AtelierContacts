@@ -479,7 +479,7 @@ private fun TimeGridHeaderBar(
                 fontFeatureSettings = "tnum"
             ),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -496,8 +496,8 @@ private fun TimeGridHeaderBar(
                     text = stringResource(R.string.calendar_today),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -579,8 +579,8 @@ private fun TimeGridModeStrip(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = inkColor,
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -814,7 +814,7 @@ private fun AllDayStrip(
                                 }
                             ),
                             color = ink,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
@@ -1460,7 +1460,11 @@ private fun TimeGridEventBlock(
                     }
                 ),
                 color = inkColor,
-                maxLines = if (blockHeight >= LocationVisibleBlockHeight) 2 else 1,
+                maxLines = when {
+                    blockHeight >= LocationVisibleBlockHeight -> 3
+                    blockHeight >= TimeVisibleBlockHeight -> 2
+                    else -> 1
+                },
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -1486,7 +1490,7 @@ private fun TimeGridEventBlock(
                         fontWeight = FontWeight.Normal
                     ),
                     color = inkColor.copy(alpha = 0.72f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1593,7 +1597,7 @@ private fun DragPreviewBlock(
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = Color.White,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -1747,7 +1751,7 @@ private fun AllDayOverflowSheet(
                             }
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )

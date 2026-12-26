@@ -420,14 +420,14 @@ private fun LocalTimeHeaderRow(
                         text = stringResource(R.string.clock_world_local_time),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = zoneLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -466,7 +466,7 @@ private fun WorldClockRow(
                 text = cityName,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             FlowRow(
@@ -477,7 +477,7 @@ private fun WorldClockRow(
                     text = dayRelation,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Surface(
@@ -492,7 +492,7 @@ private fun WorldClockRow(
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

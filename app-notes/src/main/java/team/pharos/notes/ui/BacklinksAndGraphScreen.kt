@@ -648,6 +648,7 @@ private fun GraphColorModeAndLegend(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
                     )
                 }
@@ -786,7 +787,7 @@ private fun LegendDotPill(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -818,7 +819,7 @@ private fun GraphScreenHeader(
                     text = stringResource(R.string.notes_graph_title),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(PharosSpacing.xxs))
@@ -880,7 +881,7 @@ private fun LegendCountItem(
             text = label,
             style = PharosTextStyles.tabularNumberCaption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1468,7 +1469,7 @@ private fun InteractiveNoteGraphViewport(
                             text = stringResource(R.string.notes_graph_reset_view),
                             style = MaterialTheme.typography.labelSmall,
                             color = PharosTheme.colors.accentInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1532,7 +1533,7 @@ private fun SelectedNodePreviewCard(
                 Text(
                     text = stringResource(R.string.notes_graph_open_note),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1562,7 +1563,7 @@ private fun DegreeCountPill(
             text = label,
             style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
             color = PharosTheme.colors.accentInk,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1689,17 +1690,17 @@ private fun LinkItemRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                itemVerticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (relationLabel.isNotBlank()) {
                     Surface(
@@ -1710,7 +1711,7 @@ private fun LinkItemRow(
                             text = relationLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = iconTint,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -1941,7 +1942,8 @@ private fun ColorSwatchGrid(
                         text = preset.label(isRussian),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

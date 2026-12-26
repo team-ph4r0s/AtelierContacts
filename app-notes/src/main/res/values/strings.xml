@@ -235,6 +235,8 @@
     <string name="notes_voice_permission_title">Microphone access needed</string>
     <string name="notes_voice_permission_body">Recordings are stored locally inside this note on your device.</string>
     <string name="notes_voice_permission_grant">Grant microphone access</string>
+    <string name="notes_voice_open_settings">Open app settings</string>
+    <string name="notes_voice_legal_reminder">Record other people only with their consent — secret recording is illegal in many countries and used strictly at your own risk.</string>
     <string name="notes_voice_status_ready">Ready to record</string>
     <string name="notes_voice_status_recording">Recording</string>
     <string name="notes_voice_status_preview">Preview ready</string>
@@ -302,6 +304,14 @@
     <string name="notes_editor_export_txt">Export plain text (.txt)</string>
     <string name="notes_editor_export_html">Export HTML (.html)</string>
     <string name="notes_editor_export_pdf">Export PDF (.pdf)</string>
+    <string name="notes_editor_create_calendar_event">Create calendar event</string>
+    <string name="notes_editor_send_message">Send via PharosMessages</string>
+    <string name="notes_editor_open_contact">Open or create contact</string>
+    <string name="notes_editor_open_files">Open PharosFiles</string>
+    <string name="notes_interop_calendar_unavailable">PharosCalendar is not installed on this device</string>
+    <string name="notes_interop_messages_unavailable">No messaging app available on this device</string>
+    <string name="notes_interop_contacts_unavailable">PharosContacts is not installed on this device</string>
+    <string name="notes_interop_files_unavailable">PharosFiles is not installed on this device</string>
 
     <!-- Knowledge graph & backlinks -->
     <string name="notes_graph_title">Knowledge graph</string>

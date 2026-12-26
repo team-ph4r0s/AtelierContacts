@@ -364,8 +364,8 @@ private fun SecondaryActionButton(
             Text(
                 text = stringResource(R.string.clock_stopwatch_action_reset),
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -390,8 +390,8 @@ private fun SecondaryActionButton(
             Text(
                 text = stringResource(R.string.clock_stopwatch_action_lap),
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -429,8 +429,8 @@ private fun PrimaryActionButton(
                 else -> stringResource(R.string.clock_stopwatch_action_start)
             },
             style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            softWrap = false,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -468,7 +468,7 @@ private fun StopwatchLapsSection(
                 text = stringResource(R.string.clock_stopwatch_laps_title),
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
@@ -552,7 +552,7 @@ private fun LapsHeaderRow() {
             text = stringResource(R.string.clock_stopwatch_col_lap),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -561,7 +561,7 @@ private fun LapsHeaderRow() {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -570,7 +570,7 @@ private fun LapsHeaderRow() {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -623,8 +623,7 @@ private fun LapRow(
                 text = stringResource(R.string.clock_stopwatch_lap_number, lap.number),
                 style = if (isFastest || isSlowest) LapNumberHighlightStyle else PharosTextStyles.tabularNumberBody,
                 color = accentColor,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (tagText != null) {
@@ -632,7 +631,7 @@ private fun LapRow(
                     text = tagText,
                     style = MaterialTheme.typography.labelSmall,
                     color = accentColor,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -12,6 +12,7 @@ import org.junit.Test
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.recording.PrivilegedTierDetector
+import team.pharos.dialer.recording.RecordingConfig
 import team.pharos.dialer.recording.RecordingFallbackPolicy
 import team.pharos.dialer.recording.RecordingFileValidator
 import team.pharos.dialer.recording.RecordingFormat
@@ -29,6 +30,27 @@ import team.pharos.dialer.recording.decryptStreamBytes
 import team.pharos.dialer.recording.encryptStreamBytes
 
 class RecordingEngineAndRulesTest {
+
+    // region RecordingConfig
+
+    @Test
+    fun recordingConfig_legalConsentDefaultsToFalseAndCopiesCleanly() {
+        val defaults = RecordingConfig()
+        assertFalse(defaults.legalConsentAcknowledged)
+        assertEquals(AutoRecordMode.OFF, defaults.autoRecordMode)
+
+        val acknowledged = defaults.copy(
+            legalConsentAcknowledged = true,
+            autoRecordMode = AutoRecordMode.ALL_CALLS
+        )
+        assertTrue(acknowledged.legalConsentAcknowledged)
+        assertEquals(AutoRecordMode.ALL_CALLS, acknowledged.autoRecordMode)
+        assertEquals(defaults.preferredFormat, acknowledged.preferredFormat)
+        assertEquals(defaults.preferredTier, acknowledged.preferredTier)
+        assertEquals(defaults.retentionDays, acknowledged.retentionDays)
+    }
+
+    // endregion
 
     // region RecordingRuleEvaluator
 

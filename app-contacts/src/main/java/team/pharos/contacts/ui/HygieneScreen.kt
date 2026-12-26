@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -683,7 +684,7 @@ private fun OverviewNavigationRow(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -734,7 +735,7 @@ private fun OverviewActionRow(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -755,7 +756,9 @@ private fun OverviewActionRow(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -786,7 +789,7 @@ private fun OverviewCountRow(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -819,7 +822,7 @@ private fun CollapsibleSectionHeader(
             text = title,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -865,7 +868,9 @@ private fun ShowAllToggleRow(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = PharosTheme.colors.accentInk,
-            maxLines = 1
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -908,7 +913,7 @@ private fun PhoneFixPreviewRow(
                 text = resolvedName,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             item.changes.take(MAX_PHONE_CHANGES_PER_ROW).forEach { change ->
@@ -916,7 +921,7 @@ private fun PhoneFixPreviewRow(
                     text = "${change.raw}$TRANSFORM_ARROW${change.normalized}",
                     style = PharosTextStyles.tabularNumberBody,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -930,7 +935,9 @@ private fun PhoneFixPreviewRow(
                 text = applyLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -975,7 +982,7 @@ private fun NameSuggestionPreviewRow(
                 text = "${item.rawName}$TRANSFORM_ARROW${item.suggestion.cleanName}",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (item.suggestion.note.isNotBlank()) {
@@ -983,7 +990,7 @@ private fun NameSuggestionPreviewRow(
                     text = "$notePrefix: ${item.suggestion.note}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -997,7 +1004,9 @@ private fun NameSuggestionPreviewRow(
                 text = applyLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

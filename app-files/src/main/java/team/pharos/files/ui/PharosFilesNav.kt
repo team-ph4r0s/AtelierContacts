@@ -1,5 +1,6 @@
 package team.pharos.files.ui
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -99,7 +100,11 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.remote.RemoteFilesBridgeFactory
 import team.pharos.interop.DeepLinkEvent
+import team.pharos.interop.MAX_URI_LENGTH
 import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
+import team.pharos.interop.PharosInteropRouter
+import team.pharos.interop.PharosSuiteApps
 import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.update.GitHubReleaseInfo
@@ -115,6 +120,11 @@ private const val ALLOWED_RELEASE_HOST = "github.com"
 private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosFiles/"
 private const val REMOTE_NAV_ID = "REMOTE"
 private const val DEFAULT_MIME_TYPE = "*/*"
+private const val MIME_VCARD = "text/x-vcard"
+private const val MIME_CALENDAR = "text/calendar"
+private const val NOTE_TAG_FILES = "files"
+private const val NOTE_EXCERPT_MAX_CHARS = 256
+private const val NOTE_TITLE_MAX_CHARS = 64
 private val IMPORT_MIME_TYPES = arrayOf(DEFAULT_MIME_TYPE)
 private val SearchIconPlateSize = 40.dp
 private val SearchEntryIconSize = 20.dp
@@ -310,6 +320,19 @@ private fun PharosFilesAppImpl(
     val shareFailedMessage = stringResource(R.string.files_share_failed)
     val copiedMessage = stringResource(R.string.files_snackbar_copied)
     val linkCopiedMessage = stringResource(R.string.files_snackbar_link_copied)
+    val notesUnavailableMsg = stringResource(
+        R.string.files_interop_app_unavailable,
+        PharosSuiteApps.NOTES.displayName
+    )
+    val contactsUnavailableMsg = stringResource(
+        R.string.files_interop_app_unavailable,
+        PharosSuiteApps.CONTACTS.displayName
+    )
+    val calendarUnavailableMsg = stringResource(
+        R.string.files_interop_app_unavailable,
+        PharosSuiteApps.CALENDAR.displayName
+    )
+    val noteReadFailedMsg = stringResource(R.string.files_interop_note_read_failed)
 
     val showInfoMessage: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -489,6 +512,67 @@ private fun PharosFilesAppImpl(
         null
     }
 
+    val onOpenInPharosApp: (FileEntry) -> Unit = { entry ->
+        if (!entry.isDirectory) {
+            when (entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+                "md", "txt" -> {
+                    scope.launch {
+                        val excerptResult = viewModel.readTextExcerpt(entry, NOTE_EXCERPT_MAX_CHARS)
+                        val excerpt = excerptResult.getOrElse {
+                            showInfoMessage(noteReadFailedMsg)
+                            return@launch
+                        }
+                        val baseTitle = entry.name.substringBeforeLast('.').ifBlank { entry.name }
+                        val safeTitle = truncateSurrogateSafe(
+                            sanitizeSingleLineParam(baseTitle),
+                            NOTE_TITLE_MAX_CHARS
+                        ).ifBlank { entry.name.take(NOTE_TITLE_MAX_CHARS) }
+                        val fittedBody = fitNoteBodyForUri(
+                            title = safeTitle,
+                            rawBody = excerpt,
+                            tags = NOTE_TAG_FILES
+                        )
+                        val opened = PharosInteropRouter.createNote(
+                            context = context,
+                            title = safeTitle,
+                            body = fittedBody,
+                            tags = NOTE_TAG_FILES
+                        )
+                        if (!opened) {
+                            showInfoMessage(notesUnavailableMsg)
+                        }
+                    }
+                }
+
+                "vcf" -> {
+                    openTypedFileInPharosApp(
+                        context = context,
+                        viewModel = viewModel,
+                        entry = entry,
+                        mimeType = MIME_VCARD,
+                        targetPackageId = PharosSuiteApps.CONTACTS.packageId,
+                        fallbackLink = PharosDeepLink.OpenContact(),
+                        unavailableMessage = contactsUnavailableMsg,
+                        onShowMessage = showInfoMessage
+                    )
+                }
+
+                "ics" -> {
+                    openTypedFileInPharosApp(
+                        context = context,
+                        viewModel = viewModel,
+                        entry = entry,
+                        mimeType = MIME_CALENDAR,
+                        targetPackageId = PharosSuiteApps.CALENDAR.packageId,
+                        fallbackLink = PharosDeepLink.OpenCalendarDate(),
+                        unavailableMessage = calendarUnavailableMsg,
+                        onShowMessage = showInfoMessage
+                    )
+                }
+            }
+        }
+    }
+
     BackHandler(
         enabled = !showAuditLog &&
             !showHelpGuide &&
@@ -585,7 +669,8 @@ private fun PharosFilesAppImpl(
                                 onExtractArchive = viewModel::extractArchive,
                                 onComputeChecksums = viewModel::computeFileChecksums,
                                 onShowMessage = showInfoMessage,
-                                onUploadToRemote = onUploadToRemote
+                                onUploadToRemote = onUploadToRemote,
+                                onOpenInPharosApp = onOpenInPharosApp
                             )
                         }
 
@@ -632,7 +717,11 @@ private fun PharosFilesAppImpl(
                                     viewModel.extractArchive(entry, passphrase)
                                 },
                                 onShareVault = onShareEntry,
-                                onDeleteVault = viewModel::deleteEntry
+                                onDeleteVault = viewModel::deleteEntry,
+                                onInspectVaultMetadata = { entry, passphrase ->
+                                    viewModel.inspectVaultArchive(entry, passphrase)
+                                },
+                                onShowMessage = showInfoMessage
                             )
                         }
 
@@ -980,14 +1069,14 @@ private fun SearchResultRow(
                 text = entry.name,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = meta,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1028,6 +1117,104 @@ private fun shareFileEntry(
     if (!launched) {
         onError(failedMessage)
     }
+}
+
+private fun openTypedFileInPharosApp(
+    context: Context,
+    viewModel: FilesViewModel,
+    entry: FileEntry,
+    mimeType: String,
+    targetPackageId: String,
+    fallbackLink: PharosDeepLink,
+    unavailableMessage: String,
+    onShowMessage: (String) -> Unit
+) {
+    val shareUri = viewModel.getShareableUri(entry) ?: return
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(shareUri, mimeType)
+        setPackage(targetPackageId)
+        clipData = ClipData.newRawUri(entry.name, shareUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchedDirect = if (viewIntent.resolveActivity(context.packageManager) != null) {
+        try {
+            context.startActivity(viewIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    } else {
+        false
+    }
+    if (!launchedDirect) {
+        val openedFallback = PharosInteropRouter.open(context, fallbackLink)
+        if (!openedFallback) {
+            onShowMessage(unavailableMessage)
+        }
+    }
+}
+
+private fun fitNoteBodyForUri(
+    title: String,
+    rawBody: String,
+    tags: String
+): String? {
+    val cleanBody = sanitizeSingleLineParam(rawBody)
+    if (cleanBody.isEmpty()) return null
+    if (noteUriFits(title, cleanBody, tags)) return cleanBody
+    var low = 0
+    var high = cleanBody.length
+    var best = ""
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        val candidate = truncateSurrogateSafe(cleanBody, mid)
+        if (noteUriFits(title, candidate.ifEmpty { null }, tags)) {
+            best = candidate
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return best.takeIf { it.isNotEmpty() }
+}
+
+private fun noteUriFits(title: String, body: String?, tags: String): Boolean = try {
+    val uri = PharosDeepLinkParser.toUnifiedUri(
+        PharosDeepLink.CreateNote(title = title, body = body, tags = tags)
+    )
+    uri.length <= MAX_URI_LENGTH
+} catch (_: IllegalArgumentException) {
+    false
+}
+
+private fun sanitizeSingleLineParam(raw: String): String = buildString(raw.length) {
+    var lastWasSpace = true
+    for (ch in raw) {
+        val mapped = when {
+            ch == '\r' || ch == '\n' || ch == '\t' -> ' '
+            ch in '\u0000'..'\u001F' || ch == '\u007F' -> continue
+            ch.isWhitespace() -> ' '
+            else -> ch
+        }
+        if (mapped == ' ') {
+            if (!lastWasSpace) {
+                append(' ')
+                lastWasSpace = true
+            }
+        } else {
+            append(mapped)
+            lastWasSpace = false
+        }
+    }
+}.trimEnd()
+
+private fun truncateSurrogateSafe(text: String, maxChars: Int): String {
+    if (maxChars <= 0 || text.isEmpty()) return ""
+    if (text.length <= maxChars) return text.trimEnd()
+    val end = if (Character.isHighSurrogate(text[maxChars - 1])) maxChars - 1 else maxChars
+    return text.substring(0, end).trimEnd()
 }
 
 private fun openSafFolder(

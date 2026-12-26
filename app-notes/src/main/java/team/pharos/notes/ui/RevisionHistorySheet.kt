@@ -230,7 +230,7 @@ private fun RevisionSheetHeader(
                 text = stringResource(R.string.notes_revisions_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (revisionCount > 0) {
@@ -238,7 +238,7 @@ private fun RevisionSheetHeader(
                     text = stringResource(R.string.notes_revisions_count_label, revisionCount),
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -286,7 +286,7 @@ private fun RevisionHistoryRow(
                     text = formattedTime,
                     style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -294,7 +294,7 @@ private fun RevisionHistoryRow(
                     text = stringResource(R.string.notes_revisions_words_count, wordCount),
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -311,7 +311,7 @@ private fun RevisionHistoryRow(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
 
@@ -354,7 +354,7 @@ private fun RevisionHistoryRow(
                     text = stringResource(R.string.notes_revisions_restore),
                     style = MaterialTheme.typography.labelLarge,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -385,7 +385,7 @@ private fun WordDeltaBadge(delta: Int) {
             style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
             color = textColor,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false
         )
     }
 }
@@ -481,7 +481,7 @@ private fun RevisionExpandToggle(
             ),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.width(PharosSpacing.xxs))

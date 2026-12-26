@@ -36,8 +36,10 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.QrCode2
@@ -134,7 +136,9 @@ fun ContactDetailScreen(
     onToggleBlock: () -> Unit,
     onDeleteToTrash: () -> Unit,
     modifier: Modifier = Modifier,
-    onCreateNote: () -> Unit = {}
+    onCreateNote: () -> Unit = {},
+    onCreateCalendarEvent: (() -> Unit)? = null,
+    onOpenCallRecordings: ((String) -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -171,12 +175,15 @@ fun ContactDetailScreen(
         DetailTopBar(
             isFavorite = contact.favorite,
             isBlocked = isBlocked,
+            primaryPhone = primaryPhone,
             onBack = onBack,
             onToggleFavorite = {
                 haptics.tick()
                 onToggleFavorite()
             },
             onEdit = onEdit,
+            onCreateCalendarEvent = onCreateCalendarEvent,
+            onOpenCallRecordings = onOpenCallRecordings,
             onPinShortcut = onPinShortcut,
             onPickRingtone = onPickRingtone,
             onToggleBlock = {
@@ -284,9 +291,12 @@ fun ContactDetailScreen(
 private fun DetailTopBar(
     isFavorite: Boolean,
     isBlocked: Boolean,
+    primaryPhone: String?,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEdit: () -> Unit,
+    onCreateCalendarEvent: (() -> Unit)?,
+    onOpenCallRecordings: ((String) -> Unit)?,
     onPinShortcut: () -> Unit,
     onPickRingtone: () -> Unit,
     onToggleBlock: () -> Unit,
@@ -357,6 +367,32 @@ private fun DetailTopBar(
                             onPickRingtone()
                         }
                     )
+                    if (onCreateCalendarEvent != null || (onOpenCallRecordings != null && primaryPhone != null)) {
+                        HorizontalDivider(
+                            thickness = HairlineWidth,
+                            color = PharosTheme.colors.hairline
+                        )
+                        if (onCreateCalendarEvent != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.detail_create_calendar_event)) },
+                                leadingIcon = { Icon(Icons.Rounded.Event, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCreateCalendarEvent()
+                                }
+                            )
+                        }
+                        if (onOpenCallRecordings != null && primaryPhone != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.detail_call_recordings)) },
+                                leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenCallRecordings(primaryPhone)
+                                }
+                            )
+                        }
+                    }
                     HorizontalDivider(
                         thickness = HairlineWidth,
                         color = PharosTheme.colors.hairline
@@ -421,7 +457,7 @@ private fun BlockedBanner() {
             text = stringResource(R.string.detail_blocked_banner),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -457,7 +493,7 @@ private fun DetailHero(
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -466,7 +502,7 @@ private fun DetailHero(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -491,7 +527,7 @@ private fun DetailQuickActions(
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         DetailActionTile(
             icon = Icons.Rounded.Call,
@@ -589,7 +625,7 @@ private fun DetailActionTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = PharosSpacing.xxs, vertical = 10.dp),
+                .padding(horizontal = 2.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
@@ -603,7 +639,8 @@ private fun DetailActionTile(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -813,7 +850,7 @@ private fun GroupsTagsSection(items: List<String>) {
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -845,7 +882,7 @@ private fun DetailIconRow(
     title: String,
     subtitle: String? = null,
     titleStyle: TextStyle = MaterialTheme.typography.bodyLarge,
-    maxTitleLines: Int = 1,
+    maxTitleLines: Int = 2,
     clickLabel: String? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -906,7 +943,7 @@ private fun DetailIconRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

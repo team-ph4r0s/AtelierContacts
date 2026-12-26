@@ -121,6 +121,12 @@
     <string name="event_detail_share_ics">Поделиться .ics</string>
     <string name="event_detail_share_chooser">Поделиться событием</string>
     <string name="event_detail_share_failed">Не удалось поделиться файлом события.</string>
+    <string name="event_detail_create_note">Создать заметку</string>
+    <string name="event_detail_notes_not_installed">PharosNotes не установлен на этом устройстве</string>
+    <string name="event_detail_send_via_messages">Отправить в PharosMessages</string>
+    <string name="event_detail_messages_not_installed">PharosMessages не установлен на этом устройстве</string>
+    <string name="event_detail_open_clock_alarms">Будильники в PharosClock</string>
+    <string name="event_detail_clock_not_installed">PharosClock не установлен на этом устройстве</string>
     <string name="event_detail_edit">Изменить</string>
     <string name="event_detail_duplicate">Дублировать</string>
     <string name="event_detail_delete">Удалить</string>
@@ -284,6 +290,11 @@
     <string name="cal_settings_highlight_weekends">Выделять выходные</string>
     <string name="cal_settings_show_system_calendars">Системные календари</string>
     <string name="cal_settings_default_reminder">Напоминание по умолчанию</string>
+    <string name="cal_settings_notifications_section">Уведомления</string>
+    <string name="cal_settings_exact_alarm_title">Точные напоминания отключены</string>
+    <string name="cal_settings_exact_alarm_body">Экономия заряда может задерживать напоминания о событиях. Разрешите точные будильники, чтобы получать их вовремя.</string>
+    <string name="cal_settings_exact_alarm_action">Разрешить</string>
+    <string name="cal_settings_exact_alarm_settings_unavailable">Не удалось открыть настройки точных будильников</string>
     <string name="cal_settings_reminder_minutes_short">%1$d мин</string>
     <string name="cal_settings_reminder_hours_short">%1$d ч</string>
     <string name="cal_settings_reminder_days_short">%1$d д</string>

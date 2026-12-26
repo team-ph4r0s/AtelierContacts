@@ -924,7 +924,8 @@ private fun PharosCalendarAppImpl(
                                 },
                                 onOpenReleasesPage = {
                                     openLinkWithFallback(PHAROS_CALENDAR_RELEASES_URL)
-                                }
+                                },
+                                onShowMessage = showNotice
                             )
                         }
                     }

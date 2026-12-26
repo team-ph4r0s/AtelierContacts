@@ -48,6 +48,11 @@ data class ArchiveEntryInfo(
     val isDirectory: Boolean
 )
 
+data class VaultInspectionResult(
+    val entries: List<ArchiveEntryInfo>,
+    val ownerAppIds: List<String> = emptyList()
+)
+
 data class ChecksumResult(
     val sha256: String,
     val sha512: String,

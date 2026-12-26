@@ -816,7 +816,8 @@ fun PharosMessagesApp(
                             detailUiState.activeThreadId?.let(viewModel::deleteThread)
                         }
                     },
-                    onCopyOtp = onCopyOtp
+                    onCopyOtp = onCopyOtp,
+                    onShowMessage = showSnackbar
                 )
             }
 

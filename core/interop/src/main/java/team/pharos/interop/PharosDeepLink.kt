@@ -356,7 +356,7 @@ object PharosDeepLinkParser {
     }
 
     // Literal '?' inside a decoded segment is permitted because parse() splits the query string first.
-    private fun isSafeRelativePath(path: String): Boolean {
+    internal fun isSafeRelativePath(path: String): Boolean {
         if (path.isEmpty() || hasControlChars(path)) return false
         if (path.startsWith('/') || path.startsWith('\\')) return false
         if (path.contains('\\') || path.contains(':')) return false

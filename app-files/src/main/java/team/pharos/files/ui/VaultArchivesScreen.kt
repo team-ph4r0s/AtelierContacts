@@ -1,5 +1,8 @@
 package team.pharos.files.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
@@ -52,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,6 +113,11 @@ import team.pharos.files.R
 import team.pharos.files.core.ArchiveEngine
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.FileEntry
+import team.pharos.files.core.VaultInspectionResult
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosInteropRouter
+import team.pharos.interop.PharosSuiteApp
+import team.pharos.interop.PharosSuiteApps
 
 private const val VAULT_EXTENSION = ".phvault"
 private const val MAX_FORMATTER_CACHE_SIZE = 16
@@ -123,7 +133,11 @@ private val InspectListMaxHeight = 320.dp
 
 private enum class UnlockAction { INSPECT, EXTRACT }
 private data class UnlockRequest(val entry: FileEntry, val action: UnlockAction)
-private data class InspectedVaultState(val archiveName: String, val entries: List<ArchiveEntryInfo>)
+private data class InspectedVaultState(
+    val archiveName: String,
+    val entries: List<ArchiveEntryInfo>,
+    val ownerApps: List<PharosSuiteApp> = emptyList()
+)
 
 @Composable
 fun VaultArchivesScreen(
@@ -134,8 +148,11 @@ fun VaultArchivesScreen(
     onExtractVault: (entry: FileEntry, passphrase: CharArray) -> Unit,
     onShareVault: (FileEntry) -> Unit,
     onDeleteVault: (FileEntry) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onInspectVaultMetadata: (suspend (entry: FileEntry, passphrase: CharArray) -> Result<VaultInspectionResult>)? = null,
+    onShowMessage: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
     val runActionGuarded = rememberVaultActionGuard()
@@ -307,14 +324,29 @@ fun VaultArchivesScreen(
                     isUnlockBusy = true; unlockError = null
                     scope.launch {
                         val result = try {
-                            onInspectVault(activeUnlock.entry, passphrase)
+                            if (onInspectVaultMetadata != null) {
+                                onInspectVaultMetadata(activeUnlock.entry, passphrase)
+                            } else {
+                                onInspectVault(activeUnlock.entry, passphrase).map { entries ->
+                                    VaultInspectionResult(entries = entries)
+                                }
+                            }
                         } finally {
                             passphrase.fill('\u0000')
                         }
                         isUnlockBusy = false
-                        result.onSuccess { entries ->
+                        result.onSuccess { inspection ->
                             unlockRequest = null
-                            inspectedVault = InspectedVaultState(activeUnlock.entry.name, entries)
+                            val ownerApps = resolveVaultOwnerApps(
+                                archiveName = activeUnlock.entry.name,
+                                entries = inspection.entries,
+                                explicitOwnerAppIds = inspection.ownerAppIds
+                            )
+                            inspectedVault = InspectedVaultState(
+                                archiveName = activeUnlock.entry.name,
+                                entries = inspection.entries,
+                                ownerApps = ownerApps
+                            )
                         }.onFailure {
                             haptics.warning()
                             unlockError = inspectFailedMessage
@@ -327,7 +359,20 @@ fun VaultArchivesScreen(
         )
     }
 
-    inspectedVault?.let { VaultContentsDialog(state = it, onDismiss = { inspectedVault = null }) }
+    inspectedVault?.let { inspected ->
+        VaultContentsDialog(
+            state = inspected,
+            onOpenApp = { app ->
+                haptics.tick()
+                if (openPharosSuiteApp(context, app)) {
+                    inspectedVault = null
+                } else {
+                    onShowMessage(context.getString(R.string.files_interop_app_unavailable, app.displayName))
+                }
+            },
+            onDismiss = { inspectedVault = null }
+        )
+    }
     pendingDelete?.let { target ->
         DeleteVaultConfirmDialog(
             archiveName = target.name,
@@ -368,6 +413,7 @@ private fun LeadingIconPlate(icon: ImageVector, containerColor: Color) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VaultSummaryCard(isRu: Boolean) {
     val title = if (isRu) "Защищённые архивы" else "Protected archives"
@@ -407,23 +453,23 @@ private fun VaultSummaryCard(isRu: Boolean) {
                     )
                 }
             }
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .background(PharosTheme.colors.surfaceSubtle)
                     .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 Text(
                     text = accessLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = PharosSpacing.xs)
                 )
-                Spacer(Modifier.width(PharosSpacing.xs))
                 Text(
                     text = accessValue,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
@@ -523,7 +569,7 @@ private fun VaultActionTextButton(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = tint,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -551,7 +597,7 @@ private fun PassphraseOutlinedField(
         label = {
             Text(
                 text = label,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -708,14 +754,14 @@ private fun CreateVaultSheet(
                     label = {
                         Text(
                             text = stringResource(R.string.files_vault_archive_name_label),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     placeholder = {
                         Text(
                             text = stringResource(R.string.files_vault_archive_name_hint),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -794,7 +840,7 @@ private fun CreateVaultSheet(
                         Text(
                             text = stringResource(R.string.files_vault_cancel),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -828,7 +874,7 @@ private fun CreateVaultSheet(
                         Text(
                             text = stringResource(R.string.files_vault_create_confirm),
                             style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -885,7 +931,7 @@ private fun SelectableSourceRow(
                 text = meta,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.width(PharosSpacing.xs))
@@ -1026,7 +1072,7 @@ private fun VaultUnlockDialog(
                         else R.string.files_vault_action_extract
                     ),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1040,7 +1086,7 @@ private fun VaultUnlockDialog(
                 Text(
                     text = stringResource(R.string.files_vault_cancel),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1048,9 +1094,15 @@ private fun VaultUnlockDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Unit) {
+private fun VaultContentsDialog(
+    state: InspectedVaultState,
+    onOpenApp: (PharosSuiteApp) -> Unit,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
+    val singleOwnerApp = state.ownerApps.singleOrNull()
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -1066,66 +1118,108 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
                     text = state.archiveName,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (singleOwnerApp != null) {
+                    Text(
+                        text = stringResource(R.string.files_vault_owner_label, singleOwnerApp.displayName),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PharosTheme.colors.accentInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         },
         text = {
-            if (state.entries.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.files_vault_contents_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val dismissKeyboardConnection = rememberVaultKeyboardDismissConnection()
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = InspectListMaxHeight)
-                        .nestedScroll(dismissKeyboardConnection),
-                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-                ) {
-                    itemsIndexed(
-                        items = state.entries,
-                        key = { idx, item -> "${item.name}_$idx" },
-                        contentType = { _, item -> if (item.isDirectory) "archive_dir_entry" else "archive_file_entry" }
-                    ) { idx, item ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = PharosSpacing.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-                        ) {
-                            Icon(
-                                imageVector = if (item.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(ActionIconSize)
-                            )
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            val meta = if (item.isDirectory) {
-                                stringResource(R.string.files_vault_entry_folder_label)
-                            } else {
-                                remember(context, item.sizeBytes) {
-                                    Formatter.formatShortFileSize(context, item.sizeBytes.coerceAtLeast(0L))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                if (state.entries.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.files_vault_contents_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val dismissKeyboardConnection = rememberVaultKeyboardDismissConnection()
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = InspectListMaxHeight)
+                            .nestedScroll(dismissKeyboardConnection),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                    ) {
+                        itemsIndexed(
+                            items = state.entries,
+                            key = { idx, item -> "${item.name}_$idx" },
+                            contentType = { _, item -> if (item.isDirectory) "archive_dir_entry" else "archive_file_entry" }
+                        ) { idx, item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = PharosSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                            ) {
+                                Icon(
+                                    imageVector = if (item.isDirectory) Icons.Outlined.Folder else Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val meta = if (item.isDirectory) {
+                                    stringResource(R.string.files_vault_entry_folder_label)
+                                } else {
+                                    remember(context, item.sizeBytes) {
+                                        Formatter.formatShortFileSize(context, item.sizeBytes.coerceAtLeast(0L))
+                                    }
                                 }
+                                Text(
+                                    text = meta,
+                                    style = PharosTextStyles.tabularNumberCaption,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = meta,
-                                style = PharosTextStyles.tabularNumberCaption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (idx < state.entries.lastIndex) PharosInsetDivider(startIndent = PharosSpacing.xl)
                         }
-                        if (idx < state.entries.lastIndex) PharosInsetDivider(startIndent = PharosSpacing.xl)
+                    }
+                }
+                if (state.ownerApps.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                    ) {
+                        state.ownerApps.forEach { app ->
+                            OutlinedButton(
+                                onClick = { onOpenApp(app) },
+                                shape = RoundedCornerShape(PharosCornerRadius.control),
+                                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                                Spacer(Modifier.width(PharosSpacing.xs))
+                                Text(
+                                    text = stringResource(R.string.files_vault_open_in_app, app.displayName),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1135,7 +1229,7 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
                 Text(
                     text = stringResource(R.string.files_vault_close),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1179,7 +1273,7 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
                 Text(
                     text = stringResource(R.string.files_vault_action_delete),
                     color = PharosTheme.colors.danger,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1193,7 +1287,7 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
                 Text(
                     text = stringResource(R.string.files_vault_cancel),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1211,6 +1305,74 @@ private fun isValidArchiveBaseName(rawName: String): Boolean =
 
 private fun ensureVaultExtension(name: String): String =
     if (name.lowercase(Locale.ROOT).endsWith(VAULT_EXTENSION)) name else name + VAULT_EXTENSION
+
+private val SIBLING_PHAROS_APPS: List<PharosSuiteApp> =
+    PharosSuiteApps.all.filterNot { it.id == PharosSuiteApps.FILES.id }
+
+private val APP_TOKEN_REGEXES: Map<String, Regex> = SIBLING_PHAROS_APPS.associate { app ->
+    app.id to Regex("(^|[^a-z0-9])${Regex.escape(app.id)}([^a-z0-9]|$)")
+}
+
+private fun resolveVaultOwnerApps(
+    archiveName: String,
+    entries: List<ArchiveEntryInfo>,
+    explicitOwnerAppIds: List<String>
+): List<PharosSuiteApp> {
+    if (explicitOwnerAppIds.isNotEmpty()) {
+        val explicitApps = explicitOwnerAppIds
+            .mapNotNull { id -> PharosSuiteApps.byId(id.trim().lowercase(Locale.ROOT)) }
+            .filterNot { it.id == PharosSuiteApps.FILES.id }
+            .distinctBy { it.id }
+        if (explicitApps.isNotEmpty()) return explicitApps
+    }
+    val baseName = archiveName
+        .lowercase(Locale.ROOT)
+        .removeSuffix(VAULT_EXTENSION)
+    val archiveNameMatches = SIBLING_PHAROS_APPS.filter { app ->
+        APP_TOKEN_REGEXES[app.id]?.containsMatchIn(baseName) == true
+    }
+    if (archiveNameMatches.size == 1) return archiveNameMatches
+
+    val entryMatches = LinkedHashSet<PharosSuiteApp>()
+    for (entry in entries) {
+        val normalized = entry.name.lowercase(Locale.ROOT)
+        for (app in SIBLING_PHAROS_APPS) {
+            if (APP_TOKEN_REGEXES[app.id]?.containsMatchIn(normalized) == true) {
+                entryMatches.add(app)
+            }
+        }
+    }
+    return if (entryMatches.size == 1) entryMatches.toList() else emptyList()
+}
+
+private fun openPharosSuiteApp(context: Context, app: PharosSuiteApp): Boolean {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageId)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (launchIntent != null) {
+        val launched = try {
+            context.startActivity(launchIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        if (launched) return true
+    }
+    val fallbackLink = defaultDeepLinkForApp(app) ?: return false
+    return PharosInteropRouter.open(context, fallbackLink)
+}
+
+private fun defaultDeepLinkForApp(app: PharosSuiteApp): PharosDeepLink? = when (app.id) {
+    PharosSuiteApps.CONTACTS.id -> PharosDeepLink.OpenContact()
+    PharosSuiteApps.DIALER.id -> PharosDeepLink.OpenRecordings()
+    PharosSuiteApps.CALENDAR.id -> PharosDeepLink.OpenCalendarDate()
+    PharosSuiteApps.NOTES.id -> PharosDeepLink.OpenNote()
+    PharosSuiteApps.CLOCK.id -> PharosDeepLink.OpenClockTab()
+    PharosSuiteApps.MESSAGES.id -> PharosDeepLink.OpenSmsThread()
+    else -> null
+}
 
 @Composable
 private fun rememberVaultActionGuard(cooldownMs: Long = ACTION_DEBOUNCE_MS): (action: () -> Unit) -> Unit {

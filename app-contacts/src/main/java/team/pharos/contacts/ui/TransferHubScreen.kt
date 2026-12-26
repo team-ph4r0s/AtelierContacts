@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SimCard
@@ -84,7 +85,8 @@ fun TransferHubScreen(
     onExportVault: () -> Unit,
     onRestoreVault: () -> Unit,
     onOpenSyncSetup: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenPharosFiles: (() -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
     val safeContactCount = contactCount.coerceAtLeast(0)
@@ -96,6 +98,9 @@ fun TransferHubScreen(
     val guardedExportVault = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onExportVault)
     val guardedRestoreVault = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onRestoreVault)
     val guardedOpenSyncSetup = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onOpenSyncSetup)
+    val guardedOpenPharosFiles = rememberGuardedAction(isBusy, haptics, lastActionAtMs) {
+        onOpenPharosFiles?.invoke()
+    }
 
     PharosScaffold(
         modifier = modifier,
@@ -154,6 +159,15 @@ fun TransferHubScreen(
                         isBusy = isBusy,
                         onOpenSyncSetup = guardedOpenSyncSetup
                     )
+                }
+
+                if (onOpenPharosFiles != null) {
+                    item(key = "pharos_files", contentType = "grouped_section") {
+                        OpenPharosFilesSection(
+                            isBusy = isBusy,
+                            onOpenPharosFiles = guardedOpenPharosFiles
+                        )
+                    }
                 }
             }
 
@@ -371,6 +385,35 @@ private fun EncryptedSyncSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onOpenSyncSetup,
+            modifier = rowModifier
+        )
+    }
+}
+
+@Composable
+private fun OpenPharosFilesSection(
+    isBusy: Boolean,
+    onOpenPharosFiles: (() -> Unit)?
+) {
+    val extended = PharosTheme.colors
+    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
+    val rowModifier = Modifier
+        .alpha(rowAlpha)
+        .semantics { if (isBusy) disabled() }
+
+    PharosGroupedSection {
+        PharosListRow(
+            title = stringResource(R.string.transfer_open_files_title),
+            subtitle = stringResource(R.string.transfer_open_files_subtitle),
+            leading = {
+                TransferIconPlate(
+                    icon = Icons.Rounded.FolderOpen,
+                    containerColor = extended.surfaceSubtle,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            trailing = { TransferChevronIcon() },
+            onClick = onOpenPharosFiles,
             modifier = rowModifier
         )
     }

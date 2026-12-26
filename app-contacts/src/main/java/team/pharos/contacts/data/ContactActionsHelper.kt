@@ -54,8 +54,7 @@ object ContactActionsHelper {
     fun dial(context: Context, phone: String): Boolean {
         val cleaned = stripControlChars(phone).trim()
         if (cleaned.isEmpty()) return false
-        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", cleaned, null))
-        return startIntentSafely(context, intent)
+        return PharosInteropRouter.dialNumber(context, cleaned)
     }
 
     fun sendSms(context: Context, phone: String): Boolean {

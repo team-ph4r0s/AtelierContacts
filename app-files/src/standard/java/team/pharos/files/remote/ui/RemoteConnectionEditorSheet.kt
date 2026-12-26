@@ -455,7 +455,7 @@ fun RemoteConnectionEditorSheet(
                         label = {
                             Text(
                                 text = protocolDisplayName(entry, isRu),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
@@ -611,7 +611,7 @@ fun RemoteConnectionEditorSheet(
                         label = {
                             Text(
                                 text = authModeLabel(mode, isRu),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
@@ -717,7 +717,7 @@ fun RemoteConnectionEditorSheet(
                                         text = {
                                             Text(
                                                 text = "${key.label} (${key.algorithm})",
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         },
@@ -836,7 +836,7 @@ fun RemoteConnectionEditorSheet(
                     }
                     Text(
                         text = if (isRu) "Проверить" else "Test Connection",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -910,7 +910,7 @@ fun RemoteConnectionEditorSheet(
                     }
                     Text(
                         text = if (isRu) "Сохранить" else "Save",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

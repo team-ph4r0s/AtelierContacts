@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +80,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -212,16 +215,12 @@ fun EventDetailSheetContent(
     val noMapsMessage = stringResource(R.string.event_detail_no_maps_app)
     val shareChooserTitle = stringResource(R.string.event_detail_share_chooser)
     val shareFailedMessage = stringResource(R.string.event_detail_share_failed)
-    val createNoteLabel = remember(isRu) {
-        if (isRu) "Создать заметку" else "Create note"
-    }
-    val notesNotInstalledMessage = remember(isRu) {
-        if (isRu) {
-            "Установите Pharos Notes, чтобы создавать заметки к событиям"
-        } else {
-            "Install Pharos Notes to create event notes"
-        }
-    }
+    val createNoteLabel = stringResource(R.string.event_detail_create_note)
+    val notesNotInstalledMessage = stringResource(R.string.event_detail_notes_not_installed)
+    val sendViaMessagesLabel = stringResource(R.string.event_detail_send_via_messages)
+    val messagesNotInstalledMessage = stringResource(R.string.event_detail_messages_not_installed)
+    val openClockAlarmsLabel = stringResource(R.string.event_detail_open_clock_alarms)
+    val clockNotInstalledMessage = stringResource(R.string.event_detail_clock_not_installed)
 
     val schedule = remember(occurrence, displayZone, locale, use24Hour, allDayLabel) {
         formatEventSchedule(occurrence, displayZone, locale, use24Hour, allDayLabel)
@@ -241,6 +240,7 @@ fun EventDetailSheetContent(
     var isSharing by remember { mutableStateOf(false) }
     var lastActionMs by remember { mutableLongStateOf(0L) }
     var lastCreateNoteMs by remember { mutableLongStateOf(0L) }
+    var lastInteropActionMs by remember { mutableLongStateOf(0L) }
     var lastShareMs by remember { mutableLongStateOf(0L) }
     var lastMapsOpenMs by remember { mutableLongStateOf(0L) }
 
@@ -314,6 +314,8 @@ fun EventDetailSheetContent(
             isLocal = isLocal,
             isSharing = isSharing,
             createNoteLabel = createNoteLabel,
+            sendViaMessagesLabel = sendViaMessagesLabel,
+            openClockAlarmsLabel = openClockAlarmsLabel,
             onCreateNote = {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastCreateNoteMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
@@ -335,6 +337,33 @@ fun EventDetailSheetContent(
                 )
                 if (!opened) {
                     onShowMessage(notesNotInstalledMessage)
+                }
+            },
+            onSendViaMessages = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastInteropActionMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
+                lastInteropActionMs = now
+                haptics.tick()
+                val summaryText = buildList {
+                    add(titleText)
+                    add(schedule.primaryLine)
+                    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
+                    if (trimmedLocation.isNotEmpty()) add(trimmedLocation)
+                    if (trimmedDescription.isNotEmpty()) add(trimmedDescription)
+                }.joinToString("\n")
+                val opened = PharosInteropRouter.composeSms(context, body = summaryText)
+                if (!opened) {
+                    onShowMessage(messagesNotInstalledMessage)
+                }
+            },
+            onOpenClockAlarms = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastInteropActionMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
+                lastInteropActionMs = now
+                haptics.tick()
+                val opened = PharosInteropRouter.openClockTab(context, "alarms")
+                if (!opened) {
+                    onShowMessage(clockNotInstalledMessage)
                 }
             },
             onShare = {
@@ -517,7 +546,7 @@ private fun MetadataBadge(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -847,7 +876,7 @@ private fun AttendeesDetailRow(attendees: List<String>) {
                             text = attendee,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -862,7 +891,11 @@ private fun EventActionBar(
     isLocal: Boolean,
     isSharing: Boolean,
     createNoteLabel: String,
+    sendViaMessagesLabel: String,
+    openClockAlarmsLabel: String,
     onCreateNote: () -> Unit,
+    onSendViaMessages: () -> Unit,
+    onOpenClockAlarms: () -> Unit,
     onShare: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -871,23 +904,25 @@ private fun EventActionBar(
     val buttonPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
     val stackVertically = LocalDensity.current.fontScale >= 1.5f
 
-    val createNoteButton: @Composable (Modifier) -> Unit = { btnModifier ->
+    val interopButton: @Composable (ImageVector, String, () -> Unit) -> Unit = { icon, label, onClick ->
         OutlinedButton(
-            onClick = onCreateNote,
+            onClick = onClick,
             shape = ControlShape,
             contentPadding = buttonPadding,
-            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = ActionButtonMinHeight)
         ) {
             Icon(
-                imageVector = Icons.Rounded.Description,
+                imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(ActionIconSize)
             )
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
-                text = createNoteLabel,
-                maxLines = 1,
-                softWrap = false,
+                text = label,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -909,7 +944,9 @@ private fun EventActionBar(
             ) {
                 ShareButtonContent(isSharing = isSharing)
             }
-            createNoteButton(Modifier.fillMaxWidth())
+            interopButton(Icons.Rounded.Description, createNoteLabel, onCreateNote)
+            interopButton(Icons.Rounded.Sms, sendViaMessagesLabel, onSendViaMessages)
+            interopButton(Icons.Rounded.Alarm, openClockAlarmsLabel, onOpenClockAlarms)
         }
         return
     }
@@ -929,8 +966,8 @@ private fun EventActionBar(
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = stringResource(R.string.event_detail_edit),
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -963,8 +1000,8 @@ private fun EventActionBar(
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = stringResource(R.string.event_detail_duplicate),
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -992,8 +1029,8 @@ private fun EventActionBar(
             Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = stringResource(R.string.event_detail_delete),
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1025,7 +1062,9 @@ private fun EventActionBar(
                 deleteButton(Modifier.weight(1f))
             }
         }
-        createNoteButton(Modifier.fillMaxWidth())
+        interopButton(Icons.Rounded.Description, createNoteLabel, onCreateNote)
+        interopButton(Icons.Rounded.Sms, sendViaMessagesLabel, onSendViaMessages)
+        interopButton(Icons.Rounded.Alarm, openClockAlarmsLabel, onOpenClockAlarms)
     }
 }
 
@@ -1047,8 +1086,8 @@ private fun ShareButtonContent(isSharing: Boolean) {
     Spacer(modifier = Modifier.width(PharosSpacing.xs))
     Text(
         text = stringResource(R.string.event_detail_share_ics),
-        maxLines = 1,
-        softWrap = false,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis
     )
 }
@@ -1098,8 +1137,8 @@ private fun DeleteEventConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_delete_confirm),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1115,8 +1154,8 @@ private fun DeleteEventConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_cancel),
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

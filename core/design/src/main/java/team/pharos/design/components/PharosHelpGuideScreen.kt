@@ -364,7 +364,7 @@ fun PharosHelpGuideScreen(
                                     Text(
                                         text = section.title,
                                         style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },

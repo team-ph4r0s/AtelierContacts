@@ -72,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -690,7 +691,8 @@ private fun PharosClockAppImpl(
                                                 onClearSkipNext = viewModel::clearSkipNext,
                                                 onCreateAlarmClick = openNewAlarmEditor,
                                                 externalEditorAlarm = pendingNewAlarm,
-                                                onDismissExternalEditor = { pendingNewAlarm = null }
+                                                onDismissExternalEditor = { pendingNewAlarm = null },
+                                                onShowMessage = showNotice
                                             )
                                         }
 
@@ -1202,8 +1204,8 @@ private fun ClockSubTabSwitcher(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

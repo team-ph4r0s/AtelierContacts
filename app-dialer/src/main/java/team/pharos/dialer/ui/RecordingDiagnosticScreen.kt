@@ -11,8 +11,10 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +31,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,8 +53,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -77,6 +84,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -138,6 +146,7 @@ private const val PCM_MIN_SHORT_ABS = 32_768
 private const val DISABLED_SEGMENT_ALPHA = 0.45f
 private const val BASELINE_ALPHA = 0.28f
 private const val WARNING_CONTAINER_ALPHA = 0.12f
+private const val WARNING_BORDER_ALPHA = 0.32f
 private const val SUCCESS_CONTAINER_ALPHA = 0.12f
 private const val SILENT_TICK_HEIGHT_PX = 3f
 
@@ -278,6 +287,8 @@ fun RecordingDiagnosticScreen(
     var probeState by remember { mutableStateOf(AudioProbeUiState()) }
     var permissionDeniedForProbe by remember { mutableStateOf(false) }
     var pendingProbeAfterPermission by remember { mutableStateOf(false) }
+    var showLegalInfoDialog by remember { mutableStateOf(false) }
+    var pendingAutoRecordMode by remember { mutableStateOf<AutoRecordMode?>(null) }
     val probeJobRef = remember { AtomicReference<Job?>(null) }
     val runCounter = remember { AtomicLong(0L) }
     val recorderGuard = remember { ProbeRecorderGuard() }
@@ -456,8 +467,16 @@ fun RecordingDiagnosticScreen(
         { mode: AutoRecordMode ->
             val current = latestConfig
             if (current.autoRecordMode != mode) {
-                haptics.tick()
-                latestOnUpdateConfig(current.copy(autoRecordMode = mode))
+                if (current.autoRecordMode == AutoRecordMode.OFF &&
+                    mode != AutoRecordMode.OFF &&
+                    !current.legalConsentAcknowledged
+                ) {
+                    haptics.warning()
+                    pendingAutoRecordMode = mode
+                } else {
+                    haptics.tick()
+                    latestOnUpdateConfig(current.copy(autoRecordMode = mode))
+                }
             }
         }
     }
@@ -527,6 +546,15 @@ fun RecordingDiagnosticScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
         ) {
+            item(key = "legal_warning", contentType = "legal_warning") {
+                RecordingLegalWarningCard(
+                    onClick = {
+                        haptics.tick()
+                        showLegalInfoDialog = true
+                    }
+                )
+            }
+
             item(key = "capabilities", contentType = "capabilities") {
                 CapabilitiesSection(
                     capabilities = capabilities,
@@ -578,6 +606,168 @@ fun RecordingDiagnosticScreen(
             }
         }
     }
+
+    val modePendingConsent = pendingAutoRecordMode
+    if (modePendingConsent != null) {
+        RecordingLegalWarningDialog(
+            requireConsent = true,
+            onConfirm = {
+                pendingAutoRecordMode = null
+                haptics.confirm()
+                latestOnUpdateConfig(
+                    latestConfig.copy(
+                        legalConsentAcknowledged = true,
+                        autoRecordMode = modePendingConsent
+                    )
+                )
+            },
+            onDismiss = {
+                pendingAutoRecordMode = null
+            }
+        )
+    } else if (showLegalInfoDialog) {
+        RecordingLegalWarningDialog(
+            requireConsent = !config.legalConsentAcknowledged,
+            onConfirm = {
+                showLegalInfoDialog = false
+                haptics.confirm()
+                latestOnUpdateConfig(
+                    latestConfig.copy(legalConsentAcknowledged = true)
+                )
+            },
+            onDismiss = {
+                showLegalInfoDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun RecordingLegalWarningCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .clip(ControlShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, PharosTheme.colors.warning.copy(alpha = WARNING_BORDER_ALPHA)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.md),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(ChipShape)
+                    .background(PharosTheme.colors.warning.copy(alpha = WARNING_CONTAINER_ALPHA)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.warning,
+                    modifier = Modifier.size(StatusIconSize)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                Text(
+                    text = stringResource(R.string.rec_legal_warning_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.rec_legal_warning_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecordingLegalWarningDialog(
+    requireConsent: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = PharosTheme.colors.warning,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.rec_legal_warning_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Text(
+                    text = stringResource(R.string.rec_legal_warning_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            if (requireConsent) {
+                Button(
+                    onClick = onConfirm,
+                    shape = ControlShape,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(stringResource(R.string.rec_legal_confirm))
+                }
+            } else {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        },
+        dismissButton = if (requireConsent) {
+            {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(stringResource(R.string.rec_legal_cancel))
+                }
+            }
+        } else {
+            null
+        }
+    )
 }
 
 @Composable
@@ -751,7 +941,7 @@ private fun AudioSourceProbeSection(
                             text = stringResource(R.string.rec_diag_probe_active_source, activeLabel),
                             style = MaterialTheme.typography.labelLarge,
                             color = PharosTheme.colors.accentInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
@@ -1145,7 +1335,7 @@ private fun ProbeSourceRow(
                         }
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1173,7 +1363,7 @@ private fun ProbeSourceRow(
             text = metricsText,
             style = PharosTextStyles.tabularNumberCaption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1507,8 +1697,8 @@ private fun <T> SegmentedSelectorRow(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1549,7 +1739,7 @@ private fun <T> RadioOptionList(
                         text = option.title,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!option.subtitle.isNullOrBlank()) {
@@ -1557,7 +1747,7 @@ private fun <T> RadioOptionList(
                             text = option.subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

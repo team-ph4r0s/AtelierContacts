@@ -436,7 +436,7 @@ private fun SketchHeaderBar(
                 Text(
                     text = stringResource(R.string.notes_sketch_save),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

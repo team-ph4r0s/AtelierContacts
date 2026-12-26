@@ -312,8 +312,8 @@ private fun BuiltInPresetsRow(
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = PharosTheme.colors.accentInk,
-                        maxLines = 1,
-                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -383,8 +383,8 @@ private fun CustomPresetsRow(
                                     fontFeatureSettings = TABULAR_NUMBERS
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -468,7 +468,7 @@ private fun ActiveTimerCard(
                     text = displayLabel,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -548,7 +548,7 @@ private fun ActiveTimerCard(
                             fontFeatureSettings = TABULAR_NUMBERS
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -577,8 +577,8 @@ private fun ActiveTimerCard(
                             Text(
                                 text = stringResource(R.string.clock_timers_action_reset),
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -608,8 +608,8 @@ private fun ActiveTimerCard(
                                     stringResource(R.string.clock_timers_action_resume)
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -631,8 +631,8 @@ private fun ActiveTimerCard(
                             Text(
                                 text = stringResource(R.string.clock_timers_add_one_minute),
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -679,8 +679,8 @@ private fun ActiveTimerCard(
                         Text(
                             text = stringResource(R.string.clock_timers_add_one_minute),
                             style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -703,8 +703,8 @@ private fun ActiveTimerCard(
                             Text(
                                 text = stringResource(R.string.clock_timers_action_reset),
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -734,8 +734,8 @@ private fun ActiveTimerCard(
                                     stringResource(R.string.clock_timers_action_resume)
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -786,8 +786,7 @@ private fun StatusBadge(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = contentColor,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
         )
@@ -888,7 +887,8 @@ private fun CustomTimerDialog(
                         labelInput = next.take(MAX_LABEL_LENGTH)
                     },
                     label = { Text(text = stringResource(R.string.clock_timers_label_hint)) },
-                    singleLine = true,
+                    singleLine = false,
+                    maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -959,8 +959,7 @@ private fun DurationPartField(
         label = {
             Text(
                 text = label,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +43,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -94,9 +94,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,6 +119,7 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosInteropRouter
+import team.pharos.messages.R
 import team.pharos.messages.core.InspectedLink
 import team.pharos.messages.core.LinkWarningFlag
 import team.pharos.messages.core.OtpMatch
@@ -149,6 +152,9 @@ private const val MULTIPART_WARNING_THRESHOLD = 3
 private const val ACTION_COOLDOWN_MS = 600L
 private const val RETRY_COOLDOWN_MS = 800L
 private const val EMPTY_STATE_GRACE_MS = 1_200L
+private const val MAX_CALENDAR_EVENT_TITLE_LENGTH = 80
+private const val MAX_NOTE_BODY_LENGTH = 1_000
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 @Immutable
 private data class ConversationDateFormatters(
@@ -190,6 +196,7 @@ fun ConversationDetailScreen(
     onBlockSender: () -> Unit,
     onDeleteThread: () -> Unit,
     onCopyOtp: (String) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -199,14 +206,22 @@ fun ConversationDetailScreen(
     val haptics = rememberPharosHaptics()
     val locale = remember(configuration) { Locale.getDefault() }
     val strings = rememberConversationStrings(locale)
-    val formatters = remember(locale) { cachedConversationFormatters(locale) }
-    val zone = remember(configuration) { ZoneId.systemDefault() }
-    val listState = rememberLazyListState()
-
     val threadAddress = uiState.activeThreadAddress
     val displayName = uiState.activeThreadDisplayName?.takeIf { it.isNotBlank() }
     val threadTitle = displayName ?: threadAddress.ifBlank { strings.conversationFallbackTitle }
     val showSubtitle = displayName != null && threadAddress.isNotBlank() && threadAddress != displayName
+
+    val saveAsNoteLabel = stringResource(R.string.detail_save_as_note_action)
+    val createCalendarEventLabel = stringResource(R.string.detail_create_calendar_event_action)
+    val calendarNotInstalledMessage = stringResource(R.string.detail_calendar_not_installed)
+    val notesNotInstalledMessage = stringResource(R.string.detail_notes_not_installed)
+    val callActionLabel = stringResource(R.string.action_call)
+    val openContactActionLabel = stringResource(
+        if (displayName != null) R.string.detail_contact_action else R.string.detail_add_contact_action
+    )
+    val formatters = remember(locale) { cachedConversationFormatters(locale) }
+    val zone = remember(configuration) { ZoneId.systemDefault() }
+    val listState = rememberLazyListState()
 
     val activeThread = remember(uiState.threads, uiState.activeThreadId) {
         uiState.threads.firstOrNull { it.threadId == uiState.activeThreadId }
@@ -383,7 +398,7 @@ fun ConversationDetailScreen(
                             text = threadTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (showSubtitle) {
@@ -391,7 +406,7 @@ fun ConversationDetailScreen(
                                 text = threadAddress,
                                 style = PharosTextStyles.tabularNumberCaption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -460,6 +475,8 @@ fun ConversationDetailScreen(
                         isMuted = isMuted,
                         isArchived = isArchived,
                         strings = strings,
+                        saveAsNoteLabel = saveAsNoteLabel,
+                        createCalendarEventLabel = createCalendarEventLabel,
                         onDismiss = { overflowExpanded = false },
                         onTogglePin = {
                             overflowExpanded = false
@@ -489,7 +506,7 @@ fun ConversationDetailScreen(
                                     .toList()
                                     .asReversed()
                                     .joinToString("\n")
-                                    .take(1000)
+                                    .take(MAX_NOTE_BODY_LENGTH)
                                 val opened = PharosInteropRouter.createNote(
                                     context,
                                     title = threadTitle,
@@ -499,11 +516,28 @@ fun ConversationDetailScreen(
                                     contactRef = threadAddress.takeIf { it.isNotBlank() }
                                 )
                                 if (!opened) {
-                                    Toast.makeText(
-                                        context,
-                                        strings.notesNotInstalled,
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    onShowMessage(notesNotInstalledMessage)
+                                }
+                            }
+                        },
+                        onCreateCalendarEvent = {
+                            overflowExpanded = false
+                            runActionGuarded {
+                                haptics.tick()
+                                val latestBody = uiState.activeMessages
+                                    .asReversed()
+                                    .asSequence()
+                                    .map { it.body.trim() }
+                                    .firstOrNull { it.isNotEmpty() }
+                                    .orEmpty()
+                                val eventTitle = sanitizeCalendarEventTitle(latestBody, threadTitle)
+                                val opened = PharosInteropRouter.createCalendarEvent(
+                                    context,
+                                    title = eventTitle,
+                                    epochDay = LocalDate.now(zone).toEpochDay()
+                                )
+                                if (!opened) {
+                                    onShowMessage(calendarNotInstalledMessage)
                                 }
                             }
                         },
@@ -604,7 +638,12 @@ fun ConversationDetailScreen(
                                     message = prepared.message,
                                     formattedTime = prepared.formattedTime,
                                     canRetry = !uiState.isBusy,
+                                    hasSenderAddress = threadAddress.isNotBlank(),
                                     strings = strings,
+                                    createCalendarEventLabel = createCalendarEventLabel,
+                                    saveAsNoteLabel = saveAsNoteLabel,
+                                    callActionLabel = callActionLabel,
+                                    openContactActionLabel = openContactActionLabel,
                                     onRetry = {
                                         val now = SystemClock.elapsedRealtime()
                                         if (!uiState.isBusy && now - lastRetryAt >= RETRY_COOLDOWN_MS) {
@@ -616,6 +655,57 @@ fun ConversationDetailScreen(
                                     onInspectLink = { link ->
                                         haptics.tick()
                                         linkToInspect = link
+                                    },
+                                    onCreateCalendarEvent = {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            val eventTitle = sanitizeCalendarEventTitle(prepared.message.body, threadTitle)
+                                            val opened = PharosInteropRouter.createCalendarEvent(
+                                                context,
+                                                title = eventTitle,
+                                                epochDay = LocalDate.now(zone).toEpochDay()
+                                            )
+                                            if (!opened) {
+                                                onShowMessage(calendarNotInstalledMessage)
+                                            }
+                                        }
+                                    },
+                                    onSaveAsNote = {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            val opened = PharosInteropRouter.createNote(
+                                                context,
+                                                title = threadTitle,
+                                                body = prepared.message.body.trim().take(MAX_NOTE_BODY_LENGTH),
+                                                tags = "sms",
+                                                label = "Message",
+                                                contactRef = threadAddress.takeIf { it.isNotBlank() }
+                                            )
+                                            if (!opened) {
+                                                onShowMessage(notesNotInstalledMessage)
+                                            }
+                                        }
+                                    },
+                                    onDialNumber = {
+                                        if (threadAddress.isNotBlank()) {
+                                            runActionGuarded {
+                                                haptics.tick()
+                                                openDialer(context, threadAddress)
+                                            }
+                                        }
+                                    },
+                                    onOpenOrCreateContact = {
+                                        if (threadAddress.isNotBlank()) {
+                                            runActionGuarded {
+                                                haptics.tick()
+                                                PharosInteropRouter.openOrCreateContact(
+                                                    context,
+                                                    contactRef = if (displayName != null) threadAddress else null,
+                                                    name = displayName,
+                                                    phone = threadAddress
+                                                )
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -699,11 +789,14 @@ private fun ConversationOverflowMenu(
     isMuted: Boolean,
     isArchived: Boolean,
     strings: ConversationStrings,
+    saveAsNoteLabel: String,
+    createCalendarEventLabel: String,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleArchive: () -> Unit,
     onSaveAsNote: () -> Unit,
+    onCreateCalendarEvent: () -> Unit,
     onRequestBlock: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -744,7 +837,7 @@ private fun ConversationOverflowMenu(
             onClick = onToggleArchive
         )
         DropdownMenuItem(
-            text = { Text(strings.saveAsNote) },
+            text = { Text(saveAsNoteLabel) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Description,
@@ -752,6 +845,16 @@ private fun ConversationOverflowMenu(
                 )
             },
             onClick = onSaveAsNote
+        )
+        DropdownMenuItem(
+            text = { Text(createCalendarEventLabel) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = null
+                )
+            },
+            onClick = onCreateCalendarEvent
         )
         HorizontalDivider(
             thickness = HairlineWidth,
@@ -829,7 +932,7 @@ private fun OtpPinnedBanner(
                     text = strings.otpLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = PharosTheme.colors.accentInk.copy(alpha = 0.85f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -868,7 +971,9 @@ private fun OtpPinnedBanner(
                         text = strings.copy,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimary,
-                        maxLines = 1
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -904,10 +1009,21 @@ private fun MessageBubbleItem(
     message: SmsMessageItem,
     formattedTime: String,
     canRetry: Boolean,
+    hasSenderAddress: Boolean,
     strings: ConversationStrings,
+    createCalendarEventLabel: String,
+    saveAsNoteLabel: String,
+    callActionLabel: String,
+    openContactActionLabel: String,
     onRetry: () -> Unit,
-    onInspectLink: (InspectedLink) -> Unit
+    onInspectLink: (InspectedLink) -> Unit,
+    onCreateCalendarEvent: () -> Unit,
+    onSaveAsNote: () -> Unit,
+    onDialNumber: () -> Unit,
+    onOpenOrCreateContact: () -> Unit
 ) {
+    val haptics = rememberPharosHaptics()
+    var menuExpanded by remember { mutableStateOf(false) }
     val isOutgoing = message.direction == SmsDirection.OUTGOING
     val bubbleAlignment = if (isOutgoing) Alignment.End else Alignment.Start
     val bubbleShape = if (isOutgoing) OutgoingBubbleShape else IncomingBubbleShape
@@ -927,50 +1043,117 @@ private fun MessageBubbleItem(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = bubbleAlignment
     ) {
-        Surface(
-            shape = bubbleShape,
-            color = bubbleColor,
-            contentColor = contentColor,
-            tonalElevation = 0.dp,
-            modifier = Modifier.widthIn(max = BubbleMaxWidth)
-        ) {
-            Column(
-                modifier = Modifier.padding(
-                    horizontal = PharosSpacing.sm,
-                    vertical = PharosSpacing.xs
-                )
+        Box {
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    menuExpanded = true
+                },
+                shape = bubbleShape,
+                color = bubbleColor,
+                contentColor = contentColor,
+                tonalElevation = 0.dp,
+                modifier = Modifier.widthIn(max = BubbleMaxWidth)
             ) {
-                SelectionContainer {
-                    Text(
-                        text = message.body,
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                        color = contentColor
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = PharosSpacing.sm,
+                        vertical = PharosSpacing.xs
                     )
-                }
-
-                Spacer(modifier = Modifier.height(PharosSpacing.xxs))
-
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                 ) {
-                    if (formattedTime.isNotEmpty()) {
+                    SelectionContainer {
                         Text(
-                            text = formattedTime,
-                            style = PharosTextStyles.tabularNumberCaption.copy(fontSize = 11.sp),
-                            color = metaColor,
-                            maxLines = 1
+                            text = message.body,
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                            color = contentColor
                         )
                     }
 
-                    if (isOutgoing) {
-                        DeliveryStatusIcon(
-                            status = message.deliveryStatus,
-                            defaultTint = metaColor,
-                            strings = strings
-                        )
+                    Spacer(modifier = Modifier.height(PharosSpacing.xxs))
+
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                    ) {
+                        if (formattedTime.isNotEmpty()) {
+                            Text(
+                                text = formattedTime,
+                                style = PharosTextStyles.tabularNumberCaption.copy(fontSize = 11.sp),
+                                color = metaColor,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (isOutgoing) {
+                            DeliveryStatusIcon(
+                                status = message.deliveryStatus,
+                                defaultTint = metaColor,
+                                strings = strings
+                            )
+                        }
                     }
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                DropdownMenuItem(
+                    text = { Text(createCalendarEventLabel) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarMonth,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onCreateCalendarEvent()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(saveAsNoteLabel) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onSaveAsNote()
+                    }
+                )
+                if (hasSenderAddress) {
+                    DropdownMenuItem(
+                        text = { Text(callActionLabel) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDialNumber()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(openContactActionLabel) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenOrCreateContact()
+                        }
+                    )
                 }
             }
         }
@@ -1111,7 +1294,7 @@ private fun LinkSafetyChip(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = contentColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 220.dp)
             )
@@ -1297,7 +1480,7 @@ private fun SimSelectorChip(
                     text = chipLabel,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 140.dp)
                 )
@@ -1385,7 +1568,8 @@ private fun SegmentIndicator(
         text = label,
         style = PharosTextStyles.tabularNumberCaption,
         color = textColor,
-        maxLines = 1
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
     )
 }
 
@@ -1569,9 +1753,17 @@ private fun formatDayLabel(
     else -> formatter.format(targetDate)
 }
 
+private fun sanitizeCalendarEventTitle(rawBody: String, fallbackTitle: String): String =
+    rawBody
+        .trim()
+        .replace(WHITESPACE_REGEX, " ")
+        .take(MAX_CALENDAR_EVENT_TITLE_LENGTH)
+        .trimEnd()
+        .ifEmpty { fallbackTitle }
+
 private fun openDialer(context: Context, phone: String) {
     val openedViaSuite = runCatching {
-        PharosInteropRouter.open(context, PharosDeepLink.DialNumber(phone))
+        PharosInteropRouter.dialNumber(context, phone)
     }.getOrDefault(false)
     if (openedViaSuite) return
     val fallback = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(phone, "+")}"))

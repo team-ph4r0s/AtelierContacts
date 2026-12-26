@@ -15,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,7 +56,9 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.FormatItalic
 import androidx.compose.material.icons.rounded.FormatListNumbered
@@ -72,9 +75,11 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
@@ -261,6 +266,10 @@ fun NoteEditorScreen(
     onError: (String) -> Unit = {},
     onOpenMarkdownCheatSheet: () -> Unit = {},
     onPreviewAttachment: ((NoteAttachment) -> Unit)? = null,
+    onCreateCalendarEvent: (title: String) -> Unit = {},
+    onSendViaMessages: (title: String, body: String) -> Unit = { _, _ -> },
+    onOpenOrCreateContact: (title: String, body: String, tags: List<String>) -> Unit = { _, _, _ -> },
+    onOpenFiles: () -> Unit = {},
     linkColorState: NoteLinkColorState = NoteLinkColorState(),
     modifier: Modifier = Modifier
 ) {
@@ -910,6 +919,26 @@ fun NoteEditorScreen(
                     saveDirtyBeforeLeave(createRevision = false)
                     onExportNote(format)
                 },
+                onCreateCalendarEventClick = {
+                    showOverflowMenu = false
+                    haptics.tick()
+                    onCreateCalendarEvent(title.trim())
+                },
+                onSendViaMessagesClick = {
+                    showOverflowMenu = false
+                    haptics.tick()
+                    onSendViaMessages(title.trim(), bodyText)
+                },
+                onOpenOrCreateContactClick = {
+                    showOverflowMenu = false
+                    haptics.tick()
+                    onOpenOrCreateContact(title.trim(), bodyText, visibleTags)
+                },
+                onOpenFilesClick = {
+                    showOverflowMenu = false
+                    haptics.tick()
+                    onOpenFiles()
+                },
                 onArchiveClick = {
                     showOverflowMenu = false
                     if (hasExistingNote) {
@@ -1380,6 +1409,10 @@ private fun EditorTopBar(
     onHistoryClick: () -> Unit,
     onBacklinksClick: () -> Unit,
     onExportClick: (NoteExportFormat) -> Unit,
+    onCreateCalendarEventClick: () -> Unit,
+    onSendViaMessagesClick: () -> Unit,
+    onOpenOrCreateContactClick: () -> Unit,
+    onOpenFilesClick: () -> Unit,
     onArchiveClick: () -> Unit,
     onTrashClick: () -> Unit,
 ) {
@@ -1557,6 +1590,60 @@ private fun EditorTopBar(
                         )
                     },
                     onClick = { onExportClick(NoteExportFormat.PDF) }
+                )
+                HorizontalDivider(
+                    thickness = HairlineWidth,
+                    color = PharosTheme.colors.hairline
+                )
+                if (!isLocked) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(text = stringResource(R.string.notes_editor_create_calendar_event))
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Event,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = onCreateCalendarEventClick
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(text = stringResource(R.string.notes_editor_send_message))
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Sms,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = onSendViaMessagesClick
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(text = stringResource(R.string.notes_editor_open_contact))
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonAdd,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = onOpenOrCreateContactClick
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_open_files))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = onOpenFilesClick
                 )
                 HorizontalDivider(
                     thickness = HairlineWidth,
@@ -1768,7 +1855,7 @@ private fun EditorMetadataStrip(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                     Icon(
                         imageVector = Icons.Rounded.ExpandMore,
@@ -1839,7 +1926,8 @@ private fun EditorMetadataStrip(
                         text = stringResource(R.string.notes_list_encrypted_label),
                         style = MaterialTheme.typography.labelMedium,
                         color = PharosTheme.colors.accentInk,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1877,7 +1965,8 @@ private fun EditorMetadataStrip(
                             text = "#$tag",
                             style = MaterialTheme.typography.labelMedium,
                             color = tagTint,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Box(
                             modifier = Modifier
@@ -1928,7 +2017,8 @@ private fun EditorMetadataStrip(
                             text = stringResource(R.string.notes_editor_add_tag),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -2053,19 +2143,20 @@ private fun EditorAttachmentStrip(
                         tint = leadingTint,
                         modifier = Modifier.size(16.dp)
                     )
-                    Column(modifier = Modifier.widthIn(max = 128.dp)) {
+                    Column(modifier = Modifier.widthIn(max = 180.dp)) {
                         Text(
                             text = fileName,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = metaLabel,
                             style = PharosTextStyles.tabularNumberCaption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Box(
@@ -2262,8 +2353,8 @@ private fun EditorStatusFooter(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
             modifier = Modifier.weight(1f)
         ) {
@@ -2271,14 +2362,16 @@ private fun EditorStatusFooter(
                 text = wordsText,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
             if (readingMinutes > 0) {
                 Text(
                     text = readText,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             if (checklistText != null) {
@@ -2290,12 +2383,14 @@ private fun EditorStatusFooter(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
 
         if (statusText != null) {
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.labelSmall,
@@ -2304,7 +2399,8 @@ private fun EditorStatusFooter(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -3179,7 +3275,7 @@ private fun NotebookPickerDialog(
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (isSelected) {
@@ -3382,7 +3478,8 @@ private fun WikilinkPickerDialog(
                                     text = note.title,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }

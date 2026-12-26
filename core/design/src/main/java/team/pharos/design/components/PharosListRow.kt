@@ -34,8 +34,8 @@ import team.pharos.design.tokens.PharosSpacing
 
 private val SlotSpacing = 14.dp
 private val HairlineThickness = 0.5.dp
-private val MetaMaxWidth = 220.dp
-private val MetaMinTitleWidth = 80.dp
+private val MetaMaxWidth = 168.dp
+private val MetaMinTitleWidth = 120.dp
 private val SectionActionMaxWidth = 160.dp
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private val TitleColumnArrangement = Arrangement.spacedBy(2.dp)
@@ -52,7 +52,7 @@ fun PharosListRow(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     titleColor: Color = Color.Unspecified,
-    singleLineTitle: Boolean = true
+    singleLineTitle: Boolean = false
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val resolvedTitleColor = if (titleColor != Color.Unspecified) {
@@ -89,7 +89,7 @@ fun PharosListRow(
                 style = MaterialTheme.typography.bodyLarge,
                 color = resolvedTitleColor,
                 maxLines = when {
-                    !singleLineTitle -> Int.MAX_VALUE
+                    !singleLineTitle -> if (isLargeFontScale) 4 else 2
                     isLargeFontScale -> 2
                     else -> 1
                 },
@@ -100,7 +100,7 @@ fun PharosListRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 4 else 2,
+                    maxLines = if (isLargeFontScale) 5 else 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -113,7 +113,7 @@ fun PharosListRow(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = if (isLargeFontScale) 2 else 1,
-                softWrap = isLargeFontScale,
+                softWrap = true,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.layout { measurable, constraints ->
                     val maxMetaPx = if (constraints.hasBoundedWidth) {

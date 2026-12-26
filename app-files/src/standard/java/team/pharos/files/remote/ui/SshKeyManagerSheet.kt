@@ -208,7 +208,7 @@ fun SshKeyManagerSheet(
                         Text(
                             text = if (isRu) "SSH-ключи" else "SSH Keys",
                             style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
@@ -242,7 +242,7 @@ fun SshKeyManagerSheet(
                                 text = status,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -273,7 +273,7 @@ fun SshKeyManagerSheet(
                         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                         Text(
                             text = if (isRu) "Создать Ed25519" else "Generate Ed25519",
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -289,7 +289,7 @@ fun SshKeyManagerSheet(
                     ) {
                         Text(
                             text = if (isRu) "Создать RSA-4096" else "Generate RSA-4096",
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -311,7 +311,7 @@ fun SshKeyManagerSheet(
                         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                         Text(
                             text = if (isRu) "Импорт ключа" else "Import private key",
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -631,7 +631,7 @@ private fun SshKeyRowCard(
                         text = keyMeta.algorithm,
                         style = MaterialTheme.typography.labelSmall,
                         color = PharosTheme.colors.accentInk,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -641,7 +641,7 @@ private fun SshKeyRowCard(
                 text = keyMeta.fingerprintSha256,
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -663,7 +663,7 @@ private fun SshKeyRowCard(
                     Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = if (isRu) "Копировать .pub" else "Copy .pub",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -680,7 +680,7 @@ private fun SshKeyRowCard(
                     Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = if (isRu) "Экспорт .pub" else "Export .pub",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -700,7 +700,7 @@ private fun SshKeyRowCard(
                     Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = if (isRu) "Удалить" else "Delete",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

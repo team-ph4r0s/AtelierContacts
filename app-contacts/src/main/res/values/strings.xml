@@ -314,4 +314,13 @@
     <string name="birthdays_synced">Added to calendar: %1$d</string>
     <string name="birthdays_sync_unavailable">Could not sync birthdays to calendar</string>
     <string name="sim_contacts_imported">Imported from SIM: %1$d</string>
+
+    <!-- Suite interop -->
+    <string name="detail_create_calendar_event">Create event in PharosCalendar</string>
+    <string name="detail_call_recordings">Call recordings in PharosDialer</string>
+    <string name="transfer_open_files_title">Open PharosFiles</string>
+    <string name="transfer_open_files_subtitle">Browse saved backups and vCard files</string>
+    <string name="interop_calendar_not_installed">PharosCalendar is not installed</string>
+    <string name="interop_dialer_not_installed">PharosDialer is not installed</string>
+    <string name="interop_files_not_installed">PharosFiles is not installed</string>
 </resources>

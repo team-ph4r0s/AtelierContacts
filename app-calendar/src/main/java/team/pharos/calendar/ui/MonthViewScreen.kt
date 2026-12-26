@@ -327,7 +327,7 @@ private fun MonthHeaderRow(
                 text = monthTitle,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
@@ -853,7 +853,7 @@ private fun InlineDayAgendaPane(
                     text = dateHeaderText,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -872,8 +872,7 @@ private fun InlineDayAgendaPane(
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = PharosTheme.colors.accentInk,
-                            maxLines = 1,
-                            softWrap = false,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -896,7 +895,8 @@ private fun InlineDayAgendaPane(
                     text = stringResource(R.string.calendar_month_add_event),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1013,8 +1013,8 @@ private fun AgendaOccurrenceRow(
                     text = allDayLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = accentColor,
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             } else {
@@ -1070,7 +1070,7 @@ private fun AgendaOccurrenceRow(
                     textDecoration = if (event.isCompleted) TextDecoration.LineThrough else TextDecoration.None
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -1090,7 +1090,7 @@ private fun AgendaOccurrenceRow(
                             text = trimmedLocation,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )

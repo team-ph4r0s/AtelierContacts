@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -83,7 +84,8 @@ fun VaultBackupScreen(
     onOpenCloudSync: () -> Unit,
     @Suppress("UNUSED_PARAMETER")
     onOpenAuditLog: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenPharosFiles: (() -> Unit)? = null
 ) {
     // Store only the non-secret dialog mode name; passphrases stay strictly in-memory.
     var activeDialogModeName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -164,6 +166,15 @@ fun VaultBackupScreen(
                         isBusy = isBusy,
                         onOpenCloudSync = onOpenCloudSync
                     )
+                }
+
+                if (onOpenPharosFiles != null) {
+                    item(key = "pharos_files") {
+                        VaultPharosFilesSection(
+                            isBusy = isBusy,
+                            onOpenPharosFiles = onOpenPharosFiles
+                        )
+                    }
                 }
             }
         }
@@ -317,6 +328,32 @@ private fun SyncSection(
                 modifier = Modifier.alpha(rowAlpha)
             )
         }
+    }
+}
+
+@Composable
+private fun VaultPharosFilesSection(
+    isBusy: Boolean,
+    onOpenPharosFiles: () -> Unit
+) {
+    val extended = PharosTheme.colors
+    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
+
+    PharosGroupedSection {
+        PharosListRow(
+            title = stringResource(R.string.transfer_open_files_title),
+            subtitle = stringResource(R.string.transfer_open_files_subtitle),
+            leading = {
+                ActionIconPlate(
+                    icon = Icons.Rounded.FolderOpen,
+                    containerColor = extended.surfaceSubtle,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            trailing = { ChevronIcon() },
+            onClick = if (isBusy) null else onOpenPharosFiles,
+            modifier = Modifier.alpha(rowAlpha)
+        )
     }
 }
 

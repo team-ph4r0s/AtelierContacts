@@ -79,6 +79,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -427,6 +428,8 @@ fun PharosDialerApp(
     val showNotice: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
+    val missingContactsMsg = stringResource(R.string.interop_app_missing_contacts)
+    val missingCalendarMsg = stringResource(R.string.interop_app_missing_calendar)
     val updateUpToDateMsg = navLocalized(
         "Установлена актуальная версия",
         "You're up to date"
@@ -739,6 +742,28 @@ fun PharosDialerApp(
                                         )
                                     )
                                 }
+                            },
+                            onOpenContact = { phone, name ->
+                                haptics.tick()
+                                if (!PharosInteropRouter.openOrCreateContact(
+                                        context,
+                                        phone = phone,
+                                        name = name
+                                    )
+                                ) {
+                                    showNotice(missingContactsMsg)
+                                }
+                            },
+                            onCreateCalendarEvent = { title ->
+                                haptics.tick()
+                                if (!PharosInteropRouter.createCalendarEvent(
+                                        context,
+                                        title = title,
+                                        epochDay = LocalDate.now().toEpochDay()
+                                    )
+                                ) {
+                                    showNotice(missingCalendarMsg)
+                                }
                             }
                         )
                     }
@@ -775,6 +800,28 @@ fun PharosDialerApp(
                                 onOpenDiagnostic = {
                                     haptics.tick()
                                     showDiagnostic = true
+                                },
+                                onOpenContact = { phone, name ->
+                                    haptics.tick()
+                                    if (!PharosInteropRouter.openOrCreateContact(
+                                            context,
+                                            phone = phone,
+                                            name = name
+                                        )
+                                    ) {
+                                        showNotice(missingContactsMsg)
+                                    }
+                                },
+                                onCreateCalendarEvent = { title ->
+                                    haptics.tick()
+                                    if (!PharosInteropRouter.createCalendarEvent(
+                                            context,
+                                            title = title,
+                                            epochDay = LocalDate.now().toEpochDay()
+                                        )
+                                    ) {
+                                        showNotice(missingCalendarMsg)
+                                    }
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -960,7 +1007,13 @@ fun PharosDialerApp(
                         }
                     }
                 },
-                onBack = { showRecordingRules = false }
+                onBack = { showRecordingRules = false },
+                legalConsentAcknowledged = recordingConfig.legalConsentAcknowledged,
+                onAcknowledgeLegalConsent = {
+                    viewModel.updateRecordingConfig(
+                        recordingConfig.copy(legalConsentAcknowledged = true)
+                    )
+                }
             )
         }
 
@@ -1075,7 +1128,33 @@ fun PharosDialerApp(
                     activePlayerRecordingId = null
                     viewModel.deleteRecording(recording)
                 },
-                onDismiss = { activePlayerRecordingId = null }
+                onDismiss = { activePlayerRecordingId = null },
+                onOpenContact = {
+                    haptics.tick()
+                    val opened = PharosInteropRouter.openOrCreateContact(
+                        context,
+                        phone = activePlayerRecording.phoneNumber,
+                        name = activePlayerRecording.contactName.trim().takeIf { it.isNotEmpty() }
+                    )
+                    if (!opened) {
+                        showNotice(missingContactsMsg)
+                    }
+                },
+                onCreateCalendarEvent = {
+                    haptics.tick()
+                    val recTitle = activePlayerRecording.contactName.trim()
+                        .ifEmpty { activePlayerRecording.phoneNumber.trim() }
+                        .ifEmpty { navLocalized("Звонок", "Call") }
+                    val eventTitle = navLocalized("Перезвонить: $recTitle", "Follow up: $recTitle")
+                    val opened = PharosInteropRouter.createCalendarEvent(
+                        context,
+                        title = eventTitle,
+                        epochDay = LocalDate.now().toEpochDay()
+                    )
+                    if (!opened) {
+                        showNotice(missingCalendarMsg)
+                    }
+                }
             )
         }
     }

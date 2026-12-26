@@ -11,6 +11,8 @@ import androidx.core.content.edit
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -30,6 +32,7 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.VaultInspectionResult
 
 const val PHAROS_FILES_PREFS_NAME = "pharos_files_prefs"
 
@@ -421,7 +424,12 @@ class FilesRepository(
     fun listArchive(
         archivePath: String,
         passphrase: CharArray? = null
-    ): List<ArchiveEntryInfo> {
+    ): List<ArchiveEntryInfo> = inspectArchive(archivePath, passphrase).entries
+
+    fun inspectArchive(
+        archivePath: String,
+        passphrase: CharArray? = null
+    ): VaultInspectionResult {
         var localSecret: CharArray? = null
         try {
             localSecret = passphrase?.copyOf()
@@ -434,18 +442,46 @@ class FilesRepository(
             val format = detectArchiveFormat(archiveFile.name)
                 ?: throw IllegalArgumentException("Unsupported archive format")
             return when (format) {
-                ArchiveFormat.ZIP -> ArchiveEngine.listZip(archiveFile)
-                ArchiveFormat.TAR -> ArchiveEngine.listTar(archiveFile)
+                ArchiveFormat.ZIP -> VaultInspectionResult(entries = ArchiveEngine.listZip(archiveFile))
+                ArchiveFormat.TAR -> VaultInspectionResult(entries = ArchiveEngine.listTar(archiveFile))
                 ArchiveFormat.PHVAULT -> {
                     val secret = localSecret
                         ?: throw IllegalArgumentException("Passphrase is required for .phvault archives")
-                    ArchiveEngine.listPhVault(archiveFile, secret)
+                    ArchiveEngine.inspectPhVault(archiveFile, secret)
                 }
             }
         } finally {
             localSecret?.fill('\u0000')
             passphrase?.fill('\u0000')
         }
+    }
+
+    fun readTextExcerpt(
+        path: String,
+        maxChars: Int = DEFAULT_TEXT_EXCERPT_MAX_CHARS
+    ): String {
+        val safeMaxChars = maxChars.coerceIn(1, DEFAULT_TEXT_EXCERPT_MAX_CHARS)
+        val file = resolveContained(path)
+        if (!file.exists() || !file.isFile) {
+            throw IOException("Target is not a readable file")
+        }
+        val maxBytes = safeMaxChars * UTF8_MAX_BYTES_PER_CHAR
+        val buffer = ByteArray(maxBytes)
+        var totalRead = 0
+        file.inputStream().use { input ->
+            while (totalRead < maxBytes) {
+                val read = input.read(buffer, totalRead, maxBytes - totalRead)
+                if (read == -1) break
+                totalRead += read
+            }
+        }
+        if (totalRead == 0) return ""
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+        val decoded = decoder.decode(ByteBuffer.wrap(buffer, 0, totalRead)).toString()
+        val trimmedTail = if (totalRead == maxBytes) decoded.trimEnd('\uFFFD') else decoded
+        return normalizeExcerpt(trimmedTail, safeMaxChars)
     }
 
     fun computeChecksums(path: String): ChecksumResult {
@@ -839,6 +875,9 @@ class FilesRepository(
         const val WORKSPACE_DIR_NAME = "workspace"
         const val DEFAULT_MAX_SEARCH_RESULTS = 200
         const val DEFAULT_MAX_IMPORT_BYTES = 128L * 1024L * 1024L
+        const val DEFAULT_TEXT_EXCERPT_MAX_CHARS = 256
+
+        private const val UTF8_MAX_BYTES_PER_CHAR = 4
 
         private const val MAX_SEARCH_DEPTH = 12
         private const val MAX_COLLISION_ATTEMPTS = 999
@@ -877,5 +916,35 @@ private fun extensionOf(fileName: String): String {
         fileName.substring(dotIndex + 1).lowercase(Locale.ROOT)
     } else {
         ""
+    }
+}
+
+private fun normalizeExcerpt(raw: String, maxChars: Int): String {
+    val normalized = buildString(raw.length.coerceAtMost(maxChars)) {
+        var lastWasSpace = true
+        for (ch in raw) {
+            if (length >= maxChars) break
+            val mapped = when {
+                ch == '\r' || ch == '\n' || ch == '\t' -> ' '
+                ch in '\u0000'..'\u001F' || ch == '\u007F' -> continue
+                ch.isWhitespace() -> ' '
+                else -> ch
+            }
+            if (mapped == ' ') {
+                if (!lastWasSpace) {
+                    append(' ')
+                    lastWasSpace = true
+                }
+            } else {
+                append(mapped)
+                lastWasSpace = false
+            }
+        }
+    }.trimEnd()
+    if (normalized.isEmpty()) return ""
+    return if (Character.isHighSurrogate(normalized.last())) {
+        normalized.dropLast(1).trimEnd()
+    } else {
+        normalized
     }
 }

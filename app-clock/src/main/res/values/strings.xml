@@ -39,6 +39,15 @@
     <string name="clock_alarms_test_math">Test math</string>
     <string name="clock_alarms_toggle_cd">Toggle alarm at %1$s</string>
     <string name="clock_alarms_untitled">Alarm</string>
+    <string name="clock_alarms_more_actions_cd">More alarm actions</string>
+    <string name="clock_alarms_create_calendar_event">Create event in PharosCalendar</string>
+    <string name="clock_alarms_create_note">Create note in PharosNotes</string>
+    <string name="clock_alarms_calendar_not_installed">PharosCalendar is not installed on this device</string>
+    <string name="clock_alarms_notes_not_installed">PharosNotes is not installed on this device</string>
+    <string name="clock_exact_alarm_banner_title">Exact alarms disabled</string>
+    <string name="clock_exact_alarm_banner_body">Alarms and timers may be delayed by the system. Allow exact alarms so they ring on time.</string>
+    <string name="clock_exact_alarm_banner_action">Allow</string>
+    <string name="clock_exact_alarm_settings_unavailable">Could not open exact alarm settings</string>
 
     <!-- Days of week -->
     <string name="clock_day_mon_short">Mon</string>

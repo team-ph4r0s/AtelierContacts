@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 
 object PharosInteropRouter {
+    private const val DEFAULT_CLOCK_TAB = "alarms"
+
     fun buildIntent(link: PharosDeepLink, useUnifiedScheme: Boolean = true): Intent {
         val uri = if (useUnifiedScheme) {
             PharosDeepLinkParser.toUnifiedUri(link)
@@ -98,6 +100,103 @@ object PharosInteropRouter {
         return try {
             open(context, link)
         } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    fun createCalendarEvent(
+        context: Context,
+        title: String? = null,
+        epochDay: Long? = null
+    ): Boolean = openSafely(context, buildCreateCalendarEventLink(title = title, epochDay = epochDay))
+
+    fun openOrCreateContact(
+        context: Context,
+        contactRef: String? = null,
+        name: String? = null,
+        phone: String? = null
+    ): Boolean = openSafely(
+        context,
+        buildOpenOrCreateContactLink(contactRef = contactRef, name = name, phone = phone)
+    )
+
+    fun dialNumber(context: Context, phone: String): Boolean {
+        val link = buildDialNumberLink(phone) ?: return false
+        if (openSafely(context, link)) return true
+        return launchDialFallback(context, link.phone)
+    }
+
+    fun openClockTab(context: Context, tab: String = DEFAULT_CLOCK_TAB): Boolean =
+        openSafely(context, buildOpenClockTabLink(tab))
+
+    fun openFilesPath(context: Context, relativePath: String? = null): Boolean {
+        val link = buildOpenFilesPathLink(relativePath) ?: return false
+        return openSafely(context, link)
+    }
+
+    internal fun buildCreateCalendarEventLink(
+        title: String? = null,
+        epochDay: Long? = null
+    ): PharosDeepLink.CreateCalendarEvent = PharosDeepLink.CreateCalendarEvent(
+        title = PharosDeepLinkParser.sanitizeBoundedParam(title),
+        epochDay = epochDay
+    )
+
+    internal fun buildOpenOrCreateContactLink(
+        contactRef: String? = null,
+        name: String? = null,
+        phone: String? = null
+    ): PharosDeepLink {
+        val sanitizedRef = PharosDeepLinkParser.sanitizeBoundedParam(contactRef)
+        return if (sanitizedRef != null) {
+            PharosDeepLink.OpenContact(contactLookupOrId = sanitizedRef)
+        } else {
+            PharosDeepLink.CreateContact(
+                phone = PharosDeepLinkParser.sanitizeBoundedParam(phone),
+                name = PharosDeepLinkParser.sanitizeBoundedParam(name)
+            )
+        }
+    }
+
+    internal fun buildDialNumberLink(phone: String): PharosDeepLink.DialNumber? {
+        val cleaned = PharosDeepLinkParser.sanitizeBoundedParam(phone) ?: return null
+        return PharosDeepLink.DialNumber(phone = cleaned)
+    }
+
+    internal fun buildOpenClockTabLink(tab: String = DEFAULT_CLOCK_TAB): PharosDeepLink.OpenClockTab {
+        val sanitizedTab = PharosDeepLinkParser.sanitizeBoundedParam(tab) ?: DEFAULT_CLOCK_TAB
+        return PharosDeepLink.OpenClockTab(tab = sanitizedTab)
+    }
+
+    internal fun buildOpenFilesPathLink(relativePath: String? = null): PharosDeepLink.OpenFilesPath? {
+        val sanitized = PharosDeepLinkParser.sanitizeBoundedParam(relativePath)
+        if (sanitized != null && !PharosDeepLinkParser.isSafeRelativePath(sanitized)) {
+            return null
+        }
+        return PharosDeepLink.OpenFilesPath(relativePath = sanitized)
+    }
+
+    private fun openSafely(context: Context, link: PharosDeepLink): Boolean = try {
+        open(context, link)
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun launchDialFallback(context: Context, cleanedPhone: String): Boolean {
+        val fallbackIntent = Intent(
+            Intent.ACTION_DIAL,
+            Uri.parse("tel:${Uri.encode(cleanedPhone, "+#*,;")}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(fallbackIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
     }

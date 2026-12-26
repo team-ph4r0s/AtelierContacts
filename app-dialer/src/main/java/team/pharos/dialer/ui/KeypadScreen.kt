@@ -415,7 +415,8 @@ private fun IdleKeypadHeader(
                 text = stringResource(R.string.keypad_speed_dial),
                 style = MaterialTheme.typography.labelLarge,
                 color = PharosTheme.colors.accentInk,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -426,7 +427,7 @@ private fun IdleKeypadHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                maxLines = if (isLargeFontScale) 3 else 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = PharosSpacing.xl,
@@ -492,8 +493,7 @@ private fun SpeedDialChip(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -609,14 +609,14 @@ private fun T9MatchRow(
                 text = highlightedName,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = formattedPhone,
                 style = PharosTextStyles.tabularNumberBody,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -722,8 +722,8 @@ private fun QuickActionPill(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = if (isLargeFontScale) 2 else 1,
-            softWrap = isLargeFontScale,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1098,8 +1098,7 @@ private fun SimSelectorChip(
                 text = chipText,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

@@ -88,6 +88,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -325,7 +326,7 @@ private fun ContactsMultiSelectActionBar(
                     ),
                     style = MaterialTheme.typography.titleSmall,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -344,7 +345,8 @@ private fun ContactsMultiSelectActionBar(
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
                         text = exportLabel,
-                        maxLines = 1,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -522,7 +524,7 @@ private fun GroupsFilterChip(
                 Text(
                     text = labelText,
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
@@ -556,7 +558,7 @@ private fun GroupsFilterChip(
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -596,7 +598,7 @@ private fun AccountsFilterChip(
                 Text(
                     text = labelText,
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
@@ -636,7 +638,7 @@ private fun AccountsFilterChip(
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 },
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
@@ -1119,7 +1121,7 @@ private fun ContactRowContent(
                 text = titleAnnotated,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -1129,7 +1131,7 @@ private fun ContactRowContent(
                         text = formattedPhoneAnnotated,
                         style = PharosTextStyles.tabularNumberBody,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1139,7 +1141,7 @@ private fun ContactRowContent(
                         text = fallbackSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

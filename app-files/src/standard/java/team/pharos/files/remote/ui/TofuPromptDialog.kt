@@ -258,7 +258,7 @@ private fun UnknownHostKeyDialog(
             ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -391,7 +391,7 @@ private fun MismatchHostKeyDialog(
             ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -441,7 +441,7 @@ private fun HostIdentityCard(
                     fontWeight = FontWeight.Medium
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             Text(

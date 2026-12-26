@@ -401,7 +401,7 @@ private fun AgendaDayHeader(
                         text = relativeLabel.orEmpty(),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = PharosTheme.colors.accentInk,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -409,7 +409,7 @@ private fun AgendaDayHeader(
                     text = dateLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             } else if (relativeLabel != null) {
@@ -417,14 +417,14 @@ private fun AgendaDayHeader(
                     text = relativeLabel,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = dateLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             } else {
@@ -432,7 +432,7 @@ private fun AgendaDayHeader(
                     text = dateLabel,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -470,7 +470,7 @@ private fun EmptyTodayRow(onClick: () -> Unit) {
             text = stringResource(R.string.agenda_no_events_today),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -551,7 +551,7 @@ private fun AgendaEventRow(
                         textDecoration = titleDecoration
                     ),
                     color = titleColor,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -580,7 +580,7 @@ private fun AgendaEventRow(
                         text = event.location.trim(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -648,8 +648,7 @@ private fun EventTimeColumn(
                         text = stringResource(R.string.agenda_all_day),
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryColor,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -661,8 +660,7 @@ private fun EventTimeColumn(
                     text = endLabel,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = primaryColor,
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -673,8 +671,7 @@ private fun EventTimeColumn(
                     text = startLabel,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = primaryColor,
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -742,8 +739,7 @@ private fun JumpToTodayPill(
                 text = stringResource(R.string.agenda_today),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Icon(

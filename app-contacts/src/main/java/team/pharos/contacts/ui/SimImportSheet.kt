@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -102,7 +104,7 @@ fun SimImportSheetContent(
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
@@ -228,7 +230,8 @@ private fun SimUnavailableContent(
             ) {
                 Text(
                     text = stringResource(R.string.action_cancel),
-                    maxLines = 1,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -242,7 +245,8 @@ private fun SimUnavailableContent(
             ) {
                 Text(
                     text = stringResource(R.string.contacts_retry),
-                    maxLines = 1,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -272,6 +276,7 @@ private fun SimEmptyContent(onDismiss: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SimContactsChecklistContent(
     contacts: List<SimContactItem>,
@@ -335,31 +340,29 @@ private fun SimContactsChecklistContent(
 
     Spacer(modifier = Modifier.height(PharosSpacing.xxs))
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = PharosSpacing.lg, end = PharosSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = PharosSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Text(
+            text = formatSimSummary(
+                newCount = safeNewCount,
+                existingCount = safeExistingCount,
+                skippedDuplicateCount = safeSkippedDuplicates,
+                isRussian = isRussian
+            ),
+            style = PharosTextStyles.tabularNumberCaption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+            verticalArrangement = Arrangement.Center
         ) {
-            Text(
-                text = formatSimSummary(
-                    newCount = safeNewCount,
-                    existingCount = safeExistingCount,
-                    skippedDuplicateCount = safeSkippedDuplicates,
-                    isRussian = isRussian
-                ),
-                style = PharosTextStyles.tabularNumberCaption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
             if (canFilterNewOnly) {
                 FilterChip(
                     selected = showOnlyNew,
@@ -370,36 +373,37 @@ private fun SimContactsChecklistContent(
                     label = {
                         Text(
                             text = if (isRussian) "Только новые" else "Only new",
-                            maxLines = 1,
-                            softWrap = false
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
             }
-        }
 
-        TextButton(
-            onClick = {
-                haptics.tick()
-                selectedIds = if (allSelectableAreSelected) {
-                    emptySet()
-                } else if (newIds.isNotEmpty()) {
-                    newIds
-                } else {
-                    contacts.map(SimContactItem::id).toSet()
-                }
-            },
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-        ) {
-            Text(
-                text = if (allSelectableAreSelected) {
-                    stringResource(R.string.sim_import_clear_selection)
-                } else {
-                    stringResource(R.string.action_select_all)
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    selectedIds = if (allSelectableAreSelected) {
+                        emptySet()
+                    } else if (newIds.isNotEmpty()) {
+                        newIds
+                    } else {
+                        contacts.map(SimContactItem::id).toSet()
+                    }
                 },
-                maxLines = 1,
-                softWrap = false
-            )
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = if (allSelectableAreSelected) {
+                        stringResource(R.string.sim_import_clear_selection)
+                    } else {
+                        stringResource(R.string.action_select_all)
+                    },
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 
@@ -455,7 +459,8 @@ private fun SimContactsChecklistContent(
         ) {
             Text(
                 text = stringResource(R.string.action_cancel),
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -473,7 +478,8 @@ private fun SimContactsChecklistContent(
         ) {
             Text(
                 text = stringResource(R.string.sim_import_action_count, selectedCount),
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -541,14 +547,14 @@ private fun SimContactRow(
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = item.phone,
                 style = PharosTextStyles.tabularNumberBody,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -559,8 +565,8 @@ private fun SimContactRow(
                 text = stringResource(R.string.sim_import_already_exists),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .clip(BadgeShape)

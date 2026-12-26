@@ -326,4 +326,17 @@
     <string name="sync_failed">Encrypted sync failed</string>
     <string name="recording_note_saved">Recording note saved</string>
     <string name="recording_deleted">Recording deleted</string>
+
+    <!-- Recording legal notice & permissions -->
+    <string name="rec_legal_warning_title">Legal notice on call recording</string>
+    <string name="rec_legal_warning_summary">In many countries and regions, recording calls without informing or obtaining consent from all participants is illegal. Use strictly at your own risk.</string>
+    <string name="rec_legal_warning_body">Before enabling call recording, check the laws that apply to you and to the other party. In jurisdictions with strict privacy or all-party consent rules (for example, Germany under StGB §201, the EU under GDPR, and all-party consent US states), secretly recording a conversation may be illegal and lead to civil or criminal liability.\n\nPharosDialer keeps recording disabled by default and stores files encrypted locally on your device. Enabling and using call recording is solely your responsibility and strictly at your own risk.</string>
+    <string name="rec_legal_confirm">I understand, continue at my own risk</string>
+    <string name="rec_legal_cancel">Cancel</string>
+    <string name="in_call_mic_permission_denied">Microphone permission is required to record calls.</string>
+    <string name="in_call_mic_permission_settings">Microphone permission is denied. Allow it in app settings to record calls.</string>
+
+    <!-- Interop feedback -->
+    <string name="interop_app_missing_contacts">Install Pharos Contacts to open or save contacts</string>
+    <string name="interop_app_missing_calendar">Install Pharos Calendar to create events</string>
 </resources>

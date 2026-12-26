@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -139,8 +138,6 @@ private val ActionIconSize = 18.dp
 private val SelectionBadgeSize = 22.dp
 private val SelectionIconSize = 14.dp
 private val ListBottomPadding = 88.dp
-private val ActiveTagChipMaxWidth = 220.dp
-private val NoteTagPillMaxWidth = 160.dp
 private val NoteCardShape = RoundedCornerShape(PharosCornerRadius.surface)
 private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
@@ -788,7 +785,7 @@ private fun NoteSectionLabel(
         text = title,
         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
@@ -1111,7 +1108,7 @@ private fun MultiSelectBar(
                 text = stringResource(R.string.notes_list_selected_count, selectedCount),
                 style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -1263,7 +1260,6 @@ private fun FilterPillChip(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
-            .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
             .clip(PillShape)
             .semantics { this.selected = selected }
@@ -1289,8 +1285,7 @@ private fun FilterPillChip(
                 ),
                 color = contentColor,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
         }
     }
@@ -1307,7 +1302,6 @@ private fun ActiveTagClearChip(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
-            .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
             .clip(PillShape)
             .clickable(
@@ -1326,8 +1320,7 @@ private fun ActiveTagClearChip(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onPrimary,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -1457,7 +1450,7 @@ private fun NoteListCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 2,
+                        maxLines = if (compactMode) 3 else 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
@@ -1845,7 +1838,6 @@ private fun NoteTagPill(
 
     Box(
         modifier = Modifier
-            .widthIn(max = NoteTagPillMaxWidth)
             .clip(ChipShape)
             .background(bgColor)
             .clickable(role = Role.Button, onClick = onClick)
@@ -1855,8 +1847,7 @@ private fun NoteTagPill(
             text = stringResource(R.string.notes_list_tag_chip, tag),
             style = MaterialTheme.typography.labelSmall,
             color = fgColor,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

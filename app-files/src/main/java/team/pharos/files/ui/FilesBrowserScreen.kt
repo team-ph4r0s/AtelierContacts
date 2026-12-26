@@ -57,7 +57,9 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -182,7 +184,6 @@ private val TabPillHeight = 36.dp
 private val BookmarkChipHeight = 32.dp
 private val SpinnerSize = 18.dp
 private const val MAX_FILE_NAME_LENGTH = 120
-private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val HIDDEN_ITEM_ALPHA = 0.68f
 private const val SOFT_TINT_ALPHA = 0.12f
 private const val TIME_PATTERN_24H = "HH:mm"
@@ -279,7 +280,8 @@ fun FilesBrowserScreen(
     onComputeChecksums: suspend (FileEntry) -> Result<ChecksumResult>,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onUploadToRemote: ((FileEntry) -> Unit)? = null
+    onUploadToRemote: ((FileEntry) -> Unit)? = null,
+    onOpenInPharosApp: ((FileEntry) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -669,6 +671,18 @@ fun FilesBrowserScreen(
                     sheetEntry = null
                     onShareEntry(entry)
                 },
+                onOpenInPharosApp = if (!entry.isDirectory && onOpenInPharosApp != null && isPharosOpenableExtension(entry.name)) {
+                    {
+                        if (!sheetActionDispatched) {
+                            sheetActionDispatched = true
+                            sheetEntry = null
+                            haptics.tick()
+                            onOpenInPharosApp(entry)
+                        }
+                    }
+                } else {
+                    null
+                },
                 onUploadToRemote = if (!entry.isDirectory && onUploadToRemote != null) {
                     {
                         if (!sheetActionDispatched && !uiState.isBusy) {
@@ -898,7 +912,6 @@ private fun BrowserTabStrip(
                                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                         if (canClose) {
@@ -1026,7 +1039,7 @@ private fun BreadcrumbBar(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
                         modifier = Modifier
                             .heightIn(min = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
@@ -1102,7 +1115,6 @@ private fun SafBookmarksRow(
                             text = bookmark.displayName,
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                     }
@@ -1140,7 +1152,6 @@ private fun SafBookmarksRow(
                             text = stringResource(R.string.files_saf_add_folder),
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                     }
@@ -1171,123 +1182,126 @@ private fun BrowserToolbar(
             .padding(horizontal = PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onToggleGridView) {
-            Icon(
-                imageVector = if (useGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
-                contentDescription = stringResource(
-                    if (useGridView) R.string.files_view_list_cd else R.string.files_view_grid_cd
-                ),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        Box {
-            val sortCd = stringResource(R.string.files_sort_cd)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(role = Role.Button) { sortMenuExpanded = true }
-                    .semantics { contentDescription = sortCd }
-                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs)
-            ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onToggleGridView) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                    contentDescription = null,
+                    imageVector = if (useGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                    contentDescription = stringResource(
+                        if (useGridView) R.string.files_view_list_cd else R.string.files_view_grid_cd
+                    ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = sortByLabel(sortBy),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    softWrap = false
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    imageVector = if (sortDir == FileSortDir.ASC) {
-                        Icons.Rounded.ArrowUpward
-                    } else {
-                        Icons.Rounded.ArrowDownward
-                    },
-                    contentDescription = null,
-                    tint = PharosTheme.colors.accentInk,
-                    modifier = Modifier.size(TinyIconSize)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
-            DropdownMenu(
-                expanded = sortMenuExpanded,
-                onDismissRequest = { sortMenuExpanded = false }
-            ) {
-                FileSortBy.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = sortByLabel(option),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = if (option == sortBy) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                val sortCd = stringResource(R.string.files_sort_cd)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .heightIn(min = PharosSpacing.minTouchTarget)
+                        .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                        .clickable(role = Role.Button) { sortMenuExpanded = true }
+                        .semantics { contentDescription = sortCd }
+                        .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = sortByLabel(sortBy),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = if (sortDir == FileSortDir.ASC) {
+                            Icons.Rounded.ArrowUpward
                         } else {
-                            null
+                            Icons.Rounded.ArrowDownward
                         },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSortChange(option, sortDir)
-                        }
+                        contentDescription = null,
+                        tint = PharosTheme.colors.accentInk,
+                        modifier = Modifier.size(TinyIconSize)
                     )
                 }
-                HorizontalDivider(
-                    thickness = HairlineWidth,
-                    color = PharosTheme.colors.hairline,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                FileSortDir.entries.forEach { dir ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = stringResource(
-                                    if (dir == FileSortDir.ASC) R.string.files_sort_asc else R.string.files_sort_desc
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = if (dir == sortDir) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false }
+                ) {
+                    FileSortBy.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = sortByLabel(option),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            },
+                            leadingIcon = if (option == sortBy) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSortChange(option, sortDir)
                             }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            sortMenuExpanded = false
-                            onSortChange(sortBy, dir)
-                        }
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = HairlineWidth,
+                        color = PharosTheme.colors.hairline,
+                        modifier = Modifier.padding(vertical = 4.dp)
                     )
+                    FileSortDir.entries.forEach { dir ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(
+                                        if (dir == FileSortDir.ASC) R.string.files_sort_asc else R.string.files_sort_desc
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = if (dir == sortDir) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSortChange(sortBy, dir)
+                            }
+                        )
+                    }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.weight(1f))
 
         IconButton(onClick = onRefresh, enabled = !isBusy) {
             Icon(
@@ -1330,7 +1344,6 @@ private fun SelectionActionBar(
     onArchiveSelected: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
-    val isLargeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val selectAllCd = if (isAllSelected) {
         stringResource(R.string.files_selection_clear_cd)
     } else if (isRu) {
@@ -1339,105 +1352,16 @@ private fun SelectionActionBar(
         "Select all"
     }
 
-    if (isLargeFont) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(PharosTheme.colors.accentSoft)
-                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = PharosSpacing.minTouchTarget),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onClearSelection,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.files_selection_clear_cd),
-                        tint = PharosTheme.colors.accentInk
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.files_selected_count, selectedCount),
-                    style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
-                    color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = onToggleSelectAll,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SelectAll,
-                        contentDescription = selectAllCd,
-                        tint = PharosTheme.colors.accentInk
-                    )
-                }
-            }
-
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
-            ) {
-                TextButton(
-                    onClick = onArchiveSelected,
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Archive,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.files_action_archive),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                TextButton(
-                    onClick = onDeleteSelected,
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.files_action_delete),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    } else {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(PharosTheme.colors.accentSoft)
+            .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = PharosSpacing.minTouchTarget)
-                .background(PharosTheme.colors.accentSoft)
-                .padding(horizontal = PharosSpacing.xs),
+                .heightIn(min = PharosSpacing.minTouchTarget),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
@@ -1455,7 +1379,7 @@ private fun SelectionActionBar(
                 text = stringResource(R.string.files_selected_count, selectedCount),
                 style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -1470,11 +1394,17 @@ private fun SelectionActionBar(
                     tint = PharosTheme.colors.accentInk
                 )
             }
+        }
 
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
+        ) {
             TextButton(
                 onClick = onArchiveSelected,
                 enabled = !isBusy,
-                contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
                 colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
@@ -1483,11 +1413,11 @@ private fun SelectionActionBar(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = stringResource(R.string.files_action_archive),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1495,7 +1425,6 @@ private fun SelectionActionBar(
             TextButton(
                 onClick = onDeleteSelected,
                 enabled = !isBusy,
-                contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
                 colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
@@ -1504,11 +1433,11 @@ private fun SelectionActionBar(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = stringResource(R.string.files_action_delete),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1575,14 +1504,14 @@ private fun FileListRow(
                 text = entry.name,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = metaText,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1751,7 +1680,7 @@ private fun FileGridCard(
                 text = metaLine,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .padding(end = PharosSpacing.xs)
@@ -1771,6 +1700,7 @@ private fun FilePropertiesSheetContent(
     checksumState: ChecksumState,
     onOpenFolder: () -> Unit,
     onShare: () -> Unit,
+    onOpenInPharosApp: (() -> Unit)?,
     onUploadToRemote: (() -> Unit)?,
     onRename: () -> Unit,
     onArchive: () -> Unit,
@@ -1836,7 +1766,7 @@ private fun FilePropertiesSheetContent(
                     text = entry.name,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 val hiddenLabel = if (entry.isHidden) stringResource(R.string.files_hidden_label) else null
@@ -1847,7 +1777,7 @@ private fun FilePropertiesSheetContent(
                     text = badge,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1856,24 +1786,24 @@ private fun FilePropertiesSheetContent(
         PharosGroupedSection(title = stringResource(R.string.files_sheet_details_title)) {
             PharosListRow(
                 title = stringResource(R.string.files_detail_type),
-                meta = typeLabel
+                subtitle = typeLabel
             )
             PharosInsetDivider(startIndent = PharosSpacing.md)
             if (entry.isDirectory) {
                 PharosListRow(
                     title = stringResource(R.string.files_detail_size),
-                    meta = primaryMeta
+                    subtitle = primaryMeta
                 )
             } else {
                 PharosListRow(
                     title = stringResource(R.string.files_detail_size),
-                    meta = stringResource(R.string.files_detail_size_bytes, formattedSize, exactBytes)
+                    subtitle = stringResource(R.string.files_detail_size_bytes, formattedSize, exactBytes)
                 )
             }
             PharosInsetDivider(startIndent = PharosSpacing.md)
             PharosListRow(
                 title = stringResource(R.string.files_detail_modified),
-                meta = fullModifiedDate
+                subtitle = fullModifiedDate
             )
             if (relativeLocation.isNotBlank()) {
                 PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -1902,6 +1832,18 @@ private fun FilePropertiesSheetContent(
                 )
                 PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
             } else {
+                if (onOpenInPharosApp != null) {
+                    val pharosAction = resolvePharosOpenAction(entry.name)
+                    if (pharosAction != null) {
+                        SheetActionRow(
+                            icon = pharosAction.first,
+                            label = stringResource(pharosAction.second),
+                            tint = PharosTheme.colors.accentInk,
+                            onClick = onOpenInPharosApp
+                        )
+                        PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                    }
+                }
                 SheetActionRow(
                     icon = Icons.Rounded.Share,
                     label = stringResource(R.string.files_action_share),
@@ -2040,7 +1982,7 @@ private fun ChecksumSection(
                     ) {
                         Text(
                             text = stringResource(R.string.files_checksum_retry),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -2133,7 +2075,7 @@ private fun NameEntryDialog(
         title = {
             Text(
                 text = title,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -2146,7 +2088,7 @@ private fun NameEntryDialog(
                     label = {
                         Text(
                             text = fieldLabel,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -2169,7 +2111,7 @@ private fun NameEntryDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2186,7 +2128,7 @@ private fun NameEntryDialog(
             ) {
                 Text(
                     text = confirmLabel,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2213,7 +2155,7 @@ private fun DeleteConfirmDialog(
         title = {
             Text(
                 text = title,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -2230,7 +2172,7 @@ private fun DeleteConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2248,7 +2190,7 @@ private fun DeleteConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_action_delete),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2338,7 +2280,7 @@ private fun CreateArchiveDialog(
                     text = stringResource(R.string.files_dialog_archive_selected_count, entries.size),
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -2352,7 +2294,7 @@ private fun CreateArchiveDialog(
                     label = {
                         Text(
                             text = stringResource(R.string.files_dialog_archive_name_label),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -2375,7 +2317,7 @@ private fun CreateArchiveDialog(
                         text = stringResource(R.string.files_dialog_archive_format_label),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Row(
@@ -2427,9 +2369,8 @@ private fun CreateArchiveDialog(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -2506,7 +2447,7 @@ private fun CreateArchiveDialog(
                             text = stringResource(R.string.files_dialog_archive_confirm),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -2521,7 +2462,7 @@ private fun CreateArchiveDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2551,7 +2492,7 @@ private fun CreateArchiveDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_archive_confirm),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2594,7 +2535,7 @@ private fun ExtractVaultPassphraseDialog(
         title = {
             Text(
                 text = stringResource(R.string.files_dialog_extract_vault_title),
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -2633,7 +2574,7 @@ private fun ExtractVaultPassphraseDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2652,7 +2593,7 @@ private fun ExtractVaultPassphraseDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_extract_confirm),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2679,7 +2620,7 @@ private fun PassphraseField(
         label = {
             Text(
                 text = label,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -2974,6 +2915,18 @@ private fun extensionOf(name: String): String {
 private fun isEncryptedVault(name: String): Boolean = extensionOf(name) == "phvault"
 
 private fun isExtractableArchive(name: String): Boolean = extensionOf(name) in EXTRACTABLE_EXTENSIONS
+
+private fun isPharosOpenableExtension(name: String): Boolean =
+    extensionOf(name) in PHAROS_OPENABLE_EXTENSIONS
+
+private fun resolvePharosOpenAction(name: String): Pair<ImageVector, Int>? = when (extensionOf(name)) {
+    "md", "txt" -> Icons.Rounded.Description to R.string.files_action_open_in_notes
+    "vcf" -> Icons.Outlined.Person to R.string.files_action_open_in_contacts
+    "ics" -> Icons.Outlined.Event to R.string.files_action_open_in_calendar
+    else -> null
+}
+
+private val PHAROS_OPENABLE_EXTENSIONS = setOf("md", "txt", "vcf", "ics")
 
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return

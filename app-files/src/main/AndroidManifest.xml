@@ -5,6 +5,15 @@
         android:name="android.permission.FOREGROUND_SERVICE"
         tools:node="remove" />
 
+    <queries>
+        <package android:name="team.pharos.contacts" />
+        <package android:name="team.pharos.dialer" />
+        <package android:name="team.pharos.calendar" />
+        <package android:name="team.pharos.notes" />
+        <package android:name="team.pharos.clock" />
+        <package android:name="team.pharos.messages" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

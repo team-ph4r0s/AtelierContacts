@@ -314,4 +314,13 @@
     <string name="birthdays_synced">Добавлено в календарь: %1$d</string>
     <string name="birthdays_sync_unavailable">Не удалось синхронизировать дни рождения с календарём</string>
     <string name="sim_contacts_imported">Импортировано с SIM: %1$d</string>
+
+    <!-- Переходы между приложениями Pharos -->
+    <string name="detail_create_calendar_event">Событие в PharosCalendar</string>
+    <string name="detail_call_recordings">Записи в PharosDialer</string>
+    <string name="transfer_open_files_title">Открыть PharosFiles</string>
+    <string name="transfer_open_files_subtitle">Просмотр резервных копий и файлов vCard</string>
+    <string name="interop_calendar_not_installed">Приложение PharosCalendar не установлено</string>
+    <string name="interop_dialer_not_installed">Приложение PharosDialer не установлено</string>
+    <string name="interop_files_not_installed">Приложение PharosFiles не установлено</string>
 </resources>

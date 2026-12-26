@@ -1,6 +1,12 @@
 package team.pharos.clock.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,15 +38,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOff
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsPaused
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -58,6 +70,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,8 +93,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -92,6 +109,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import team.pharos.clock.R
+import team.pharos.clock.alarm.AlarmScheduler
 import team.pharos.clock.core.ALL_DAYS_MASK
 import team.pharos.clock.core.AlarmItem
 import team.pharos.clock.core.DismissMode
@@ -114,6 +132,7 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.interop.PharosInteropRouter
 
 private val SNOOZE_OPTIONS_MINUTES = listOf(5, 10, 15, 20, 30)
 private val GRADUAL_VOLUME_OPTIONS_SECONDS = listOf(0, 15, 30, 60)
@@ -157,15 +176,41 @@ fun AlarmsScreen(
     onCreateAlarmClick: () -> Unit,
     externalEditorAlarm: AlarmItem? = null,
     onDismissExternalEditor: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
     val locale = remember(configuration) { Locale.getDefault() }
     val systemZone = remember(configuration) { ZoneId.systemDefault() }
     val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+
+    val untitledAlarmLabel = stringResource(R.string.clock_alarms_untitled)
+    val createCalendarEventLabel = stringResource(R.string.clock_alarms_create_calendar_event)
+    val createNoteLabel = stringResource(R.string.clock_alarms_create_note)
+    val calendarNotInstalledMessage = stringResource(R.string.clock_alarms_calendar_not_installed)
+    val notesNotInstalledMessage = stringResource(R.string.clock_alarms_notes_not_installed)
+    val exactAlarmSettingsUnavailableMessage = stringResource(R.string.clock_exact_alarm_settings_unavailable)
+
+    var canScheduleExactAlarms by remember(context) {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                AlarmScheduler.canScheduleExactAlarms(context)
+        )
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canScheduleExactAlarms = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    AlarmScheduler.canScheduleExactAlarms(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val lastActionAtMs = remember { HashMap<String, Long>() }
     val canRunAction: (String) -> Boolean = remember {
@@ -211,11 +256,64 @@ fun AlarmsScreen(
             .minByOrNull { it.triggerEpochMillis }
     }
 
+    val openCalendarEventForAlarm: (AlarmItem) -> Unit = { alarm ->
+        val resolvedLabel = alarm.label.trim().ifEmpty { untitledAlarmLabel }
+        val epochDay = alarmTargetEpochDay(alarm, nowEpochMillis, systemZone)
+        val opened = PharosInteropRouter.createCalendarEvent(
+            context,
+            title = resolvedLabel,
+            epochDay = epochDay
+        )
+        if (!opened) {
+            onShowMessage(calendarNotInstalledMessage)
+        }
+    }
+    val openNoteForAlarm: (AlarmItem) -> Unit = { alarm ->
+        val resolvedLabel = alarm.label.trim().ifEmpty { untitledAlarmLabel }
+        val timeText = formatLocalTime(
+            LocalTime.of(alarm.hour.coerceIn(0, 23), alarm.minute.coerceIn(0, 59)),
+            use24Hour,
+            locale
+        )
+        val repeatSummary = formatRepeatSummary(alarm.repeatDaysMask, isRu)
+        val opened = PharosInteropRouter.createNote(
+            context,
+            title = resolvedLabel,
+            body = "$timeText · $repeatSummary",
+            tags = "clock"
+        )
+        if (!opened) {
+            onShowMessage(notesNotInstalledMessage)
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms) {
+            ExactAlarmNoticeBanner(
+                onAllowClick = {
+                    if (canRunAction("exact_alarm_settings")) {
+                        haptics.tick()
+                        openExactAlarmSettings(
+                            context = context,
+                            unavailableMessage = exactAlarmSettingsUnavailableMessage,
+                            onShowMessage = onShowMessage
+                        )
+                    }
+                },
+                modifier = Modifier.padding(
+                    start = PharosSpacing.screenHorizontal,
+                    end = PharosSpacing.screenHorizontal,
+                    top = PharosSpacing.sm,
+                    bottom = PharosSpacing.xs
+                )
+            )
+        }
+
         if (alarms.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .padding(horizontal = PharosSpacing.screenHorizontal),
                 contentAlignment = Alignment.Center
             ) {
@@ -234,7 +332,9 @@ fun AlarmsScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentPadding = PaddingValues(
                     start = PharosSpacing.screenHorizontal,
                     end = PharosSpacing.screenHorizontal,
@@ -307,6 +407,20 @@ fun AlarmsScreen(
                                                 haptics.tick()
                                                 onClearSkipNext(alarm)
                                             }
+                                        },
+                                        createCalendarEventLabel = createCalendarEventLabel,
+                                        createNoteLabel = createNoteLabel,
+                                        onCreateCalendarEvent = {
+                                            if (canRunAction("cal:$alarmKey")) {
+                                                haptics.tick()
+                                                openCalendarEventForAlarm(alarm)
+                                            }
+                                        },
+                                        onCreateNote = {
+                                            if (canRunAction("note:$alarmKey")) {
+                                                haptics.tick()
+                                                openNoteForAlarm(alarm)
+                                            }
                                         }
                                     )
                                 }
@@ -349,6 +463,20 @@ fun AlarmsScreen(
             },
             onOpenMathTester = {
                 showMathTester = true
+            },
+            createCalendarEventLabel = createCalendarEventLabel,
+            createNoteLabel = createNoteLabel,
+            onCreateCalendarEvent = { draft ->
+                if (canRunAction("cal:editor")) {
+                    haptics.tick()
+                    openCalendarEventForAlarm(draft)
+                }
+            },
+            onCreateNote = { draft ->
+                if (canRunAction("note:editor")) {
+                    haptics.tick()
+                    openNoteForAlarm(draft)
+                }
             }
         )
     }
@@ -412,7 +540,7 @@ private fun NextAlarmBanner(
                                 fontFeatureSettings = TABULAR_NUMBERS
                             ),
                             color = PharosTheme.colors.accentInk,
-                            maxLines = if (isLargeFontScale) 2 else 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
@@ -421,7 +549,7 @@ private fun NextAlarmBanner(
                                 fontFeatureSettings = TABULAR_NUMBERS
                             ),
                             color = PharosTheme.colors.accentInk.copy(alpha = 0.85f),
-                            maxLines = if (isLargeFontScale) 2 else 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     } else {
@@ -429,7 +557,7 @@ private fun NextAlarmBanner(
                             text = stringResource(R.string.clock_alarms_next_none),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (isLargeFontScale) 2 else 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -451,7 +579,8 @@ private fun NextAlarmBanner(
                 Text(
                     text = stringResource(R.string.clock_alarms_test_math),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -482,6 +611,73 @@ private fun NextAlarmBanner(
     }
 }
 
+@Composable
+private fun ExactAlarmNoticeBanner(
+    onAllowClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = PharosTheme.colors.isDark
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PharosCornerRadius.surface),
+        color = PharosTheme.colors.warning.copy(alpha = if (isDark) 0.16f else 0.10f),
+        border = BorderStroke(BORDER_WIDTH, PharosTheme.colors.warning.copy(alpha = 0.45f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.warning,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.clock_exact_alarm_banner_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.clock_exact_alarm_banner_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Button(
+                onClick = onAllowClick,
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.clock_exact_alarm_banner_action),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AlarmRow(
@@ -493,8 +689,13 @@ private fun AlarmRow(
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onSkipNext: () -> Unit,
-    onClearSkipNext: () -> Unit
+    onClearSkipNext: () -> Unit,
+    createCalendarEventLabel: String,
+    createNoteLabel: String,
+    onCreateCalendarEvent: () -> Unit,
+    onCreateNote: () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val contentAlpha = if (alarm.isEnabled) 1f else DISABLED_ALARM_ALPHA
     val timeText = remember(alarm.hour, alarm.minute, use24Hour, locale) {
@@ -542,14 +743,14 @@ private fun AlarmRow(
                     text = labelText,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = repeatSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -559,6 +760,51 @@ private fun AlarmRow(
                 onCheckedChange = onToggle,
                 modifier = Modifier.semantics { contentDescription = switchDesc }
             )
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.clock_alarms_more_actions_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(createCalendarEventLabel) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onCreateCalendarEvent()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(createNoteLabel) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onCreateNote()
+                        }
+                    )
+                }
+            }
         }
 
         val hasBadges = alarm.gradualVolumeSeconds > 0 ||
@@ -632,7 +878,7 @@ private fun AlarmMetaBadge(
                 text = text,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (highlighted) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -677,7 +923,8 @@ private fun AlarmSkipChip(
                         fontWeight = if (isSkipped) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = if (isSkipped) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -695,7 +942,11 @@ private fun AlarmEditorSheet(
     onDismiss: () -> Unit,
     onSave: (AlarmItem) -> Unit,
     onDelete: (() -> Unit)?,
-    onOpenMathTester: () -> Unit
+    onOpenMathTester: () -> Unit,
+    createCalendarEventLabel: String,
+    createNoteLabel: String,
+    onCreateCalendarEvent: (AlarmItem) -> Unit,
+    onCreateNote: (AlarmItem) -> Unit
 ) {
     val haptics = rememberPharosHaptics()
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
@@ -784,7 +1035,8 @@ private fun AlarmEditorSheet(
                 onValueChange = { label = it },
                 label = { Text(stringResource(R.string.clock_editor_label)) },
                 placeholder = { Text(stringResource(R.string.clock_editor_label_placeholder)) },
-                singleLine = true,
+                singleLine = false,
+                maxLines = 3,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(PharosCornerRadius.control)
             )
@@ -883,7 +1135,7 @@ private fun AlarmEditorSheet(
                             label = {
                                 Text(
                                     text = stringResource(R.string.clock_minutes_short, minutes),
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
@@ -919,7 +1171,7 @@ private fun AlarmEditorSheet(
                             label = {
                                 Text(
                                     text = chipLabel,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
@@ -942,7 +1194,8 @@ private fun AlarmEditorSheet(
                         Text(
                             text = stringResource(R.string.clock_alarms_test_math),
                             style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -990,7 +1243,7 @@ private fun AlarmEditorSheet(
                             label = {
                                 Text(
                                     text = dismissModeLabel(mode),
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
@@ -1029,30 +1282,78 @@ private fun AlarmEditorSheet(
                 )
             }
 
+            val buildDraftAlarm: () -> AlarmItem = {
+                val isExistingAlarm = initialAlarm.id > 0L
+                val scheduleChanged = initialAlarm.hour != timePickerState.hour ||
+                    initialAlarm.minute != timePickerState.minute ||
+                    initialAlarm.repeatDaysMask != repeatDaysMask
+                initialAlarm.copy(
+                    uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
+                    hour = timePickerState.hour,
+                    minute = timePickerState.minute,
+                    label = label.trim(),
+                    repeatDaysMask = repeatDaysMask,
+                    isEnabled = if (isExistingAlarm) initialAlarm.isEnabled else true,
+                    vibrate = vibrate,
+                    gradualVolumeSeconds = gradualVolumeSeconds,
+                    snoozeMinutes = snoozeMinutes,
+                    dismissMode = dismissMode,
+                    skipNextTriggerEpochMillis = if (scheduleChanged) null else initialAlarm.skipNextTriggerEpochMillis
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                OutlinedButton(
+                    onClick = { onCreateCalendarEvent(buildDraftAlarm()) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                    shape = RoundedCornerShape(PharosCornerRadius.control)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = createCalendarEventLabel,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onCreateNote(buildDraftAlarm()) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                    shape = RoundedCornerShape(PharosCornerRadius.control)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Description,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = createNoteLabel,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
             val commitSave: () -> Unit = {
                 if (!actionCommitted) {
                     actionCommitted = true
-                    val isExistingAlarm = initialAlarm.id > 0L
-                    val scheduleChanged = initialAlarm.hour != timePickerState.hour ||
-                        initialAlarm.minute != timePickerState.minute ||
-                        initialAlarm.repeatDaysMask != repeatDaysMask
-                    onSave(
-                        initialAlarm.copy(
-                            uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
-                            hour = timePickerState.hour,
-                            minute = timePickerState.minute,
-                            label = label.trim(),
-                            repeatDaysMask = repeatDaysMask,
-                            isEnabled = if (isExistingAlarm) initialAlarm.isEnabled else true,
-                            vibrate = vibrate,
-                            gradualVolumeSeconds = gradualVolumeSeconds,
-                            snoozeMinutes = snoozeMinutes,
-                            dismissMode = dismissMode,
-                            skipNextTriggerEpochMillis = if (scheduleChanged) null else initialAlarm.skipNextTriggerEpochMillis
-                        )
-                    )
+                    onSave(buildDraftAlarm())
                 }
             }
             val commitDelete: (() -> Unit)? = if (onDelete != null) {
@@ -1081,7 +1382,8 @@ private fun AlarmEditorSheet(
                     ) {
                         Text(
                             text = stringResource(R.string.clock_action_save),
-                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1106,7 +1408,8 @@ private fun AlarmEditorSheet(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.clock_action_delete),
-                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1136,7 +1439,8 @@ private fun AlarmEditorSheet(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.clock_action_delete),
-                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1151,7 +1455,8 @@ private fun AlarmEditorSheet(
                     ) {
                         Text(
                             text = stringResource(R.string.clock_action_save),
-                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1173,7 +1478,7 @@ private fun PresetDayChip(
         label = {
             Text(
                 text = label,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -1241,7 +1546,7 @@ private fun MathChallengeTesterDialog(
                             label = {
                                 Text(
                                     text = dismissModeLabel(difficulty),
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
@@ -1395,4 +1700,39 @@ private fun formatLocalTime(
         cachedAlarmFormatter(FORMAT_12H_BY_LOCALE, "h:mm a", locale)
     }
     return formatter.format(time)
+}
+
+private fun alarmTargetEpochDay(
+    alarm: AlarmItem,
+    nowEpochMillis: Long,
+    zone: ZoneId
+): Long {
+    val nextTrigger = computeNextTriggerMillis(
+        alarm = alarm.copy(isEnabled = true),
+        nowEpochMillis = nowEpochMillis,
+        zone = zone
+    )
+    return if (nextTrigger != null) {
+        Instant.ofEpochMilli(nextTrigger).atZone(zone).toLocalDate().toEpochDay()
+    } else {
+        Instant.ofEpochMilli(nowEpochMillis).atZone(zone).toLocalDate().toEpochDay()
+    }
+}
+
+private fun openExactAlarmSettings(
+    context: Context,
+    unavailableMessage: String,
+    onShowMessage: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+        data = Uri.parse("package:${context.packageName}")
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onShowMessage(unavailableMessage)
+    } catch (_: SecurityException) {
+        onShowMessage(unavailableMessage)
+    }
 }

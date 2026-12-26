@@ -176,12 +176,15 @@ fun RecordingRulesScreen(
     onAddRule: (String, String?) -> Unit,
     onDeleteRule: (Long) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    legalConsentAcknowledged: Boolean = false,
+    onAcknowledgeLegalConsent: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
     val strings = remember(isRu) { recordingRulesStrings(isRu) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingMode by remember { mutableStateOf<AutoRecordMode?>(null) }
     val lastDeleteAtMs = remember { HashMap<Long, Long>() }
 
     LaunchedEffect(rules) {
@@ -262,8 +265,16 @@ fun RecordingRulesScreen(
                         strings = strings,
                         onSelectMode = { nextMode ->
                             if (nextMode != mode) {
-                                haptics.tick()
-                                onModeChange(nextMode)
+                                if (mode == AutoRecordMode.OFF &&
+                                    nextMode != AutoRecordMode.OFF &&
+                                    !legalConsentAcknowledged
+                                ) {
+                                    haptics.warning()
+                                    pendingMode = nextMode
+                                } else {
+                                    haptics.tick()
+                                    onModeChange(nextMode)
+                                }
                             }
                         }
                     )
@@ -334,6 +345,22 @@ fun RecordingRulesScreen(
                 if (showAddDialog) {
                     showAddDialog = false
                 }
+            }
+        )
+    }
+
+    val targetPendingMode = pendingMode
+    if (targetPendingMode != null) {
+        RecordingLegalWarningDialog(
+            requireConsent = true,
+            onConfirm = {
+                pendingMode = null
+                haptics.confirm()
+                onAcknowledgeLegalConsent()
+                onModeChange(targetPendingMode)
+            },
+            onDismiss = {
+                pendingMode = null
             }
         )
     }

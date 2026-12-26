@@ -1193,7 +1193,7 @@ private fun RemoteProfilesListView(
                     Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = if (isRu) "Добавить сервер" else "Add server",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1210,7 +1210,7 @@ private fun RemoteProfilesListView(
                     Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = if (isRu) "SSH-ключи" else "SSH Keys",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1244,7 +1244,7 @@ private fun RemoteProfilesListView(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
@@ -1488,14 +1488,14 @@ private fun RemoteBrowserView(
                 Text(
                     text = profile.label,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = headerSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1548,7 +1548,7 @@ private fun RemoteBrowserView(
                     text = currentPath,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1573,7 +1573,7 @@ private fun RemoteBrowserView(
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
                     text = if (isRu) "Папка" else "New folder",
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1591,7 +1591,7 @@ private fun RemoteBrowserView(
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
                     text = if (isRu) "Загрузить" else "Upload",
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1617,7 +1617,7 @@ private fun RemoteBrowserView(
                             text = transferStatus ?: if (isRu) "Выполнение операции…" else "Working…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (transferSizeLabel != null) {
@@ -1625,7 +1625,7 @@ private fun RemoteBrowserView(
                                 text = transferSizeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1643,7 +1643,7 @@ private fun RemoteBrowserView(
                 text = transferStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1822,7 +1822,7 @@ private fun RemoteEntryRow(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

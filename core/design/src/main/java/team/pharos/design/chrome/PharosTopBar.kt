@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ import team.pharos.design.tokens.PharosSpacing
 
 private val TopBarMinHeight = 64.dp
 private const val TABULAR_NUMBERS = "tnum"
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 /**
  * Edge-to-edge Material 3 top bar with optional back navigation, live-state subtitle,
@@ -54,6 +56,7 @@ fun PharosTopBar(
     showBottomHairline: Boolean = false,
     titleContent: (@Composable () -> Unit)? = null
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = containerColor,
@@ -125,7 +128,7 @@ fun PharosTopBar(
                                 MaterialTheme.typography.titleLarge
                             },
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = if (onBack != null || isLargeFontScale) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (!subtitle.isNullOrBlank()) {
@@ -135,7 +138,7 @@ fun PharosTopBar(
                                     fontFeatureSettings = TABULAR_NUMBERS
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

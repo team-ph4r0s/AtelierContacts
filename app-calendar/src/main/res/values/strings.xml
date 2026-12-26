@@ -121,6 +121,12 @@
     <string name="event_detail_share_ics">Share .ics</string>
     <string name="event_detail_share_chooser">Share event</string>
     <string name="event_detail_share_failed">Could not share event file.</string>
+    <string name="event_detail_create_note">Create note</string>
+    <string name="event_detail_notes_not_installed">PharosNotes is not installed on this device</string>
+    <string name="event_detail_send_via_messages">Send via PharosMessages</string>
+    <string name="event_detail_messages_not_installed">PharosMessages is not installed on this device</string>
+    <string name="event_detail_open_clock_alarms">Open alarms in PharosClock</string>
+    <string name="event_detail_clock_not_installed">PharosClock is not installed on this device</string>
     <string name="event_detail_edit">Edit</string>
     <string name="event_detail_duplicate">Duplicate</string>
     <string name="event_detail_delete">Delete</string>
@@ -284,6 +290,11 @@
     <string name="cal_settings_highlight_weekends">Highlight weekends</string>
     <string name="cal_settings_show_system_calendars">System calendars</string>
     <string name="cal_settings_default_reminder">Default reminder</string>
+    <string name="cal_settings_notifications_section">Notifications</string>
+    <string name="cal_settings_exact_alarm_title">Exact reminders disabled</string>
+    <string name="cal_settings_exact_alarm_body">System power saving may delay event reminders. Allow exact alarms to be notified on time.</string>
+    <string name="cal_settings_exact_alarm_action">Allow</string>
+    <string name="cal_settings_exact_alarm_settings_unavailable">Could not open exact alarm settings</string>
     <string name="cal_settings_reminder_minutes_short">%1$dm</string>
     <string name="cal_settings_reminder_hours_short">%1$dh</string>
     <string name="cal_settings_reminder_days_short">%1$dd</string>

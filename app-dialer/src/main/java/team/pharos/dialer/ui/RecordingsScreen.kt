@@ -30,8 +30,11 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -72,6 +75,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.Instant
@@ -242,7 +246,9 @@ fun RecordingsScreen(
     onOpenDiagnostic: () -> Unit,
     modifier: Modifier = Modifier,
     filterPhone: String? = null,
-    onClearFilterPhone: () -> Unit = {}
+    onClearFilterPhone: () -> Unit = {},
+    onOpenContact: ((phone: String, name: String?) -> Unit)? = null,
+    onCreateCalendarEvent: ((title: String) -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
@@ -262,6 +268,8 @@ fun RecordingsScreen(
     val latestOnDeleteRecording by rememberUpdatedState(onDeleteRecording)
     val latestOnOpenDiagnostic by rememberUpdatedState(onOpenDiagnostic)
     val latestOnClearFilterPhone by rememberUpdatedState(onClearFilterPhone)
+    val latestOnOpenContact by rememberUpdatedState(onOpenContact)
+    val latestOnCreateCalendarEvent by rememberUpdatedState(onCreateCalendarEvent)
 
     val guardedOnOpenRecording = remember(lastActionTimeMs) {
         { recording: CallRecordingEntity ->
@@ -302,6 +310,36 @@ fun RecordingsScreen(
                 haptics.tick()
                 latestOnClearFilterPhone()
             }
+        }
+    }
+    val hasOpenContactCallback = onOpenContact != null
+    val guardedOnOpenContact = remember(hasOpenContactCallback, lastActionTimeMs, haptics) {
+        if (hasOpenContactCallback) {
+            { recording: CallRecordingEntity ->
+                if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                    val phone = recording.phoneNumber.trim()
+                    if (phone.isNotEmpty()) {
+                        haptics.tick()
+                        val name = recording.contactName.trim().takeIf { it.isNotEmpty() }
+                        latestOnOpenContact?.invoke(phone, name)
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    }
+    val hasCreateCalendarEventCallback = onCreateCalendarEvent != null
+    val guardedOnCreateCalendarEvent = remember(hasCreateCalendarEventCallback, lastActionTimeMs, haptics) {
+        if (hasCreateCalendarEventCallback) {
+            { title: String ->
+                if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                    haptics.tick()
+                    latestOnCreateCalendarEvent?.invoke(title)
+                }
+            }
+        } else {
+            null
         }
     }
     val stableOnQueryChange = remember { { value: String -> query = value } }
@@ -471,11 +509,14 @@ fun RecordingsScreen(
                             RecordingRow(
                                 recording = recording,
                                 locale = locale,
+                                isRu = isRu,
                                 zone = zone,
                                 today = today,
                                 onOpenRecording = guardedOnOpenRecording,
                                 onToggleStarRecording = guardedOnToggleStar,
-                                onRequestDeleteRecording = guardedOnRequestDelete
+                                onRequestDeleteRecording = guardedOnRequestDelete,
+                                onOpenContact = guardedOnOpenContact,
+                                onCreateCalendarEvent = guardedOnCreateCalendarEvent
                             )
                             if (!isLast) {
                                 PharosInsetDivider(startIndent = RowDividerIndent)
@@ -841,7 +882,7 @@ private fun RecordingsStorageSummaryRow(
                     text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -854,8 +895,8 @@ private fun RecordingsStorageSummaryRow(
                     text = stringResource(R.string.recordings_open_diagnostic),
                     style = MaterialTheme.typography.labelLarge,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -867,11 +908,14 @@ private fun RecordingsStorageSummaryRow(
 private fun RecordingRow(
     recording: CallRecordingEntity,
     locale: Locale,
+    isRu: Boolean,
     zone: ZoneId,
     today: LocalDate,
     onOpenRecording: (CallRecordingEntity) -> Unit,
     onToggleStarRecording: (CallRecordingEntity) -> Unit,
-    onRequestDeleteRecording: (CallRecordingEntity) -> Unit
+    onRequestDeleteRecording: (CallRecordingEntity) -> Unit,
+    onOpenContact: ((CallRecordingEntity) -> Unit)? = null,
+    onCreateCalendarEvent: ((String) -> Unit)? = null
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
@@ -920,7 +964,7 @@ private fun RecordingRow(
                 text = displayTitle,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -938,7 +982,7 @@ private fun RecordingRow(
                     text = metaText,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -964,7 +1008,7 @@ private fun RecordingRow(
                     text = trimmedNote,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = if (isLargeFontScale) 3 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -998,6 +1042,75 @@ private fun RecordingRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(TrailingIconSize)
             )
+        }
+
+        val hasContactAction = onOpenContact != null && recording.phoneNumber.isNotBlank()
+        val hasEventAction = onCreateCalendarEvent != null
+        if (hasContactAction || hasEventAction) {
+            var menuExpanded by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = if (isRu) "Ещё действия" else "More options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(TrailingIconSize)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    if (hasContactAction) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isRu) "Открыть в PharosContacts" else "Open in PharosContacts",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(TrailingIconSize)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenContact?.invoke(recording)
+                            }
+                        )
+                    }
+                    if (hasEventAction) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isRu) "Событие в PharosCalendar" else "Event in PharosCalendar",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Event,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(TrailingIconSize)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onCreateCalendarEvent?.invoke(displayTitle)
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

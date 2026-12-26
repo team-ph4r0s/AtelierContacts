@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -731,7 +732,10 @@ private fun DefaultSmsBanner(
                 ) {
                     Text(
                         text = if (isRu) "Сделать основным" else "Set as default",
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -954,7 +958,7 @@ private fun ConversationThreadRow(
                         fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1014,7 +1018,7 @@ private fun ConversationThreadRow(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1122,8 +1126,8 @@ private fun OtpCopyChip(
                     fontFeatureSettings = TABULAR_NUMBERS,
                     fontWeight = FontWeight.Medium
                 ),
-                maxLines = 1,
-                softWrap = false
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         leadingIcon = {

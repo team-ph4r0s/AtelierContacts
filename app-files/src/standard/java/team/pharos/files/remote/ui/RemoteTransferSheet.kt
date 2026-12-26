@@ -395,7 +395,7 @@ fun RemoteTransferSheet(
                                 text = {
                                     Text(
                                         text = profileDisplayLabels[profile.id] ?: profile.label,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -429,7 +429,7 @@ fun RemoteTransferSheet(
                         text = previewTargetLabel,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -512,7 +512,7 @@ fun RemoteTransferSheet(
                     }
                     Text(
                         text = if (isRu) "Загрузить" else "Upload",
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

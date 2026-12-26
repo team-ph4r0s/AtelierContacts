@@ -59,6 +59,11 @@
     <string name="files_action_archive">Архивировать</string>
     <string name="files_action_extract">Распаковать</string>
     <string name="files_action_delete">Удалить</string>
+    <string name="files_action_open_in_notes">Открыть в Pharos Notes</string>
+    <string name="files_action_open_in_contacts">Открыть в Pharos Contacts</string>
+    <string name="files_action_open_in_calendar">Открыть в Pharos Calendar</string>
+    <string name="files_interop_app_unavailable">Приложение %1$s не установлено</string>
+    <string name="files_interop_note_read_failed">Не удалось прочитать фрагмент файла</string>
     <string name="files_action_more_cd">Другие действия для %1$s</string>
     <string name="files_sheet_details_title">Сведения</string>
     <string name="files_sheet_actions_title">Действия</string>
@@ -143,6 +148,8 @@
     <string name="files_vault_inspect_failed">Не удалось открыть архив. Проверьте парольную фразу и повторите попытку.</string>
     <string name="files_vault_contents_title">Содержимое архива</string>
     <string name="files_vault_contents_empty">Архив пуст.</string>
+    <string name="files_vault_owner_label">Приложение: %1$s</string>
+    <string name="files_vault_open_in_app">Открыть в %1$s</string>
     <string name="files_vault_delete_title">Удалить шифрованный архив?</string>
     <string name="files_vault_delete_body">«%1$s» будет безвозвратно удалён из локального хранилища.</string>
     <string name="files_vault_error_no_sources">Выберите хотя бы один файл или папку</string>

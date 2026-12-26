@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,7 +45,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import team.pharos.design.haptics.rememberPharosHaptics
@@ -58,7 +56,6 @@ import team.pharos.notes.core.NoteItem
 
 private val AutocompleteBarHeight = 48.dp
 private val SuggestionPillHeight = 32.dp
-private val SuggestionPillMaxWidth = 188.dp
 private val SuggestionIconSize = 14.dp
 private val HairlineWidth = 0.5.dp
 private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
@@ -281,7 +278,6 @@ private fun AutocompleteSuggestionPill(
         Surface(
             modifier = Modifier
                 .heightIn(min = SuggestionPillHeight)
-                .widthIn(max = SuggestionPillMaxWidth)
                 .clip(PillShape),
             shape = PillShape,
             color = PharosTheme.colors.accentSoft,
@@ -304,7 +300,7 @@ private fun AutocompleteSuggestionPill(
                     style = MaterialTheme.typography.labelLarge,
                     color = accentInk,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }

@@ -32,6 +32,7 @@ import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.VaultInspectionResult
 import team.pharos.files.data.FilesRepository
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
 import team.pharos.files.data.sortEntries
@@ -568,16 +569,32 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         file: FileEntry,
         passphrase: CharArray? = null
     ): Result<List<ArchiveEntryInfo>> {
+        return inspectVaultArchive(file, passphrase).map { it.entries }
+    }
+
+    suspend fun inspectVaultArchive(
+        file: FileEntry,
+        passphrase: CharArray? = null
+    ): Result<VaultInspectionResult> {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
         return try {
             runGuardedBusy("archive_list:${file.path}") {
-                repository.listArchive(file.path, secretCopy)
+                repository.inspectArchive(file.path, secretCopy)
             } ?: Result.failure(
                 IllegalStateException(msg("Операция уже выполняется", "Operation already in progress"))
             )
         } finally {
             secretCopy?.fill('\u0000')
+        }
+    }
+
+    suspend fun readTextExcerpt(
+        entry: FileEntry,
+        maxChars: Int = FilesRepository.DEFAULT_TEXT_EXCERPT_MAX_CHARS
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatchingCancellable {
+            repository.readTextExcerpt(entry.path, maxChars)
         }
     }
 

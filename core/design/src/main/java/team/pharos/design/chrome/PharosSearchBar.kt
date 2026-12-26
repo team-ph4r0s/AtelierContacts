@@ -160,7 +160,7 @@ fun PharosSearchBar(
                             text = placeholder,
                             style = bodyLarge,
                             color = onSurfaceVariantColor,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

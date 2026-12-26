@@ -1,1 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="team.pharos.contacts" />
+        <package android:name="team.pharos.dialer" />
+        <package android:name="team.pharos.messages" />
+        <package android:name="team.pharos.calendar" />
+        <package android:name="team.pharos.notes" />
+        <package android:name="team.pharos.clock" />
+        <package android:name="team.pharos.files" />
+    </queries>
+</manifest>

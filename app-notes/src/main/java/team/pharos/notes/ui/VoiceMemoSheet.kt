@@ -1,9 +1,13 @@
 package team.pharos.notes.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +72,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
 import java.io.File
@@ -330,6 +336,7 @@ fun VoiceMemoSheetContent(
         if (!hasAudioPermission) {
             MicrophonePermissionCard(
                 onRequestAudioPermission = { runGuarded(onRequestAudioPermission) },
+                onOpenAppSettings = { runGuarded { openAppSettings(context) } },
             )
         } else {
             val statusText = when {
@@ -510,6 +517,14 @@ fun VoiceMemoSheetContent(
                             text = stringResource(R.string.notes_voice_tap_to_record),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(PharosSpacing.sm))
+                        Text(
+                            text = stringResource(R.string.notes_voice_legal_reminder),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
 
@@ -772,6 +787,7 @@ fun VoiceMemoSheetContent(
 @Composable
 private fun MicrophonePermissionCard(
     onRequestAudioPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -835,6 +851,34 @@ private fun MicrophonePermissionCard(
                 Spacer(modifier = Modifier.width(PharosSpacing.xs))
                 Text(text = stringResource(R.string.notes_voice_permission_grant))
             }
+
+            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+
+            OutlinedButton(
+                onClick = onOpenAppSettings,
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = PharosSpacing.minTouchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                Text(text = stringResource(R.string.notes_voice_open_settings))
+            }
+
+            Spacer(modifier = Modifier.height(PharosSpacing.sm))
+
+            Text(
+                text = stringResource(R.string.notes_voice_legal_reminder),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -959,6 +1003,20 @@ private fun deleteVoiceFileSafely(context: Context, relativePath: String) {
         if (file.exists()) {
             file.delete()
         }
+    }
+}
+
+private fun openAppSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // Ignored when no settings handler is available on the device.
+    } catch (_: SecurityException) {
+        // Ignored if restricted by device policy.
     }
 }
 

@@ -602,13 +602,18 @@ class CallRecordingManager(context: Context) {
         val speakerphone = prefs.getBoolean(KEY_SPEAKERPHONE_ASSIST, defaults.speakerphoneAssist)
         val complianceTone = prefs.getBoolean(KEY_COMPLIANCE_TONE, defaults.playComplianceTone)
         val retentionDays = prefs.getInt(KEY_RETENTION_DAYS, defaults.retentionDays).coerceAtLeast(0)
+        val legalConsentAcknowledged = prefs.getBoolean(
+            KEY_LEGAL_CONSENT_ACKNOWLEDGED,
+            defaults.legalConsentAcknowledged
+        )
         return RecordingConfig(
             autoRecordMode = mode,
             preferredFormat = format,
             preferredTier = tier,
             speakerphoneAssist = speakerphone,
             playComplianceTone = complianceTone,
-            retentionDays = retentionDays
+            retentionDays = retentionDays,
+            legalConsentAcknowledged = legalConsentAcknowledged
         )
     }
 
@@ -620,6 +625,7 @@ class CallRecordingManager(context: Context) {
             .putBoolean(KEY_SPEAKERPHONE_ASSIST, config.speakerphoneAssist)
             .putBoolean(KEY_COMPLIANCE_TONE, config.playComplianceTone)
             .putInt(KEY_RETENTION_DAYS, config.retentionDays)
+            .putBoolean(KEY_LEGAL_CONSENT_ACKNOWLEDGED, config.legalConsentAcknowledged)
             .apply()
     }
 
@@ -666,6 +672,7 @@ class CallRecordingManager(context: Context) {
         private const val KEY_SPEAKERPHONE_ASSIST = "rec_speakerphone_assist"
         private const val KEY_COMPLIANCE_TONE = "rec_compliance_tone"
         private const val KEY_RETENTION_DAYS = "rec_retention_days"
+        private const val KEY_LEGAL_CONSENT_ACKNOWLEDGED = "legal_consent_acknowledged"
 
         @Volatile
         private var instance: CallRecordingManager? = null

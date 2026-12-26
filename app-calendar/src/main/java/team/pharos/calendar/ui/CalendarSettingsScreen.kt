@@ -1,6 +1,12 @@
 package team.pharos.calendar.ui
 
+import android.app.AlarmManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +27,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -28,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -44,6 +54,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import team.pharos.calendar.R
 import team.pharos.common.SupportLinks
@@ -145,10 +158,27 @@ fun CalendarSettingsScreen(
     onCheckUpdateNow: () -> Unit = {},
     onOpenReleasesPage: () -> Unit = {},
     screenProtectionEnabled: Boolean = true,
-    onScreenProtectionChange: (Boolean) -> Unit = {}
+    onScreenProtectionChange: (Boolean) -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
+    val exactAlarmSettingsUnavailableMsg = stringResource(R.string.cal_settings_exact_alarm_settings_unavailable)
+
+    var canScheduleExactAlarms by remember(context) {
+        mutableStateOf(canScheduleExactAlarmsCompat(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canScheduleExactAlarms = canScheduleExactAlarmsCompat(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = modifier
@@ -203,6 +233,19 @@ fun CalendarSettingsScreen(
                 onExportIcs()
             }
         )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms) {
+            NotificationsExactAlarmSection(
+                onAllowClick = {
+                    haptics.tick()
+                    openExactAlarmSettings(
+                        context = context,
+                        unavailableMessage = exactAlarmSettingsUnavailableMsg,
+                        onShowMessage = onShowMessage
+                    )
+                }
+            )
+        }
 
         // (3) Privacy & data + Updates
         PrivacyAndDataSection(
@@ -677,6 +720,88 @@ private fun ThemeModeSegmentedSelector(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun NotificationsExactAlarmSection(
+    onAllowClick: () -> Unit
+) {
+    PharosGroupedSection(title = stringResource(R.string.cal_settings_notifications_section)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.warning,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(TrailingIconSize)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.cal_settings_exact_alarm_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.cal_settings_exact_alarm_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Button(
+                onClick = onAllowClick,
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.cal_settings_exact_alarm_action),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private fun canScheduleExactAlarmsCompat(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        ?: return false
+    return alarmManager.canScheduleExactAlarms()
+}
+
+private fun openExactAlarmSettings(
+    context: Context,
+    unavailableMessage: String,
+    onShowMessage: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+        data = Uri.parse("package:${context.packageName}")
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onShowMessage(unavailableMessage)
+    } catch (_: SecurityException) {
+        onShowMessage(unavailableMessage)
     }
 }
 

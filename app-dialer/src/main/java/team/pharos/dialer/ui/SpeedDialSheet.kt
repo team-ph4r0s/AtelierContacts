@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -109,7 +110,7 @@ fun SpeedDialSheetContent(
                 text = stringResource(R.string.speed_dial_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -245,7 +246,7 @@ private fun SpeedDialSlotRow(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = if (isLargeFontScale) 2 else 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (!displaySubtitle.isNullOrBlank()) {
@@ -253,7 +254,7 @@ private fun SpeedDialSlotRow(
                     text = displaySubtitle,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -351,7 +352,10 @@ private fun SpeedDialSlotEditorDialog(
                         Spacer(modifier = Modifier.width(PharosSpacing.xs))
                         Text(
                             text = stringResource(R.string.speed_dial_pick_contact),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -510,14 +514,14 @@ private fun SpeedDialContactPickerDialog(
                                     text = item.displayName,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = if (isLargeFontScale) 2 else 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = item.formattedPhone,
                                     style = PharosTextStyles.tabularNumberCaption,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = if (isLargeFontScale) 2 else 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }

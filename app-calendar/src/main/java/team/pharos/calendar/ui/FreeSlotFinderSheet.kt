@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -304,7 +306,7 @@ private fun FreeSlotSheetHeader(
                 text = stringResource(R.string.free_slots_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() }
             )
@@ -329,6 +331,7 @@ private fun FreeSlotSheetHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FreeSlotFiltersSection(
     selectedDurationMinutes: Int,
@@ -346,13 +349,12 @@ private fun FreeSlotFiltersSection(
         FilterGroup(
             label = stringResource(R.string.free_slots_section_duration)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = PharosSpacing.screenHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 DURATION_OPTIONS_MINUTES.forEach { minutes ->
                     val isSelected = minutes == selectedDurationMinutes
@@ -369,13 +371,12 @@ private fun FreeSlotFiltersSection(
         FilterGroup(
             label = stringResource(R.string.free_slots_section_hours)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = PharosSpacing.screenHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 WorkHoursPreset.entries.forEach { preset ->
                     val isSelected = preset == selectedPreset
@@ -396,13 +397,12 @@ private fun FreeSlotFiltersSection(
         FilterGroup(
             label = stringResource(R.string.free_slots_section_range)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = PharosSpacing.screenHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 SEARCH_RANGE_OPTIONS_DAYS.forEach { days ->
                     val isSelected = days == selectedRangeDays
@@ -444,7 +444,7 @@ private fun SectionLabel(
         text = text,
         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
     )
@@ -468,8 +468,7 @@ private fun SlotFilterChip(
                 style = baseStyle.copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },
@@ -506,7 +505,7 @@ private fun FreeSlotDayGroupCard(
                     MaterialTheme.colorScheme.onSurface
                 }
             ),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() }
         )
@@ -571,7 +570,7 @@ private fun FreeSlotRow(
                 fontWeight = FontWeight.SemiBold
             ),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -586,8 +585,7 @@ private fun FreeSlotRow(
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = DurationPillHorizontalPadding,
