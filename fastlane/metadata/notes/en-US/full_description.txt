@@ -1,0 +1,24 @@
+PharosNotes is an open-source local-first Markdown notes app by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+
+Features:
+- Markdown editor with headings, checklists, callouts, code blocks, quotes, live preview, undo/redo, word count, and read time
+- Structured table editor with row/column controls and column alignment
+- Freehand sketch canvas (pen, highlighter, eraser, colors, stroke widths, undo/redo)
+- Local voice memos and photo attachments stored inside the note
+- Notebooks, tags, colors, pinning, archive, 30-day trash, masonry grid/list view, and 6 Markdown templates
+- Full-text search via SQLite FTS4 (unicode61 tokenizer); locked notes are excluded so plaintext is never indexed
+- [[Wikilinks]], autocomplete for links and tags, and a local knowledge graph with backlinks
+- Automatic revision history with snapshot restore
+- Individual passphrase-locked notes and .phvault encrypted backups (AES-256-GCM, PHAR02)
+- Export notes to Markdown (.md), plain text (.txt), HTML (.html), PDF (.pdf), or bulk ZIP for unlocked notes
+- System, Light, Dark, AMOLED, and Dynamic Color themes
+
+Flavors:
+- offline: zero network permissions; all data stays on the device (audio recording permission is used only for inline voice memos)
+- standard: opt-in end-to-end encrypted sync via SAF folder, WebDAV, or cloud storage, plus a local Network Audit Log
+
+License & Attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Original repository: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support: https://app.lava.top/pharosteam

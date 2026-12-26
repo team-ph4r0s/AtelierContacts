@@ -1,0 +1,22 @@
+PharosDialer is an open-source Android phone dialer built by Pharos Team with zero telemetry, zero ads, zero analytics, and no Google Play Services.
+
+Features:
+- Default dialer with custom in-call screen, keypad, T9 search, and speed dial
+- Call history (recents) and multi-SIM selection
+- Local call screening service and blocklist with import/export support
+- Three-tier call recording (disabled by default): standard Android audio source, system/OEM/root tier detection, and external SAF import fallback
+- Encrypted local recording store, built-in player, and recording diagnostics
+- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256)
+
+Call recording note:
+Recording is off by default. Users are responsible for complying with applicable call-recording consent laws.
+
+Flavors:
+- offline: zero network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
+- standard: opt-in end-to-end encrypted sync (disabled by default) and a local Network Audit Log
+
+License and attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Source: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support (voluntary): https://app.lava.top/pharosteam

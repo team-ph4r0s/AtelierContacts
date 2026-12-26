@@ -1,0 +1,19 @@
+PharosFiles is an open-source local file manager and archive tool by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+
+Features:
+- Multi-tab file browser with breadcrumbs, parent navigation, list and grid views, sorting (name, size, modified, type, asc/desc), hidden file toggle, multi-select, folder creation, import, rename, share, delete, and file details
+- Recursive search across files and folders in the local workspace
+- External folder bookmarks via Android Storage Access Framework (SAF) with zero MANAGE_EXTERNAL_STORAGE permission
+- Create, inspect, and extract ZIP, TAR, and encrypted .phvault archives (AES-256-GCM, PHAR02, PBKDF2-HMAC-SHA256)
+- Streaming SHA-256 and SHA-512 checksum computation with one-tap copy
+- System, Light, Dark, AMOLED, and Dynamic Color themes
+
+Flavors:
+- offline: zero network permissions; all files, archives, and keys stay on the device
+- standard: includes network permissions with a local Network Audit Log to verify outbound requests
+
+License & Attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Original repository: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support: https://app.lava.top/pharosteam

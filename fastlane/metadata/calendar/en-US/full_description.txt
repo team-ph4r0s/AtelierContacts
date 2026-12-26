@@ -1,0 +1,20 @@
+PharosCalendar is an open-source Android calendar built by Pharos Team with zero telemetry, zero ads, zero analytics, and no Google Play Services.
+
+Features:
+- Agenda, month, time grid, and year heatmap views
+- Recurring events with flexible recurrence rules and local reminders
+- Natural language quick event entry and free slot finder
+- Multiple calendar management and idempotent birthday sync markers
+- ICS import and export for standards-based calendar portability
+- Agenda, calendar, and compact home screen widgets
+- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256)
+
+Flavors:
+- offline: zero network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
+- standard: opt-in end-to-end encrypted sync (disabled by default) and a local Network Audit Log
+
+License and attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Source: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support (voluntary): https://app.lava.top/pharosteam

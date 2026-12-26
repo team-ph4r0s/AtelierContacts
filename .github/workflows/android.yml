@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   security:
-    name: Secret-material guard
+    name: Secret-material and manifest permission guard
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -37,8 +37,23 @@ jobs:
             exit 1
           fi
 
+      - name: Reject restricted permissions in main manifests
+        shell: bash
+        run: |
+          shopt -s nullglob
+          manifests=(app-*/src/main/AndroidManifest.xml core/*/src/main/AndroidManifest.xml)
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "No main AndroidManifest.xml files matched."
+            exit 1
+          fi
+          if grep -nE 'android\.permission\.INTERNET|USE_EXACT_ALARM' "${manifests[@]}"; then
+            echo "Restricted permission found in a main manifest."
+            exit 1
+          fi
+
   verify:
-    name: Test, lint, and assemble
+    name: Test, lint, and assemble suite
+    needs: security
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -54,54 +69,135 @@ jobs:
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Run unit tests
+      - name: Run unit tests across all 11 modules
         run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
 
       - name: Run Android lint
         run: ./gradlew lintDebug --stacktrace --no-daemon
 
-      - name: Assemble debug and release artifacts
+      - name: Assemble all 12 release APKs
+        shell: bash
         env:
-          SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/atelier-release.jks
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/pharos-release.jks
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          PHAROS_GDRIVE_CLIENT_ID: ${{ secrets.PHAROS_GDRIVE_CLIENT_ID }}
+          PHAROS_YANDEX_CLIENT_ID: ${{ secrets.PHAROS_YANDEX_CLIENT_ID }}
         run: |
-          if [ -n "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 --decode > "$SIGNING_KEYSTORE_PATH"
+          set -euo pipefail
+          trap 'rm -f "$SIGNING_KEYSTORE_PATH"' EXIT
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEYSTORE_PATH"
           fi
-          ./gradlew assembleDebug assembleRelease --stacktrace --no-daemon
+          ./gradlew \
+            :app-contacts:assembleStandardRelease :app-contacts:assembleOfflineRelease \
+            :app-dialer:assembleStandardRelease :app-dialer:assembleOfflineRelease \
+            :app-calendar:assembleStandardRelease :app-calendar:assembleOfflineRelease \
+            :app-notes:assembleStandardRelease :app-notes:assembleOfflineRelease \
+            :app-clock:assembleStandardRelease :app-clock:assembleOfflineRelease \
+            :app-files:assembleStandardRelease :app-files:assembleOfflineRelease \
+            --stacktrace --no-daemon
 
-      - name: Upload APKs
+      - name: Verify offline APK merged manifests have no restricted permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          aapt2_bin=""
+          if [ -n "$sdk_root" ] && [ -d "$sdk_root/build-tools" ]; then
+            aapt2_bin=$(find "$sdk_root/build-tools" -maxdepth 2 -type f -name aapt2 | sort -V | tail -n 1 || true)
+          fi
+          apkanalyzer_bin=""
+          if [ -z "$aapt2_bin" ]; then
+            if command -v apkanalyzer >/dev/null 2>&1; then
+              apkanalyzer_bin=$(command -v apkanalyzer)
+            elif [ -n "$sdk_root" ] && [ -x "$sdk_root/cmdline-tools/latest/bin/apkanalyzer" ]; then
+              apkanalyzer_bin="$sdk_root/cmdline-tools/latest/bin/apkanalyzer"
+            fi
+          fi
+          if [ -z "$aapt2_bin" ] && [ -z "$apkanalyzer_bin" ]; then
+            echo "Neither aapt2 nor apkanalyzer found to inspect offline APK manifests."
+            exit 1
+          fi
+
+          shopt -s nullglob
+          offline_apks=(app-*/build/outputs/apk/offline/release/*.apk)
+          if [ "${#offline_apks[@]}" -ne 6 ]; then
+            echo "Expected 6 offline release APKs, found ${#offline_apks[@]}."
+            exit 1
+          fi
+
+          failed=0
+          for apk in "${offline_apks[@]}"; do
+            if [ -n "$aapt2_bin" ]; then
+              perms=$("$aapt2_bin" dump permissions "$apk")
+            else
+              perms=$("$apkanalyzer_bin" manifest print "$apk")
+            fi
+            if grep -qE 'android\.permission\.(INTERNET|USE_EXACT_ALARM)' <<< "$perms"; then
+              echo "Forbidden permission detected in offline APK: $apk"
+              grep -nE 'android\.permission\.(INTERNET|USE_EXACT_ALARM)' <<< "$perms"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Collect release APKs and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+          for app in app-contacts app-dialer app-calendar app-notes app-clock app-files; do
+            for flavor in standard offline; do
+              found=0
+              for apk in "$app"/build/outputs/apk/"$flavor"/release/*.apk; do
+                [ -f "$apk" ] || continue
+                cp "$apk" dist/
+                found=$((found + 1))
+              done
+              if [ "$found" -ne 1 ]; then
+                echo "Expected 1 release APK for $app ($flavor), found $found."
+                exit 1
+              fi
+            done
+          done
+          apk_count=$(find dist -maxdepth 1 -type f -name '*.apk' | wc -l)
+          if [ "$apk_count" -ne 12 ]; then
+            echo "Expected 12 release APKs in dist/, found $apk_count."
+            exit 1
+          fi
+          (cd dist && LC_ALL=C ls -1 *.apk | sort | xargs sha256sum > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload release APKs and checksums
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: atelier-contacts-${{ github.sha }}
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          name: pharos-suite-${{ github.sha }}
+          path: dist/
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [security, verify]
+    needs: verify
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4.2.2
-
       - name: Download release artifact
         uses: actions/download-artifact@v4.3.0
         with:
-          name: atelier-contacts-${{ github.sha }}
-          path: release-artifacts
+          name: pharos-suite-${{ github.sha }}
+          path: dist
 
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mapfile -t apks < <(find release-artifacts -type f -name '*.apk' -print)
-          test "${#apks[@]}" -gt 0
-          gh release create "$GITHUB_REF_NAME" "${apks[@]}" \
-            --title "Atelier Contacts $GITHUB_REF_NAME" \
-            --generate-notes
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Pharos Suite ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt

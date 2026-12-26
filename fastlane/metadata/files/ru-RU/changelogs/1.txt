@@ -1,0 +1,1 @@
+1.0.0: Первый релиз: браузер файлов со вкладками, папки SAF без MANAGE_EXTERNAL_STORAGE, рекурсивный поиск, архивы ZIP/TAR/.phvault, контрольные суммы SHA-256/SHA-512 и сборки offline/standard.

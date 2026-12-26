@@ -1,0 +1,1 @@
+1.0.0: Initial release with exact alarms (no USE_EXACT_ALARM), gradual volume ramp, math/shake dismissal, 60-city offline world clock, concurrent timers with presets, stopwatch with laps, .phvault backup, and offline/standard flavors.

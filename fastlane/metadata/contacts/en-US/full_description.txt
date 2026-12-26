@@ -1,0 +1,20 @@
+PharosContacts is an open-source Android address book workspace built by Pharos Team with zero telemetry, zero ads, zero analytics, and no Google Play Services.
+
+Features:
+- Search by name, phone, note, tag, or Russian/English transliteration
+- Duplicate clustering by E.164, suffix, reordered words, and fuzzy match
+- Cleanup queue for messy names, missing notes, birthdays, and unformatted numbers
+- Idempotent annual birthday sync to the device calendar
+- Size-bounded UTF-8 vCard import and export with RFC field escaping
+- QR contact sharing, SIM contact import, trash with undo, and home screen widgets
+- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256)
+
+Flavors:
+- offline: zero network permissions; all data stays on the device
+- standard: opt-in end-to-end encrypted sync (disabled by default) to Google Drive (appDataFolder), Yandex Disk (app:/ or WebDAV), Nextcloud/WebDAV, or Proton Drive via SAF, plus a local Network Audit Log
+
+License and attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Source: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support (voluntary): https://app.lava.top/pharosteam

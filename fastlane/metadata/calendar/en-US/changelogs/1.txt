@@ -1,0 +1,1 @@
+1.0.0: Initial release with agenda, month, time grid, and year heatmap views, recurring events, reminders, quick entry, free slot finder, ICS import/export, widgets, and PHAR02 encrypted vault.

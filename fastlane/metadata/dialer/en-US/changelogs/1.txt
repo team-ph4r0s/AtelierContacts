@@ -1,0 +1,1 @@
+1.0.0: Initial release with default dialer UI, T9 keypad, speed dial, call history, call screening, blocklist codec, encrypted three-tier call recording (disabled by default), diagnostics, and PHAR02 backup.

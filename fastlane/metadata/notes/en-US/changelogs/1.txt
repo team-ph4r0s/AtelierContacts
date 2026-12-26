@@ -1,0 +1,1 @@
+1.0.0: Initial release with Markdown editor, table editor, sketches, voice memos, FTS4 search, wikilinks graph, revision history, PHAR02 locked notes, .phvault backup, export (MD/TXT/HTML/PDF/ZIP), and offline/standard flavors.

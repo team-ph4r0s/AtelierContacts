@@ -1,0 +1,22 @@
+PharosClock is an open-source clock and alarm app by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+
+Features:
+- Alarms with custom repeat days, labels, vibration, configurable snooze duration, skip-next with undo, and rescheduling on boot, time, or timezone change
+- Gradual volume ramp (off, 15 s, 30 s, 60 s)
+- Dismiss challenges: Standard, Math (Easy, Medium, Hard) with preview tester, and Shake
+- Uses SCHEDULE_EXACT_ALARM with zero USE_EXACT_ALARM permission
+- Offline world clock with 60 curated cities, city/time zone search, local time comparison, and day offsets
+- Concurrent multi-timers with built-in presets (1, 3, 5, 10, 15, 25 min), custom h/m/s durations, +1 min, pause/resume/reset, and saved presets
+- Stopwatch with lap/split tracking, fastest/slowest lap highlights, and copy laps to clipboard
+- Encrypted .phvault backup and restore for alarms, world clocks, and timer presets
+- System, Light, Dark, AMOLED, and Dynamic Color themes
+
+Flavors:
+- offline: zero network permissions; all data stays on the device (local SAF folder sync only)
+- standard: opt-in end-to-end encrypted sync via SAF folder or configured provider, plus a local Network Audit Log
+
+License & Attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Original repository: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support: https://app.lava.top/pharosteam

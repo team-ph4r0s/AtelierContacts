@@ -1,0 +1,1 @@
+1.0.0: Initial release with multi-tab browser, SAF folder bookmarks (no MANAGE_EXTERNAL_STORAGE), recursive search, ZIP/TAR/.phvault archives, SHA-256/SHA-512 checksums, and offline/standard flavors.

@@ -1,1 +1,1 @@
-First release: local contacts, cleanup triage, duplicate review, vCard export, encrypted vault, and ten Pharos themes.
+1.0.0: Initial release with local contacts, cleanup triage, duplicate merge, birthday sync, UTF-8 vCard import/export, QR sharing, SIM import, trash/undo, widgets, PHAR02 encrypted vault, and ten Pharos themes.

@@ -1,0 +1,1 @@
+Local multi-tab file manager with SAF, ZIP/TAR/PHVAULT, and checksums.
