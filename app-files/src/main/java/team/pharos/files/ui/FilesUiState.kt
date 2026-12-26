@@ -1,5 +1,6 @@
 package team.pharos.files.ui
 
+import androidx.compose.runtime.Immutable
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
@@ -9,6 +10,7 @@ import team.pharos.sync.network.NetworkAuditEntry
 
 enum class PharosFilesTab { BROWSE, SEARCH, VAULT, SETTINGS }
 
+@Immutable
 data class FilesUiState(
     val activeTab: PharosFilesTab = PharosFilesTab.BROWSE,
     val tabs: List<FileTab> = emptyList(),

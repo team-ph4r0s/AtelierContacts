@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,10 +68,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +93,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
@@ -101,7 +110,11 @@ import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.FileEntry
 
 private const val VAULT_EXTENSION = ".phvault"
+private const val MAX_FORMATTER_CACHE_SIZE = 16
+private const val ACTION_DEBOUNCE_MS = 350L
+private const val EMPTY_STATE_GRACE_MS = 220L
 private val SurfaceBorderWidth = 0.5.dp
+private val modifiedDateFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
 private val IconPlateSize = 40.dp
 private val IconSize = 20.dp
 private val ActionIconSize = 18.dp
@@ -125,6 +138,9 @@ fun VaultArchivesScreen(
 ) {
     val scope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
+    val runActionGuarded = rememberVaultActionGuard()
+    val dismissKeyboardConnection = rememberVaultKeyboardDismissConnection()
+    val listState = rememberLazyListState()
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
@@ -138,8 +154,21 @@ fun VaultArchivesScreen(
     var pendingDelete by remember { mutableStateOf<FileEntry?>(null) }
     val inspectFailedMessage = stringResource(R.string.files_vault_inspect_failed)
 
+    var showEmptyState by remember { mutableStateOf(false) }
+    LaunchedEffect(vaultFiles.isEmpty()) {
+        if (vaultFiles.isNotEmpty()) {
+            showEmptyState = false
+        } else {
+            delay(EMPTY_STATE_GRACE_MS)
+            showEmptyState = true
+        }
+    }
+
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        state = listState,
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(dismissKeyboardConnection),
         contentPadding = PaddingValues(
             start = PharosSpacing.screenHorizontal,
             end = PharosSpacing.screenHorizontal,
@@ -148,30 +177,40 @@ fun VaultArchivesScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
     ) {
-        item(key = "vault_summary") { VaultSummaryCard(isRu = isRu) }
+        item(key = "vault_summary", contentType = "vault_summary") { VaultSummaryCard(isRu = isRu) }
 
         if (vaultFiles.isEmpty()) {
-            item(key = "empty_state") {
-                PharosEmptyState(
-                    icon = Icons.Rounded.EnhancedEncryption,
-                    title = stringResource(R.string.files_vault_empty_title),
-                    description = stringResource(R.string.files_vault_empty_desc),
-                    actionLabel = stringResource(R.string.files_vault_create_button),
-                    onAction = {
-                        haptics.tick()
-                        showCreateSheet = true
-                    }
-                )
+            if (showEmptyState) {
+                item(key = "empty_state", contentType = "vault_empty_state") {
+                    PharosEmptyState(
+                        icon = Icons.Rounded.EnhancedEncryption,
+                        title = stringResource(R.string.files_vault_empty_title),
+                        description = stringResource(R.string.files_vault_empty_desc),
+                        actionLabel = stringResource(R.string.files_vault_create_button),
+                        modifier = Modifier.animateItem(),
+                        onAction = {
+                            runActionGuarded {
+                                haptics.tick()
+                                showCreateSheet = true
+                            }
+                        }
+                    )
+                }
             }
         } else {
-            item(key = "create_button") {
+            item(key = "create_button", contentType = "vault_create_button") {
                 Button(
                     onClick = {
-                        haptics.tick()
-                        showCreateSheet = true
+                        runActionGuarded {
+                            haptics.tick()
+                            showCreateSheet = true
+                        }
                     },
                     shape = RoundedCornerShape(PharosCornerRadius.control),
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .animateItem()
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(ActionIconSize))
                     Spacer(Modifier.width(PharosSpacing.xs))
@@ -183,29 +222,46 @@ fun VaultArchivesScreen(
                     )
                 }
             }
-            item(key = "archives_header") {
-                PharosSectionHeader(title = stringResource(R.string.files_vault_list_header, vaultFiles.size))
+            item(key = "archives_header", contentType = "vault_section_header") {
+                PharosSectionHeader(
+                    title = stringResource(R.string.files_vault_list_header, vaultFiles.size),
+                    modifier = Modifier.animateItem()
+                )
             }
-            items(items = vaultFiles, key = { it.path }) { entry ->
+            items(
+                items = vaultFiles,
+                key = { it.path },
+                contentType = { "vault_archive_card" }
+            ) { entry ->
                 VaultArchiveCard(
                     entry = entry,
+                    locale = locale,
+                    modifier = Modifier.animateItem(),
                     onInspect = {
-                        haptics.tick()
-                        unlockError = null
-                        unlockRequest = UnlockRequest(entry, UnlockAction.INSPECT)
+                        runActionGuarded {
+                            haptics.tick()
+                            unlockError = null
+                            unlockRequest = UnlockRequest(entry, UnlockAction.INSPECT)
+                        }
                     },
                     onExtract = {
-                        haptics.tick()
-                        unlockError = null
-                        unlockRequest = UnlockRequest(entry, UnlockAction.EXTRACT)
+                        runActionGuarded {
+                            haptics.tick()
+                            unlockError = null
+                            unlockRequest = UnlockRequest(entry, UnlockAction.EXTRACT)
+                        }
                     },
                     onShare = {
-                        haptics.tick()
-                        onShareVault(entry)
+                        runActionGuarded {
+                            haptics.tick()
+                            onShareVault(entry)
+                        }
                     },
                     onDelete = {
-                        haptics.tick()
-                        pendingDelete = entry
+                        runActionGuarded {
+                            haptics.tick()
+                            pendingDelete = entry
+                        }
                     }
                 )
             }
@@ -219,6 +275,11 @@ fun VaultArchivesScreen(
             onToggleSelectionHaptic = { haptics.tick() },
             onDismiss = { showCreateSheet = false },
             onCreate = { paths, archiveName, passphrase ->
+                if (paths.isEmpty()) {
+                    passphrase.fill('\u0000')
+                    showCreateSheet = false
+                    return@CreateVaultSheet
+                }
                 showCreateSheet = false
                 haptics.confirm()
                 onCreateVault(paths, archiveName, passphrase)
@@ -281,10 +342,13 @@ fun VaultArchivesScreen(
 }
 
 @Composable
-private fun VaultCardSurface(content: @Composable () -> Unit) {
+private fun VaultCardSurface(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
     val border = if (!PharosTheme.colors.isDark) BorderStroke(SurfaceBorderWidth, PharosTheme.colors.hairline) else null
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.surface),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
@@ -381,21 +445,23 @@ private fun VaultSummaryCard(isRu: Boolean) {
 @Composable
 private fun VaultArchiveCard(
     entry: FileEntry,
+    locale: Locale,
     onInspect: () -> Unit,
     onExtract: () -> Unit,
     onShare: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val sizeLabel = remember(context, entry.sizeBytes) {
         Formatter.formatShortFileSize(context, entry.sizeBytes.coerceAtLeast(0L))
     }
     val dateUnknown = stringResource(R.string.files_vault_date_unknown)
-    val modifiedLabel = remember(entry.lastModifiedMillis, dateUnknown) {
-        formatModifiedDate(entry.lastModifiedMillis) ?: dateUnknown
+    val modifiedLabel = remember(entry.lastModifiedMillis, locale, dateUnknown) {
+        formatModifiedDate(entry.lastModifiedMillis, locale) ?: dateUnknown
     }
 
-    VaultCardSurface {
+    VaultCardSurface(modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
@@ -578,7 +644,7 @@ private fun CreateVaultSheet(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
-            item(key = "sheet_header") {
+            item(key = "sheet_header", contentType = "sheet_header") {
                 Text(
                     text = stringResource(R.string.files_vault_create_title),
                     style = MaterialTheme.typography.titleLarge,
@@ -586,7 +652,7 @@ private fun CreateVaultSheet(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            item(key = "sheet_sources_label") {
+            item(key = "sheet_sources_label", contentType = "sheet_label") {
                 Text(
                     text = stringResource(R.string.files_vault_select_sources_label, selectedPaths.size),
                     style = MaterialTheme.typography.titleSmall,
@@ -596,7 +662,7 @@ private fun CreateVaultSheet(
                 )
             }
             if (workspaceFiles.isEmpty()) {
-                item(key = "no_workspace_files") {
+                item(key = "no_workspace_files", contentType = "sheet_empty") {
                     Text(
                         text = stringResource(R.string.files_vault_no_workspace_files),
                         style = MaterialTheme.typography.bodyMedium,
@@ -605,23 +671,35 @@ private fun CreateVaultSheet(
                     )
                 }
             } else {
-                itemsIndexed(items = workspaceFiles, key = { _, item -> item.path }) { _, file ->
+                itemsIndexed(
+                    items = workspaceFiles,
+                    key = { _, item -> item.path },
+                    contentType = { _, item -> if (item.isDirectory) "source_folder" else "source_file" }
+                ) { _, file ->
                     val checked = file.path in selectedPaths
                     val meta = if (file.isDirectory) {
                         stringResource(R.string.files_vault_entry_folder_label)
                     } else {
-                        Formatter.formatShortFileSize(context, file.sizeBytes.coerceAtLeast(0L))
-                    }
-                    SelectableSourceRow(file, meta, checked) {
-                        if (!submitted) {
-                            onToggleSelectionHaptic()
-                            selectedPaths = if (checked) selectedPaths - file.path else selectedPaths + file.path
-                            errorText = null
+                        remember(context, file.sizeBytes) {
+                            Formatter.formatShortFileSize(context, file.sizeBytes.coerceAtLeast(0L))
                         }
                     }
+                    SelectableSourceRow(
+                        entry = file,
+                        meta = meta,
+                        checked = checked,
+                        modifier = Modifier.animateItem(),
+                        onToggle = {
+                            if (!submitted) {
+                                onToggleSelectionHaptic()
+                                selectedPaths = if (checked) selectedPaths - file.path else selectedPaths + file.path
+                                errorText = null
+                            }
+                        }
+                    )
                 }
             }
-            item(key = "archive_name_field") {
+            item(key = "archive_name_field", contentType = "text_field") {
                 Spacer(Modifier.height(PharosSpacing.xxs))
                 OutlinedTextField(
                     value = archiveName,
@@ -654,7 +732,7 @@ private fun CreateVaultSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            item(key = "passphrase_field") {
+            item(key = "passphrase_field", contentType = "passphrase_field") {
                 PassphraseOutlinedField(
                     value = String(passphraseChars),
                     onValueChange = { next ->
@@ -677,7 +755,7 @@ private fun CreateVaultSheet(
                     }
                 )
             }
-            item(key = "confirm_passphrase_field") {
+            item(key = "confirm_passphrase_field", contentType = "passphrase_field") {
                 PassphraseOutlinedField(
                     value = String(confirmChars),
                     onValueChange = { next ->
@@ -693,7 +771,7 @@ private fun CreateVaultSheet(
                 )
             }
             errorText?.let { msg ->
-                item(key = "create_error") {
+                item(key = "create_error", contentType = "error_message") {
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
@@ -703,7 +781,7 @@ private fun CreateVaultSheet(
                     )
                 }
             }
-            item(key = "create_actions") {
+            item(key = "create_actions", contentType = "sheet_actions") {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.End)
@@ -765,10 +843,11 @@ private fun SelectableSourceRow(
     entry: FileEntry,
     meta: String,
     checked: Boolean,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(PharosCornerRadius.control))
             .clickable(role = Role.Checkbox, onClick = onToggle),
@@ -1000,11 +1079,19 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                val dismissKeyboardConnection = rememberVaultKeyboardDismissConnection()
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = InspectListMaxHeight),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = InspectListMaxHeight)
+                        .nestedScroll(dismissKeyboardConnection),
                     verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                 ) {
-                    itemsIndexed(items = state.entries, key = { idx, item -> "${item.name}_$idx" }) { idx, item ->
+                    itemsIndexed(
+                        items = state.entries,
+                        key = { idx, item -> "${item.name}_$idx" },
+                        contentType = { _, item -> if (item.isDirectory) "archive_dir_entry" else "archive_file_entry" }
+                    ) { idx, item ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = PharosSpacing.xs),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1026,7 +1113,9 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
                             val meta = if (item.isDirectory) {
                                 stringResource(R.string.files_vault_entry_folder_label)
                             } else {
-                                Formatter.formatShortFileSize(context, item.sizeBytes.coerceAtLeast(0L))
+                                remember(context, item.sizeBytes) {
+                                    Formatter.formatShortFileSize(context, item.sizeBytes.coerceAtLeast(0L))
+                                }
                             }
                             Text(
                                 text = meta,
@@ -1056,8 +1145,9 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
 
 @Composable
 private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    var submitted by remember(archiveName) { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!submitted) onDismiss() },
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
@@ -1077,7 +1167,15 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)) {
+            TextButton(
+                enabled = !submitted,
+                onClick = {
+                    if (submitted) return@TextButton
+                    submitted = true
+                    onConfirm()
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(
                     text = stringResource(R.string.files_vault_action_delete),
                     color = PharosTheme.colors.danger,
@@ -1087,7 +1185,11 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)) {
+            TextButton(
+                enabled = !submitted,
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(
                     text = stringResource(R.string.files_vault_cancel),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1110,11 +1212,51 @@ private fun isValidArchiveBaseName(rawName: String): Boolean =
 private fun ensureVaultExtension(name: String): String =
     if (name.lowercase(Locale.ROOT).endsWith(VAULT_EXTENSION)) name else name + VAULT_EXTENSION
 
-private fun formatModifiedDate(lastModifiedMillis: Long): String? {
+@Composable
+private fun rememberVaultActionGuard(cooldownMs: Long = ACTION_DEBOUNCE_MS): (action: () -> Unit) -> Unit {
+    val lastTriggerNanos = remember { longArrayOf(0L) }
+    val cooldownNanos = cooldownMs * 1_000_000L
+    return remember(cooldownNanos) {
+        { action ->
+            val now = System.nanoTime()
+            val prev = lastTriggerNanos[0]
+            if (prev == 0L || now - prev >= cooldownNanos) {
+                lastTriggerNanos[0] = now
+                action()
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberVaultKeyboardDismissConnection(): NestedScrollConnection {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    return remember(keyboardController, focusManager) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+}
+
+private fun formatModifiedDate(lastModifiedMillis: Long, locale: Locale): String? {
     if (lastModifiedMillis <= 0L) return null
+    val key = locale.toLanguageTag()
+    val formatter = modifiedDateFormatterCache[key] ?: run {
+        val created = DateTimeFormatter
+            .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+            .withLocale(locale)
+        if (modifiedDateFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+            modifiedDateFormatterCache.clear()
+        }
+        modifiedDateFormatterCache.putIfAbsent(key, created) ?: created
+    }
     val dateTime = Instant.ofEpochMilli(lastModifiedMillis).atZone(ZoneId.systemDefault())
-    return DateTimeFormatter
-        .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withLocale(Locale.getDefault())
-        .format(dateTime)
+    return formatter.format(dateTime)
 }

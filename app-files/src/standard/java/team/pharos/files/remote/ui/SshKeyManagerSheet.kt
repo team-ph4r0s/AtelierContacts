@@ -13,15 +13,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +45,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -114,6 +117,8 @@ fun SshKeyManagerSheet(
 
     var keys by remember { mutableStateOf<List<SshKeyMetadata>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    var activeStatusLabel by remember { mutableStateOf<String?>(null) }
+    var copyingKeyId by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var generateDialogAlgorithm by remember { mutableStateOf<SshKeyAlgorithm?>(null) }
@@ -147,14 +152,16 @@ fun SshKeyManagerSheet(
     ) { uri ->
         val keyId = pendingExportKeyId
         pendingExportKeyId = null
-        if (uri == null || keyId == null) return@rememberLauncherForActivityResult
+        if (uri == null || keyId == null || busy) return@rememberLauncherForActivityResult
         busy = true
+        activeStatusLabel = if (isRu) "Экспорт открытого ключа…" else "Exporting public key…"
         errorMessage = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { sshKeyManager.exportPublicKeyToSaf(context, uri, keyId) }
             }
             busy = false
+            activeStatusLabel = null
             result.onSuccess {
                 haptics.confirm()
                 onStatusMessage(
@@ -175,150 +182,191 @@ fun SshKeyManagerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = PharosSpacing.md)
-                .padding(bottom = PharosSpacing.lg),
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(
+                start = PharosSpacing.md,
+                end = PharosSpacing.md,
+                bottom = PharosSpacing.lg
+            ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Key,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = if (isRu) "SSH-ключи" else "SSH Keys",
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(SmallProgressSize),
-                        strokeWidth = ProgressStroke
+            item(key = "ssh_header", contentType = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (isRu) "SSH-ключи" else "SSH Keys",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(SmallProgressSize),
+                                strokeWidth = ProgressStroke
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (isRu) {
+                            "Закрытые ключи зашифрованы в Android Keystore. Экспорт доступен только для открытых ключей (.pub)."
+                        } else {
+                            "Private keys are encrypted in Android Keystore. Only public keys (.pub) can be copied or exported."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Text(
-                text = if (isRu) {
-                    "Закрытые ключи зашифрованы в Android Keystore. Экспорт доступен только для открытых ключей (.pub)."
-                } else {
-                    "Private keys are encrypted in Android Keystore. Only public keys (.pub) can be copied or exported."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Button(
-                    onClick = {
-                        haptics.tick()
-                        generateDialogAlgorithm = SshKeyAlgorithm.ED25519
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(ActionIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-                    Text(
-                        text = if (isRu) "Создать Ed25519" else "Generate Ed25519",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            if (busy) {
+                item(key = "ssh_busy_indicator", contentType = "progress") {
+                    Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        val status = activeStatusLabel
+                        if (!status.isNullOrBlank()) {
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
+            }
 
-                OutlinedButton(
-                    onClick = {
-                        haptics.tick()
-                        generateDialogAlgorithm = SshKeyAlgorithm.RSA_4096
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            item(key = "ssh_actions", contentType = "actions") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
-                    Text(
-                        text = if (isRu) "Создать RSA-4096" else "Generate RSA-4096",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    Button(
+                        onClick = {
+                            if (busy) return@Button
+                            haptics.tick()
+                            generateDialogAlgorithm = SshKeyAlgorithm.ED25519
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(ActionIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        Text(
+                            text = if (isRu) "Создать Ed25519" else "Generate Ed25519",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                OutlinedButton(
-                    onClick = {
-                        haptics.tick()
-                        importKeyLauncher.launch(arrayOf(MIME_ANY))
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FileUpload,
-                        contentDescription = null,
-                        modifier = Modifier.size(ActionIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-                    Text(
-                        text = if (isRu) "Импорт ключа" else "Import private key",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (busy) return@OutlinedButton
+                            haptics.tick()
+                            generateDialogAlgorithm = SshKeyAlgorithm.RSA_4096
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Text(
+                            text = if (isRu) "Создать RSA-4096" else "Generate RSA-4096",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (busy) return@OutlinedButton
+                            haptics.tick()
+                            importKeyLauncher.launch(arrayOf(MIME_ANY))
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(ActionIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        Text(
+                            text = if (isRu) "Импорт ключа" else "Import private key",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
             if (errorMessage != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(PharosCornerRadius.chip),
-                    color = PharosTheme.colors.danger.copy(alpha = 0.12f)
-                ) {
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PharosTheme.colors.danger,
-                        modifier = Modifier.padding(PharosSpacing.sm)
-                    )
+                item(key = "ssh_error", contentType = "error") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(PharosCornerRadius.chip),
+                        color = PharosTheme.colors.danger.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PharosTheme.colors.danger,
+                            modifier = Modifier.padding(PharosSpacing.sm)
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider(color = PharosTheme.colors.hairline)
+            item(key = "ssh_divider", contentType = "divider") {
+                HorizontalDivider(color = PharosTheme.colors.hairline)
+            }
 
             if (keys.isEmpty()) {
-                Text(
-                    text = if (isRu) {
-                        "Сохранённых ключей пока нет. Создайте Ed25519 (рекомендуется) или импортируйте существующий ключ."
-                    } else {
-                        "No saved keys yet. Generate an Ed25519 key (recommended) or import an existing key."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = PharosSpacing.md)
-                )
+                item(key = "ssh_empty", contentType = "empty") {
+                    Text(
+                        text = if (isRu) {
+                            "Сохранённых ключей пока нет. Создайте Ed25519 (рекомендуется) или импортируйте существующий ключ."
+                        } else {
+                            "No saved keys yet. Generate an Ed25519 key (recommended) or import an existing key."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = PharosSpacing.md)
+                    )
+                }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
-                    keys.forEach { key ->
-                        SshKeyRowCard(
-                            keyMeta = key,
-                            isRu = isRu,
-                            enabled = !busy,
-                            onCopyPub = {
-                                scope.launch {
+                items(
+                    items = keys,
+                    key = { it.id },
+                    contentType = { "ssh_key" }
+                ) { key ->
+                    SshKeyRowCard(
+                        keyMeta = key,
+                        isRu = isRu,
+                        enabled = !busy && copyingKeyId == null,
+                        onCopyPub = {
+                            if (busy || copyingKeyId != null) return@SshKeyRowCard
+                            copyingKeyId = key.id
+                            scope.launch {
+                                try {
                                     val pubResult = withContext(Dispatchers.IO) {
                                         runCatching { sshKeyManager.exportPublicKeyText(key.id) }
                                     }
@@ -336,31 +384,38 @@ fun SshKeyManagerSheet(
                                             "Failed to read public key."
                                         }
                                     }
+                                } finally {
+                                    copyingKeyId = null
                                 }
-                            },
-                            onExportPub = {
-                                haptics.tick()
-                                pendingExportKeyId = key.id
-                                val baseName = SafFileHelper.sanitizeFileName(key.label, fallback = "pharos_key")
-                                exportPubLauncher.launch("$baseName$PUB_EXTENSION")
-                            },
-                            onDelete = {
-                                haptics.tick()
-                                keyToDelete = key
                             }
-                        )
-                    }
+                        },
+                        onExportPub = {
+                            if (busy) return@SshKeyRowCard
+                            haptics.tick()
+                            pendingExportKeyId = key.id
+                            val baseName = SafFileHelper.sanitizeFileName(key.label, fallback = "pharos_key")
+                            exportPubLauncher.launch("$baseName$PUB_EXTENSION")
+                        },
+                        onDelete = {
+                            if (busy) return@SshKeyRowCard
+                            haptics.tick()
+                            keyToDelete = key
+                        }
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(PharosSpacing.xs))
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Text(text = if (isRu) "Закрыть" else "Close")
+            item(key = "ssh_footer", contentType = "footer") {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Text(text = if (isRu) "Закрыть" else "Close")
+                    }
+                }
             }
         }
     }
@@ -372,8 +427,14 @@ fun SshKeyManagerSheet(
             isRu = isRu,
             onDismiss = { generateDialogAlgorithm = null },
             onConfirm = { label ->
+                if (busy) return@GenerateSshKeyDialog
                 generateDialogAlgorithm = null
                 busy = true
+                activeStatusLabel = if (algorithmToGenerate == SshKeyAlgorithm.ED25519) {
+                    if (isRu) "Создание ключа Ed25519…" else "Generating Ed25519 key…"
+                } else {
+                    if (isRu) "Создание ключа RSA-4096…" else "Generating RSA-4096 key…"
+                }
                 errorMessage = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
@@ -385,6 +446,7 @@ fun SshKeyManagerSheet(
                         }
                     }
                     busy = false
+                    activeStatusLabel = null
                     result.onSuccess { created ->
                         haptics.confirm()
                         reloadKeys()
@@ -412,8 +474,13 @@ fun SshKeyManagerSheet(
             isRu = isRu,
             onDismiss = { pendingImportUri = null },
             onConfirm = { label, passphraseChars ->
+                if (busy) {
+                    passphraseChars?.let { Arrays.fill(it, '\u0000') }
+                    return@ImportSshKeyDialog
+                }
                 pendingImportUri = null
                 busy = true
+                activeStatusLabel = if (isRu) "Импорт закрытого ключа…" else "Importing private key…"
                 errorMessage = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
@@ -434,6 +501,7 @@ fun SshKeyManagerSheet(
                         }
                     }
                     busy = false
+                    activeStatusLabel = null
                     result.onSuccess { imported ->
                         haptics.confirm()
                         reloadKeys()
@@ -479,13 +547,16 @@ fun SshKeyManagerSheet(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (busy) return@Button
                         keyToDelete = null
                         busy = true
+                        activeStatusLabel = if (isRu) "Удаление SSH-ключа…" else "Deleting SSH key…"
                         scope.launch {
                             val deleted = withContext(Dispatchers.IO) {
                                 runCatching { sshKeyManager.deleteKey(deleteTarget.id) }.getOrDefault(false)
                             }
                             busy = false
+                            activeStatusLabel = null
                             if (deleted) {
                                 haptics.warning()
                                 reloadKeys()
@@ -495,6 +566,7 @@ fun SshKeyManagerSheet(
                             }
                         }
                     },
+                    enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = PharosTheme.colors.danger
                     ),
@@ -648,6 +720,7 @@ private fun GenerateSshKeyDialog(
     var label by remember(algorithm) {
         mutableStateOf(if (algorithm == SshKeyAlgorithm.ED25519) "ed25519-key" else "rsa4096-key")
     }
+    var submitted by remember(algorithm) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -685,7 +758,12 @@ private fun GenerateSshKeyDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(label.trim().ifEmpty { "ssh-key" }) },
+                onClick = {
+                    if (submitted) return@Button
+                    submitted = true
+                    onConfirm(label.trim().ifEmpty { "ssh-key" })
+                },
+                enabled = !submitted,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = if (isRu) "Создать" else "Generate")
@@ -710,12 +788,15 @@ private fun ImportSshKeyDialog(
 ) {
     var label by remember { mutableStateOf("imported-key") }
     // Keep passphrase strictly in transient remember CharArray (never rememberSaveable) and wipe on dispose.
-    var passphraseBuf by remember { mutableStateOf(CharArray(0)) }
+    val passphraseState = remember { mutableStateOf(CharArray(0)) }
+    var passphraseBuf by passphraseState
     var passphraseVisible by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(passphraseState) {
         onDispose {
-            Arrays.fill(passphraseBuf, '\u0000')
+            Arrays.fill(passphraseState.value, '\u0000')
+            passphraseState.value = CharArray(0)
         }
     }
 
@@ -797,11 +878,14 @@ private fun ImportSshKeyDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (submitted) return@Button
+                    submitted = true
                     val copy = if (passphraseBuf.isEmpty()) null else passphraseBuf.copyOf()
                     Arrays.fill(passphraseBuf, '\u0000')
                     passphraseBuf = CharArray(0)
                     onConfirm(label.trim().ifEmpty { "imported-key" }, copy)
                 },
+                enabled = !submitted,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = if (isRu) "Импортировать" else "Import")

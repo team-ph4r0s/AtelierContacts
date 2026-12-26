@@ -6,6 +6,9 @@ import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -35,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -112,10 +116,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -135,6 +147,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import team.pharos.common.SafFileHelper
 import team.pharos.design.components.PharosEmptyState
@@ -177,6 +191,13 @@ private const val SHORT_DATE_PATTERN = "d MMM"
 private const val FULL_DATE_PATTERN = "d MMM yyyy"
 private const val FULL_DATE_TIME_24H = "d MMM yyyy, HH:mm"
 private const val FULL_DATE_TIME_12H = "d MMM yyyy, h:mm a"
+private const val MAX_FORMATTER_CACHE_SIZE = 16
+private const val ACTION_DEBOUNCE_MS = 350L
+private const val EMPTY_STATE_GRACE_MS = 220L
+private const val FOLDER_TRANSITION_MS = 180
+private const val VIEW_MODE_FADE_IN_MS = 180
+private const val VIEW_MODE_FADE_OUT_MS = 120
+private val FolderSlideOffset = 10.dp
 
 private val ARCHIVE_EXTENSIONS = setOf("zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz")
 private val EXTRACTABLE_EXTENSIONS = setOf("zip", "tar", "phvault")
@@ -193,6 +214,22 @@ private data class BreadcrumbSegment(
     val label: String,
     val path: String
 )
+
+private data class DateFormatterCacheKey(
+    val localeTag: String,
+    val is24Hour: Boolean
+)
+
+private data class CachedDateFormatters(
+    val timeFormatter: DateTimeFormatter,
+    val sameYearFormatter: DateTimeFormatter,
+    val otherYearFormatter: DateTimeFormatter,
+    val fullDateTimeFormatter: DateTimeFormatter
+)
+
+private val dateFormatterCache = ConcurrentHashMap<DateFormatterCacheKey, CachedDateFormatters>()
+
+private enum class BrowserViewMode { WAITING, EMPTY, GRID, LIST }
 
 private data class FileDateFormatters(
     val zone: ZoneId,
@@ -246,8 +283,11 @@ fun FilesBrowserScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
     val haptics = rememberPharosHaptics()
     val scope = rememberCoroutineScope()
+    val runActionGuarded = rememberActionGuard()
+    val dismissKeyboardConnection = rememberKeyboardDismissOnScrollConnection()
 
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
@@ -264,7 +304,61 @@ fun FilesBrowserScreen(
         canNavigateUpFrom(uiState.workspaceRootPath, uiState.currentDirectoryPath)
     }
 
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val folderAlpha = remember { Animatable(1f) }
+    val folderOffsetPx = remember { Animatable(0f) }
+    val currentDepth = remember(uiState.currentDirectoryPath) {
+        normalizePath(uiState.currentDirectoryPath).count { it == '/' }
+    }
+    val lastNavState = remember { arrayOf<Any?>(null, currentDepth) }
+
+    LaunchedEffect(uiState.currentDirectoryPath) {
+        val prevPath = lastNavState[0] as? String
+        val prevDepth = lastNavState[1] as Int
+        lastNavState[0] = uiState.currentDirectoryPath
+        lastNavState[1] = currentDepth
+        if (prevPath != null && prevPath != uiState.currentDirectoryPath) {
+            listState.scrollToItem(0)
+            gridState.scrollToItem(0)
+            val direction = if (currentDepth >= prevDepth) 1f else -1f
+            val slidePx = with(density) { FolderSlideOffset.toPx() } * direction
+            folderAlpha.snapTo(0.4f)
+            folderOffsetPx.snapTo(slidePx)
+            launch {
+                folderAlpha.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = FOLDER_TRANSITION_MS, easing = FastOutSlowInEasing)
+                )
+            }
+            launch {
+                folderOffsetPx.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = FOLDER_TRANSITION_MS, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+
+    var showEmptyState by remember(uiState.currentDirectoryPath) { mutableStateOf(false) }
+    LaunchedEffect(uiState.currentDirectoryPath, uiState.currentEntries.isEmpty(), uiState.isBusy) {
+        if (uiState.currentEntries.isNotEmpty() || uiState.isBusy) {
+            showEmptyState = false
+        } else {
+            delay(EMPTY_STATE_GRACE_MS)
+            showEmptyState = true
+        }
+    }
+
+    val viewMode = when {
+        uiState.currentEntries.isEmpty() && (uiState.isBusy || !showEmptyState) -> BrowserViewMode.WAITING
+        uiState.currentEntries.isEmpty() -> BrowserViewMode.EMPTY
+        uiState.useGridView -> BrowserViewMode.GRID
+        else -> BrowserViewMode.LIST
+    }
+
     var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var sheetActionDispatched by remember(sheetEntry?.path) { mutableStateOf(false) }
     var checksumState by remember(sheetEntry?.path) { mutableStateOf<ChecksumState>(ChecksumState.Idle) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -282,16 +376,22 @@ fun FilesBrowserScreen(
                 tabs = uiState.tabs,
                 activeTabIndex = uiState.activeTabIndex,
                 onSwitchTab = { index ->
-                    haptics.tick()
-                    onSwitchTab(index)
+                    runActionGuarded {
+                        haptics.tick()
+                        onSwitchTab(index)
+                    }
                 },
                 onAddTab = {
-                    haptics.tick()
-                    onAddTab()
+                    runActionGuarded {
+                        haptics.tick()
+                        onAddTab()
+                    }
                 },
                 onCloseTab = { index ->
-                    haptics.tick()
-                    onCloseTab(index)
+                    runActionGuarded {
+                        haptics.tick()
+                        onCloseTab(index)
+                    }
                 }
             )
             HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
@@ -301,8 +401,8 @@ fun FilesBrowserScreen(
             workspaceRootPath = uiState.workspaceRootPath,
             currentDirectoryPath = uiState.currentDirectoryPath,
             canNavigateUp = canNavigateUp,
-            onNavigateUp = onNavigateUp,
-            onNavigateTo = onNavigateTo
+            onNavigateUp = { runActionGuarded { onNavigateUp() } },
+            onNavigateTo = { path -> runActionGuarded { onNavigateTo(path) } }
         )
 
         SafBookmarksRow(
@@ -322,6 +422,7 @@ fun FilesBrowserScreen(
                 SelectionActionBar(
                     selectedCount = uiState.selectedPaths.size,
                     isAllSelected = uiState.isAllSelected,
+                    isBusy = uiState.isBusy,
                     isRu = isRu,
                     onClearSelection = {
                         haptics.tick()
@@ -338,15 +439,19 @@ fun FilesBrowserScreen(
                         }
                     },
                     onArchiveSelected = {
-                        if (selectedEntries.isNotEmpty()) {
-                            haptics.tick()
-                            archiveTargets = selectedEntries
+                        if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                            runActionGuarded {
+                                haptics.tick()
+                                archiveTargets = selectedEntries
+                            }
                         }
                     },
                     onDeleteSelected = {
-                        if (selectedEntries.isNotEmpty()) {
-                            haptics.tick()
-                            deleteTargets = selectedEntries
+                        if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                            runActionGuarded {
+                                haptics.tick()
+                                deleteTargets = selectedEntries
+                            }
                         }
                     }
                 )
@@ -364,9 +469,9 @@ fun FilesBrowserScreen(
                         haptics.tick()
                         onSortChange(by, dir)
                     },
-                    onRefresh = onRefresh,
-                    onNewFolder = { showNewFolderDialog = true },
-                    onImportFile = onImportFile
+                    onRefresh = { runActionGuarded { onRefresh() } },
+                    onNewFolder = { if (!uiState.isBusy) runActionGuarded { showNewFolderDialog = true } },
+                    onImportFile = { if (!uiState.isBusy) runActionGuarded { onImportFile() } }
                 )
             }
         }
@@ -384,106 +489,155 @@ fun FilesBrowserScreen(
             HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
         }
 
-        if (uiState.currentEntries.isEmpty() && !uiState.isBusy) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                PharosEmptyState(
-                    icon = Icons.Outlined.FolderOpen,
-                    title = stringResource(R.string.files_empty_title),
-                    description = stringResource(R.string.files_empty_description),
-                    actionLabel = stringResource(R.string.files_import_file),
-                    onAction = onImportFile
-                )
-                TextButton(
-                    onClick = { showNewFolderDialog = true },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CreateNewFolder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = stringResource(R.string.files_new_folder),
-                        style = MaterialTheme.typography.labelLarge
-                    )
+        AnimatedContent(
+            targetState = viewMode,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(durationMillis = VIEW_MODE_FADE_IN_MS))
+                    .togetherWith(fadeOut(animationSpec = tween(durationMillis = VIEW_MODE_FADE_OUT_MS)))
+            },
+            label = "browser_entries_mode",
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { mode ->
+            when (mode) {
+                BrowserViewMode.WAITING -> {
+                    Box(modifier = Modifier.fillMaxSize())
                 }
-            }
-        } else if (uiState.useGridView) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(
-                    start = PharosSpacing.screenHorizontal,
-                    end = PharosSpacing.screenHorizontal,
-                    top = PharosSpacing.sm,
-                    bottom = ListBottomPadding
-                ),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                gridItems(items = uiState.currentEntries, key = { it.path }) { entry ->
-                    val isSelected = entry.path in uiState.selectedPaths
-                    FileGridCard(
-                        entry = entry,
-                        isSelected = isSelected,
-                        isSelectionMode = isSelectionMode,
-                        locale = locale,
-                        dateFormatters = dateFormatters,
-                        onClick = {
-                            if (isSelectionMode) {
-                                haptics.tick()
-                                onToggleSelection(entry.path)
-                            } else if (entry.isDirectory) {
-                                onNavigateTo(entry.path)
-                            } else {
-                                sheetEntry = entry
-                            }
-                        },
-                        onLongClick = {
-                            haptics.tick()
-                            onToggleSelection(entry.path)
-                        },
-                        onMoreClick = { sheetEntry = entry }
-                    )
+
+                BrowserViewMode.EMPTY -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(dismissKeyboardConnection)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        PharosEmptyState(
+                            icon = Icons.Outlined.FolderOpen,
+                            title = stringResource(R.string.files_empty_title),
+                            description = stringResource(R.string.files_empty_description),
+                            actionLabel = stringResource(R.string.files_import_file),
+                            onAction = { if (!uiState.isBusy) runActionGuarded { onImportFile() } }
+                        )
+                        TextButton(
+                            onClick = { if (!uiState.isBusy) runActionGuarded { showNewFolderDialog = true } },
+                            enabled = !uiState.isBusy,
+                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CreateNewFolder,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                            Text(
+                                text = stringResource(R.string.files_new_folder),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
                 }
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = ListBottomPadding),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(items = uiState.currentEntries, key = { it.path }) { entry ->
-                    val isSelected = entry.path in uiState.selectedPaths
-                    FileListRow(
-                        entry = entry,
-                        isSelected = isSelected,
-                        isSelectionMode = isSelectionMode,
-                        locale = locale,
-                        dateFormatters = dateFormatters,
-                        onClick = {
-                            if (isSelectionMode) {
-                                haptics.tick()
-                                onToggleSelection(entry.path)
-                            } else if (entry.isDirectory) {
-                                onNavigateTo(entry.path)
-                            } else {
-                                sheetEntry = entry
+
+                BrowserViewMode.GRID -> {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(2),
+                        contentPadding = PaddingValues(
+                            start = PharosSpacing.screenHorizontal,
+                            end = PharosSpacing.screenHorizontal,
+                            top = PharosSpacing.sm,
+                            bottom = ListBottomPadding
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(dismissKeyboardConnection)
+                            .graphicsLayer {
+                                alpha = folderAlpha.value
+                                translationX = folderOffsetPx.value
                             }
-                        },
-                        onLongClick = {
-                            haptics.tick()
-                            onToggleSelection(entry.path)
-                        },
-                        onMoreClick = { sheetEntry = entry }
-                    )
-                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                    ) {
+                        gridItems(
+                            items = uiState.currentEntries,
+                            key = { it.path },
+                            contentType = { entry -> if (entry.isDirectory) "folder_grid" else "file_grid" }
+                        ) { entry ->
+                            val isSelected = entry.path in uiState.selectedPaths
+                            FileGridCard(
+                                entry = entry,
+                                isSelected = isSelected,
+                                isSelectionMode = isSelectionMode,
+                                locale = locale,
+                                dateFormatters = dateFormatters,
+                                modifier = Modifier.animateItem(),
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        haptics.tick()
+                                        onToggleSelection(entry.path)
+                                    } else if (entry.isDirectory) {
+                                        runActionGuarded { onNavigateTo(entry.path) }
+                                    } else {
+                                        runActionGuarded { sheetEntry = entry }
+                                    }
+                                },
+                                onLongClick = {
+                                    haptics.tick()
+                                    onToggleSelection(entry.path)
+                                },
+                                onMoreClick = { runActionGuarded { sheetEntry = entry } }
+                            )
+                        }
+                    }
+                }
+
+                BrowserViewMode.LIST -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = ListBottomPadding),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(dismissKeyboardConnection)
+                            .graphicsLayer {
+                                alpha = folderAlpha.value
+                                translationX = folderOffsetPx.value
+                            }
+                    ) {
+                        items(
+                            items = uiState.currentEntries,
+                            key = { it.path },
+                            contentType = { entry -> if (entry.isDirectory) "folder_row" else "file_row" }
+                        ) { entry ->
+                            val isSelected = entry.path in uiState.selectedPaths
+                            Column(modifier = Modifier.animateItem()) {
+                                FileListRow(
+                                    entry = entry,
+                                    isSelected = isSelected,
+                                    isSelectionMode = isSelectionMode,
+                                    locale = locale,
+                                    dateFormatters = dateFormatters,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            haptics.tick()
+                                            onToggleSelection(entry.path)
+                                        } else if (entry.isDirectory) {
+                                            runActionGuarded { onNavigateTo(entry.path) }
+                                        } else {
+                                            runActionGuarded { sheetEntry = entry }
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.tick()
+                                        onToggleSelection(entry.path)
+                                    },
+                                    onMoreClick = { runActionGuarded { sheetEntry = entry } }
+                                )
+                                PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -504,31 +658,44 @@ fun FilesBrowserScreen(
                 dateFormatters = dateFormatters,
                 checksumState = checksumState,
                 onOpenFolder = {
+                    if (sheetActionDispatched) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     onNavigateTo(entry.path)
                 },
                 onShare = {
+                    if (sheetActionDispatched) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     onShareEntry(entry)
                 },
                 onUploadToRemote = if (!entry.isDirectory && onUploadToRemote != null) {
                     {
-                        sheetEntry = null
-                        haptics.tick()
-                        onUploadToRemote(entry)
+                        if (!sheetActionDispatched && !uiState.isBusy) {
+                            sheetActionDispatched = true
+                            sheetEntry = null
+                            haptics.tick()
+                            onUploadToRemote(entry)
+                        }
                     }
                 } else {
                     null
                 },
                 onRename = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     renameTarget = entry
                 },
                 onArchive = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     archiveTargets = listOf(entry)
                 },
                 onExtract = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     if (isEncryptedVault(entry.name)) {
                         extractVaultTarget = entry
@@ -537,6 +704,7 @@ fun FilesBrowserScreen(
                     }
                 },
                 onComputeChecksums = {
+                    if (checksumState is ChecksumState.Loading) return@FilePropertiesSheetContent
                     val requestedPath = entry.path
                     checksumState = ChecksumState.Loading
                     scope.launch {
@@ -550,11 +718,15 @@ fun FilesBrowserScreen(
                     }
                 },
                 onCopyChecksum = { label, digest ->
-                    copyToClipboard(context, label, digest)
-                    haptics.tick()
-                    onShowMessage(context.getString(R.string.files_checksum_copied, label))
+                    runActionGuarded {
+                        copyToClipboard(context, label, digest)
+                        haptics.tick()
+                        onShowMessage(context.getString(R.string.files_checksum_copied, label))
+                    }
                 },
                 onDelete = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
                     sheetEntry = null
                     deleteTargets = listOf(entry)
                 }
@@ -569,6 +741,7 @@ fun FilesBrowserScreen(
             confirmLabel = stringResource(R.string.files_dialog_create),
             initialValue = "",
             disallowUnchanged = false,
+            isBusy = uiState.isBusy,
             onDismiss = { showNewFolderDialog = false },
             onConfirm = { name ->
                 showNewFolderDialog = false
@@ -585,6 +758,7 @@ fun FilesBrowserScreen(
             confirmLabel = stringResource(R.string.files_dialog_save),
             initialValue = target.name,
             disallowUnchanged = true,
+            isBusy = uiState.isBusy,
             onDismiss = { renameTarget = null },
             onConfirm = { nextName ->
                 renameTarget = null
@@ -597,9 +771,11 @@ fun FilesBrowserScreen(
     if (deleteTargets.isNotEmpty()) {
         DeleteConfirmDialog(
             entries = deleteTargets,
+            isBusy = uiState.isBusy,
             onDismiss = { deleteTargets = emptyList() },
             onConfirm = {
                 val confirmed = deleteTargets
+                if (confirmed.isEmpty()) return@DeleteConfirmDialog
                 deleteTargets = emptyList()
                 haptics.warning()
                 onDeleteEntries(confirmed)
@@ -616,6 +792,11 @@ fun FilesBrowserScreen(
             onDismiss = { archiveTargets = emptyList() },
             onConfirm = { name, format, passphrase ->
                 val paths = archiveTargets.map { it.path }
+                if (paths.isEmpty()) {
+                    passphrase?.fill('\u0000')
+                    archiveTargets = emptyList()
+                    return@CreateArchiveDialog
+                }
                 archiveTargets = emptyList()
                 haptics.confirm()
                 onCreateArchive(paths, name, format, passphrase)
@@ -664,7 +845,11 @@ private fun BrowserTabStrip(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
-        itemsIndexed(items = tabs, key = { _, tab -> tab.id }) { index, tab ->
+        itemsIndexed(
+            items = tabs,
+            key = { _, tab -> tab.id },
+            contentType = { _, _ -> "tab_pill" }
+        ) { index, tab ->
             val isActive = index == activeTabIndex
             val closeCd = stringResource(R.string.files_tab_close_cd, tab.title)
             val containerColor = if (isActive) {
@@ -741,7 +926,7 @@ private fun BrowserTabStrip(
             }
         }
 
-        item(key = "add_tab_button") {
+        item(key = "add_tab_button", contentType = "add_tab_button") {
             val addTabCd = stringResource(R.string.files_tab_add_cd)
             Box(
                 modifier = Modifier
@@ -820,9 +1005,16 @@ private fun BreadcrumbBar(
             contentPadding = PaddingValues(end = PharosSpacing.sm),
             modifier = Modifier.weight(1f)
         ) {
-            itemsIndexed(items = segments, key = { idx, seg -> "${idx}_${seg.path}" }) { index, segment ->
+            itemsIndexed(
+                items = segments,
+                key = { idx, seg -> "${idx}_${seg.path}" },
+                contentType = { _, _ -> "breadcrumb_segment" }
+            ) { index, segment ->
                 val isLast = index == segments.lastIndex
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.animateItem()
+                ) {
                     Text(
                         text = segment.label,
                         style = MaterialTheme.typography.labelLarge.copy(
@@ -872,7 +1064,11 @@ private fun SafBookmarksRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
-        items(items = safRoots, key = { it.uriString }) { bookmark ->
+        items(
+            items = safRoots,
+            key = { it.uriString },
+            contentType = { "saf_bookmark" }
+        ) { bookmark ->
             Box(
                 modifier = Modifier
                     .heightIn(min = PharosSpacing.minTouchTarget)
@@ -914,7 +1110,7 @@ private fun SafBookmarksRow(
             }
         }
 
-        item(key = "add_saf_folder") {
+        item(key = "add_saf_folder", contentType = "add_saf_folder") {
             Box(
                 modifier = Modifier
                     .heightIn(min = PharosSpacing.minTouchTarget)
@@ -1102,7 +1298,7 @@ private fun BrowserToolbar(
             )
         }
 
-        IconButton(onClick = onNewFolder) {
+        IconButton(onClick = onNewFolder, enabled = !isBusy) {
             Icon(
                 imageVector = Icons.Outlined.CreateNewFolder,
                 contentDescription = stringResource(R.string.files_new_folder),
@@ -1111,7 +1307,7 @@ private fun BrowserToolbar(
             )
         }
 
-        IconButton(onClick = onImportFile) {
+        IconButton(onClick = onImportFile, enabled = !isBusy) {
             Icon(
                 imageVector = Icons.Outlined.UploadFile,
                 contentDescription = stringResource(R.string.files_import_file),
@@ -1127,6 +1323,7 @@ private fun BrowserToolbar(
 private fun SelectionActionBar(
     selectedCount: Int,
     isAllSelected: Boolean,
+    isBusy: Boolean,
     isRu: Boolean,
     onClearSelection: () -> Unit,
     onToggleSelectAll: () -> Unit,
@@ -1195,6 +1392,7 @@ private fun SelectionActionBar(
             ) {
                 TextButton(
                     onClick = onArchiveSelected,
+                    enabled = !isBusy,
                     colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
@@ -1214,6 +1412,7 @@ private fun SelectionActionBar(
 
                 TextButton(
                     onClick = onDeleteSelected,
+                    enabled = !isBusy,
                     colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
@@ -1274,6 +1473,7 @@ private fun SelectionActionBar(
 
             TextButton(
                 onClick = onArchiveSelected,
+                enabled = !isBusy,
                 contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
                 colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -1294,6 +1494,7 @@ private fun SelectionActionBar(
 
             TextButton(
                 onClick = onDeleteSelected,
+                enabled = !isBusy,
                 contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
                 colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -1429,11 +1630,15 @@ private fun FileGridCard(
     dateFormatters: FileDateFormatters,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val visual = resolveEntryVisual(entry)
     val sizeOrCount = formatEntryPrimaryMeta(entry, locale)
-    val dateLabel = formatCompactDate(entry.lastModifiedMillis, dateFormatters)
+    val dateLabel = remember(entry.lastModifiedMillis, dateFormatters) {
+        formatCompactDate(entry.lastModifiedMillis, dateFormatters)
+    }
+    val metaLine = remember(sizeOrCount, dateLabel) { "$sizeOrCount · $dateLabel" }
     val contentAlpha = if (entry.isHidden && !isSelected) HIDDEN_ITEM_ALPHA else 1f
     val border = when {
         isSelected -> BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.primary)
@@ -1453,7 +1658,7 @@ private fun FileGridCard(
         border = border,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .semantics { selected = isSelected }
             .clip(RoundedCornerShape(PharosCornerRadius.control))
@@ -1543,7 +1748,7 @@ private fun FileGridCard(
             Spacer(modifier = Modifier.height(4.dp))
 
             Text(
-                text = "$sizeOrCount · $dateLabel",
+                text = metaLine,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1576,7 +1781,13 @@ private fun FilePropertiesSheetContent(
 ) {
     val visual = resolveEntryVisual(entry)
     val canExtract = !entry.isDirectory && isExtractableArchive(entry.name)
-    val formattedSize = SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+    val formattedSize = remember(entry.sizeBytes, locale) {
+        SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+    }
+    val primaryMeta = formatEntryPrimaryMeta(entry, locale)
+    val fullModifiedDate = remember(entry.lastModifiedMillis, dateFormatters) {
+        formatFullDateTime(entry.lastModifiedMillis, dateFormatters)
+    }
     val exactBytes = remember(entry.sizeBytes, locale) {
         NumberFormat.getIntegerInstance(locale).format(entry.sizeBytes.coerceAtLeast(0L))
     }
@@ -1585,7 +1796,9 @@ private fun FilePropertiesSheetContent(
     } else if (isEncryptedVault(entry.name)) {
         stringResource(R.string.files_encrypted_badge)
     } else {
-        entry.mimeType.ifBlank { extensionOf(entry.name).uppercase(Locale.ROOT) }.ifBlank { "—" }
+        remember(entry.name, entry.mimeType) {
+            entry.mimeType.ifBlank { extensionOf(entry.name).uppercase(Locale.ROOT) }.ifBlank { "—" }
+        }
     }
     val relativeLocation = remember(entry.path, workspaceRootPath) {
         formatRelativeParent(entry.path, workspaceRootPath)
@@ -1626,18 +1839,12 @@ private fun FilePropertiesSheetContent(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                val badge = buildString {
-                    append(formatEntryPrimaryMeta(entry, locale))
-                    if (entry.isHidden) {
-                        append(" · ")
-                    }
+                val hiddenLabel = if (entry.isHidden) stringResource(R.string.files_hidden_label) else null
+                val badge = remember(primaryMeta, hiddenLabel) {
+                    if (hiddenLabel != null) "$primaryMeta · $hiddenLabel" else primaryMeta
                 }
                 Text(
-                    text = if (entry.isHidden) {
-                        badge + stringResource(R.string.files_hidden_label)
-                    } else {
-                        badge
-                    },
+                    text = badge,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1655,7 +1862,7 @@ private fun FilePropertiesSheetContent(
             if (entry.isDirectory) {
                 PharosListRow(
                     title = stringResource(R.string.files_detail_size),
-                    meta = formatEntryPrimaryMeta(entry, locale)
+                    meta = primaryMeta
                 )
             } else {
                 PharosListRow(
@@ -1666,7 +1873,7 @@ private fun FilePropertiesSheetContent(
             PharosInsetDivider(startIndent = PharosSpacing.md)
             PharosListRow(
                 title = stringResource(R.string.files_detail_modified),
-                meta = formatFullDateTime(entry.lastModifiedMillis, dateFormatters)
+                meta = fullModifiedDate
             )
             if (relativeLocation.isNotBlank()) {
                 PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -1786,9 +1993,12 @@ private fun ChecksumSection(
             }
 
             is ChecksumState.Ready -> {
+                val formattedProcessed = remember(checksumState.result.bytesProcessed, locale) {
+                    SafFileHelper.formatFileSize(checksumState.result.bytesProcessed, locale)
+                }
                 val processedLabel = stringResource(
                     R.string.files_checksum_bytes_processed,
-                    SafFileHelper.formatFileSize(checksumState.result.bytesProcessed, locale)
+                    formattedProcessed
                 )
                 ChecksumDigestRow(
                     label = sha256Label,
@@ -1906,18 +2116,20 @@ private fun NameEntryDialog(
     initialValue: String,
     disallowUnchanged: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String) -> Unit,
+    isBusy: Boolean = false
 ) {
     var value by remember(initialValue) { mutableStateOf(initialValue) }
+    var submitted by remember(initialValue) { mutableStateOf(false) }
     val trimmed = value.trim()
     val hasInvalidChars = value.contains('/') || value.contains('\\') || value.length > MAX_FILE_NAME_LENGTH
     val isReservedDot = trimmed == "." || trimmed == ".."
     val showError = value.isNotEmpty() && (trimmed.isEmpty() || hasInvalidChars || isReservedDot)
-    val canConfirm = trimmed.isNotEmpty() && !hasInvalidChars && !isReservedDot &&
+    val canConfirm = !isBusy && !submitted && trimmed.isNotEmpty() && !hasInvalidChars && !isReservedDot &&
         (!disallowUnchanged || trimmed != initialValue)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy && !submitted) onDismiss() },
         title = {
             Text(
                 text = title,
@@ -1930,6 +2142,7 @@ private fun NameEntryDialog(
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
+                    enabled = !isBusy && !submitted,
                     label = {
                         Text(
                             text = fieldLabel,
@@ -1951,6 +2164,7 @@ private fun NameEntryDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isBusy && !submitted,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -1962,7 +2176,11 @@ private fun NameEntryDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(trimmed) },
+                onClick = {
+                    if (isBusy || submitted || !canConfirm) return@TextButton
+                    submitted = true
+                    onConfirm(trimmed)
+                },
                 enabled = canConfirm,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
@@ -1980,8 +2198,10 @@ private fun NameEntryDialog(
 private fun DeleteConfirmDialog(
     entries: List<FileEntry>,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    isBusy: Boolean = false
 ) {
+    var submitted by remember(entries) { mutableStateOf(false) }
     val title = if (entries.size == 1) {
         stringResource(R.string.files_dialog_delete_single_title, entries.first().name)
     } else {
@@ -1989,7 +2209,7 @@ private fun DeleteConfirmDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy && !submitted) onDismiss() },
         title = {
             Text(
                 text = title,
@@ -2005,6 +2225,7 @@ private fun DeleteConfirmDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isBusy && !submitted,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -2016,7 +2237,12 @@ private fun DeleteConfirmDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                onClick = {
+                    if (isBusy || submitted) return@TextButton
+                    submitted = true
+                    onConfirm()
+                },
+                enabled = !isBusy && !submitted,
                 colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
@@ -2504,6 +2730,39 @@ private fun sortByLabel(sortBy: FileSortBy): String = stringResource(
 )
 
 @Composable
+private fun rememberActionGuard(cooldownMs: Long = ACTION_DEBOUNCE_MS): (action: () -> Unit) -> Unit {
+    val lastTriggerNanos = remember { longArrayOf(0L) }
+    val cooldownNanos = cooldownMs * 1_000_000L
+    return remember(cooldownNanos) {
+        { action ->
+            val now = System.nanoTime()
+            val prev = lastTriggerNanos[0]
+            if (prev == 0L || now - prev >= cooldownNanos) {
+                lastTriggerNanos[0] = now
+                action()
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberKeyboardDismissOnScrollConnection(): NestedScrollConnection {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    return remember(keyboardController, focusManager) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    focusManager.clearFocus(force = false)
+                    keyboardController?.hide()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+}
+
+@Composable
 private fun formatEntryPrimaryMeta(entry: FileEntry, locale: Locale): String =
     if (entry.isDirectory) {
         if (entry.childCount <= 0) {
@@ -2512,7 +2771,9 @@ private fun formatEntryPrimaryMeta(entry: FileEntry, locale: Locale): String =
             stringResource(R.string.files_folder_items_count, entry.childCount)
         }
     } else {
-        SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+        remember(entry.sizeBytes, locale) {
+            SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+        }
     }
 
 @Composable
@@ -2522,11 +2783,16 @@ private fun formatEntrySubtitle(
     dateFormatters: FileDateFormatters
 ): String {
     val primary = formatEntryPrimaryMeta(entry, locale)
-    val date = formatCompactDate(entry.lastModifiedMillis, dateFormatters)
-    return if (entry.isHidden) {
-        "$primary · $date · ${stringResource(R.string.files_hidden_label)}"
-    } else {
-        "$primary · $date"
+    val date = remember(entry.lastModifiedMillis, dateFormatters) {
+        formatCompactDate(entry.lastModifiedMillis, dateFormatters)
+    }
+    val hiddenLabel = if (entry.isHidden) stringResource(R.string.files_hidden_label) else null
+    return remember(primary, date, hiddenLabel) {
+        if (hiddenLabel != null) {
+            "$primary · $date · $hiddenLabel"
+        } else {
+            "$primary · $date"
+        }
     }
 }
 
@@ -2593,19 +2859,35 @@ private fun resolveEntryVisual(entry: FileEntry): EntryVisual {
 
 private fun buildDateFormatters(locale: Locale, is24Hour: Boolean): FileDateFormatters {
     val zone = ZoneId.systemDefault()
+    val key = DateFormatterCacheKey(
+        localeTag = locale.toLanguageTag(),
+        is24Hour = is24Hour
+    )
+    val cached = dateFormatterCache[key] ?: run {
+        val created = CachedDateFormatters(
+            timeFormatter = DateTimeFormatter.ofPattern(
+                if (is24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
+                locale
+            ),
+            sameYearFormatter = DateTimeFormatter.ofPattern(SHORT_DATE_PATTERN, locale),
+            otherYearFormatter = DateTimeFormatter.ofPattern(FULL_DATE_PATTERN, locale),
+            fullDateTimeFormatter = DateTimeFormatter.ofPattern(
+                if (is24Hour) FULL_DATE_TIME_24H else FULL_DATE_TIME_12H,
+                locale
+            )
+        )
+        if (dateFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+            dateFormatterCache.clear()
+        }
+        dateFormatterCache.putIfAbsent(key, created) ?: created
+    }
     return FileDateFormatters(
         zone = zone,
         today = LocalDate.now(zone),
-        timeFormatter = DateTimeFormatter.ofPattern(
-            if (is24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
-            locale
-        ),
-        sameYearFormatter = DateTimeFormatter.ofPattern(SHORT_DATE_PATTERN, locale),
-        otherYearFormatter = DateTimeFormatter.ofPattern(FULL_DATE_PATTERN, locale),
-        fullDateTimeFormatter = DateTimeFormatter.ofPattern(
-            if (is24Hour) FULL_DATE_TIME_24H else FULL_DATE_TIME_12H,
-            locale
-        )
+        timeFormatter = cached.timeFormatter,
+        sameYearFormatter = cached.sameYearFormatter,
+        otherYearFormatter = cached.otherYearFormatter,
+        fullDateTimeFormatter = cached.fullDateTimeFormatter
     )
 }
 

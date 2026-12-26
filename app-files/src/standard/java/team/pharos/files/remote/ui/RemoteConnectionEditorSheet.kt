@@ -63,7 +63,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Arrays
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.design.haptics.rememberPharosHaptics
@@ -87,6 +92,7 @@ import team.pharos.files.remote.RemoteProtocol
 import team.pharos.files.remote.RemoteSaveResult
 import team.pharos.files.remote.RemoteSecret
 import team.pharos.files.remote.RemoteSecretResult
+import team.pharos.files.remote.RemoteStorageClient
 import team.pharos.files.remote.SshKeyManager
 import team.pharos.files.remote.SshKeyMetadata
 import team.pharos.files.remote.TofuHostKeyStore
@@ -156,9 +162,27 @@ fun RemoteConnectionEditorSheet(
 
     var testing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var pinningHostKey by remember { mutableStateOf(false) }
     var testBanner by remember { mutableStateOf<ConnectionTestBanner?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var activeHostChallenge by remember { mutableStateOf<HostKeyVerificationResult?>(null) }
+    val testGeneration = remember { AtomicLong(0L) }
+    val activeTestClientRef = remember { AtomicReference<RemoteStorageClient?>(null) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+
+    fun cancelConnectionTest() {
+        testGeneration.incrementAndGet()
+        val jobToCancel = testJob
+        testJob = null
+        val clientToClose = activeTestClientRef.getAndSet(null)
+        testing = false
+        jobToCancel?.cancel()
+        if (clientToClose != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { clientToClose.close() }
+            }
+        }
+    }
 
     fun clearSecrets() {
         Arrays.fill(passwordState.value, '\u0000')
@@ -246,70 +270,93 @@ fun RemoteConnectionEditorSheet(
     }
 
     fun runConnectionTest(profileToTest: RemoteProfile) {
+        if (testing || saving) return
+        val gen = testGeneration.incrementAndGet()
         testing = true
         validationError = null
         testBanner = null
         val enteredSecret = buildSecretCopyOrNull()
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                var secretToUse = enteredSecret
-                var loadedFromStore = false
-                try {
-                    if (secretToUse == null && existingProfile != null && profileToTest.authMode != RemoteAuthMode.GUEST) {
-                        when (val stored = connectionStore.getSecret(existingProfile.id)) {
-                            is RemoteSecretResult.Success -> {
-                                secretToUse = stored.secret
-                                loadedFromStore = true
-                            }
-                            else -> Unit
-                        }
-                    }
-                    val client = RemoteClientFactory.create(
-                        profile = profileToTest,
-                        secret = secretToUse,
-                        sshKeyManager = sshKeyManager,
-                        tofuStore = tofuStore,
-                        auditAdapter = auditAdapter
-                    )
+        testJob = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    var secretToUse = enteredSecret
+                    var loadedFromStore = false
+                    var client: RemoteStorageClient? = null
                     try {
+                        if (secretToUse == null && existingProfile != null && profileToTest.authMode != RemoteAuthMode.GUEST) {
+                            when (val stored = connectionStore.getSecret(existingProfile.id)) {
+                                is RemoteSecretResult.Success -> {
+                                    secretToUse = stored.secret
+                                    loadedFromStore = true
+                                }
+                                else -> Unit
+                            }
+                        }
+                        currentCoroutineContext().ensureActive()
+                        client = RemoteClientFactory.create(
+                            profile = profileToTest,
+                            secret = secretToUse,
+                            sshKeyManager = sshKeyManager,
+                            tofuStore = tofuStore,
+                            auditAdapter = auditAdapter
+                        )
+                        if (gen == testGeneration.get()) {
+                            activeTestClientRef.set(client)
+                        } else {
+                            runCatching { client.close() }
+                        }
+                        currentCoroutineContext().ensureActive()
                         client.testConnection()
                     } finally {
-                        client.close()
+                        if (client != null) {
+                            activeTestClientRef.compareAndSet(client, null)
+                            try {
+                                client.close()
+                            } catch (_: Exception) {
+                                // Best-effort close.
+                            }
+                        }
+                        if (loadedFromStore || secretToUse != null) {
+                            secretToUse?.wipe()
+                        }
+                        enteredSecret?.wipe()
                     }
-                } finally {
-                    if (loadedFromStore || secretToUse != null) {
-                        secretToUse?.wipe()
+                }
+                if (gen != testGeneration.get()) return@launch
+                testing = false
+                when (result) {
+                    is RemoteOpResult.Success -> {
+                        haptics.confirm()
+                        testBanner = ConnectionTestBanner.Success(
+                            if (isRu) "Подключение успешно проверено." else "Connection verified."
+                        )
                     }
-                    enteredSecret?.wipe()
+
+                    is RemoteOpResult.HostKeyChallenge -> {
+                        haptics.warning()
+                        activeHostChallenge = result.verification
+                    }
+
+                    is RemoteOpResult.Failure -> {
+                        haptics.warning()
+                        testBanner = ConnectionTestBanner.Error(
+                            localizedRemoteErrorMessage(result.code, isRu)
+                        )
+                    }
+                }
+            } finally {
+                if (gen == testGeneration.get()) {
+                    testJob = null
                 }
             }
-            testing = false
-            when (result) {
-                is RemoteOpResult.Success -> {
-                    haptics.confirm()
-                    testBanner = ConnectionTestBanner.Success(
-                        if (isRu) "Подключение успешно проверено." else "Connection verified."
-                    )
-                }
-
-                is RemoteOpResult.HostKeyChallenge -> {
-                    haptics.warning()
-                    activeHostChallenge = result.verification
-                }
-
-                is RemoteOpResult.Failure -> {
-                    haptics.warning()
-                    testBanner = ConnectionTestBanner.Error(
-                        localizedRemoteErrorMessage(result.code, isRu)
-                    )
-                }
+        }.also { job ->
+            job.invokeOnCompletion {
+                enteredSecret?.wipe()
             }
-        }.invokeOnCompletion {
-            enteredSecret?.wipe()
         }
     }
 
-    val isBusy = testing || saving
+    val isBusy = testing || saving || pinningHostKey
     val ftpNeedsConsent = protocol == RemoteProtocol.FTP && !allowPlaintextFtp
     val authChoices = remember(protocol) {
         when (protocol) {
@@ -328,6 +375,9 @@ fun RemoteConnectionEditorSheet(
 
     ModalBottomSheet(
         onDismissRequest = {
+            if (testing) {
+                cancelConnectionTest()
+            }
             clearSecrets()
             validationError = null
             testBanner = null
@@ -624,7 +674,12 @@ fun RemoteConnectionEditorSheet(
                 }
 
                 RemoteAuthMode.SSH_KEY -> {
-                    val selectedKey = availableKeys.firstOrNull { it.id == selectedSshKeyId }
+                    val selectedKey = remember(availableKeys, selectedSshKeyId) {
+                        availableKeys.firstOrNull { it.id == selectedSshKeyId }
+                    }
+                    val selectedKeyLabel = remember(selectedKey) {
+                        selectedKey?.let { "${it.label} (${it.algorithm})" }.orEmpty()
+                    }
                     if (availableKeys.isEmpty()) {
                         Text(
                             text = if (isRu) {
@@ -641,7 +696,7 @@ fun RemoteConnectionEditorSheet(
                             onExpandedChange = { if (!isBusy) keyDropdownExpanded = it }
                         ) {
                             OutlinedTextField(
-                                value = selectedKey?.let { "${it.label} (${it.algorithm})" } ?: "",
+                                value = selectedKeyLabel,
                                 onValueChange = {},
                                 readOnly = true,
                                 enabled = !isBusy,
@@ -759,6 +814,7 @@ fun RemoteConnectionEditorSheet(
             ) {
                 OutlinedButton(
                     onClick = {
+                        if (isBusy || ftpNeedsConsent) return@OutlinedButton
                         buildCandidateProfile()
                             .onSuccess { candidate -> runConnectionTest(candidate) }
                             .onFailure { err ->
@@ -787,6 +843,7 @@ fun RemoteConnectionEditorSheet(
 
                 Button(
                     onClick = {
+                        if (isBusy || ftpNeedsConsent) return@Button
                         buildCandidateProfile()
                             .onSuccess { candidate ->
                                 saving = true
@@ -861,17 +918,28 @@ fun RemoteConnectionEditorSheet(
 
             TextButton(
                 onClick = {
-                    clearSecrets()
-                    validationError = null
-                    testBanner = null
-                    onDismiss()
+                    if (testing && !saving) {
+                        haptics.tick()
+                        cancelConnectionTest()
+                    } else {
+                        clearSecrets()
+                        validationError = null
+                        testBanner = null
+                        onDismiss()
+                    }
                 },
-                enabled = !isBusy,
+                enabled = (testing && !saving) || !isBusy,
                 modifier = Modifier
                     .align(Alignment.End)
                     .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = if (isRu) "Отмена" else "Cancel")
+                Text(
+                    text = if (testing && !saving) {
+                        if (isRu) "Отменить проверку" else "Cancel test"
+                    } else {
+                        if (isRu) "Отмена" else "Cancel"
+                    }
+                )
             }
         }
     }
@@ -881,6 +949,8 @@ fun RemoteConnectionEditorSheet(
         TofuPromptDialog(
             verification = challenge,
             onTrustUnknown = { unknown ->
+                if (pinningHostKey || isBusy) return@TofuPromptDialog
+                pinningHostKey = true
                 activeHostChallenge = null
                 scope.launch {
                     val pinResult = withContext(Dispatchers.IO) {
@@ -893,6 +963,7 @@ fun RemoteConnectionEditorSheet(
                             )
                         }
                     }
+                    pinningHostKey = false
                     pinResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {
@@ -903,6 +974,8 @@ fun RemoteConnectionEditorSheet(
                 }
             },
             onReplaceMismatch = { mismatch ->
+                if (pinningHostKey || isBusy) return@TofuPromptDialog
+                pinningHostKey = true
                 activeHostChallenge = null
                 scope.launch {
                     val replaceResult = withContext(Dispatchers.IO) {
@@ -915,6 +988,7 @@ fun RemoteConnectionEditorSheet(
                             )
                         }
                     }
+                    pinningHostKey = false
                     replaceResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {

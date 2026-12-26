@@ -31,8 +31,10 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
+import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.data.FilesRepository
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
+import team.pharos.files.data.sortEntries
 import team.pharos.sync.db.NetworkAuditLogEntity
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.network.NetworkAuditEntry
@@ -71,13 +73,17 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             sortBy = initialSortBy,
             sortDir = initialSortDir,
             useGridView = initialGridView,
-            showHiddenFiles = initialShowHidden,
-            safRoots = repository.getSafRoots()
+            showHiddenFiles = initialShowHidden
         )
     )
     val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var refreshJob: Job? = null
+    private var vaultRefreshJob: Job? = null
+    private var navigateJob: Job? = null
+    private var sortJob: Job? = null
+    private var auditJob: Job? = null
 
     private val isRu: Boolean
         get() = Locale.getDefault().language == "ru"
@@ -95,26 +101,36 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openTab(directoryPath: String? = null) {
-        val targetPath = directoryPath ?: _uiState.value.workspaceRootPath
-        val safePath = runCatchingCancellable { repository.resolveContained(targetPath).canonicalPath }
-            .getOrDefault(_uiState.value.workspaceRootPath)
-        val newTab = buildTab(safePath)
-        _uiState.update { state ->
-            val nextTabs = state.tabs + newTab
-            state.copy(
-                tabs = nextTabs,
-                activeTabIndex = nextTabs.lastIndex,
-                currentDirectoryPath = safePath,
-                selectedPaths = emptySet()
-            )
+        val rootPath = _uiState.value.workspaceRootPath
+        val targetPath = directoryPath ?: rootPath
+        navigateJob?.cancel()
+        sortJob?.cancel()
+        navigateJob = viewModelScope.launch {
+            val safePath = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    repository.resolveContained(targetPath).canonicalPath
+                }
+            }.getOrDefault(rootPath)
+            val newTab = buildTab(safePath)
+            _uiState.update { state ->
+                val nextTabs = state.tabs + newTab
+                state.copy(
+                    tabs = nextTabs,
+                    activeTabIndex = nextTabs.lastIndex,
+                    currentDirectoryPath = safePath,
+                    selectedPaths = emptySet()
+                )
+            }
+            refreshCurrent()
         }
-        refreshCurrent()
     }
 
     fun switchTab(index: Int) {
         val state = _uiState.value
         if (index !in state.tabs.indices) return
         val target = state.tabs[index]
+        navigateJob?.cancel()
+        sortJob?.cancel()
         _uiState.update {
             it.copy(
                 activeTabIndex = index,
@@ -135,6 +151,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             else -> state.activeTabIndex
         }
         val nextDir = nextTabs[nextIndex].directoryPath
+        navigateJob?.cancel()
+        sortJob?.cancel()
         _uiState.update {
             it.copy(
                 tabs = nextTabs,
@@ -147,7 +165,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateTo(path: String) {
-        viewModelScope.launch {
+        navigateJob?.cancel()
+        sortJob?.cancel()
+        navigateJob = viewModelScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val resolved = repository.resolveContained(path)
@@ -158,21 +178,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     showMessage(msg("Выбранный элемент не является папкой", "Target is not a folder"))
                     return@onSuccess
                 }
-                _uiState.update { state ->
-                    val updatedTabs = state.tabs.mapIndexed { idx, tab ->
-                        if (idx == state.activeTabIndex) {
-                            tab.copy(title = tabTitleFor(safeDir), directoryPath = safeDir)
-                        } else {
-                            tab
-                        }
-                    }
-                    state.copy(
-                        tabs = updatedTabs,
-                        currentDirectoryPath = safeDir,
-                        selectedPaths = emptySet()
-                    )
-                }
-                refreshCurrent()
+                applyNavigatedDirectory(safeDir)
             }.onFailure { error ->
                 showMessage(userErrorMessage(error, msg("Не удалось открыть папку", "Could not open folder")))
             }
@@ -183,41 +189,89 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val rootPath = state.workspaceRootPath
         if (state.currentDirectoryPath == rootPath) return false
-        val parent = File(state.currentDirectoryPath).parentFile?.canonicalPath ?: return false
-        val safeParent = if (parent == rootPath || parent.startsWith(rootPath + File.separator)) {
-            parent
-        } else {
-            rootPath
+        val parentPath = File(state.currentDirectoryPath).parent ?: return false
+        navigateJob?.cancel()
+        sortJob?.cancel()
+        navigateJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val canonicalRoot = File(rootPath).canonicalPath
+                    val canonicalParent = File(parentPath).canonicalPath
+                    val safeParent = if (
+                        canonicalParent == canonicalRoot ||
+                        canonicalParent.startsWith(canonicalRoot + File.separator)
+                    ) {
+                        canonicalParent
+                    } else {
+                        canonicalRoot
+                    }
+                    val resolved = repository.resolveContained(safeParent)
+                    if (resolved.isDirectory) resolved.canonicalPath else null
+                }
+            }.onSuccess { safeDir ->
+                if (safeDir == null) {
+                    showMessage(msg("Выбранный элемент не является папкой", "Target is not a folder"))
+                    return@onSuccess
+                }
+                applyNavigatedDirectory(safeDir)
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, msg("Не удалось открыть папку", "Could not open folder")))
+            }
         }
-        navigateTo(safeParent)
         return true
     }
 
     fun refreshCurrent() {
         val snapshot = _uiState.value
         val dirPath = snapshot.currentDirectoryPath.ifBlank { snapshot.workspaceRootPath }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        vaultRefreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             runCatchingCancellable {
-                withContext(Dispatchers.IO) {
+                val (rawEntries, vaults, roots) = withContext(Dispatchers.IO) {
                     val entries = repository.listDirectory(
                         dirPath = dirPath,
                         showHidden = snapshot.showHiddenFiles,
                         sortBy = snapshot.sortBy,
                         sortDir = snapshot.sortDir
                     )
-                    val vaults = repository.listVaultFiles(showHidden = snapshot.showHiddenFiles)
-                    val roots = repository.getSafRoots()
-                    Triple(entries, vaults, roots)
+                    val vaultEntries = repository.listVaultFiles(showHidden = snapshot.showHiddenFiles)
+                    val safRoots = repository.getSafRoots()
+                    Triple(entries, vaultEntries, safRoots)
                 }
-            }.onSuccess { (entries, vaults, roots) ->
-                val validPaths = entries.mapTo(HashSet()) { it.path }
-                _uiState.update { state ->
-                    state.copy(
-                        currentEntries = entries,
-                        vaultFiles = vaults,
-                        selectedPaths = state.selectedPaths.intersect(validPaths),
-                        safRoots = roots
+                withContext(Dispatchers.Default) {
+                    DirectoryRefreshSnapshot(
+                        dirPath = dirPath,
+                        entries = rawEntries,
+                        vaults = vaults,
+                        roots = roots,
+                        validPaths = rawEntries.mapTo(HashSet(rawEntries.size)) { it.path }
                     )
+                }
+            }.onSuccess { refreshed ->
+                _uiState.update { state ->
+                    val sameDir = state.currentDirectoryPath.ifBlank { state.workspaceRootPath } == refreshed.dirPath
+                    val sameSort = state.sortBy == snapshot.sortBy && state.sortDir == snapshot.sortDir
+                    val sameHidden = state.showHiddenFiles == snapshot.showHiddenFiles
+                    if (!sameDir || !sameHidden) {
+                        state.copy(safRoots = refreshed.roots)
+                    } else if (!sameSort) {
+                        state.copy(
+                            vaultFiles = refreshed.vaults,
+                            safRoots = refreshed.roots
+                        )
+                    } else {
+                        state.copy(
+                            currentEntries = refreshed.entries,
+                            vaultFiles = refreshed.vaults,
+                            selectedPaths = if (state.selectedPaths.isEmpty()) {
+                                state.selectedPaths
+                            } else {
+                                state.selectedPaths.intersect(refreshed.validPaths)
+                            },
+                            safRoots = refreshed.roots
+                        )
+                    }
                 }
             }.onFailure { error ->
                 showMessage(userErrorMessage(error, msg("Ошибка чтения папки", "Failed to read folder")))
@@ -251,7 +305,29 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             putString(KEY_SORT_BY, sortBy.name)
             putString(KEY_SORT_DIR, sortDir.name)
         }
+        val canSortInMemory = navigateJob?.isActive != true
+        val snapshotEntries = _uiState.value.currentEntries
+        val snapshotDir = _uiState.value.currentDirectoryPath
         _uiState.update { it.copy(sortBy = sortBy, sortDir = sortDir) }
+        sortJob?.cancel()
+        if (canSortInMemory && snapshotEntries.isNotEmpty()) {
+            sortJob = viewModelScope.launch {
+                val sorted = withContext(Dispatchers.Default) {
+                    sortEntries(snapshotEntries, sortBy, sortDir)
+                }
+                _uiState.update { state ->
+                    if (state.currentDirectoryPath == snapshotDir &&
+                        state.sortBy == sortBy &&
+                        state.sortDir == sortDir &&
+                        state.currentEntries === snapshotEntries
+                    ) {
+                        state.copy(currentEntries = sorted)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
         refreshCurrent()
     }
 
@@ -262,6 +338,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowHiddenFiles(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_SHOW_HIDDEN_FILES, enabled) }
+        sortJob?.cancel()
         _uiState.update { it.copy(showHiddenFiles = enabled) }
         refreshCurrent()
         val query = _uiState.value.searchQuery
@@ -289,7 +366,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onSuccess { results ->
                 _uiState.update { state ->
-                    if (state.searchQuery == query) {
+                    if (state.searchQuery == query && state.showHiddenFiles == showHidden) {
                         state.copy(searchResults = results)
                     } else {
                         state
@@ -582,34 +659,64 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingSnackbarMessage = null) }
     }
 
+    private fun applyNavigatedDirectory(safeDir: String) {
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.mapIndexed { idx, tab ->
+                if (idx == state.activeTabIndex) {
+                    tab.copy(title = tabTitleFor(safeDir), directoryPath = safeDir)
+                } else {
+                    tab
+                }
+            }
+            state.copy(
+                tabs = updatedTabs,
+                currentDirectoryPath = safeDir,
+                selectedPaths = emptySet()
+            )
+        }
+        refreshCurrent()
+    }
+
     private fun refreshVaultFiles() {
         val showHidden = _uiState.value.showHiddenFiles
-        viewModelScope.launch {
+        vaultRefreshJob?.cancel()
+        vaultRefreshJob = viewModelScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     repository.listVaultFiles(showHidden = showHidden)
                 }
             }.onSuccess { vaults ->
-                _uiState.update { it.copy(vaultFiles = vaults) }
+                _uiState.update { state ->
+                    if (state.showHiddenFiles == showHidden) {
+                        state.copy(vaultFiles = vaults)
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }
 
     private fun observeAuditLog() {
-        viewModelScope.launch {
+        auditJob?.cancel()
+        auditJob = viewModelScope.launch {
             syncDao.observeAuditLog(AUDIT_LIMIT)
                 .catch {
+                    val fallback = withContext(Dispatchers.IO) {
+                        networkAuditLogger.entries()
+                            .asReversed()
+                            .take(AUDIT_LIMIT)
+                    }
                     _uiState.update { state ->
-                        state.copy(
-                            auditEntries = networkAuditLogger.entries()
-                                .asReversed()
-                                .take(AUDIT_LIMIT)
-                        )
+                        state.copy(auditEntries = fallback)
                     }
                 }
                 .collect { rows ->
+                    val mapped = withContext(Dispatchers.Default) {
+                        rows.map(NetworkAuditLogEntity::toAuditEntry)
+                    }
                     _uiState.update { state ->
-                        state.copy(auditEntries = rows.map(NetworkAuditLogEntity::toAuditEntry))
+                        state.copy(auditEntries = mapped)
                     }
                 }
         }
@@ -721,6 +828,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun msg(ru: String, en: String): String = if (isRu) ru else en
 }
+
+private data class DirectoryRefreshSnapshot(
+    val dirPath: String,
+    val entries: List<FileEntry>,
+    val vaults: List<FileEntry>,
+    val roots: List<SafRootBookmark>,
+    val validPaths: Set<String>
+)
 
 private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAuditEntry(
     timestampMillis = timestampMillis,

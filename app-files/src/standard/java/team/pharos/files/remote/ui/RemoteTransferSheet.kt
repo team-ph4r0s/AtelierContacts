@@ -1,5 +1,7 @@
 package team.pharos.files.remote.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,7 +55,10 @@ import androidx.core.os.ConfigurationCompat
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.SafFileHelper
@@ -70,12 +75,14 @@ import team.pharos.files.remote.RemoteOpResult
 import team.pharos.files.remote.RemotePathSanitizer
 import team.pharos.files.remote.RemoteProfile
 import team.pharos.files.remote.RemoteProtocol
+import team.pharos.files.remote.RemoteStorageClient
 import team.pharos.files.remote.SshKeyManager
 import team.pharos.files.remote.TofuHostKeyStore
 
 private val ProgressSize = 18.dp
 private val ProgressStroke = 2.dp
 private val IconSize = 20.dp
+private const val PROGRESS_ANIM_DURATION_MS = 120
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,15 +110,29 @@ fun RemoteTransferSheet(
     var profileMenuExpanded by remember { mutableStateOf(false) }
     var targetDir by remember { mutableStateOf("/") }
     var uploading by remember { mutableStateOf(false) }
+    var cancelling by remember { mutableStateOf(false) }
+    var pinningHostKey by remember { mutableStateOf(false) }
     var bytesUploaded by remember { mutableLongStateOf(0L) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var hostChallenge by remember { mutableStateOf<HostKeyVerificationResult?>(null) }
+    val uploadGeneration = remember { AtomicLong(0L) }
+    val activeClientRef = remember { AtomicReference<RemoteStorageClient?>(null) }
+    var uploadJob by remember { mutableStateOf<Job?>(null) }
 
     val fileSize = remember(localFile) {
         if (localFile.exists() && localFile.isFile) localFile.length().coerceAtLeast(0L) else 0L
     }
+    val formattedFileSize = remember(fileSize, locale) {
+        SafFileHelper.formatFileSize(fileSize, locale)
+    }
     val safeFileName = remember(localFile) {
         SafFileHelper.sanitizeFileName(localFile.name, fallback = "upload.bin")
+    }
+    val selectedProfileDisplay = remember(selectedProfile) {
+        selectedProfile?.let { "${it.label} (${protocolShortBadge(it.protocol)})" }.orEmpty()
+    }
+    val profileDisplayLabels = remember(profiles) {
+        profiles.associate { it.id to "${it.label} (${protocolShortBadge(it.protocol)})" }
     }
 
     LaunchedEffect(connectionStore) {
@@ -125,7 +146,33 @@ fun RemoteTransferSheet(
         }
     }
 
+    fun cancelUpload() {
+        if (!uploading) {
+            onDismiss()
+            return
+        }
+        if (cancelling) return
+        cancelling = true
+        uploadGeneration.incrementAndGet()
+        val jobToCancel = uploadJob
+        uploadJob = null
+        val clientToClose = activeClientRef.getAndSet(null)
+        jobToCancel?.cancel()
+        if (clientToClose != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { clientToClose.close() }
+            }
+        }
+        uploading = false
+        cancelling = false
+        bytesUploaded = 0L
+        errorMessage = null
+        haptics.tick()
+        onStatusMessage(if (isRu) "Загрузка отменена" else "Upload cancelled")
+    }
+
     fun startUpload(profile: RemoteProfile, directory: String) {
+        if (uploading || cancelling || pinningHostKey) return
         if (!localFile.exists() || !localFile.isFile) {
             errorMessage = if (isRu) {
                 "Локальный файл недоступен."
@@ -136,63 +183,89 @@ fun RemoteTransferSheet(
         }
         val remoteTargetPath = try {
             RemotePathSanitizer.join(directory.trim().ifEmpty { "/" }, safeFileName)
-        } catch (error: IllegalArgumentException) {
-            errorMessage = error.message
+        } catch (_: IllegalArgumentException) {
+            errorMessage = if (isRu) "Недопустимый путь назначения." else "Invalid destination path."
             return
         }
 
+        val gen = uploadGeneration.incrementAndGet()
+        val throttler = TransferProgressThrottler()
         uploading = true
+        cancelling = false
         bytesUploaded = 0L
         errorMessage = null
 
-        scope.launch {
-            val result = executeWithRemoteClient(
-                profile = profile,
-                connectionStore = connectionStore,
-                sshKeyManager = sshKeyManager,
-                tofuStore = tofuStore,
-                auditAdapter = auditAdapter
-            ) { client ->
-                try {
-                    localFile.inputStream().use { input ->
-                        client.upload(
-                            remotePath = remoteTargetPath,
-                            input = input,
-                            sizeBytes = fileSize,
-                            onProgress = { transferred ->
-                                bytesUploaded = transferred
-                            }
+        uploadJob = scope.launch {
+            try {
+                val result = executeWithRemoteClient(
+                    profile = profile,
+                    connectionStore = connectionStore,
+                    sshKeyManager = sshKeyManager,
+                    tofuStore = tofuStore,
+                    auditAdapter = auditAdapter,
+                    onClientCreated = { client ->
+                        if (gen == uploadGeneration.get()) {
+                            activeClientRef.set(client)
+                        } else {
+                            runCatching { client.close() }
+                        }
+                    },
+                    onClientCleared = { client ->
+                        if (client != null) {
+                            activeClientRef.compareAndSet(client, null)
+                        }
+                    }
+                ) { client ->
+                    try {
+                        localFile.inputStream().use { input ->
+                            client.upload(
+                                remotePath = remoteTargetPath,
+                                input = input,
+                                sizeBytes = fileSize,
+                                onProgress = { transferred ->
+                                    if (gen == uploadGeneration.get() &&
+                                        throttler.shouldReport(transferred, fileSize)
+                                    ) {
+                                        bytesUploaded = transferred
+                                    }
+                                }
+                            )
+                        }
+                    } catch (_: IOException) {
+                        RemoteOpResult.Failure(
+                            RemoteErrorCode.IO_ERROR,
+                            if (isRu) "Ошибка чтения локального файла." else "Failed to read local file."
                         )
                     }
-                } catch (_: IOException) {
-                    RemoteOpResult.Failure(
-                        RemoteErrorCode.IO_ERROR,
-                        if (isRu) "Ошибка чтения локального файла." else "Failed to read local file."
-                    )
                 }
-            }
-            uploading = false
-            when (result) {
-                is RemoteOpResult.Success -> {
-                    haptics.confirm()
-                    onStatusMessage(
-                        if (isRu) {
-                            "Загружено на «${profile.label}»: $safeFileName"
-                        } else {
-                            "Uploaded to '${profile.label}': $safeFileName"
-                        }
-                    )
-                    onDismiss()
-                }
+                if (gen != uploadGeneration.get()) return@launch
+                uploading = false
+                when (result) {
+                    is RemoteOpResult.Success -> {
+                        haptics.confirm()
+                        onStatusMessage(
+                            if (isRu) {
+                                "Загружено на «${profile.label}»: $safeFileName"
+                            } else {
+                                "Uploaded to '${profile.label}': $safeFileName"
+                            }
+                        )
+                        onDismiss()
+                    }
 
-                is RemoteOpResult.HostKeyChallenge -> {
-                    haptics.warning()
-                    hostChallenge = result.verification
-                }
+                    is RemoteOpResult.HostKeyChallenge -> {
+                        haptics.warning()
+                        hostChallenge = result.verification
+                    }
 
-                is RemoteOpResult.Failure -> {
-                    haptics.warning()
-                    errorMessage = result.message
+                    is RemoteOpResult.Failure -> {
+                        haptics.warning()
+                        errorMessage = localizedRemoteErrorMessage(result.code, isRu)
+                    }
+                }
+            } finally {
+                if (gen == uploadGeneration.get()) {
+                    uploadJob = null
                 }
             }
         }
@@ -201,6 +274,30 @@ fun RemoteTransferSheet(
     val previewTargetPath = remember(targetDir, safeFileName) {
         runCatching { RemotePathSanitizer.join(targetDir.trim().ifEmpty { "/" }, safeFileName) }
             .getOrNull()
+    }
+    val previewTargetLabel = remember(previewTargetPath, isRu) {
+        previewTargetPath?.let { path ->
+            if (isRu) "Путь: $path" else "Destination: $path"
+        }
+    }
+    val targetFraction = if (uploading && fileSize > 0L) {
+        (bytesUploaded.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = PROGRESS_ANIM_DURATION_MS),
+        label = "remote_sheet_upload_progress"
+    )
+    val progressLabel = remember(bytesUploaded, fileSize, formattedFileSize, locale) {
+        val uploadedText = SafFileHelper.formatFileSize(bytesUploaded, locale)
+        if (fileSize > 0L) {
+            val pct = ((bytesUploaded * 100L) / fileSize).coerceIn(0L, 100L)
+            "$uploadedText / $formattedFileSize ($pct%)"
+        } else {
+            uploadedText
+        }
     }
 
     ModalBottomSheet(
@@ -254,7 +351,7 @@ fun RemoteTransferSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = SafFileHelper.formatFileSize(fileSize, locale),
+                        text = formattedFileSize,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -277,9 +374,7 @@ fun RemoteTransferSheet(
                     onExpandedChange = { if (!uploading) profileMenuExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value = selectedProfile?.let {
-                            "${it.label} (${protocolShortBadge(it.protocol)})"
-                        } ?: "",
+                        value = selectedProfileDisplay,
                         onValueChange = {},
                         readOnly = true,
                         enabled = !uploading,
@@ -299,7 +394,7 @@ fun RemoteTransferSheet(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "${profile.label} (${protocolShortBadge(profile.protocol)})",
+                                        text = profileDisplayLabels[profile.id] ?: profile.label,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -329,9 +424,9 @@ fun RemoteTransferSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (previewTargetPath != null) {
+                if (previewTargetLabel != null) {
                     Text(
-                        text = if (isRu) "Путь: $previewTargetPath" else "Destination: $previewTargetPath",
+                        text = previewTargetLabel,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -343,21 +438,15 @@ fun RemoteTransferSheet(
             if (uploading) {
                 Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
                     if (fileSize > 0L) {
-                        val fraction = (bytesUploaded.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
                         LinearProgressIndicator(
-                            progress = { fraction },
+                            progress = { animatedFraction },
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     Text(
-                        text = if (fileSize > 0L) {
-                            "${SafFileHelper.formatFileSize(bytesUploaded, locale)} / " +
-                                SafFileHelper.formatFileSize(fileSize, locale)
-                        } else {
-                            SafFileHelper.formatFileSize(bytesUploaded, locale)
-                        },
+                        text = progressLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -386,21 +475,29 @@ fun RemoteTransferSheet(
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
                 TextButton(
-                    onClick = onDismiss,
-                    enabled = !uploading,
+                    onClick = { cancelUpload() },
+                    enabled = !cancelling,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(text = if (isRu) "Отмена" else "Cancel")
+                    Text(
+                        text = if (uploading) {
+                            if (isRu) "Отменить" else "Cancel upload"
+                        } else {
+                            if (isRu) "Отмена" else "Cancel"
+                        }
+                    )
                 }
 
                 Button(
                     onClick = {
+                        if (uploading || cancelling || pinningHostKey) return@Button
                         val profile = selectedProfile ?: return@Button
                         startUpload(profile, targetDir)
                     },
-                    enabled = !uploading && selectedProfile != null && previewTargetPath != null,
+                    enabled = !uploading && !cancelling && !pinningHostKey &&
+                        selectedProfile != null && previewTargetPath != null,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -428,6 +525,8 @@ fun RemoteTransferSheet(
         TofuPromptDialog(
             verification = challenge,
             onTrustUnknown = { unknown ->
+                if (pinningHostKey || uploading) return@TofuPromptDialog
+                pinningHostKey = true
                 hostChallenge = null
                 scope.launch {
                     val pinned = withContext(Dispatchers.IO) {
@@ -440,14 +539,21 @@ fun RemoteTransferSheet(
                             )
                         }
                     }
+                    pinningHostKey = false
                     pinned.onSuccess {
                         selectedProfile?.let { startUpload(it, targetDir) }
-                    }.onFailure { err ->
-                        errorMessage = err.message
+                    }.onFailure {
+                        errorMessage = if (isRu) {
+                            "Не удалось сохранить ключ сервера."
+                        } else {
+                            "Could not save server key."
+                        }
                     }
                 }
             },
             onReplaceMismatch = { mismatch ->
+                if (pinningHostKey || uploading) return@TofuPromptDialog
+                pinningHostKey = true
                 hostChallenge = null
                 scope.launch {
                     val replaced = withContext(Dispatchers.IO) {
@@ -460,10 +566,15 @@ fun RemoteTransferSheet(
                             )
                         }
                     }
+                    pinningHostKey = false
                     replaced.onSuccess {
                         selectedProfile?.let { startUpload(it, targetDir) }
-                    }.onFailure { err ->
-                        errorMessage = err.message
+                    }.onFailure {
+                        errorMessage = if (isRu) {
+                            "Не удалось обновить ключ сервера."
+                        } else {
+                            "Could not update server key."
+                        }
                     }
                 }
             },
