@@ -296,4 +296,107 @@
     <string name="notes_editor_attachment_share">Поделиться вложением</string>
     <string name="notes_editor_attachment_delete">Удалить</string>
     <string name="notes_editor_attachment_open_error">Не удалось открыть вложение</string>
+
+    <!-- Notes list layout (W5) -->
+    <string name="notes_list_view_grid">Показать сеткой</string>
+    <string name="notes_list_view_list">Показать списком</string>
+
+    <!-- Editor backlinks & export (W5) -->
+    <string name="notes_editor_backlinks_graph">Обратные ссылки и граф</string>
+    <string name="notes_editor_export_md">Экспорт Markdown (.md)</string>
+    <string name="notes_editor_export_txt">Экспорт текста (.txt)</string>
+    <string name="notes_editor_export_html">Экспорт HTML (.html)</string>
+    <string name="notes_editor_export_pdf">Экспорт PDF (.pdf)</string>
+
+    <!-- Knowledge graph & backlinks (W1) -->
+    <string name="notes_graph_title">Граф знаний</string>
+    <string name="notes_graph_close">Закрыть граф</string>
+    <string name="notes_graph_empty_title">Пока нечего отображать</string>
+    <string name="notes_graph_empty_desc">Создавайте заметки и связывайте их через [[вики-ссылки]], чтобы увидеть локальный граф.</string>
+    <string name="notes_graph_select_prompt">Нажмите на узел, чтобы посмотреть входящие и исходящие ссылки.</string>
+    <string name="notes_graph_nodes_count">Заметок: %1$d</string>
+    <string name="notes_graph_links_count">Связей: %1$d</string>
+    <string name="notes_graph_untitled">Без названия</string>
+    <string name="notes_graph_canvas_cd">Граф заметок: узлов %1$d, связей %2$d</string>
+    <string name="notes_graph_no_links_hint">Используйте [[Название заметки]] внутри текста, чтобы связать заметки.</string>
+    <string name="notes_graph_hint">Щипок — масштаб, перетаскивание — сдвиг, нажатие — просмотр узла.</string>
+    <string name="notes_graph_reset_view">Сбросить вид</string>
+    <string name="notes_graph_incoming_count">Входящих: %1$d</string>
+    <string name="notes_graph_outgoing_count">Исходящих: %1$d</string>
+    <string name="notes_graph_open_note">Открыть заметку</string>
+    <string name="notes_graph_incoming_title">Обратные ссылки (%1$d)</string>
+    <string name="notes_graph_no_incoming">На эту заметку пока нет ссылок.</string>
+    <string name="notes_graph_outgoing_title">Исходящие ссылки (%1$d)</string>
+    <string name="notes_graph_no_outgoing">В этой заметке пока нет ссылок на другие.</string>
+
+    <!-- Note templates (W1) -->
+    <string name="notes_templates_title">Шаблоны</string>
+    <string name="notes_templates_subtitle">Начните новую заметку со структурированного шаблона Markdown</string>
+    <string name="notes_templates_close">Закрыть шаблоны</string>
+    <string name="notes_templates_group_everyday">Повседневные</string>
+    <string name="notes_templates_group_work">Работа и инженерия</string>
+    <string name="notes_templates_meeting_title">Итоги встречи</string>
+    <string name="notes_templates_meeting_desc">Повестка, тезисы, решения и задачи</string>
+    <string name="notes_templates_daily_title">Дневник дня</string>
+    <string name="notes_templates_daily_desc">Приоритеты, заметки дня и вечерние итоги</string>
+    <string name="notes_templates_project_title">Бриф проекта</string>
+    <string name="notes_templates_project_desc">Цель, рамки, этапы и открытые вопросы</string>
+    <string name="notes_templates_checklist_title">Чек-лист</string>
+    <string name="notes_templates_checklist_desc">Аккуратный сгруппированный список задач</string>
+    <string name="notes_templates_reading_title">Заметки по книге</string>
+    <string name="notes_templates_reading_desc">Краткое содержание, выдержки, цитаты и ссылки</string>
+    <string name="notes_templates_adr_title">Архитектурное решение</string>
+    <string name="notes_templates_adr_desc">Контекст, решение, альтернативы и последствия</string>
+
+    <!-- Settings extended (W4) -->
+    <string name="notes_settings_masonry_grid">Плиточная сетка</string>
+    <string name="notes_settings_masonry_grid_desc">Отображать заметки в две колонки</string>
+    <string name="notes_settings_section_notes_export">Заметки и экспорт</string>
+    <string name="notes_settings_graph">Граф знаний</string>
+    <string name="notes_settings_graph_desc">Локальный просмотр вики-ссылок и обратных ссылок</string>
+    <string name="notes_settings_export_zip">Экспортировать всё в ZIP</string>
+    <string name="notes_settings_export_zip_desc">Сохранить открытые заметки в Markdown (%1$s)</string>
+    <string name="notes_settings_library_summary">Состав библиотеки</string>
+    <string name="notes_settings_library_counts">В архиве: %1$d · Закрытых: %2$d</string>
+    <string name="notes_settings_empty_trash_desc">Навсегда удалить все заметки из корзины</string>
+    <string name="notes_settings_section_privacy">Приватность и резервные копии</string>
+    <string name="notes_settings_vault_backup">Зашифрованная копия</string>
+    <string name="notes_settings_vault_backup_desc">Архив .phvault (PHAR02) под парольной фразой</string>
+    <string name="notes_settings_cloud_sync">E2EE облачная синхронизация</string>
+    <string name="notes_settings_cloud_sync_desc">Шифрованная синхронизация через папку SAF, WebDAV или облако</string>
+    <string name="notes_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
+    <string name="notes_settings_audit_log">Журнал сети</string>
+    <string name="notes_settings_audit_log_desc">Без телеметрии. Локальный журнал исходящих запросов.</string>
+    <string name="notes_settings_section_support">Поддержка и о приложении</string>
+    <string name="notes_settings_support_banner_title">Поддержать Pharos Team</string>
+    <string name="notes_settings_support_banner_body">PharosNotes остаётся бесплатным, локальным и без рекламы. Если он помогает навести порядок в мыслях, можно поддержать его развитие.</string>
+    <string name="notes_settings_support_banner_cta">Поддержать</string>
+    <string name="notes_settings_support_banner_dismiss_forever">Больше не показывать</string>
+    <string name="notes_settings_support_banner_later">Позже</string>
+    <string name="notes_settings_support_desc">Добровольная поддержка независимой разработки</string>
+    <string name="notes_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
+
+    <!-- Vault backup & passphrase dialogs (W5) -->
+    <string name="notes_action_close">Закрыть</string>
+    <string name="notes_vault_dialog_title">Зашифрованная копия (.phvault)</string>
+    <string name="notes_vault_dialog_body">Копии шифруются локально в формате PHAR02 с парольной фразой, которая не покидает устройство.</string>
+    <string name="notes_vault_action_export">Экспортировать зашифрованную копию</string>
+    <string name="notes_vault_action_export_desc">Сохранить блокноты, заметки и зашифрованные блоки</string>
+    <string name="notes_vault_action_import">Импортировать зашифрованную копию</string>
+    <string name="notes_vault_action_import_desc">Восстановить из архива .phvault</string>
+    <string name="notes_passphrase_export_title">Шифрование копии</string>
+    <string name="notes_passphrase_export_body">Придумайте парольную фразу не короче %1$d символов. Она понадобится для восстановления копии.</string>
+    <string name="notes_passphrase_import_title">Расшифровка копии</string>
+    <string name="notes_passphrase_import_body">Введите парольную фразу для расшифровки файла .phvault.</string>
+    <string name="notes_passphrase_sync_title">Парольная фраза</string>
+    <string name="notes_passphrase_sync_body">Хранится только в памяти для шифрования снимка синхронизации (минимум %1$d символов).</string>
+    <string name="notes_passphrase_label">Парольная фраза</string>
+    <string name="notes_passphrase_confirm_label">Подтвердите фразу</string>
+    <string name="notes_passphrase_mismatch">Парольные фразы не совпадают</string>
+    <string name="notes_passphrase_min_length">Минимум %1$d символов</string>
+    <string name="notes_passphrase_show_cd">Показать парольную фразу</string>
+    <string name="notes_passphrase_hide_cd">Скрыть парольную фразу</string>
+    <string name="notes_passphrase_continue">Продолжить</string>
+    <string name="notes_passphrase_export_confirm">Экспортировать</string>
+    <string name="notes_passphrase_import_confirm">Импортировать</string>
 </resources>

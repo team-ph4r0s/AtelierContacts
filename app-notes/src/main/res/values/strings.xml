@@ -296,4 +296,107 @@
     <string name="notes_editor_attachment_share">Share attachment</string>
     <string name="notes_editor_attachment_delete">Remove</string>
     <string name="notes_editor_attachment_open_error">Could not open attachment</string>
+
+    <!-- Notes list layout (W5) -->
+    <string name="notes_list_view_grid">Switch to grid view</string>
+    <string name="notes_list_view_list">Switch to list view</string>
+
+    <!-- Editor backlinks & export (W5) -->
+    <string name="notes_editor_backlinks_graph">Backlinks &amp; graph</string>
+    <string name="notes_editor_export_md">Export Markdown (.md)</string>
+    <string name="notes_editor_export_txt">Export plain text (.txt)</string>
+    <string name="notes_editor_export_html">Export HTML (.html)</string>
+    <string name="notes_editor_export_pdf">Export PDF (.pdf)</string>
+
+    <!-- Knowledge graph & backlinks (W1) -->
+    <string name="notes_graph_title">Knowledge graph</string>
+    <string name="notes_graph_close">Close graph</string>
+    <string name="notes_graph_empty_title">No notes to map yet</string>
+    <string name="notes_graph_empty_desc">Create notes and connect them with [[wikilinks]] to see your local graph.</string>
+    <string name="notes_graph_select_prompt">Tap any node to inspect incoming backlinks and outgoing links.</string>
+    <string name="notes_graph_nodes_count">%1$d notes</string>
+    <string name="notes_graph_links_count">%1$d links</string>
+    <string name="notes_graph_untitled">Untitled</string>
+    <string name="notes_graph_canvas_cd">Note graph with %1$d notes and %2$d links</string>
+    <string name="notes_graph_no_links_hint">Use [[Note title]] inside notes to draw links between them.</string>
+    <string name="notes_graph_hint">Pinch to zoom, drag to pan, tap a node to inspect.</string>
+    <string name="notes_graph_reset_view">Reset view</string>
+    <string name="notes_graph_incoming_count">%1$d incoming</string>
+    <string name="notes_graph_outgoing_count">%1$d outgoing</string>
+    <string name="notes_graph_open_note">Open note</string>
+    <string name="notes_graph_incoming_title">Backlinks (%1$d)</string>
+    <string name="notes_graph_no_incoming">No other notes link here yet.</string>
+    <string name="notes_graph_outgoing_title">Outgoing links (%1$d)</string>
+    <string name="notes_graph_no_outgoing">This note does not link to other notes yet.</string>
+
+    <!-- Note templates (W1) -->
+    <string name="notes_templates_title">Templates</string>
+    <string name="notes_templates_subtitle">Start a new note from a structured Markdown layout</string>
+    <string name="notes_templates_close">Close templates</string>
+    <string name="notes_templates_group_everyday">Everyday</string>
+    <string name="notes_templates_group_work">Work &amp; engineering</string>
+    <string name="notes_templates_meeting_title">Meeting notes</string>
+    <string name="notes_templates_meeting_desc">Agenda, key notes, decisions, and action items</string>
+    <string name="notes_templates_daily_title">Daily journal</string>
+    <string name="notes_templates_daily_desc">Priorities, quick log, and evening reflection</string>
+    <string name="notes_templates_project_title">Project brief</string>
+    <string name="notes_templates_project_desc">Goal, scope, milestones, and open questions</string>
+    <string name="notes_templates_checklist_title">Checklist</string>
+    <string name="notes_templates_checklist_desc">Clean grouped Markdown task list</string>
+    <string name="notes_templates_reading_title">Reading notes</string>
+    <string name="notes_templates_reading_desc">Summary, highlights, quotes, and follow-up links</string>
+    <string name="notes_templates_adr_title">Architecture decision</string>
+    <string name="notes_templates_adr_desc">Context, decision, alternatives, and consequences</string>
+
+    <!-- Settings extended (W4) -->
+    <string name="notes_settings_masonry_grid">Masonry grid</string>
+    <string name="notes_settings_masonry_grid_desc">Display notes in a 2-column staggered layout</string>
+    <string name="notes_settings_section_notes_export">Notes &amp; export</string>
+    <string name="notes_settings_graph">Knowledge graph</string>
+    <string name="notes_settings_graph_desc">Explore wikilinks and backlinks locally</string>
+    <string name="notes_settings_export_zip">Export all as ZIP</string>
+    <string name="notes_settings_export_zip_desc">Save unlocked notes as Markdown files (%1$s)</string>
+    <string name="notes_settings_library_summary">Library breakdown</string>
+    <string name="notes_settings_library_counts">Archived: %1$d · Locked: %2$d</string>
+    <string name="notes_settings_empty_trash_desc">Permanently remove all trashed notes</string>
+    <string name="notes_settings_section_privacy">Privacy &amp; backup</string>
+    <string name="notes_settings_vault_backup">Encrypted vault backup</string>
+    <string name="notes_settings_vault_backup_desc">Passphrase-protected .phvault archive (PHAR02)</string>
+    <string name="notes_settings_cloud_sync">E2EE cloud sync</string>
+    <string name="notes_settings_cloud_sync_desc">Encrypted sync via SAF folder, WebDAV, or cloud storage</string>
+    <string name="notes_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
+    <string name="notes_settings_audit_log">Network audit log</string>
+    <string name="notes_settings_audit_log_desc">Zero telemetry. Review outbound requests locally.</string>
+    <string name="notes_settings_section_support">Support &amp; about</string>
+    <string name="notes_settings_support_banner_title">Support Pharos Team</string>
+    <string name="notes_settings_support_banner_body">PharosNotes stays free, local-first, and ad-free. If it helps organize your ideas, you can support ongoing development.</string>
+    <string name="notes_settings_support_banner_cta">Support</string>
+    <string name="notes_settings_support_banner_dismiss_forever">Don\'t show again</string>
+    <string name="notes_settings_support_banner_later">Later</string>
+    <string name="notes_settings_support_desc">Voluntary support for independent development</string>
+    <string name="notes_settings_about_license_desc">GPL-3.0 §7(b) terms, source code, and privacy guarantees</string>
+
+    <!-- Vault backup & passphrase dialogs (W5) -->
+    <string name="notes_action_close">Close</string>
+    <string name="notes_vault_dialog_title">Encrypted backup (.phvault)</string>
+    <string name="notes_vault_dialog_body">Backups are encrypted locally using PHAR02 with a passphrase that never leaves this device.</string>
+    <string name="notes_vault_action_export">Export encrypted backup</string>
+    <string name="notes_vault_action_export_desc">Save notebooks, notes, and locked note payloads</string>
+    <string name="notes_vault_action_import">Import encrypted backup</string>
+    <string name="notes_vault_action_import_desc">Restore from a .phvault archive</string>
+    <string name="notes_passphrase_export_title">Encrypt backup</string>
+    <string name="notes_passphrase_export_body">Choose a passphrase of at least %1$d characters. You will need it to restore this backup.</string>
+    <string name="notes_passphrase_import_title">Decrypt backup</string>
+    <string name="notes_passphrase_import_body">Enter the passphrase used to encrypt this .phvault file.</string>
+    <string name="notes_passphrase_sync_title">Sync passphrase</string>
+    <string name="notes_passphrase_sync_body">Kept in memory only to encrypt your sync snapshot (at least %1$d characters).</string>
+    <string name="notes_passphrase_label">Passphrase</string>
+    <string name="notes_passphrase_confirm_label">Confirm passphrase</string>
+    <string name="notes_passphrase_mismatch">Passphrases do not match</string>
+    <string name="notes_passphrase_min_length">Minimum %1$d characters</string>
+    <string name="notes_passphrase_show_cd">Show passphrase</string>
+    <string name="notes_passphrase_hide_cd">Hide passphrase</string>
+    <string name="notes_passphrase_continue">Continue</string>
+    <string name="notes_passphrase_export_confirm">Export</string>
+    <string name="notes_passphrase_import_confirm">Import</string>
 </resources>

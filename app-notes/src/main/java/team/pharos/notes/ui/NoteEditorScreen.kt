@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FormatBold
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.FormatStrikethrough
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HorizontalRule
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -68,12 +70,14 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -226,6 +230,8 @@ fun NoteEditorScreen(
     onSaveSketch: (relativePath: String, sizeBytes: Long) -> Unit = { _, _ -> },
     onSaveVoiceMemo: (relativePath: String, sizeBytes: Long, durationMillis: Long) -> Unit = { _, _, _ -> },
     onDeleteAttachment: (NoteAttachment) -> Unit = {},
+    onExportNote: (NoteExportFormat) -> Unit = {},
+    onOpenBacklinks: () -> Unit = {},
     onError: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -588,6 +594,22 @@ fun NoteEditorScreen(
                 onHistoryClick = {
                     showOverflowMenu = false
                     requireSavedNoteOrHint { showRevisionsSheet = true }
+                },
+                onBacklinksClick = {
+                    showOverflowMenu = false
+                    requireSavedNoteOrHint {
+                        if (isDirty && hasNoteContent) {
+                            persistNote(createRevision = false)
+                        }
+                        onOpenBacklinks()
+                    }
+                },
+                onExportClick = { format ->
+                    showOverflowMenu = false
+                    if (isDirty && hasNoteContent) {
+                        persistNote(createRevision = false)
+                    }
+                    onExportNote(format)
                 },
                 onArchiveClick = {
                     showOverflowMenu = false
@@ -995,6 +1017,8 @@ private fun EditorTopBar(
     onLockClick: () -> Unit,
     onOverflowExpandedChange: (Boolean) -> Unit,
     onHistoryClick: () -> Unit,
+    onBacklinksClick: () -> Unit,
+    onExportClick: (NoteExportFormat) -> Unit,
     onArchiveClick: () -> Unit,
     onTrashClick: () -> Unit,
 ) {
@@ -1106,6 +1130,76 @@ private fun EditorTopBar(
                         )
                     },
                     onClick = onHistoryClick
+                )
+                if (hasExistingNote && !isLocked) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(text = stringResource(R.string.notes_editor_backlinks_graph))
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Hub,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = onBacklinksClick
+                    )
+                }
+                HorizontalDivider(
+                    thickness = HairlineWidth,
+                    color = PharosTheme.colors.hairline
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_export_md))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = { onExportClick(NoteExportFormat.MARKDOWN) }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_export_txt))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.TextSnippet,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = { onExportClick(NoteExportFormat.PLAIN_TEXT) }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_export_html))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = { onExportClick(NoteExportFormat.HTML) }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_export_pdf))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureAsPdf,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = { onExportClick(NoteExportFormat.PDF) }
+                )
+                HorizontalDivider(
+                    thickness = HairlineWidth,
+                    color = PharosTheme.colors.hairline
                 )
                 DropdownMenuItem(
                     text = {

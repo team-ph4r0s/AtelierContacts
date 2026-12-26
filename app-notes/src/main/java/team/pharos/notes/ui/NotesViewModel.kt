@@ -1,21 +1,28 @@
 package team.pharos.notes.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
@@ -28,10 +35,26 @@ import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.data.NotesRepository
+import team.pharos.notes.export.NoteExportEngine
+import team.pharos.notes.export.NotePdfExporter
 import team.pharos.notes.media.NoteAttachmentHelper
+import team.pharos.notes.sync.NotesSyncController
+import team.pharos.sync.model.SyncResult
+import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.ui.SyncSetupUiState
 
+private const val PREFS_NAME = "pharos_notes_prefs"
+private const val KEY_USE_MASONRY_GRID = "pref_use_masonry_grid"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val TRASH_RETENTION_DAYS = 30L
+private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
+
+enum class NoteExportFormat {
+    MARKDOWN,
+    PLAIN_TEXT,
+    HTML,
+    PDF,
+}
 
 fun computeDisplayedNotes(state: NotesUiState): List<NoteItem> {
     val isSearching = state.searchQuery.isNotBlank()
@@ -112,10 +135,27 @@ private fun deriveAllTags(notes: List<NoteItem>): List<String> =
 
 class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = NotesRepository(appContext)
+    val syncController = NotesSyncController(appContext)
 
     private val _uiState = MutableStateFlow(NotesUiState())
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
+
+    private val _useMasonryGrid = MutableStateFlow(prefs.getBoolean(KEY_USE_MASONRY_GRID, false))
+    val useMasonryGrid: StateFlow<Boolean> = _useMasonryGrid.asStateFlow()
+
+    private val _syncSetupState = MutableStateFlow(SyncSetupUiState())
+    val syncSetupState: StateFlow<SyncSetupUiState> = _syncSetupState.asStateFlow()
+
+    val auditEntries: StateFlow<List<NetworkAuditEntry>> = syncController
+        .observeAuditEntries()
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(AUDIT_FLOW_STOP_TIMEOUT_MS),
+            initialValue = emptyList(),
+        )
 
     private val sessionLock = Any()
     private val unlockedSessionPassphrases = HashMap<Long, CharArray>()
@@ -129,6 +169,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         observeRepository()
+        refreshSyncState()
+    }
+
+    fun setUseMasonryGrid(enabled: Boolean) {
+        if (_useMasonryGrid.value == enabled) return
+        prefs.edit { putBoolean(KEY_USE_MASONRY_GRID, enabled) }
+        _useMasonryGrid.value = enabled
     }
 
     fun selectTab(tab: PharosNotesTab) {
@@ -586,6 +633,298 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportAllNotesZipToUri(uri: Uri) {
+        val snapshot = _uiState.value.allNonTrashedNotes
+        val exportableCount = snapshot.count { !it.isLocked && !it.hasEncryptedPayload }
+            .coerceAtMost(NoteExportEngine.MAX_ZIP_NOTES)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val zipBytes = NoteExportEngine.exportZipBytes(snapshot)
+                    writeBytesToUri(uri, zipBytes)
+                    Result.success(exportableCount)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (error: Throwable) {
+                    Result.failure(error)
+                }
+            }
+            result.onSuccess { count ->
+                showSnackbar(
+                    ru = "Экспортировано заметок в ZIP: $count",
+                    en = "Exported $count notes to ZIP",
+                )
+            }.onFailure {
+                showSnackbar(
+                    ru = "Не удалось экспортировать заметки в ZIP",
+                    en = "Failed to export notes to ZIP",
+                )
+            }
+        }
+    }
+
+    fun exportNoteToUri(
+        uri: Uri,
+        note: NoteItem,
+        plaintext: String,
+        format: NoteExportFormat,
+    ) {
+        val exportNote = note.copy(contentMarkdown = plaintext)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val resolver = appContext.contentResolver
+                    val stream = try {
+                        resolver.openOutputStream(uri, "wt")
+                    } catch (_: IllegalArgumentException) {
+                        resolver.openOutputStream(uri, "w")
+                    } catch (_: UnsupportedOperationException) {
+                        resolver.openOutputStream(uri, "w")
+                    } ?: throw IOException("Unable to open output stream")
+
+                    stream.use { output ->
+                        when (format) {
+                            NoteExportFormat.MARKDOWN -> {
+                                output.write(NoteExportEngine.exportMarkdown(exportNote).toByteArray(Charsets.UTF_8))
+                                output.flush()
+                            }
+                            NoteExportFormat.PLAIN_TEXT -> {
+                                output.write(NoteExportEngine.exportPlainText(exportNote).toByteArray(Charsets.UTF_8))
+                                output.flush()
+                            }
+                            NoteExportFormat.HTML -> {
+                                output.write(NoteExportEngine.exportHtml(exportNote).toByteArray(Charsets.UTF_8))
+                                output.flush()
+                            }
+                            NoteExportFormat.PDF -> {
+                                NotePdfExporter.writeNotePdf(exportNote, output).getOrThrow()
+                            }
+                        }
+                    }
+                    Result.success(Unit)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (error: Throwable) {
+                    Result.failure(error)
+                }
+            }
+            result.onSuccess {
+                showSnackbar(
+                    ru = "Заметка экспортирована",
+                    en = "Note exported",
+                )
+            }.onFailure {
+                showSnackbar(
+                    ru = "Не удалось экспортировать заметку",
+                    en = "Failed to export note",
+                )
+            }
+        }
+    }
+
+    fun exportVaultToUri(uri: Uri, passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        LockedNoteCrypto.wipeChars(passphrase)
+        if (passphraseCopy.size < NotesSyncController.MIN_PASSPHRASE_LENGTH) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
+            showSnackbar(
+                ru = "Парольная фраза должна содержать не менее ${NotesSyncController.MIN_PASSPHRASE_LENGTH} символов",
+                en = "Passphrase must be at least ${NotesSyncController.MIN_PASSPHRASE_LENGTH} characters",
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = syncController.exportToSaf(uri, passphraseCopy)
+                result.onSuccess { count ->
+                    showSnackbar(
+                        ru = "Резервная копия сохранена (объектов: $count)",
+                        en = "Encrypted backup saved ($count items)",
+                    )
+                }.onFailure {
+                    showSnackbar(
+                        ru = "Не удалось сохранить резервную копию",
+                        en = "Failed to save encrypted backup",
+                    )
+                }
+            } finally {
+                LockedNoteCrypto.wipeChars(passphraseCopy)
+            }
+        }
+    }
+
+    fun importVaultFromUri(uri: Uri, passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        LockedNoteCrypto.wipeChars(passphrase)
+        if (passphraseCopy.isEmpty()) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
+            showSnackbar(
+                ru = "Введите парольную фразу",
+                en = "Enter the backup passphrase",
+            )
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val result = syncController.importFromSaf(uri, passphraseCopy)
+                result.onSuccess { count ->
+                    refreshSearchIfActive()
+                    _uiState.update { it.copy(isLoading = false) }
+                    showSnackbar(
+                        ru = "Восстановлено объектов: $count",
+                        en = "Restored $count items",
+                    )
+                }.onFailure { error ->
+                    val message = if (error is DecryptionAuthException) {
+                        localized(
+                            ru = "Неверная парольная фраза или повреждённый файл",
+                            en = "Wrong passphrase or corrupted backup file",
+                        )
+                    } else {
+                        localized(
+                            ru = "Не удалось восстановить резервную копию",
+                            en = "Failed to restore encrypted backup",
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = false,
+                            pendingSnackbarMessage = message,
+                        )
+                    }
+                }
+            } finally {
+                LockedNoteCrypto.wipeChars(passphraseCopy)
+            }
+        }
+    }
+
+    fun refreshSyncState(
+        passphraseConfigured: Boolean = false,
+        isBusy: Boolean = false,
+        inlineError: String? = null,
+    ) {
+        viewModelScope.launch {
+            val state = syncController.buildSyncSetupUiState(
+                passphraseConfigured = passphraseConfigured,
+                isBusy = isBusy,
+                inlineError = inlineError,
+            )
+            _syncSetupState.value = state
+        }
+    }
+
+    fun saveSafFolder(uri: Uri) {
+        syncController.saveSafFolderUri(uri)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+        showSnackbar(
+            ru = "Папка синхронизации выбрана",
+            en = "Sync folder selected",
+        )
+    }
+
+    fun disconnectSync() {
+        syncController.saveSafFolderUri(null)
+        syncController.saveProvider(null)
+        refreshSyncState(passphraseConfigured = false)
+        showSnackbar(
+            ru = "Синхронизация отключена",
+            en = "Sync disconnected",
+        )
+    }
+
+    fun toggleWifiOnly(enabled: Boolean) {
+        syncController.setWifiOnly(enabled)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+    }
+
+    fun toggleChargingOnly(enabled: Boolean) {
+        syncController.setChargingOnly(enabled)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+    }
+
+    fun syncNowWithSaf(passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        LockedNoteCrypto.wipeChars(passphrase)
+        if (passphraseCopy.isEmpty()) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
+            showSnackbar(
+                ru = "Введите парольную фразу",
+                en = "Enter a sync passphrase",
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                refreshSyncState(passphraseConfigured = true, isBusy = true)
+                val (result, itemCount) = syncController.syncWithSafBridge(passphraseCopy)
+                when (result) {
+                    is SyncResult.Success -> {
+                        refreshSearchIfActive()
+                        refreshSyncState(passphraseConfigured = true, isBusy = false)
+                        showSnackbar(
+                            ru = "Синхронизация завершена (объектов: $itemCount)",
+                            en = "Sync completed ($itemCount items)",
+                        )
+                    }
+                    is SyncResult.Skipped -> {
+                        refreshSyncState(passphraseConfigured = true, isBusy = false)
+                        postInfoMessage(result.reason)
+                    }
+                    is SyncResult.Failure -> {
+                        refreshSyncState(
+                            passphraseConfigured = true,
+                            isBusy = false,
+                            inlineError = result.message,
+                        )
+                        postInfoMessage(result.message)
+                    }
+                }
+            } finally {
+                LockedNoteCrypto.wipeChars(passphraseCopy)
+            }
+        }
+    }
+
+    fun clearAuditLog() {
+        viewModelScope.launch {
+            try {
+                syncController.clearAuditLog()
+                showSnackbar(
+                    ru = "Журнал сети очищен",
+                    en = "Network audit log cleared",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                showSnackbar(
+                    ru = "Не удалось очистить журнал сети",
+                    en = "Failed to clear network audit log",
+                )
+            }
+        }
+    }
+
+    fun showOAuthNotConfiguredMessage() {
+        if (syncController.isOfflineFlavor()) {
+            showSnackbar(
+                ru = "Облачная синхронизация отключена в офлайн-версии. Используйте папку SAF или .phvault.",
+                en = "Cloud sync is disabled in Offline edition. Use a SAF folder or .phvault backup.",
+            )
+        } else {
+            showSnackbar(
+                ru = "Облачный OAuth не настроен в этой сборке. Используйте папку SAF или .phvault.",
+                en = "Cloud OAuth is not configured in this build. Use a SAF folder or .phvault backup.",
+            )
+        }
+    }
+
+    fun postInfoMessage(message: String) {
+        if (message.isBlank()) return
+        _uiState.update { state -> state.copy(pendingSnackbarMessage = message) }
+    }
+
     fun clearSnackbar() {
         _uiState.update { current ->
             if (current.pendingSnackbarMessage == null) {
@@ -757,6 +1096,21 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 ru = "Не удалось выполнить операцию с паролем",
                 en = "Could not complete lock operation",
             )
+        }
+    }
+
+    private fun writeBytesToUri(uri: Uri, payload: ByteArray) {
+        val resolver = appContext.contentResolver
+        val stream = try {
+            resolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            resolver.openOutputStream(uri, "w")
+        } catch (_: UnsupportedOperationException) {
+            resolver.openOutputStream(uri, "w")
+        } ?: throw IOException("Unable to open output stream")
+        stream.use { output ->
+            output.write(payload)
+            output.flush()
         }
     }
 
