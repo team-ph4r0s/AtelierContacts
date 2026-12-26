@@ -22,14 +22,22 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -137,6 +145,7 @@ private const val DEFAULT_ZIP_FILENAME = "pharos-notes.zip"
 private const val DEFAULT_VAULT_FILENAME = "pharos-notes.phvault"
 private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
 private val NotebookColorDotSize = 14.dp
+private val DefaultBadgeMaxWidth = 104.dp
 private val ColorSwatchSize = 36.dp
 private val ActionIconSize = 20.dp
 private val ExternalIconSize = 18.dp
@@ -892,7 +901,12 @@ fun PharosNotesApp(
                         },
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.background)
-                            .statusBarsPadding(),
+                            .statusBarsPadding()
+                            .windowInsetsPadding(
+                                WindowInsets.systemBars
+                                    .union(WindowInsets.displayCutout)
+                                    .only(WindowInsetsSides.Horizontal)
+                            ),
                     )
                 }
             }
@@ -1243,11 +1257,14 @@ private fun NotebookRow(
                     Surface(
                         shape = RoundedCornerShape(PharosCornerRadius.chip),
                         color = PharosTheme.colors.accentSoft,
+                        modifier = Modifier.widthIn(max = DefaultBadgeMaxWidth),
                     ) {
                         Text(
                             text = stringResource(R.string.notes_notebooks_default_badge),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = PharosTheme.colors.accentInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
@@ -1257,6 +1274,8 @@ private fun NotebookRow(
                 text = countLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         IconButton(

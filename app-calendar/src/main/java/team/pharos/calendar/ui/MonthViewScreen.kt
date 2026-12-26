@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -469,9 +470,11 @@ private fun MonthGridRows(
         DateTimeFormatter.ofPattern("d MMMM", locale)
     }
 
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val approxRowHeight = maxHeight / rowCount
-        val maxBars = resolveMaxBars(approxRowHeight)
+        val maxBars = resolveMaxBars(approxRowHeight / fontScale)
         val hairline = PharosTheme.colors.hairline
         val verticalHairline = hairline.copy(alpha = 0.45f)
 
@@ -722,7 +725,8 @@ private fun EventTitleBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(EventBarHeight)
+            .heightIn(min = EventBarHeight)
+            .height(IntrinsicSize.Min)
             .alpha(if (event.isCompleted) COMPLETED_BAR_ALPHA else 1f)
             .clip(barShape)
             .background(pillBackground),
@@ -745,7 +749,7 @@ private fun EventTitleBar(
             color = textColor,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Clip,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 2.5.dp)

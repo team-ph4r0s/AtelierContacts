@@ -479,10 +479,7 @@ private fun FilesSearchTabContent(
                 ) {
                     item(key = "search_count") {
                         Box(
-                            modifier = Modifier.padding(
-                                horizontal = PharosSpacing.screenHorizontal,
-                                vertical = PharosSpacing.xs
-                            )
+                            modifier = Modifier.padding(vertical = PharosSpacing.xs)
                         ) {
                             PharosSectionHeader(
                                 title = stringResource(R.string.files_search_results_count, results.size)

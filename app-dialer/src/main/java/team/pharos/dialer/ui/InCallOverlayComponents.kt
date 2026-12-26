@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -417,7 +418,7 @@ private fun DtmfKeyButton(
 ) {
     Surface(
         modifier = modifier
-            .height(DtmfKeyHeight)
+            .heightIn(min = DtmfKeyHeight)
             .clip(RoundedCornerShape(PharosCornerRadius.surface))
             .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(PharosCornerRadius.surface),

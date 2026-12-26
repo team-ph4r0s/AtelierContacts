@@ -14,9 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -223,7 +222,7 @@ fun EditorAutocompleteBar(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(AutocompleteBarHeight),
+                    .heightIn(min = AutocompleteBarHeight),
                 contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically
@@ -269,17 +268,18 @@ private fun AutocompleteSuggestionPill(
 
     Box(
         modifier = Modifier
-            .fillMaxHeight()
+            .heightIn(min = AutocompleteBarHeight)
             .clickable(
                 role = Role.Button,
                 onClick = onClick
             )
+            .padding(vertical = PharosSpacing.xxs)
             .semantics { contentDescription = accessibilityLabel },
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
-                .height(SuggestionPillHeight)
+                .heightIn(min = SuggestionPillHeight)
                 .widthIn(max = SuggestionPillMaxWidth)
                 .clip(PillShape),
             shape = PillShape,
@@ -288,7 +288,7 @@ private fun AutocompleteSuggestionPill(
             tonalElevation = 0.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = PharosSpacing.sm),
+                modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xxs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(

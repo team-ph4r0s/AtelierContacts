@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -514,7 +515,7 @@ private fun TimeGridModeStrip(
 
             Box(
                 modifier = Modifier
-                    .height(ModeChipHeight)
+                    .heightIn(min = ModeChipHeight)
                     .clip(RoundedCornerShape(PharosCornerRadius.pill))
                     .background(bgColor)
                     .border(
@@ -528,7 +529,7 @@ private fun TimeGridModeStrip(
                         onClick = { onSelectMode(mode) }
                     )
                     .semantics { selected = isSelected }
-                    .padding(horizontal = PharosSpacing.sm),
+                    .padding(horizontal = PharosSpacing.sm, vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -538,7 +539,8 @@ private fun TimeGridModeStrip(
                     ),
                     color = inkColor,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -729,14 +731,16 @@ private fun AllDayStrip(
                     }
                     val title = event.title.trim().ifEmpty { untitledLabel }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(AllDayChipHeight)
+                            .heightIn(min = AllDayChipHeight)
+                            .height(IntrinsicSize.Min)
                             .clip(RoundedCornerShape(4.dp))
                             .background(bg)
                             .alpha(if (event.isCompleted) COMPLETED_BLOCK_ALPHA else 1f)
-                            .clickable(role = Role.Button, onClick = { onEventClick(occurrence) })
+                            .clickable(role = Role.Button, onClick = { onEventClick(occurrence) }),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
@@ -760,8 +764,8 @@ private fun AllDayStrip(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 5.dp, end = 3.dp)
+                                .weight(1f)
+                                .padding(start = 2.5.dp, end = 3.dp, top = 2.dp, bottom = 2.dp)
                         )
                     }
                 }

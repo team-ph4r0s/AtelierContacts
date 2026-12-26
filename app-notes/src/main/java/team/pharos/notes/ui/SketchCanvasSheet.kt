@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -384,7 +385,7 @@ private fun SketchHeaderBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(PharosSpacing.listRowMinHeight),
+            .heightIn(min = PharosSpacing.listRowMinHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onDismiss, enabled = !isSaving) {
@@ -406,7 +407,7 @@ private fun SketchHeaderBar(
             enabled = canSave,
             shape = RoundedCornerShape(PharosCornerRadius.pill),
             contentPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
-            modifier = Modifier.height(40.dp),
+            modifier = Modifier.heightIn(min = 40.dp),
         ) {
             if (isSaving) {
                 CircularProgressIndicator(

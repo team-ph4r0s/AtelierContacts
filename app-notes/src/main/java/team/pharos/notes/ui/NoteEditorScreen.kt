@@ -1794,7 +1794,7 @@ private fun EditorStatusFooter(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(FooterHeight)
+            .heightIn(min = FooterHeight)
             .background(containerColor)
             .padding(horizontal = PharosSpacing.screenHorizontal),
         verticalAlignment = Alignment.CenterVertically,

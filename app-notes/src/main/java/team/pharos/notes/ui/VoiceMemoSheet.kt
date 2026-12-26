@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -411,7 +412,7 @@ fun VoiceMemoSheetContent(
                                 }
                             },
                             shape = RoundedCornerShape(PharosCornerRadius.control),
-                            modifier = Modifier.height(PharosSpacing.minTouchTarget),
+                            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                         ) {
                             Icon(
                                 imageVector = if (isPlayingPreview) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
@@ -441,7 +442,7 @@ fun VoiceMemoSheetContent(
                                 shape = RoundedCornerShape(PharosCornerRadius.control),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(PharosSpacing.minTouchTarget),
+                                    .heightIn(min = PharosSpacing.minTouchTarget),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
@@ -468,7 +469,7 @@ fun VoiceMemoSheetContent(
                                 shape = RoundedCornerShape(PharosCornerRadius.control),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(PharosSpacing.minTouchTarget),
+                                    .heightIn(min = PharosSpacing.minTouchTarget),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
@@ -542,7 +543,7 @@ private fun MicrophonePermissionCard(
                 shape = RoundedCornerShape(PharosCornerRadius.control),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(PharosSpacing.minTouchTarget),
+                    .heightIn(min = PharosSpacing.minTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Mic,

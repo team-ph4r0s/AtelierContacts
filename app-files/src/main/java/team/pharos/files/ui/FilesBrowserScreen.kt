@@ -646,7 +646,7 @@ private fun BrowserTabStrip(
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
                 modifier = Modifier
-                    .height(TabPillHeight)
+                    .heightIn(min = TabPillHeight)
                     .semantics { selected = isActive }
                     .clip(RoundedCornerShape(PharosCornerRadius.pill))
                     .clickable(role = Role.Tab) { onSwitchTab(index) }
@@ -827,7 +827,7 @@ private fun SafBookmarksRow(
                     null
                 },
                 modifier = Modifier
-                    .height(BookmarkChipHeight)
+                    .heightIn(min = BookmarkChipHeight)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button) { onOpenSafFolder(bookmark) }
             ) {
@@ -860,7 +860,7 @@ private fun SafBookmarksRow(
                 contentColor = PharosTheme.colors.accentInk,
                 border = BorderStroke(HairlineWidth, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
-                    .height(BookmarkChipHeight)
+                    .heightIn(min = BookmarkChipHeight)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button, onClick = onAddSafFolder)
                     .semantics { contentDescription = addCd }
@@ -879,6 +879,7 @@ private fun SafBookmarksRow(
                         text = stringResource(R.string.files_saf_add_folder),
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         softWrap = false
                     )
                 }
