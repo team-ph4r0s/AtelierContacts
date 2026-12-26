@@ -269,10 +269,7 @@ fun FreeSlotFinderSheetContent(
                         zone = zone,
                         dateHeaderFormatter = dateHeaderFormatter,
                         timeFormatter = timeFormatter,
-                        onSelectSlot = { slot ->
-                            haptics.confirm()
-                            onSelectSlot(slot)
-                        },
+                        onSelectSlot = onSelectSlot,
                         modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
                     )
                 }
@@ -464,6 +461,7 @@ private fun SlotFilterChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
+        modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
         label = {
             Text(
                 text = label,
@@ -471,7 +469,8 @@ private fun SlotFilterChip(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         },
         shape = RoundedCornerShape(PharosCornerRadius.chip),
@@ -589,6 +588,7 @@ private fun FreeSlotRow(
                 color = PharosTheme.colors.accentInk,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = DurationPillHorizontalPadding,
                     vertical = DurationPillVerticalPadding

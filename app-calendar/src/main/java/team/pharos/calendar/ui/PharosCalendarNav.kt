@@ -47,12 +47,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,8 +76,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.calendar.BuildConfig
 import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarEvent
@@ -88,19 +95,32 @@ import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
+import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val DEFAULT_ICS_FILENAME = "pharos-calendar.ics"
 private const val DEFAULT_VAULT_FILENAME = "pharos-calendar.phvault"
 private const val FLAVOR_OFFLINE = "offline"
+private const val PHAROS_CALENDAR_REPO_NAME = "PharosCalendar"
+private const val PHAROS_CALENDAR_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosCalendar/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosCalendar/"
 private const val DEFAULT_LOCAL_CALENDAR_ID = "local:1"
 private const val DEFAULT_LOCAL_CALENDAR_COLOR_ARGB: Int = 0xFF0F766E.toInt()
 private const val MIN_DEEP_LINK_YEAR = 1970
@@ -117,7 +137,82 @@ private enum class PassphraseDialogMode {
     SYNC
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun navLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language == "ru") ru else en
+
+private fun cloudSignInUnavailableMessage(isOfflineFlavor: Boolean): String = if (isOfflineFlavor) {
+    navLocalized(
+        ru = "Облачная синхронизация отключена в офлайн-версии. Выберите локальную папку или сохраните резервную копию .phvault.",
+        en = "Cloud sync is turned off in the Offline edition. Choose a local folder or save a .phvault backup."
+    )
+} else {
+    navLocalized(
+        ru = "Вход в этот облачный сервис пока недоступен. Выберите локальную папку или сохраните резервную копию .phvault.",
+        en = "Sign-in for this cloud service is not available yet. Choose a local folder or save a .phvault backup."
+    )
+}
+
+private val LEGACY_VAULT_SAVED_RU = Regex("""Резервная копия сохранена \(объектов: (\d+)\)""")
+private val LEGACY_VAULT_SAVED_EN = Regex("""Encrypted backup saved \((\d+) items\)""")
+private val LEGACY_VAULT_RESTORED_RU = Regex("""Восстановлено объектов: (\d+)""")
+private val LEGACY_VAULT_RESTORED_EN = Regex("""Restored (\d+) items""")
+private val LEGACY_SYNC_CONFLICTS_RU = Regex("""Синхронизация завершена \(объектов: (\d+), конфликтов: (\d+)\)""")
+private val LEGACY_SYNC_CONFLICTS_EN = Regex("""Sync completed \((\d+) items, (\d+) conflicts\)""")
+private val LEGACY_SYNC_OK_RU = Regex("""Синхронизация завершена \(объектов: (\d+)\)""")
+private val LEGACY_SYNC_OK_EN = Regex("""Sync completed \((\d+) items\)""")
+private val LEGACY_JARGON_TERM_REGEX = Regex(
+    """\b(SAF|OAuth|E2EE|PBKDF2|AES-256-GCM|WebDAV)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun humanizeCalendarMessage(raw: String, isOfflineFlavor: Boolean): String {
+    if (raw.contains("в этой сборке", ignoreCase = true) ||
+        raw.contains("in this build", ignoreCase = true) ||
+        raw.contains("WebDAV transport is not configured", ignoreCase = true)
+    ) {
+        return cloudSignInUnavailableMessage(isOfflineFlavor)
+    }
+    LEGACY_VAULT_SAVED_RU.matchEntire(raw)?.let { m ->
+        return "Зашифрованная копия сохранена (записей: ${m.groupValues[1]})"
+    }
+    LEGACY_VAULT_SAVED_EN.matchEntire(raw)?.let { m ->
+        return "Encrypted backup saved (${m.groupValues[1]} entries)"
+    }
+    LEGACY_VAULT_RESTORED_RU.matchEntire(raw)?.let { m ->
+        return "Восстановлено записей: ${m.groupValues[1]}"
+    }
+    LEGACY_VAULT_RESTORED_EN.matchEntire(raw)?.let { m ->
+        return "Restored ${m.groupValues[1]} entries"
+    }
+    LEGACY_SYNC_CONFLICTS_RU.matchEntire(raw)?.let { m ->
+        return "Синхронизация завершена (записей: ${m.groupValues[1]}, конфликтов: ${m.groupValues[2]})"
+    }
+    LEGACY_SYNC_CONFLICTS_EN.matchEntire(raw)?.let { m ->
+        return "Sync completed (${m.groupValues[1]} entries, ${m.groupValues[2]} conflicts)"
+    }
+    LEGACY_SYNC_OK_RU.matchEntire(raw)?.let { m ->
+        return "Синхронизация завершена (записей: ${m.groupValues[1]})"
+    }
+    LEGACY_SYNC_OK_EN.matchEntire(raw)?.let { m ->
+        return "Sync completed (${m.groupValues[1]} entries)"
+    }
+    return raw
+        .replace("снимка синхронизации", "копии синхронизации", ignoreCase = true)
+        .replace("снимок синхронизации", "копию синхронизации", ignoreCase = true)
+        .replace("снимок", "копия", ignoreCase = true)
+        .replace("sync snapshot", "sync copy", ignoreCase = true)
+        .replace(LEGACY_JARGON_TERM_REGEX) { match ->
+            when (match.value.uppercase(Locale.ROOT)) {
+                "SAF" -> navLocalized("локальная папка", "local folder")
+                "OAUTH" -> navLocalized("вход в облако", "cloud sign-in")
+                "WEBDAV" -> navLocalized("сервер синхронизации", "sync server")
+                "E2EE", "AES-256-GCM" -> navLocalized("шифрование", "encryption")
+                "PBKDF2" -> navLocalized("пароль", "passphrase")
+                else -> match.value
+            }
+        }
+}
+
 @Composable
 fun PharosCalendarApp(
     viewModel: CalendarViewModel,
@@ -131,7 +226,66 @@ fun PharosCalendarApp(
     pendingDeepLink: PharosDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {}
 ) {
+    val legacyEvent = remember(pendingDeepLink) {
+        pendingDeepLink?.let { DeepLinkEvent.next(it) }
+    }
+    PharosCalendarAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = legacyEvent,
+        onDeepLinkConsumed = { onDeepLinkConsumed() }
+    )
+}
+
+@Composable
+fun PharosCalendarApp(
+    viewModel: CalendarViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics,
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
+    onDeepLinkConsumed: (Long) -> Unit = {}
+) {
+    PharosCalendarAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = deepLinkEvent,
+        onDeepLinkConsumed = onDeepLinkConsumed
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PharosCalendarAppImpl(
+    viewModel: CalendarViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics,
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
+    onDeepLinkConsumed: (Long) -> Unit = {}
+) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -139,6 +293,25 @@ fun PharosCalendarApp(
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
+
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_CALENDAR_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = PersistentNetworkAudit.getOrCreate(appContext)
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     var showYearHeatmap by rememberSaveable { mutableStateOf(false) }
     var showDatePickerSheet by rememberSaveable { mutableStateOf(false) }
@@ -148,6 +321,7 @@ fun PharosCalendarApp(
     var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var selectedOccurrence by remember { mutableStateOf<ExpandedOccurrence?>(null) }
     var showEditor by remember { mutableStateOf(false) }
@@ -155,17 +329,40 @@ fun PharosCalendarApp(
     var editorInitialDate by remember { mutableStateOf(uiState.selectedDate) }
     var editorInitialStartMinutes by remember { mutableStateOf<Int?>(null) }
     var didRequestPermissions by rememberSaveable { mutableStateOf(false) }
+    var lastHandledDeepLinkId by rememberSaveable { mutableStateOf(-1L) }
 
     var pendingVaultUri by remember { mutableStateOf<Uri?>(null) }
     var passphraseDialogMode by remember { mutableStateOf<PassphraseDialogMode?>(null) }
     var syncAfterPassphrase by remember { mutableStateOf(false) }
     var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
 
+    val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
+
     DisposableEffect(Unit) {
         onDispose {
             syncPassphrase?.fill('\u0000')
             syncPassphrase = null
         }
+    }
+
+    val clearAllOverlays: () -> Unit = {
+        showAuditLog = false
+        showCloudSync = false
+        showHelpGuide = false
+        showYearHeatmap = false
+        showDatePickerSheet = false
+        showQuickEntrySheet = false
+        showFreeSlotFinderSheet = false
+        showCalendarManagerSheet = false
+        showVaultBackupDialog = false
+        showAboutSheet = false
+        pendingUpdateRelease = null
+        selectedOccurrence = null
+        showEditor = false
+        editingEvent = null
+        pendingVaultUri = null
+        passphraseDialogMode = null
+        syncAfterPassphrase = false
     }
 
     val openEditor: (CalendarEvent?, LocalDate, Int?) -> Unit = { event, date, startMinutes ->
@@ -178,7 +375,6 @@ fun PharosCalendarApp(
     val requiredPermissions = remember {
         buildList {
             add(Manifest.permission.READ_CALENDAR)
-            add(Manifest.permission.WRITE_CALENDAR)
             add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -264,15 +460,18 @@ fun PharosCalendarApp(
     }
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {
-        val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
+        val rawMessage = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(humanizeCalendarMessage(rawMessage, isOfflineFlavor))
         viewModel.clearSnackbar()
     }
 
-    LaunchedEffect(pendingDeepLink) {
-        val link = pendingDeepLink ?: return@LaunchedEffect
-        when (link) {
+    LaunchedEffect(deepLinkEvent?.id) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        if (event.id == lastHandledDeepLinkId) return@LaunchedEffect
+        lastHandledDeepLinkId = event.id
+        when (val link = event.link) {
             is PharosDeepLink.OpenCalendarDate -> {
+                clearAllOverlays()
                 val epochDay = link.epochDay
                 val targetDate = if (epochDay != null) {
                     safeEpochDayToLocalDate(epochDay)
@@ -287,6 +486,7 @@ fun PharosCalendarApp(
                 }
             }
             is PharosDeepLink.CreateCalendarEvent -> {
+                clearAllOverlays()
                 val epochDay = link.epochDay
                 val resolvedDate = if (epochDay != null) {
                     safeEpochDayToLocalDate(epochDay)
@@ -330,7 +530,7 @@ fun PharosCalendarApp(
             }
             else -> Unit
         }
-        onDeepLinkConsumed()
+        latestOnDeepLinkConsumed(event.id)
     }
 
     val linkCopiedMessage = stringResource(R.string.snackbar_link_copied)
@@ -339,6 +539,92 @@ fun PharosCalendarApp(
     val editionLabel = stringResource(
         if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
     )
+
+    val showNotice: (String) -> Unit = { message ->
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+    val openLinkWithFallback: (String) -> Unit = { url ->
+        if (!openExternalUrl(context, url)) {
+            showNotice(linkCopiedMessage)
+        }
+    }
+
+    val updateUpToDateMsg = navLocalized(
+        ru = "Установлена актуальная версия",
+        en = "You're up to date"
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        ru = "Проверка обновлений отключена в офлайн-версии",
+        en = "Update checks are disabled in the offline edition"
+    )
+    val updateCheckFailedMsg = navLocalized(
+        ru = "Не удалось проверить обновления. Попробуйте позже.",
+        en = "Could not check for updates. Please try again later."
+    )
+    val updateSkippedMsg = navLocalized(
+        ru = "Проверка обновлений пропущена по расписанию",
+        en = "Update check skipped by schedule"
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        ru = "Недопустимая ссылка на релиз",
+        en = "Invalid release link"
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    ru = "Доступно обновление: $versionLabel",
+                    en = "Update available: $versionLabel"
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showNotice(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showNotice(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    updateChecker.checkIfScheduled(updatePreferences)
+                }
+                latestHandleUpdateOutcome(outcome, false)
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
 
     val agendaLabel = stringResource(R.string.tab_agenda)
     val monthLabel = stringResource(R.string.tab_month)
@@ -381,6 +667,7 @@ fun PharosCalendarApp(
         PharosCalendarTab.SETTINGS -> settingsLabel
     }
 
+    CompositionLocalProvider(LocalPharosHaptics provides haptics) {
     when {
         showAuditLog -> {
             BackHandler { showAuditLog = false }
@@ -407,15 +694,15 @@ fun PharosCalendarApp(
                     onBack = { showCloudSync = false },
                     onConnectGoogleDrive = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        showNotice(cloudSignInUnavailableMessage(isOfflineFlavor))
                     },
                     onConnectYandexDisk = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        showNotice(cloudSignInUnavailableMessage(isOfflineFlavor))
                     },
                     onOpenWebDavSetup = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        showNotice(cloudSignInUnavailableMessage(isOfflineFlavor))
                     },
                     onPickSafFolder = {
                         haptics.tick()
@@ -466,6 +753,13 @@ fun PharosCalendarApp(
                         .navigationBarsPadding()
                 )
             }
+        }
+
+        showHelpGuide -> {
+            BackHandler { showHelpGuide = false }
+            CalendarHelpGuideScreen(
+                onBack = { showHelpGuide = false }
+            )
         }
 
         else -> {
@@ -646,11 +940,42 @@ fun PharosCalendarApp(
                                         showAuditLog = true
                                     },
                                     onOpenDonation = {
-                                        if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
-                                            scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
+                                        openLinkWithFallback(SupportLinks.DONATION_URL)
+                                    },
+                                    onOpenAbout = { showAboutSheet = true },
+                                    onOpenHelpGuide = { showHelpGuide = true },
+                                    updateIntervalDays = updateIntervalDays,
+                                    updateLastCheckedMillis = updateLastCheckedMillis,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    updateStatusMessage = updateStatusMessage,
+                                    onUpdateIntervalChange = { days ->
+                                        updatePreferences.setIntervalDays(days)
+                                        updateIntervalDays = updatePreferences.getIntervalDays()
+                                    },
+                                    onCheckUpdateNow = {
+                                        if (isOfflineFlavor) {
+                                            updateStatusMessage = updateOfflineDisabledMsg
+                                        } else if (!isCheckingUpdate) {
+                                            scope.launch {
+                                                isCheckingUpdate = true
+                                                try {
+                                                    val outcome = withContext(Dispatchers.IO) {
+                                                        val result = updateChecker.checkForUpdate()
+                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                        }
+                                                        result
+                                                    }
+                                                    latestHandleUpdateOutcome(outcome, true)
+                                                } finally {
+                                                    isCheckingUpdate = false
+                                                }
+                                            }
                                         }
                                     },
-                                    onOpenAbout = { showAboutSheet = true }
+                                    onOpenReleasesPage = {
+                                        openLinkWithFallback(PHAROS_CALENDAR_RELEASES_URL)
+                                    }
                                 )
                             }
                         }
@@ -934,19 +1259,67 @@ fun PharosCalendarApp(
                 appName = appName,
                 versionName = BuildConfig.VERSION_NAME,
                 editionLabel = editionLabel,
-                onOpenUrl = { url ->
-                    if (!openExternalUrl(context, url)) {
-                        scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
-                    }
-                },
+                onOpenUrl = openLinkWithFallback,
                 onCopyText = { label, text ->
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
-                    scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
+                    showNotice(copiedMessage)
                 }
             )
         }
     }
+
+    val activeUpdateRelease = pendingUpdateRelease
+    if (activeUpdateRelease != null) {
+        PharosUpdateChangelogDialog(
+            currentVersion = BuildConfig.VERSION_NAME,
+            releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+            releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+            publishedAt = activeUpdateRelease.publishedAtIso,
+            changelogText = activeUpdateRelease.sanitizedChangelog,
+            onOpenRelease = {
+                val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                pendingUpdateRelease = null
+                if (safeUrl == null) {
+                    showNotice(updateInvalidUrlMsg)
+                } else {
+                    openLinkWithFallback(safeUrl)
+                }
+            },
+            onSkipVersion = {
+                updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                pendingUpdateRelease = null
+            },
+            onDismiss = {
+                pendingUpdateRelease = null
+            }
+        )
+    }
+    }
+}
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = Uri.parse(trimmed)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 @Composable
@@ -1022,6 +1395,13 @@ private fun VaultPassphraseDialog(
     var confirmPassphrase by remember(mode) { mutableStateOf("") }
     var visible by remember(mode) { mutableStateOf(false) }
 
+    DisposableEffect(mode) {
+        onDispose {
+            passphrase = ""
+            confirmPassphrase = ""
+        }
+    }
+
     val requiresConfirm = mode == PassphraseDialogMode.EXPORT_VAULT
     val requiresMinLength = mode != PassphraseDialogMode.IMPORT_VAULT
     val isTooShort = requiresMinLength && passphrase.isNotEmpty() && passphrase.length < minLength
@@ -1040,7 +1420,10 @@ private fun VaultPassphraseDialog(
     val bodyText = when (mode) {
         PassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.cal_passphrase_export_body, minLength)
         PassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.cal_passphrase_import_body)
-        PassphraseDialogMode.SYNC -> stringResource(R.string.cal_passphrase_sync_body, minLength)
+        PassphraseDialogMode.SYNC -> navLocalized(
+            ru = "Хранится только в памяти для шифрования резервной копии синхронизации (минимум $minLength символов).",
+            en = "Kept in memory only to encrypt your sync copy (at least $minLength characters)."
+        )
     }
     val confirmRes = when (mode) {
         PassphraseDialogMode.EXPORT_VAULT -> R.string.cal_passphrase_export_confirm

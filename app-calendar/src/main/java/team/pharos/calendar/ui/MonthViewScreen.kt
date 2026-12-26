@@ -60,11 +60,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -92,6 +90,7 @@ import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -147,7 +146,7 @@ fun MonthViewScreen(
     val displayZone = remember { ZoneId.systemDefault() }
     val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val today = remember(displayZone) { LocalDate.now(displayZone) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberPharosHaptics()
 
     val displayedMonth = uiState.displayedMonth
     val selectedDate = uiState.selectedDate
@@ -166,11 +165,11 @@ fun MonthViewScreen(
             displayedMonth = displayedMonth,
             locale = locale,
             onPrevMonth = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onNavigateMonth(-1)
             },
             onNextMonth = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onNavigateMonth(1)
             },
             onOpenDatePicker = onOpenDatePicker
@@ -198,11 +197,11 @@ fun MonthViewScreen(
             highlightWeekends = preferences.highlightWeekends,
             locale = locale,
             onSelectDate = { date ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onSelectDate(date)
             },
             onNavigateMonth = { delta ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onNavigateMonth(delta)
             },
             modifier = Modifier
@@ -224,7 +223,7 @@ fun MonthViewScreen(
             locale = locale,
             onEventClick = onEventClick,
             onToggleTask = { event ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onToggleTask(event)
             },
             onAddEvent = { onAddEventForDate(selectedDate) },
@@ -268,7 +267,7 @@ private fun MonthHeaderRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .defaultMinSize(minHeight = 40.dp)
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 .clip(RoundedCornerShape(PharosCornerRadius.chip))
                 .clickable(role = Role.Button, onClick = onOpenDatePicker)
                 .semantics {
@@ -816,7 +815,8 @@ private fun InlineDayAgendaPane(
                             ),
                             color = PharosTheme.colors.accentInk,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -825,7 +825,7 @@ private fun InlineDayAgendaPane(
             TextButton(
                 onClick = onAddEvent,
                 contentPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = 6.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -838,7 +838,8 @@ private fun InlineDayAgendaPane(
                     text = stringResource(R.string.calendar_month_add_event),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

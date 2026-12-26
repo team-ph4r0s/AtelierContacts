@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -122,11 +123,15 @@ fun CalendarDatePickerSheetContent(
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
                 Text(
                     text = stringResource(R.string.date_picker_cancel),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -135,12 +140,14 @@ fun CalendarDatePickerSheetContent(
                     val chosenDate = datePickerState.selectedDateMillis?.toUtcLocalDate() ?: initialDate
                     onSelectDate(chosenDate)
                 },
-                shape = RoundedCornerShape(PharosCornerRadius.control)
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(R.string.date_picker_confirm),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -167,6 +174,7 @@ private fun QuickJumpChipRow(
             FilterChip(
                 selected = isSelected,
                 onClick = { onJump(option.targetDate) },
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                 label = {
                     Text(
                         text = stringResource(option.labelResId),
@@ -174,7 +182,8 @@ private fun QuickJumpChipRow(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 shape = RoundedCornerShape(PharosCornerRadius.chip),

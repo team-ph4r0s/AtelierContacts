@@ -41,6 +41,9 @@ import team.pharos.calendar.data.parseLocalEventId
 import team.pharos.calendar.reminder.CalendarReminderScheduler
 import team.pharos.calendar.sync.CalendarSyncController
 import team.pharos.calendar.widget.CalendarWidgetUpdater
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
@@ -89,7 +92,24 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     private var refreshJob: Job? = null
     private var expansionJob: Job? = null
+    private var searchJob: Job? = null
     private var expansionVersion: Long = 0L
+    private var searchVersion: Long = 0L
+
+    private val eventSaveGuard = IdempotentActionGuard()
+    private val eventDeleteGuard = KeyedActionGuard<Long>()
+    private val eventRescheduleGuard = KeyedActionGuard<Long>()
+    private val eventDuplicateGuard = KeyedActionGuard<Long>()
+    private val taskToggleGuard = KeyedActionGuard<Long>()
+    private val calendarSaveGuard = IdempotentActionGuard()
+    private val calendarDeleteGuard = KeyedActionGuard<Long>()
+    private val templateSaveGuard = IdempotentActionGuard()
+    private val templateDeleteGuard = KeyedActionGuard<Long>()
+    private val icsImportGuard = IdempotentActionGuard()
+    private val icsExportGuard = IdempotentActionGuard()
+    private val vaultExportGuard = IdempotentActionGuard()
+    private val vaultImportGuard = IdempotentActionGuard()
+    private val syncGuard = IdempotentActionGuard()
 
     init {
         observeTemplates()
@@ -159,7 +179,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun onSearchQueryChange(query: String) {
         if (_uiState.value.searchQuery == query) return
         _uiState.update { current -> current.copy(searchQuery = query) }
-        scheduleExpansion()
+        scheduleSearchFilter()
     }
 
     fun updatePermissions(hasCalendar: Boolean, hasContacts: Boolean) {
@@ -181,13 +201,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            try {
+            val result = runCatchingCancellable {
                 val currentPrefs = _uiState.value.preferences
                 val calendars = repository.loadCalendars()
                 val events = repository.loadAllEvents(
                     includeSystem = currentPrefs.showSystemCalendars,
                     includeBirthdays = currentPrefs.showBirthdays
                 )
+                calendars to events
+            }
+            result.onSuccess { (calendars, events) ->
                 _uiState.update { state ->
                     state.copy(
                         calendars = calendars,
@@ -198,7 +221,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 scheduleExpansion()
-            } catch (_: Exception) {
+            }.onFailure {
                 _uiState.update { state ->
                     state.copy(
                         isLoading = false,
@@ -234,26 +257,30 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            try {
-                val trimmedTitle = event.title.trim().ifEmpty {
-                    text(ru = "Без названия", en = "Untitled")
+            eventSaveGuard.runOrSkip {
+                val result = runCatchingCancellable {
+                    val trimmedTitle = event.title.trim().ifEmpty {
+                        text(ru = "Без названия", en = "Untitled")
+                    }
+                    val normalized = event.copy(
+                        title = trimmedTitle,
+                        endEpochMillis = event.endEpochMillis.coerceAtLeast(event.startEpochMillis)
+                    )
+                    repository.saveLocalEvent(normalized)
                 }
-                val normalized = event.copy(
-                    title = trimmedTitle,
-                    endEpochMillis = event.endEpochMillis.coerceAtLeast(event.startEpochMillis)
-                )
-                repository.saveLocalEvent(normalized)
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = if (event.isTask) "Задача сохранена" else "Событие сохранено",
-                    en = if (event.isTask) "Task saved" else "Event saved"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось сохранить событие",
-                    en = "Failed to save event"
-                )
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = if (event.isTask) "Задача сохранена" else "Событие сохранено",
+                        en = if (event.isTask) "Task saved" else "Event saved"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось сохранить событие",
+                        en = "Failed to save event"
+                    )
+                }
             }
         }
     }
@@ -268,19 +295,23 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            try {
-                repository.deleteLocalEvent(localId)
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = if (event.isTask) "Задача удалена" else "Событие удалено",
-                    en = if (event.isTask) "Task deleted" else "Event deleted"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось удалить событие",
-                    en = "Failed to delete event"
-                )
+            eventDeleteGuard.runOrSkip(localId) {
+                val result = runCatchingCancellable {
+                    repository.deleteLocalEvent(localId)
+                }
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = if (event.isTask) "Задача удалена" else "Событие удалено",
+                        en = if (event.isTask) "Task deleted" else "Event deleted"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось удалить событие",
+                        en = "Failed to delete event"
+                    )
+                }
             }
         }
     }
@@ -293,26 +324,31 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        val guardKey = parseLocalEventId(event.id) ?: event.uid.hashCode().toLong()
         val safeEnd = newEndEpochMillis.coerceAtLeast(newStartEpochMillis)
         viewModelScope.launch {
-            try {
-                repository.saveLocalEvent(
-                    event.copy(
-                        startEpochMillis = newStartEpochMillis,
-                        endEpochMillis = safeEnd
+            eventRescheduleGuard.runOrSkip(guardKey) {
+                val result = runCatchingCancellable {
+                    repository.saveLocalEvent(
+                        event.copy(
+                            startEpochMillis = newStartEpochMillis,
+                            endEpochMillis = safeEnd
+                        )
                     )
-                )
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Событие перенесено",
-                    en = "Event rescheduled"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось перенести событие",
-                    en = "Failed to reschedule event"
-                )
+                }
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = "Событие перенесено",
+                        en = "Event rescheduled"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось перенести событие",
+                        en = "Failed to reschedule event"
+                    )
+                }
             }
         }
     }
@@ -325,26 +361,31 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        val guardKey = parseLocalEventId(event.id) ?: event.uid.hashCode().toLong()
         viewModelScope.launch {
-            try {
-                repository.saveLocalEvent(
-                    event.copy(
-                        id = "",
-                        uid = "${UUID.randomUUID()}@pharos.local",
-                        isCompleted = false
+            eventDuplicateGuard.runOrSkip(guardKey) {
+                val result = runCatchingCancellable {
+                    repository.saveLocalEvent(
+                        event.copy(
+                            id = "",
+                            uid = "${UUID.randomUUID()}@pharos.local",
+                            isCompleted = false
+                        )
                     )
-                )
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Событие продублировано",
-                    en = "Event duplicated"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось продублировать событие",
-                    en = "Failed to duplicate event"
-                )
+                }
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = "Событие продублировано",
+                        en = "Event duplicated"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось продублировать событие",
+                        en = "Failed to duplicate event"
+                    )
+                }
             }
         }
     }
@@ -360,15 +401,19 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
         val nextCompleted = !event.isCompleted
         viewModelScope.launch {
-            try {
-                repository.setTaskCompleted(localId, nextCompleted)
-                refreshAll()
-                refreshWidgets()
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось обновить статус задачи",
-                    en = "Failed to update task status"
-                )
+            taskToggleGuard.runOrSkip(localId) {
+                val result = runCatchingCancellable {
+                    repository.setTaskCompleted(localId, nextCompleted)
+                }
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось обновить статус задачи",
+                        en = "Failed to update task status"
+                    )
+                }
             }
         }
     }
@@ -383,19 +428,23 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            try {
-                repository.createLocalCalendar(trimmed, colorArgb)
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Календарь создан",
-                    en = "Calendar created"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось создать календарь",
-                    en = "Failed to create calendar"
-                )
+            calendarSaveGuard.runOrSkip {
+                val result = runCatchingCancellable {
+                    repository.createLocalCalendar(trimmed, colorArgb)
+                }
+                result.onSuccess {
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = "Календарь создан",
+                        en = "Calendar created"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось создать календарь",
+                        en = "Failed to create calendar"
+                    )
+                }
             }
         }
     }
@@ -418,31 +467,35 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            try {
-                val updated = withContext(Dispatchers.IO) {
-                    val existing = dao.getCalendarById(localId) ?: return@withContext false
-                    dao.updateCalendar(existing.copy(name = trimmed, colorArgb = colorArgb))
-                    true
+            calendarSaveGuard.runOrSkip {
+                val result = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val existing = dao.getCalendarById(localId) ?: return@withContext false
+                        dao.updateCalendar(existing.copy(name = trimmed, colorArgb = colorArgb))
+                        true
+                    }
                 }
-                if (!updated) {
+                result.onSuccess { updated ->
+                    if (!updated) {
+                        postSnackbar(
+                            ru = "Календарь не найден",
+                            en = "Calendar not found"
+                        )
+                        refreshAll()
+                    } else {
+                        refreshAll()
+                        refreshWidgets()
+                        postSnackbar(
+                            ru = "Календарь обновлён",
+                            en = "Calendar updated"
+                        )
+                    }
+                }.onFailure {
                     postSnackbar(
-                        ru = "Календарь не найден",
-                        en = "Calendar not found"
+                        ru = "Не удалось обновить календарь",
+                        en = "Failed to update calendar"
                     )
-                    refreshAll()
-                    return@launch
                 }
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Календарь обновлён",
-                    en = "Calendar updated"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось обновить календарь",
-                    en = "Failed to update calendar"
-                )
             }
         }
     }
@@ -464,52 +517,56 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
         val localId = calendar.localId ?: parseLocalCalendarId(calendar.id) ?: return
         viewModelScope.launch {
-            try {
-                val deletionError = withContext(Dispatchers.IO) {
-                    val localCalendars = dao.getCalendars()
-                    if (localCalendars.size <= 1) {
-                        return@withContext text(
-                            ru = "Нельзя удалить единственный локальный календарь",
-                            en = "Cannot delete the last local calendar"
-                        )
-                    }
-                    val target = localCalendars.firstOrNull { it.id == localId }
-                        ?: return@withContext text(
-                            ru = "Календарь не найден",
-                            en = "Calendar not found"
-                        )
-                    if (target.isDefault) {
-                        return@withContext text(
-                            ru = "Нельзя удалить основной календарь",
-                            en = "Cannot delete the default calendar"
-                        )
-                    }
-                    dao.getEvents()
-                        .asSequence()
-                        .filter { it.calendarId == localId }
-                        .forEach { entity ->
-                            CalendarReminderScheduler.cancelReminder(appContext, entity.id)
+            calendarDeleteGuard.runOrSkip(localId) {
+                val result = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val localCalendars = dao.getCalendars()
+                        if (localCalendars.size <= 1) {
+                            return@withContext text(
+                                ru = "Нельзя удалить единственный локальный календарь",
+                                en = "Cannot delete the last local calendar"
+                            )
                         }
-                    dao.deleteEventsForCalendar(localId)
-                    dao.deleteCalendar(localId)
-                    null
+                        val target = localCalendars.firstOrNull { it.id == localId }
+                            ?: return@withContext text(
+                                ru = "Календарь не найден",
+                                en = "Calendar not found"
+                            )
+                        if (target.isDefault) {
+                            return@withContext text(
+                                ru = "Нельзя удалить основной календарь",
+                                en = "Cannot delete the default calendar"
+                            )
+                        }
+                        dao.getEvents()
+                            .asSequence()
+                            .filter { it.calendarId == localId }
+                            .forEach { entity ->
+                                CalendarReminderScheduler.cancelReminder(appContext, entity.id)
+                            }
+                        dao.deleteEventsForCalendar(localId)
+                        dao.deleteCalendar(localId)
+                        null
+                    }
                 }
-                if (deletionError != null) {
-                    postInfoMessage(deletionError)
-                    refreshAll()
-                    return@launch
+                result.onSuccess { deletionError ->
+                    if (deletionError != null) {
+                        postInfoMessage(deletionError)
+                        refreshAll()
+                    } else {
+                        refreshAll()
+                        refreshWidgets()
+                        postSnackbar(
+                            ru = "Календарь удалён",
+                            en = "Calendar deleted"
+                        )
+                    }
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось удалить календарь",
+                        en = "Failed to delete calendar"
+                    )
                 }
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Календарь удалён",
-                    en = "Calendar deleted"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось удалить календарь",
-                    en = "Failed to delete calendar"
-                )
             }
         }
     }
@@ -524,10 +581,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
         scheduleExpansion()
         viewModelScope.launch {
-            try {
+            runCatchingCancellable {
                 repository.setCalendarVisible(calendar, visible)
                 refreshWidgets()
-            } catch (_: Exception) {
+            }.onFailure {
                 postSnackbar(
                     ru = "Не удалось обновить видимость календаря",
                     en = "Failed to update calendar visibility"
@@ -539,98 +596,90 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     fun exportIcsToUri(uri: Uri) {
         viewModelScope.launch {
-            val snapshot = _uiState.value
-            val eventsToExport = snapshot.allEvents.filter { it.source == CalendarSource.LOCAL }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val payload = IcsCodec.serialize(eventsToExport)
-                    val stream = appContext.contentResolver.openOutputStream(uri)
-                        ?: throw IOException("Unable to open output stream")
-                    stream.use { output ->
-                        output.write(payload)
-                        output.flush()
+            icsExportGuard.runOrSkip {
+                val eventsToExport = _uiState.value.allEvents.filter { it.source == CalendarSource.LOCAL }
+                val result = repository.exportEventsToIcs(uri, eventsToExport)
+                result.onSuccess { count ->
+                    postSnackbar(
+                        ru = "Экспортировано событий: $count",
+                        en = "Exported $count events"
+                    )
+                }.onFailure { error ->
+                    val message = if (error is IllegalArgumentException) {
+                        text(
+                            ru = "Файл экспорта превышает допустимый размер",
+                            en = "Export file exceeds the maximum allowed size"
+                        )
+                    } else {
+                        text(
+                            ru = "Не удалось экспортировать календарь",
+                            en = "Failed to export calendar"
+                        )
                     }
-                    eventsToExport.size
+                    _uiState.update { it.copy(pendingSnackbarMessage = message) }
                 }
-            }
-            result.onSuccess { count ->
-                postSnackbar(
-                    ru = "Экспортировано событий: $count",
-                    en = "Exported $count events"
-                )
-            }.onFailure { error ->
-                val message = if (error is IllegalArgumentException) {
-                    text(
-                        ru = "Файл экспорта превышает допустимый размер",
-                        en = "Export file exceeds the maximum allowed size"
-                    )
-                } else {
-                    text(
-                        ru = "Не удалось экспортировать календарь",
-                        en = "Failed to export calendar"
-                    )
-                }
-                _uiState.update { it.copy(pendingSnackbarMessage = message) }
             }
         }
     }
 
     fun importIcsFromUri(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = readBoundedUriBytes(uri)
-                    val calendars = repository.loadCalendars()
-                    val defaultLocalId = calendars
-                        .firstOrNull { it.source == CalendarSource.LOCAL && it.isDefault }?.localId
-                        ?: calendars.firstOrNull { it.source == CalendarSource.LOCAL }?.localId
-                        ?: 1L
-                    val parsedEvents = IcsCodec.parse(
-                        bytes = bytes,
-                        defaultCalendarId = formatLocalCalendarId(defaultLocalId),
-                        defaultZone = ZoneId.systemDefault()
-                    )
-                    var savedCount = 0
-                    val untitled = text(ru = "Без названия", en = "Untitled")
-                    for (parsed in parsedEvents) {
-                        val existing = dao.getEventByUid(parsed.uid)
-                        val candidate = parsed.copy(
-                            id = existing?.let { "local:${it.id}" } ?: "",
-                            title = parsed.title.trim().ifEmpty { untitled },
-                            endEpochMillis = parsed.endEpochMillis.coerceAtLeast(parsed.startEpochMillis),
-                            source = CalendarSource.LOCAL
+            icsImportGuard.runOrSkip {
+                _uiState.update { it.copy(isLoading = true) }
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatchingCancellable {
+                        val bytes = readBoundedUriBytes(uri)
+                        val calendars = repository.loadCalendars()
+                        val defaultLocalId = calendars
+                            .firstOrNull { it.source == CalendarSource.LOCAL && it.isDefault }?.localId
+                            ?: calendars.firstOrNull { it.source == CalendarSource.LOCAL }?.localId
+                            ?: 1L
+                        val parsedEvents = IcsCodec.parse(
+                            bytes = bytes,
+                            defaultCalendarId = formatLocalCalendarId(defaultLocalId),
+                            defaultZone = ZoneId.systemDefault()
                         )
-                        repository.saveLocalEvent(candidate)
-                        savedCount++
+                        var savedCount = 0
+                        val untitled = text(ru = "Без названия", en = "Untitled")
+                        for (parsed in parsedEvents) {
+                            val existing = dao.getEventByUid(parsed.uid)
+                            val candidate = parsed.copy(
+                                id = existing?.let { "local:${it.id}" } ?: "",
+                                title = parsed.title.trim().ifEmpty { untitled },
+                                endEpochMillis = parsed.endEpochMillis.coerceAtLeast(parsed.startEpochMillis),
+                                source = CalendarSource.LOCAL
+                            )
+                            repository.saveLocalEvent(candidate)
+                            savedCount++
+                        }
+                        savedCount
                     }
-                    savedCount
                 }
-            }
-            outcome.onSuccess { count ->
-                refreshAll()
-                refreshWidgets()
-                postSnackbar(
-                    ru = "Импортировано событий: $count",
-                    en = "Imported $count events"
-                )
-            }.onFailure { error ->
-                val message = if (error is IllegalArgumentException) {
-                    text(
-                        ru = "Файл слишком большой для импорта (макс. 4 МБ)",
-                        en = "ICS file is too large to import (max 4 MB)"
+                outcome.onSuccess { count ->
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = "Импортировано событий: $count",
+                        en = "Imported $count events"
                     )
-                } else {
-                    text(
-                        ru = "Не удалось импортировать файл ICS",
-                        en = "Failed to import ICS file"
-                    )
-                }
-                _uiState.update { state ->
-                    state.copy(
-                        isLoading = false,
-                        pendingSnackbarMessage = message
-                    )
+                }.onFailure { error ->
+                    val message = if (error is IllegalArgumentException) {
+                        text(
+                            ru = "Файл слишком большой для импорта (макс. 4 МБ)",
+                            en = "File is too large to import (max 4 MB)"
+                        )
+                    } else {
+                        text(
+                            ru = "Не удалось импортировать файл календаря",
+                            en = "Failed to import calendar file"
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = false,
+                            pendingSnackbarMessage = message
+                        )
+                    }
                 }
             }
         }
@@ -646,22 +695,26 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            try {
-                dao.upsertTemplate(
-                    template.copy(
-                        title = trimmed,
-                        durationMinutes = template.durationMinutes.coerceAtLeast(15)
+            templateSaveGuard.runOrSkip {
+                val result = runCatchingCancellable {
+                    repository.saveTemplate(
+                        template.copy(
+                            title = trimmed,
+                            durationMinutes = template.durationMinutes.coerceAtLeast(15)
+                        )
                     )
-                )
-                postSnackbar(
-                    ru = "Шаблон сохранён",
-                    en = "Template saved"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось сохранить шаблон",
-                    en = "Failed to save template"
-                )
+                }
+                result.onSuccess {
+                    postSnackbar(
+                        ru = "Шаблон сохранён",
+                        en = "Template saved"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось сохранить шаблон",
+                        en = "Failed to save template"
+                    )
+                }
             }
         }
     }
@@ -669,17 +722,21 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun deleteTemplate(template: EventTemplateEntity) {
         if (template.id <= 0L) return
         viewModelScope.launch {
-            try {
-                dao.deleteTemplate(template.id)
-                postSnackbar(
-                    ru = "Шаблон удалён",
-                    en = "Template deleted"
-                )
-            } catch (_: Exception) {
-                postSnackbar(
-                    ru = "Не удалось удалить шаблон",
-                    en = "Failed to delete template"
-                )
+            templateDeleteGuard.runOrSkip(template.id) {
+                val result = runCatchingCancellable {
+                    repository.deleteTemplate(template.id)
+                }
+                result.onSuccess {
+                    postSnackbar(
+                        ru = "Шаблон удалён",
+                        en = "Template deleted"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось удалить шаблон",
+                        en = "Failed to delete template"
+                    )
+                }
             }
         }
     }
@@ -695,19 +752,27 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        if (vaultExportGuard.isRunning) {
+            passphraseCopy.fill('\u0000')
+            return
+        }
         viewModelScope.launch {
             try {
-                val result = syncController.exportToSaf(uri, passphraseCopy)
-                result.onSuccess { count ->
-                    postSnackbar(
-                        ru = "Резервная копия сохранена (объектов: $count)",
-                        en = "Encrypted backup saved ($count items)"
-                    )
-                }.onFailure {
-                    postSnackbar(
-                        ru = "Не удалось сохранить резервную копию",
-                        en = "Failed to save encrypted backup"
-                    )
+                vaultExportGuard.runOrSkip {
+                    val result = runCatchingCancellable {
+                        syncController.exportToSaf(uri, passphraseCopy)
+                    }.getOrElse { Result.failure(it) }
+                    result.onSuccess { count ->
+                        postSnackbar(
+                            ru = "Резервная копия сохранена (записей: $count)",
+                            en = "Backup saved ($count items)"
+                        )
+                    }.onFailure {
+                        postSnackbar(
+                            ru = "Не удалось сохранить резервную копию",
+                            en = "Failed to save backup"
+                        )
+                    }
                 }
             } finally {
                 passphraseCopy.fill('\u0000')
@@ -726,34 +791,42 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        if (vaultImportGuard.isRunning) {
+            passphraseCopy.fill('\u0000')
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
             try {
-                val result = syncController.importFromSaf(uri, passphraseCopy)
-                result.onSuccess { count ->
-                    refreshAll()
-                    refreshWidgets()
-                    postSnackbar(
-                        ru = "Восстановлено объектов: $count",
-                        en = "Restored $count items"
-                    )
-                }.onFailure { error ->
-                    val message = if (error is DecryptionAuthException) {
-                        text(
-                            ru = "Неверная парольная фраза или повреждённый файл",
-                            en = "Wrong passphrase or corrupted backup file"
+                vaultImportGuard.runOrSkip {
+                    _uiState.update { it.copy(isLoading = true) }
+                    val result = runCatchingCancellable {
+                        syncController.importFromSaf(uri, passphraseCopy)
+                    }.getOrElse { Result.failure(it) }
+                    result.onSuccess { count ->
+                        refreshAll()
+                        refreshWidgets()
+                        postSnackbar(
+                            ru = "Восстановлено записей: $count",
+                            en = "Restored $count items"
                         )
-                    } else {
-                        text(
-                            ru = "Не удалось восстановить резервную копию",
-                            en = "Failed to restore encrypted backup"
-                        )
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            pendingSnackbarMessage = message
-                        )
+                    }.onFailure { error ->
+                        val message = if (error is DecryptionAuthException) {
+                            text(
+                                ru = "Неверная парольная фраза или повреждённый файл",
+                                en = "Wrong passphrase or corrupted backup file"
+                            )
+                        } else {
+                            text(
+                                ru = "Не удалось восстановить резервную копию",
+                                en = "Failed to restore backup"
+                            )
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                isLoading = false,
+                                pendingSnackbarMessage = message
+                            )
+                        }
                     }
                 }
             } finally {
@@ -817,31 +890,56 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             )
             return
         }
+        if (syncGuard.isRunning) {
+            passphraseCopy.fill('\u0000')
+            return
+        }
         viewModelScope.launch {
             try {
-                refreshSyncState(passphraseConfigured = true, isBusy = true)
-                val (result, itemCount) = syncController.syncWithSafBridge(passphraseCopy)
-                when (result) {
-                    is SyncResult.Success -> {
-                        refreshAll()
-                        refreshWidgets()
+                syncGuard.runOrSkip {
+                    refreshSyncState(passphraseConfigured = true, isBusy = true)
+                    val syncOutcome = runCatchingCancellable {
+                        syncController.syncWithSafBridge(passphraseCopy)
+                    }
+                    syncOutcome.onSuccess { (result, itemCount) ->
+                        when (result) {
+                            is SyncResult.Success -> {
+                                val conflictCount = result.conflicts.size
+                                _uiState.update { state -> state.copy(syncConflicts = result.conflicts) }
+                                refreshAll()
+                                refreshWidgets()
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                if (conflictCount > 0) {
+                                    postSnackbar(
+                                        ru = "Синхронизация завершена (записей: $itemCount, конфликтов: $conflictCount)",
+                                        en = "Sync completed ($itemCount items, $conflictCount conflicts)"
+                                    )
+                                } else {
+                                    postSnackbar(
+                                        ru = "Синхронизация завершена (записей: $itemCount)",
+                                        en = "Sync completed ($itemCount items)"
+                                    )
+                                }
+                            }
+                            is SyncResult.Skipped -> {
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                postInfoMessage(result.reason)
+                            }
+                            is SyncResult.Failure -> {
+                                refreshSyncState(
+                                    passphraseConfigured = true,
+                                    isBusy = false,
+                                    inlineError = result.message
+                                )
+                                postInfoMessage(result.message)
+                            }
+                        }
+                    }.onFailure {
                         refreshSyncState(passphraseConfigured = true, isBusy = false)
                         postSnackbar(
-                            ru = "Синхронизация завершена (объектов: $itemCount)",
-                            en = "Sync completed ($itemCount items)"
+                            ru = "Не удалось выполнить синхронизацию",
+                            en = "Failed to sync calendar"
                         )
-                    }
-                    is SyncResult.Skipped -> {
-                        refreshSyncState(passphraseConfigured = true, isBusy = false)
-                        postInfoMessage(result.reason)
-                    }
-                    is SyncResult.Failure -> {
-                        refreshSyncState(
-                            passphraseConfigured = true,
-                            isBusy = false,
-                            inlineError = result.message
-                        )
-                        postInfoMessage(result.message)
                     }
                 }
             } finally {
@@ -852,13 +950,14 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     fun clearAuditLog() {
         viewModelScope.launch {
-            try {
+            runCatchingCancellable {
                 syncController.clearAuditLog()
+            }.onSuccess {
                 postSnackbar(
                     ru = "Журнал сети очищен",
                     en = "Network audit log cleared"
                 )
-            } catch (_: Exception) {
+            }.onFailure {
                 postSnackbar(
                     ru = "Не удалось очистить журнал сети",
                     en = "Failed to clear network audit log"
@@ -870,13 +969,13 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun showOAuthNotConfiguredMessage() {
         if (syncController.isOfflineFlavor()) {
             postSnackbar(
-                ru = "Облачная синхронизация отключена в офлайн-версии. Используйте папку SAF или .phvault.",
-                en = "Cloud sync is disabled in Offline edition. Use a SAF folder or .phvault backup."
+                ru = "Облачная синхронизация недоступна в офлайн-версии. Используйте локальную папку или файл резервной копии.",
+                en = "Cloud sync isn't available in the offline edition. Use a local folder or a backup file."
             )
         } else {
             postSnackbar(
-                ru = "Облачный OAuth не настроен в этой сборке. Используйте папку SAF или .phvault.",
-                en = "Cloud OAuth is not configured in this build. Use a SAF folder or .phvault backup."
+                ru = "Облачное подключение пока недоступно. Используйте локальную папку или файл резервной копии.",
+                en = "Cloud connection isn't available yet. Use a local folder or a backup file."
             )
         }
     }
@@ -913,13 +1012,14 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         expansionJob?.cancel()
         expansionJob = viewModelScope.launch {
             val (expanded, byDate) = withContext(Dispatchers.Default) {
-                val filtered = filterEventsForDisplay(
+                // Keep searchQuery strictly out of shared occurrences so FreeSlotFinder,
+                // MonthView, TimeGrid, and YearHeatmap always see every visible busy event.
+                val visibleEvents = filterVisibleEvents(
                     events = snapshot.allEvents,
                     calendars = snapshot.calendars,
-                    preferences = snapshot.preferences,
-                    query = snapshot.searchQuery
+                    preferences = snapshot.preferences
                 )
-                val occurrences = expandAll(filtered, windowStart, windowEnd, displayZone)
+                val occurrences = expandAll(visibleEvents, windowStart, windowEnd, displayZone)
                 occurrences to occurrences.groupBy { it.displayDate }
             }
             if (version != expansionVersion) return@launch
@@ -929,35 +1029,72 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     occurrencesByDate = byDate
                 )
             }
+            scheduleSearchFilter()
         }
     }
 
-    private fun filterEventsForDisplay(
+    private fun scheduleSearchFilter() {
+        val snapshot = _uiState.value
+        val version = ++searchVersion
+        val locale = Locale.getDefault()
+
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val (filteredAgenda, matchingOccurrences) = withContext(Dispatchers.Default) {
+                val visibleEvents = filterVisibleEvents(
+                    events = snapshot.allEvents,
+                    calendars = snapshot.calendars,
+                    preferences = snapshot.preferences
+                )
+                val normalizedQuery = snapshot.searchQuery.trim().lowercase(locale)
+                if (normalizedQuery.isEmpty()) {
+                    visibleEvents to emptyList()
+                } else {
+                    val matchedEvents = visibleEvents.filter { event ->
+                        matchesSearchQuery(event, normalizedQuery, locale)
+                    }
+                    val matchedOccurrences = snapshot.expandedOccurrences.filter { occurrence ->
+                        matchesSearchQuery(occurrence.event, normalizedQuery, locale)
+                    }
+                    matchedEvents to matchedOccurrences
+                }
+            }
+            if (version != searchVersion) return@launch
+            _uiState.update { state ->
+                state.copy(
+                    filteredAgendaEvents = filteredAgenda,
+                    searchResults = matchingOccurrences
+                )
+            }
+        }
+    }
+
+    private fun filterVisibleEvents(
         events: List<CalendarEvent>,
         calendars: List<CalendarDescriptor>,
-        preferences: CalendarPreferences,
-        query: String
+        preferences: CalendarPreferences
     ): List<CalendarEvent> {
         val visibleCalendarIds = calendars.asSequence()
             .filter { it.isVisible }
             .mapTo(HashSet()) { it.id }
-        val normalizedQuery = query.trim().lowercase(Locale.ROOT)
         val filterByCalendars = calendars.isNotEmpty()
 
         return events.filter { event ->
             if (event.source == CalendarSource.BIRTHDAY && !preferences.showBirthdays) return@filter false
             if (event.source == CalendarSource.SYSTEM && !preferences.showSystemCalendars) return@filter false
             if (filterByCalendars && event.calendarId !in visibleCalendarIds) return@filter false
-            if (normalizedQuery.isNotEmpty()) {
-                val matches = event.title.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    event.description.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    event.location.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    event.attendees.any { it.lowercase(Locale.ROOT).contains(normalizedQuery) }
-                if (!matches) return@filter false
-            }
             true
         }
     }
+
+    private fun matchesSearchQuery(
+        event: CalendarEvent,
+        normalizedQuery: String,
+        locale: Locale
+    ): Boolean = event.title.lowercase(locale).contains(normalizedQuery) ||
+        event.description.lowercase(locale).contains(normalizedQuery) ||
+        event.location.lowercase(locale).contains(normalizedQuery) ||
+        event.attendees.any { it.lowercase(locale).contains(normalizedQuery) }
 
     private fun readBoundedUriBytes(uri: Uri): ByteArray {
         val stream = appContext.contentResolver.openInputStream(uri)

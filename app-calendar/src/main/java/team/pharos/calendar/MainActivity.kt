@@ -16,19 +16,23 @@ import team.pharos.calendar.ui.PharosCalendarApp
 import team.pharos.common.PharosStrictMode
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
-    private var pendingDeepLink by mutableStateOf<PharosDeepLink?>(null)
+    private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            pendingDeepLink = extractCalendarDeepLink(intent)
+            extractCalendarDeepLink(intent)?.let { link ->
+                pendingDeepLink = DeepLinkEvent.next(link)
+            }
         }
         enableEdgeToEdge()
         setContent {
@@ -39,12 +43,15 @@ class MainActivity : ComponentActivity() {
             var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
             val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
             val calendarViewModel: CalendarViewModel = viewModel()
+            val activeDeepLinkEvent = pendingDeepLink
 
             PharosTheme(
                 accent = PharosAppAccent.TEAL,
                 mode = themeMode,
-                dynamicColor = dynamicColor
+                dynamicColor = dynamicColor,
+                hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 PharosCalendarApp(
                     viewModel = calendarViewModel,
                     themeMode = themeMode,
@@ -66,8 +73,13 @@ class MainActivity : ComponentActivity() {
                         if (next) haptics.tick()
                     },
                     haptics = haptics,
-                    pendingDeepLink = pendingDeepLink,
-                    onDeepLinkConsumed = { pendingDeepLink = null }
+                    pendingDeepLink = activeDeepLinkEvent?.link,
+                    onDeepLinkConsumed = {
+                        val eventId = activeDeepLinkEvent?.id
+                        if (eventId != null && pendingDeepLink?.id == eventId) {
+                            pendingDeepLink = null
+                        }
+                    }
                 )
             }
         }
@@ -77,7 +89,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractCalendarDeepLink(intent)?.let { link ->
-            pendingDeepLink = link
+            pendingDeepLink = DeepLinkEvent.next(link)
         }
     }
 

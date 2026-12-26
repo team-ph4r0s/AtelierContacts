@@ -417,6 +417,50 @@ class TimeGridLayoutTest {
         assertEquals(195, fallBlock.endMinute)
     }
 
+    @Test
+    fun layoutDayGuaranteesZeroSameColumnOverlapAndIsolatedClusterWidth() {
+        val occurrences = listOf(
+            occ("a", "A", 9 * 60, 11 * 60),
+            occ("b", "B", 9 * 60 + 15, 10 * 60),
+            occ("c", "C", 9 * 60 + 30, 10 * 60 + 45),
+            occ("d", "D", 9 * 60 + 45, 11 * 60 + 30),
+            occ("e", "E", 10 * 60, 10 * 60 + 5),
+            occ("f", "F", 10 * 60 + 5, 10 * 60 + 10),
+            occ("solo", "Solo", 14 * 60, 15 * 60)
+        )
+
+        val blocks = TimeGridLayoutEngine.layoutDay(baseDate, occurrences, ZoneOffset.UTC)
+        assertEquals(occurrences.size, blocks.size)
+
+        for (block in blocks) {
+            assertTrue("Expected 0 <= startMinute < endMinute <= 1440 for $block",
+                block.startMinute in 0 until block.endMinute &&
+                    block.endMinute <= TimeGridLayoutEngine.MINUTES_PER_DAY
+            )
+            assertTrue("Expected 0 <= column < totalColumns for $block",
+                block.column in 0 until block.totalColumns
+            )
+        }
+
+        for (i in blocks.indices) {
+            for (j in i + 1 until blocks.size) {
+                val first = blocks[i]
+                val second = blocks[j]
+                if (first.column == second.column) {
+                    val disjoint = first.endMinute <= second.startMinute || second.endMinute <= first.startMinute
+                    assertTrue(
+                        "Blocks sharing column ${first.column} must not overlap: $first vs $second",
+                        disjoint
+                    )
+                }
+            }
+        }
+
+        val solo = blocks.single { it.occurrence.event.id == "solo" }
+        assertEquals(0, solo.column)
+        assertEquals(1, solo.totalColumns)
+    }
+
     private fun occ(
         id: String,
         title: String,

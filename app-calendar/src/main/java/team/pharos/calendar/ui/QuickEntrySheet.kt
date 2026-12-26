@@ -64,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -103,7 +104,6 @@ import team.pharos.calendar.core.QuickEntryChip
 import team.pharos.calendar.core.QuickEntryChipKind
 import team.pharos.calendar.data.EventTemplateEntity
 import team.pharos.design.haptics.rememberPharosHaptics
-import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -138,10 +138,10 @@ private val SelectedBorderWidth = 1.dp
 private val CalendarDotSize = 9.dp
 private val ChipIconSize = 14.dp
 private val ButtonIconSize = 18.dp
-private val TemplateChipMinHeight = 36.dp
-private val TemplateDeleteTouchSize = 28.dp
+private val TemplateChipMinHeight = PharosSpacing.minTouchTarget
+private val TemplateDeleteTouchSize = PharosSpacing.minTouchTarget
 private val TemplateDeleteIconSize = 14.dp
-private val ActionButtonMinHeight = 48.dp
+private val ActionButtonMinHeight = PharosSpacing.minTouchTarget
 
 @Immutable
 private data class ChipVisualStyle(
@@ -172,14 +172,19 @@ fun QuickEntrySheetContent(
     }
     val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val displayZone = remember { ZoneId.systemDefault() }
-    val hapticsEnabled = remember(context) { PharosDesignPreferences(context).hapticsEnabled }
-    val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
+    val haptics = rememberPharosHaptics()
     val anchorTime = remember(anchorDate) { LocalTime.now() }
 
     val focusRequester = remember { FocusRequester() }
-    var inputValue by remember { mutableStateOf(TextFieldValue("")) }
-    var appliedTemplate by remember { mutableStateOf<EventTemplateEntity?>(null) }
-    var templateToDelete by remember { mutableStateOf<EventTemplateEntity?>(null) }
+    var inputValue by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    var appliedTemplateId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var templateToDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val appliedTemplate = remember(templates, appliedTemplateId) {
+        templates.firstOrNull { it.id == appliedTemplateId }
+    }
+    val templateToDelete = remember(templates, templateToDeleteId) {
+        templates.firstOrNull { it.id == templateToDeleteId }
+    }
 
     val writableCalendars = remember(calendars) {
         calendars.filter { it.source == CalendarSource.LOCAL && it.isWritable }
@@ -189,7 +194,7 @@ fun QuickEntrySheetContent(
             ?: writableCalendars.firstOrNull()?.id
             ?: DEFAULT_LOCAL_CALENDAR_ID
     }
-    var selectedCalendarId by remember { mutableStateOf(defaultCalendarId) }
+    var selectedCalendarId by rememberSaveable { mutableStateOf(defaultCalendarId) }
 
     LaunchedEffect(writableCalendars, defaultCalendarId) {
         if (writableCalendars.isNotEmpty() && writableCalendars.none { it.id == selectedCalendarId }) {
@@ -250,12 +255,11 @@ fun QuickEntrySheetContent(
 
     val submitQuickEntry = {
         if (canSave) {
-            haptics.confirm()
             onSaveEvent(buildCalendarEvent())
         }
     }
 
-    val summaryLine = formatSummaryLine(
+    val summaryPreview = formatSummaryPreview(
         parsed = effectiveParsed,
         anchorDate = anchorDate,
         locale = locale,
@@ -279,7 +283,7 @@ fun QuickEntrySheetContent(
             onValueChange = { updated ->
                 inputValue = updated
                 if (updated.text.isBlank()) {
-                    appliedTemplate = null
+                    appliedTemplateId = null
                 }
             },
             modifier = Modifier
@@ -298,7 +302,7 @@ fun QuickEntrySheetContent(
                         onClick = {
                             haptics.tick()
                             inputValue = TextFieldValue("")
-                            appliedTemplate = null
+                            appliedTemplateId = null
                         },
                         modifier = Modifier.size(PharosSpacing.minTouchTarget)
                     ) {
@@ -364,7 +368,8 @@ fun QuickEntrySheetContent(
                 }
 
                 SummaryBanner(
-                    summaryText = summaryLine,
+                    titleLine = summaryPreview.titleLine,
+                    scheduleLine = summaryPreview.scheduleLine,
                     accentColor = selectedCalendar?.colorArgb.toComposeColorOr(MaterialTheme.colorScheme.primary)
                 )
             }
@@ -389,10 +394,10 @@ fun QuickEntrySheetContent(
             canSaveTemplate = canSaveTemplate,
             onApplyTemplate = { template ->
                 haptics.tick()
-                if (appliedTemplate?.id == template.id) {
-                    appliedTemplate = null
+                if (appliedTemplateId == template.id) {
+                    appliedTemplateId = null
                 } else {
-                    appliedTemplate = template
+                    appliedTemplateId = template.id
                     val nextText = template.title.trim()
                     inputValue = TextFieldValue(
                         text = nextText,
@@ -405,7 +410,7 @@ fun QuickEntrySheetContent(
             },
             onRequestDeleteTemplate = { template ->
                 haptics.tick()
-                templateToDelete = template
+                templateToDeleteId = template.id
             },
             onSaveCurrentAsTemplate = {
                 if (canSaveTemplate) {
@@ -433,7 +438,6 @@ fun QuickEntrySheetContent(
         QuickEntryActionRow(
             canSave = canSave,
             onMoreOptions = {
-                haptics.tick()
                 onOpenFullEditor(buildCalendarEvent())
             },
             onAdd = submitQuickEntry
@@ -445,13 +449,13 @@ fun QuickEntrySheetContent(
             templateTitle = pending.title,
             onConfirm = {
                 haptics.warning()
-                if (appliedTemplate?.id == pending.id) {
-                    appliedTemplate = null
+                if (appliedTemplateId == pending.id) {
+                    appliedTemplateId = null
                 }
-                templateToDelete = null
+                templateToDeleteId = null
                 onDeleteTemplate(pending)
             },
-            onDismiss = { templateToDelete = null }
+            onDismiss = { templateToDeleteId = null }
         )
     }
 }
@@ -524,9 +528,16 @@ private fun ParsedPreviewChip(
     }
 }
 
+@Immutable
+private data class QuickEntrySummaryPreview(
+    val titleLine: String,
+    val scheduleLine: String
+)
+
 @Composable
 private fun SummaryBanner(
-    summaryText: String,
+    titleLine: String,
+    scheduleLine: String,
     accentColor: Color
 ) {
     Surface(
@@ -546,16 +557,29 @@ private fun SummaryBanner(
                     .clip(CircleShape)
                     .background(accentColor)
             )
-            Text(
-                text = summaryText,
-                style = PharosTextStyles.tabularNumberBody.copy(
-                    fontWeight = FontWeight.Medium
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = titleLine,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = scheduleLine,
+                    style = PharosTextStyles.tabularNumberCaption.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -575,6 +599,8 @@ private fun CalendarSelectorStrip(
             text = stringResource(R.string.editor_section_calendar),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PharosSpacing.xxs)
         )
         LazyRow(
@@ -588,6 +614,7 @@ private fun CalendarSelectorStrip(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onSelect(calendar) },
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                     leadingIcon = {
                         Box(
                             modifier = Modifier
@@ -647,6 +674,8 @@ private fun TemplatesStrip(
                 text = stringResource(R.string.quick_entry_templates_label),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = PharosSpacing.xxs)
             )
         }
@@ -733,7 +762,8 @@ private fun TemplateChip(
                     style = PharosTextStyles.tabularNumberCaption,
                     color = contentColor.copy(alpha = 0.72f),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Box(
@@ -872,24 +902,45 @@ private fun DeleteTemplateConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = stringResource(R.string.quick_entry_delete_template_title))
+            Text(
+                text = stringResource(R.string.quick_entry_delete_template_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         },
         text = {
-            Text(text = stringResource(R.string.quick_entry_delete_template_message, templateTitle))
+            Text(
+                text = stringResource(R.string.quick_entry_delete_template_message, templateTitle),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            )
         },
         confirmButton = {
             TextButton(
                 onClick = onConfirm,
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = PharosTheme.colors.danger
-                )
+                ),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.event_detail_delete_confirm))
+                Text(
+                    text = stringResource(R.string.event_detail_delete_confirm),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.event_detail_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.event_detail_cancel),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -978,21 +1029,21 @@ private fun buildPreviewChips(
     appliedTemplate: EventTemplateEntity?
 ): List<QuickEntryChip> {
     val result = parsed.detectedChips.toMutableList()
-    if (appliedTemplate == null) return result
-
     val existingKinds = result.map { it.kind }.toSet()
-    if (QuickEntryChipKind.DURATION !in existingKinds &&
-        (!effectiveParsed.isAllDay || QuickEntryChipKind.TIME !in existingKinds)
-    ) {
+
+    if (!effectiveParsed.isAllDay && QuickEntryChipKind.DURATION !in existingKinds) {
         val durationLabel = formatDurationLabel(
             durationMinutes = effectiveParsed.durationMinutes
                 ?: NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES,
-            isAllDay = effectiveParsed.isAllDay
+            isAllDay = false
         )
         if (durationLabel.isNotEmpty()) {
             result += QuickEntryChip(QuickEntryChipKind.DURATION, durationLabel)
         }
     }
+
+    if (appliedTemplate == null) return result
+
     if (QuickEntryChipKind.LOCATION !in existingKinds && effectiveParsed.location.isNotBlank()) {
         result += QuickEntryChip(QuickEntryChipKind.LOCATION, effectiveParsed.location.trim())
     }
@@ -1006,41 +1057,52 @@ private fun buildPreviewChips(
 }
 
 @Composable
-private fun formatSummaryLine(
+private fun formatSummaryPreview(
     parsed: ParsedQuickEntry,
     anchorDate: LocalDate,
     locale: Locale,
     use24Hour: Boolean
-): String {
+): QuickEntrySummaryPreview {
     val titleText = parsed.title.trim().ifEmpty { stringResource(R.string.agenda_event_untitled) }
+    val titleWithKind = if (parsed.isTask) {
+        stringResource(R.string.quick_entry_summary_pair, stringResource(R.string.editor_type_task), titleText)
+    } else {
+        titleText
+    }
     val dateLabel = formatRelativeDateLabel(parsed.date, anchorDate, locale)
-    val startMinutes = parsed.startMinutes
-    val whenPart = if (parsed.isAllDay || startMinutes == null) {
+    val whenPart = if (parsed.isAllDay) {
         stringResource(R.string.quick_entry_summary_pair, dateLabel, stringResource(R.string.calendar_all_day))
     } else {
-        val startMin = startMinutes.coerceIn(0, MINUTES_PER_DAY - 1)
+        val startMin = (parsed.startMinutes ?: (NaturalLanguageEventParser.DEFAULT_START_HOUR * MINUTES_PER_HOUR))
+            .coerceIn(0, MINUTES_PER_DAY - 1)
         val resolvedDuration = (parsed.durationMinutes
             ?: NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES)
-            .coerceAtLeast(MIN_TEMPLATE_DURATION_MINUTES)
-        val endMin = (startMin + resolvedDuration) % MINUTES_PER_DAY
+            .coerceAtLeast(1)
+        val endMinRaw = startMin + resolvedDuration
+        val dayOffset = endMinRaw / MINUTES_PER_DAY
+        val endMin = endMinRaw % MINUTES_PER_DAY
         val timeFormatter = DateTimeFormatter.ofPattern(
             if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
             locale
         )
         val startText = LocalTime.of(startMin / MINUTES_PER_HOUR, startMin % MINUTES_PER_HOUR)
             .format(timeFormatter)
-        val endText = LocalTime.of(endMin / MINUTES_PER_HOUR, endMin % MINUTES_PER_HOUR)
+        val endBaseText = LocalTime.of(endMin / MINUTES_PER_HOUR, endMin % MINUTES_PER_HOUR)
             .format(timeFormatter)
+        val endText = if (dayOffset > 0) "$endBaseText (+${dayOffset}d)" else endBaseText
         val rangeText = stringResource(R.string.quick_entry_time_range, startText, endText)
-        stringResource(R.string.quick_entry_summary_pair, dateLabel, rangeText)
+        val durationLabel = formatDurationLabel(resolvedDuration, isAllDay = false)
+        val rangeWithDuration = if (durationLabel.isNotEmpty()) {
+            stringResource(R.string.quick_entry_summary_pair, rangeText, durationLabel)
+        } else {
+            rangeText
+        }
+        stringResource(R.string.quick_entry_summary_pair, dateLabel, rangeWithDuration)
     }
-
-    val titleWithKind = if (parsed.isTask) {
-        stringResource(R.string.quick_entry_summary_pair, stringResource(R.string.editor_type_task), titleText)
-    } else {
-        titleText
-    }
-    return stringResource(R.string.quick_entry_summary_pair, titleWithKind, whenPart)
+    return QuickEntrySummaryPreview(
+        titleLine = titleWithKind,
+        scheduleLine = whenPart
+    )
 }
 
 @Composable

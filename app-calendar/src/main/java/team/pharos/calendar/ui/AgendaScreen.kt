@@ -258,7 +258,6 @@ fun AgendaScreen(
                                     shortSameYearFormatter = shortSameYearFormatter,
                                     shortOtherYearFormatter = shortOtherYearFormatter,
                                     onAddClick = {
-                                        haptics.tick()
                                         onAddEventForDate(section.date)
                                     }
                                 )
@@ -273,14 +272,12 @@ fun AgendaScreen(
                                             description = stringResource(R.string.agenda_empty_description),
                                             actionLabel = stringResource(R.string.agenda_add_event),
                                             onAction = {
-                                                haptics.tick()
                                                 onAddEventForDate(today)
                                             }
                                         )
                                     } else {
                                         EmptyTodayRow(
                                             onClick = {
-                                                haptics.tick()
                                                 onAddEventForDate(section.date)
                                             }
                                         )
@@ -746,7 +743,8 @@ private fun JumpToTodayPill(
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
             Icon(
                 imageVector = icon,

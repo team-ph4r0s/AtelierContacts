@@ -6,6 +6,7 @@ import team.pharos.calendar.core.CalendarDescriptor
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.data.EventTemplateEntity
+import team.pharos.sync.model.SyncConflict
 
 enum class CalendarViewMode {
     AGENDA,
@@ -39,11 +40,14 @@ data class CalendarUiState(
     val allEvents: List<CalendarEvent> = emptyList(),
     val expandedOccurrences: List<ExpandedOccurrence> = emptyList(),
     val occurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>> = emptyMap(),
+    val filteredAgendaEvents: List<CalendarEvent> = emptyList(),
+    val searchResults: List<ExpandedOccurrence> = emptyList(),
     val templates: List<EventTemplateEntity> = emptyList(),
     val searchQuery: String = "",
     val preferences: CalendarPreferences = CalendarPreferences(),
     val isLoading: Boolean = false,
     val hasCalendarPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
+    val syncConflicts: List<SyncConflict> = emptyList(),
     val pendingSnackbarMessage: String? = null
 )

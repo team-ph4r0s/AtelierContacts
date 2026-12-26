@@ -60,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -104,6 +105,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.CalendarSource
@@ -154,12 +156,12 @@ private val MinEventBlockHeight = 18.dp
 private val TimeVisibleBlockHeight = 34.dp
 private val LocationVisibleBlockHeight = 52.dp
 private val ResizeHandleVisibleHeight = 28.dp
-private val ResizeHandleTouchHeight = 14.dp
+private val ResizeHandleTouchHeight = 48.dp
 private val ResizeHandlePillWidth = 22.dp
 private val ResizeHandlePillHeight = 2.5.dp
 private val AllDayChipHeight = 18.dp
 private val DayNumberCircleSize = 26.dp
-private val ModeChipHeight = 32.dp
+private val ModeChipVisualHeight = 32.dp
 private val PreviewElevation = 6.dp
 private val HalfHourDashIntervals = floatArrayOf(6f, 6f)
 
@@ -258,6 +260,7 @@ fun TimeGridScreen(
         dayPartitions.any { it.allDay.isNotEmpty() }
     }
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
     val hourHeightDp = hourHeightDpFloat.dp
     val isTodayVisible = remember(visibleDates, today) { visibleDates.contains(today) }
 
@@ -294,6 +297,12 @@ fun TimeGridScreen(
             onJumpToday = {
                 haptics.tick()
                 onSelectDate(today)
+                val targetMinutes = (nowMinutes - NOW_SCROLL_LEAD_MINUTES)
+                    .coerceIn(0, (HOURS_PER_DAY - 1) * 60)
+                val targetPx = with(density) { (hourHeightDp * (targetMinutes / 60f)).roundToPx() }
+                coroutineScope.launch {
+                    scrollState.animateScrollTo(targetPx)
+                }
             }
         )
 
@@ -376,10 +385,7 @@ fun TimeGridScreen(
                 haptics.tick()
                 onEventClick(occ)
             },
-            onCreateEventAt = { date, minutes ->
-                haptics.tick()
-                onCreateEventAt(date, minutes)
-            },
+            onCreateEventAt = onCreateEventAt,
             onRescheduleEvent = onRescheduleEvent,
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,14 +455,15 @@ private fun TimeGridHeaderBar(
         if (!isTodayVisible) {
             TextButton(
                 onClick = onJumpToday,
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(R.string.calendar_today),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -515,33 +522,40 @@ private fun TimeGridModeStrip(
 
             Box(
                 modifier = Modifier
-                    .heightIn(min = ModeChipHeight)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.pill))
-                    .background(bgColor)
-                    .border(
-                        width = if (isSelected) 1.dp else HairlineWidth,
-                        color = borderColor,
-                        shape = RoundedCornerShape(PharosCornerRadius.pill)
-                    )
                     .selectable(
                         selected = isSelected,
                         role = Role.Tab,
                         onClick = { onSelectMode(mode) }
                     )
-                    .semantics { selected = isSelected }
-                    .padding(horizontal = PharosSpacing.sm, vertical = 4.dp),
+                    .semantics { selected = isSelected },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = stringResource(labelRes),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = inkColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = ModeChipVisualHeight)
+                        .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                        .background(bgColor)
+                        .border(
+                            width = if (isSelected) 1.dp else HairlineWidth,
+                            color = borderColor,
+                            shape = RoundedCornerShape(PharosCornerRadius.pill)
+                        )
+                        .padding(horizontal = PharosSpacing.sm, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = inkColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -625,6 +639,7 @@ private fun TimeGridDayHeaderRow(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button, onClick = { onSelectDate(date) })
                     .semantics {
@@ -633,7 +648,7 @@ private fun TimeGridDayHeaderRow(
                     }
                     .padding(vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
             ) {
                 Text(
                     text = shortWeekday,
@@ -1556,6 +1571,7 @@ private fun DragPreviewBlock(
                 color = MaterialTheme.colorScheme.inverseOnSurface,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
             )
         }
@@ -1600,6 +1616,7 @@ private fun AllDayOverflowSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = PharosSpacing.md)
                 .padding(bottom = PharosSpacing.xl),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
@@ -1612,6 +1629,8 @@ private fun AllDayOverflowSheet(
                     text = stringResource(R.string.timegrid_all_day_overflow_title, dateLabel),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
                         .semantics { heading() }
@@ -1638,7 +1657,7 @@ private fun AllDayOverflowSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                         .clip(RoundedCornerShape(PharosCornerRadius.control))
                         .background(PharosTheme.colors.surfaceSubtle)
                         .clickable(role = Role.Button, onClick = { onEventClick(occurrence) })

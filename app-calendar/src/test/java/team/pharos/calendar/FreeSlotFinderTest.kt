@@ -355,6 +355,100 @@ class FreeSlotFinderTest {
         assertSlot(slots[1], baseDate.plusDays(1), 11, 30, 18, 0, 390)
     }
 
+    @Test
+    fun allBusyEventsBlockSlotsRegardlessOfTitleOrMetadata() {
+        val alphaBusy = occurrence(
+            id = "alpha",
+            date = baseDate,
+            startHour = 10,
+            startMin = 0,
+            endHour = 11,
+            endMin = 0
+        )
+        val unrelatedBusy = occurrence(
+            id = "dentist",
+            date = baseDate,
+            startHour = 13,
+            startMin = 0,
+            endHour = 15,
+            endMin = 0
+        )
+        val privateBusy = occurrence(
+            id = "hidden-context",
+            date = baseDate,
+            startHour = 16,
+            startMin = 0,
+            endHour = 17,
+            endMin = 0
+        )
+        val allOccurrences = listOf(alphaBusy, unrelatedBusy, privateBusy)
+
+        val slots = FreeSlotFinder.findSlots(
+            occurrences = allOccurrences,
+            startDate = baseDate,
+            daysToSearch = 1,
+            durationMinutes = 30,
+            workStartHour = 9,
+            workEndHour = 18,
+            zone = zone,
+            nowEpochMillis = beforeBaseDayMillis
+        )
+
+        assertEquals(4, slots.size)
+        assertSlot(slots[0], baseDate, 9, 0, 10, 0, 60)
+        assertSlot(slots[1], baseDate, 11, 0, 13, 0, 120)
+        assertSlot(slots[2], baseDate, 15, 0, 16, 0, 60)
+        assertSlot(slots[3], baseDate, 17, 0, 18, 0, 60)
+        for (slot in slots) {
+            for (busy in allOccurrences) {
+                assertTrue(
+                    "Free slot $slot must not overlap busy occurrence ${busy.event.id}",
+                    slot.endEpochMillis <= busy.startEpochMillis || slot.startEpochMillis >= busy.endEpochMillis
+                )
+            }
+        }
+    }
+
+    @Test
+    fun zeroLengthAndInvertedOccurrencesDoNotBlockFreeSlots() {
+        val occurrences = listOf(
+            occurrence(id = "zero", date = baseDate, startHour = 10, startMin = 0, endHour = 10, endMin = 0),
+            occurrence(id = "inverted", date = baseDate, startHour = 14, startMin = 0, endHour = 13, endMin = 0)
+        )
+
+        val slots = FreeSlotFinder.findSlots(
+            occurrences = occurrences,
+            startDate = baseDate,
+            daysToSearch = 1,
+            durationMinutes = 30,
+            workStartHour = 9,
+            workEndHour = 18,
+            zone = zone,
+            nowEpochMillis = beforeBaseDayMillis
+        )
+
+        assertEquals(1, slots.size)
+        assertSlot(slots[0], baseDate, 9, 0, 18, 0, 540)
+    }
+
+    @Test
+    fun fullyBookedWorkWindowReturnsNoSlots() {
+        val slots = FreeSlotFinder.findSlots(
+            occurrences = listOf(
+                occurrence(id = "full-day-block", date = baseDate, startHour = 8, startMin = 0, endHour = 19, endMin = 0)
+            ),
+            startDate = baseDate,
+            daysToSearch = 1,
+            durationMinutes = 15,
+            workStartHour = 9,
+            workEndHour = 18,
+            zone = zone,
+            nowEpochMillis = beforeBaseDayMillis
+        )
+
+        assertTrue(slots.isEmpty())
+    }
+
     private fun occurrence(
         id: String,
         date: LocalDate,

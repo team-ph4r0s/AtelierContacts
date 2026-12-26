@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,7 +65,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,7 +81,6 @@ import team.pharos.calendar.core.CalendarSource
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
-import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -147,9 +146,7 @@ fun CalendarManagerSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val hapticsEnabled = remember(context) { PharosDesignPreferences(context).hapticsEnabled }
-    val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
+    val haptics = rememberPharosHaptics()
 
     val localCalendars = remember(calendars) {
         calendars.filter { it.source == CalendarSource.LOCAL }
@@ -198,10 +195,7 @@ fun CalendarManagerSheetContent(
         ) {
             LocalCalendarsSection(
                 calendars = localCalendars,
-                onToggleVisibility = { calendar, visible ->
-                    haptics.tick()
-                    onToggleCalendarVisibility(calendar, visible)
-                },
+                onToggleVisibility = onToggleCalendarVisibility,
                 onEditClick = { calendar ->
                     haptics.tick()
                     editorState = CalendarEditorDialogState(
@@ -226,18 +220,9 @@ fun CalendarManagerSheetContent(
                 systemCalendars = systemCalendars,
                 showSystemCalendars = showSystemCalendars,
                 showBirthdays = showBirthdays,
-                onToggleShowSystemCalendars = { enabled ->
-                    haptics.tick()
-                    onToggleShowSystemCalendars(enabled)
-                },
-                onToggleCalendarVisibility = { calendar, visible ->
-                    haptics.tick()
-                    onToggleCalendarVisibility(calendar, visible)
-                },
-                onToggleShowBirthdays = { enabled ->
-                    haptics.tick()
-                    onToggleShowBirthdays(enabled)
-                }
+                onToggleShowSystemCalendars = onToggleShowSystemCalendars,
+                onToggleCalendarVisibility = onToggleCalendarVisibility,
+                onToggleShowBirthdays = onToggleShowBirthdays
             )
         }
     }
@@ -247,8 +232,8 @@ fun CalendarManagerSheetContent(
         CalendarEditorDialog(
             state = activeEditor,
             onDismiss = { editorState = null },
+            onSelectColor = { haptics.tick() },
             onConfirm = { trimmedName, colorArgb ->
-                haptics.tick()
                 val target = activeEditor.editingCalendar
                 if (target == null) {
                     onCreateCalendar(trimmedName, colorArgb)
@@ -266,7 +251,6 @@ fun CalendarManagerSheetContent(
             calendarName = pendingDelete.name,
             onDismiss = { calendarPendingDelete = null },
             onConfirm = {
-                haptics.tick()
                 onDeleteCalendar(pendingDelete)
                 calendarPendingDelete = null
             }
@@ -437,6 +421,7 @@ private fun DefaultCalendarBadge() {
             color = badgeFg,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 horizontal = BadgeHorizontalPadding,
                 vertical = BadgeVerticalPadding
@@ -588,7 +573,7 @@ private fun MasterToggleRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -691,6 +676,7 @@ private fun CalendarColorDot(
 private fun CalendarEditorDialog(
     state: CalendarEditorDialogState,
     onDismiss: () -> Unit,
+    onSelectColor: () -> Unit,
     onConfirm: (name: String, colorArgb: Int) -> Unit
 ) {
     val isEditing = state.editingCalendar != null
@@ -714,12 +700,16 @@ private fun CalendarEditorDialog(
                         R.string.cal_manager_dialog_create_title
                     }
                 ),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
                 OutlinedTextField(
@@ -753,21 +743,25 @@ private fun CalendarEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                     ) {
                         Text(
                             text = stringResource(R.string.cal_manager_field_color_label),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (selectedSwatch != null) {
                             Text(
                                 text = stringResource(selectedSwatch.labelResId),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -783,7 +777,12 @@ private fun CalendarEditorDialog(
                             ColorSwatchOption(
                                 swatch = swatch,
                                 selected = selectedColorArgb == swatch.argb,
-                                onSelect = { selectedColorArgb = swatch.argb }
+                                onSelect = {
+                                    if (selectedColorArgb != swatch.argb) {
+                                        onSelectColor()
+                                        selectedColorArgb = swatch.argb
+                                    }
+                                }
                             )
                         }
                     }
@@ -797,7 +796,8 @@ private fun CalendarEditorDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+                ),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(
@@ -806,13 +806,24 @@ private fun CalendarEditorDialog(
                         } else {
                             R.string.cal_manager_action_create
                         }
-                    )
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.editor_action_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.editor_action_cancel),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -893,14 +904,17 @@ private fun DeleteCalendarConfirmDialog(
         title = {
             Text(
                 text = stringResource(R.string.cal_manager_delete_title),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
             Text(
                 text = stringResource(R.string.cal_manager_delete_message, calendarName),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.verticalScroll(rememberScrollState())
             )
         },
         confirmButton = {
@@ -909,14 +923,28 @@ private fun DeleteCalendarConfirmDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
-                )
+                ),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.event_detail_delete_confirm))
+                Text(
+                    text = stringResource(R.string.event_detail_delete_confirm),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.editor_action_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.editor_action_cancel),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )

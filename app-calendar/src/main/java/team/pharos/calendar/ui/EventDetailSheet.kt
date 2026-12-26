@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -99,6 +100,7 @@ import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.IcsCodec
 import team.pharos.calendar.core.humanSummary
 import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -129,7 +131,7 @@ private val TaskIconSize = 22.dp
 private val ShareSpinnerSize = 16.dp
 private val ShareSpinnerStroke = 2.dp
 private val CardBorderWidth = 0.5.dp
-private val ActionButtonMinHeight = 46.dp
+private val ActionButtonMinHeight = PharosSpacing.minTouchTarget
 private val DetailRowDividerIndent = PharosSpacing.md + DetailIconSize + PharosSpacing.sm
 
 @Immutable
@@ -154,6 +156,7 @@ fun EventDetailSheetContent(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberPharosHaptics()
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
@@ -231,6 +234,7 @@ fun EventDetailSheetContent(
             attendees = cleanAttendees,
             description = trimmedDescription,
             onCopyLocation = {
+                haptics.tick()
                 copyTextToClipboard(
                     context = context,
                     label = locationLabel,
@@ -240,6 +244,7 @@ fun EventDetailSheetContent(
                 )
             },
             onOpenLocation = {
+                haptics.tick()
                 openLocationInMaps(
                     context = context,
                     location = trimmedLocation,
@@ -256,6 +261,7 @@ fun EventDetailSheetContent(
             isSharing = isSharing,
             onShare = {
                 if (isSharing) return@EventActionBar
+                haptics.tick()
                 isSharing = true
                 val appContext = context.applicationContext
                 scope.launch {
@@ -283,7 +289,10 @@ fun EventDetailSheetContent(
             },
             onEdit = { onEdit(event) },
             onDuplicate = { onDuplicate(event) },
-            onDeleteClick = { showDeleteConfirm = true }
+            onDeleteClick = {
+                haptics.tick()
+                showDeleteConfirm = true
+            }
         )
     }
 
@@ -757,6 +766,7 @@ private fun EventActionBar(
 ) {
     val buttonShape = RoundedCornerShape(PharosCornerRadius.control)
     val buttonPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
+    val stackVertically = LocalDensity.current.fontScale >= 1.5f
 
     if (!isLocal) {
         OutlinedButton(
@@ -773,102 +783,115 @@ private fun EventActionBar(
         return
     }
 
+    val editButton: @Composable (Modifier) -> Unit = { btnModifier ->
+        Button(
+            onClick = onEdit,
+            shape = buttonShape,
+            contentPadding = buttonPadding,
+            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(ActionIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = stringResource(R.string.event_detail_edit),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    val shareButton: @Composable (Modifier) -> Unit = { btnModifier ->
+        OutlinedButton(
+            onClick = onShare,
+            enabled = !isSharing,
+            shape = buttonShape,
+            contentPadding = buttonPadding,
+            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
+        ) {
+            ShareButtonContent(isSharing = isSharing)
+        }
+    }
+
+    val duplicateButton: @Composable (Modifier) -> Unit = { btnModifier ->
+        OutlinedButton(
+            onClick = onDuplicate,
+            shape = buttonShape,
+            contentPadding = buttonPadding,
+            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ControlPointDuplicate,
+                contentDescription = null,
+                modifier = Modifier.size(ActionIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = stringResource(R.string.event_detail_duplicate),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    val deleteButton: @Composable (Modifier) -> Unit = { btnModifier ->
+        OutlinedButton(
+            onClick = onDeleteClick,
+            shape = buttonShape,
+            border = BorderStroke(
+                width = 1.dp,
+                color = PharosTheme.colors.danger.copy(alpha = 0.45f)
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = PharosTheme.colors.danger
+            ),
+            contentPadding = buttonPadding,
+            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                modifier = Modifier.size(ActionIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = stringResource(R.string.event_detail_delete),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            Button(
-                onClick = onEdit,
-                shape = buttonShape,
-                contentPadding = buttonPadding,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = ActionButtonMinHeight)
+        if (stackVertically) {
+            editButton(Modifier.fillMaxWidth())
+            shareButton(Modifier.fillMaxWidth())
+            duplicateButton(Modifier.fillMaxWidth())
+            deleteButton(Modifier.fillMaxWidth())
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.size(ActionIconSize)
-                )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                Text(
-                    text = stringResource(R.string.event_detail_edit),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                editButton(Modifier.weight(1f))
+                shareButton(Modifier.weight(1f))
             }
 
-            OutlinedButton(
-                onClick = onShare,
-                enabled = !isSharing,
-                shape = buttonShape,
-                contentPadding = buttonPadding,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = ActionButtonMinHeight)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
-                ShareButtonContent(isSharing = isSharing)
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            OutlinedButton(
-                onClick = onDuplicate,
-                shape = buttonShape,
-                contentPadding = buttonPadding,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = ActionButtonMinHeight)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ControlPointDuplicate,
-                    contentDescription = null,
-                    modifier = Modifier.size(ActionIconSize)
-                )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                Text(
-                    text = stringResource(R.string.event_detail_duplicate),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            OutlinedButton(
-                onClick = onDeleteClick,
-                shape = buttonShape,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = PharosTheme.colors.danger.copy(alpha = 0.45f)
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = PharosTheme.colors.danger
-                ),
-                contentPadding = buttonPadding,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = ActionButtonMinHeight)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(ActionIconSize)
-                )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                Text(
-                    text = stringResource(R.string.event_detail_delete),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                duplicateButton(Modifier.weight(1f))
+                deleteButton(Modifier.weight(1f))
             }
         }
     }
@@ -909,14 +932,17 @@ private fun DeleteEventConfirmDialog(
         title = {
             Text(
                 text = stringResource(R.string.event_detail_delete_title),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
             Text(
                 text = stringResource(R.string.event_detail_delete_message, title),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.verticalScroll(rememberScrollState())
             )
         },
         confirmButton = {
@@ -926,24 +952,28 @@ private fun DeleteEventConfirmDialog(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
-                )
+                ),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_delete_confirm),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(PharosCornerRadius.control)
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_cancel),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

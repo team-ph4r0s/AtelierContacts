@@ -9,16 +9,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,7 +82,6 @@ private const val CELL_CORNER_RATIO = 0.22f
 
 private val NarrowGridThreshold = 310.dp
 private val MaxContentWidth = 560.dp
-private val TopBarRowHeight = 64.dp
 private val CardBorderWidth = 0.5.dp
 private val GridGap = 8.dp
 private val CellGap = 2.dp
@@ -171,69 +170,66 @@ private fun YearHeatmapTopBar(
     onNavigateYear: (Int) -> Unit,
     onBack: () -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxWidth()) {
-        PharosTopBar(
-            title = "",
-            onBack = onBack,
-            backContentDescription = stringResource(R.string.year_heatmap_back),
-            showBottomHairline = true
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .statusBarsPadding()
-                .heightIn(min = TopBarRowHeight)
-                .padding(horizontal = PharosSpacing.minTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-        ) {
-            IconButton(
-                onClick = { onNavigateYear(year - 1) },
-                enabled = year > MIN_YEAR,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+    PharosTopBar(
+        title = year.toString(),
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.year_heatmap_back),
+        showBottomHairline = true,
+        titleContent = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
-                    contentDescription = stringResource(R.string.year_heatmap_prev_year),
-                    tint = if (year > MIN_YEAR) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    }
-                )
-            }
+                IconButton(
+                    onClick = { onNavigateYear(year - 1) },
+                    enabled = year > MIN_YEAR,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = stringResource(R.string.year_heatmap_prev_year),
+                        tint = if (year > MIN_YEAR) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        }
+                    )
+                }
 
-            Text(
-                text = year.toString(),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontFeatureSettings = TABULAR_NUMBERS
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .padding(horizontal = PharosSpacing.xs)
-                    .semantics { heading() }
-            )
-
-            IconButton(
-                onClick = { onNavigateYear(year + 1) },
-                enabled = year < MAX_YEAR,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = stringResource(R.string.year_heatmap_next_year),
-                    tint = if (year < MAX_YEAR) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    }
+                Text(
+                    text = year.toString(),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = PharosSpacing.xs)
+                        .semantics { heading() }
                 )
+
+                IconButton(
+                    onClick = { onNavigateYear(year + 1) },
+                    enabled = year < MAX_YEAR,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = stringResource(R.string.year_heatmap_next_year),
+                        tint = if (year < MAX_YEAR) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        }
+                    )
+                }
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -432,6 +428,7 @@ private fun MiniMonthGridCanvas(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeatmapLegendRow() {
     val accentColor = MaterialTheme.colorScheme.primary
@@ -445,7 +442,7 @@ private fun HeatmapLegendRow() {
         accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA) to stringResource(R.string.year_heatmap_legend_4_plus)
     )
 
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = PharosSpacing.xxs, bottom = PharosSpacing.sm)
@@ -453,7 +450,7 @@ private fun HeatmapLegendRow() {
                 contentDescription = legendDescription
             },
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.md, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         items.forEach { (swatchColor, label) ->
             Row(
@@ -479,7 +476,8 @@ private fun HeatmapLegendRow() {
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

@@ -124,6 +124,7 @@ import team.pharos.calendar.core.humanSummary
 import team.pharos.calendar.core.parseRRule
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -159,7 +160,7 @@ private val HairlineThickness = 0.5.dp
 private val CalendarDotSize = 10.dp
 private val LeadingIconSize = 20.dp
 private val TrailingChevronSize = 20.dp
-private val WeekdayChipSize = 40.dp
+private val WeekdayChipVisualSize = 36.dp
 private val ReadOnlyBorderWidth = 0.5.dp
 
 private val ORDERED_WEEKDAYS = listOf(
@@ -231,6 +232,7 @@ fun EventEditorScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
+    val haptics = rememberPharosHaptics()
     val displayZone = remember { ZoneId.systemDefault() }
     val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
 
@@ -439,6 +441,7 @@ fun EventEditorScreen(
         if (candidate.isNotEmpty()) {
             val exists = attendees.any { it.equals(candidate, ignoreCase = true) }
             if (!exists) {
+                haptics.tick()
                 attendees = attendees + candidate
             }
             attendeeInput = ""
@@ -450,6 +453,7 @@ fun EventEditorScreen(
     val saveEvent: () -> Unit = {
         val trimmedTitle = title.trim()
         if (trimmedTitle.isEmpty()) {
+            haptics.warning()
             titleError = true
             runCatching { titleFocusRequester.requestFocus() }
         } else {
@@ -543,7 +547,12 @@ fun EventEditorScreen(
                 TypeSegmentedToggle(
                     isTask = isTask,
                     enabled = !isReadOnly,
-                    onSelectTask = { isTask = it }
+                    onSelectTask = { nextIsTask ->
+                        if (nextIsTask != isTask) {
+                            haptics.tick()
+                            isTask = nextIsTask
+                        }
+                    }
                 )
 
                 OutlinedTextField(
@@ -589,8 +598,14 @@ fun EventEditorScreen(
                             val selected = calendar.id == selectedCalendarId
                             FilterChip(
                                 selected = selected,
-                                onClick = { if (!isReadOnly) selectedCalendarId = calendar.id },
+                                onClick = {
+                                    if (!isReadOnly && calendar.id != selectedCalendarId) {
+                                        haptics.tick()
+                                        selectedCalendarId = calendar.id
+                                    }
+                                },
                                 enabled = !isReadOnly,
+                                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                                 label = {
                                     Text(
                                         text = calendar.name,
@@ -622,6 +637,7 @@ fun EventEditorScreen(
                             .fillMaxWidth()
                             .heightIn(min = PharosSpacing.listRowMinHeight)
                             .clickable(enabled = !isReadOnly) {
+                                haptics.tick()
                                 val nextAllDay = !isAllDay
                                 isAllDay = nextAllDay
                                 if (nextAllDay) {
@@ -655,6 +671,7 @@ fun EventEditorScreen(
                             checked = isAllDay,
                             enabled = !isReadOnly,
                             onCheckedChange = { checked ->
+                                haptics.tick()
                                 isAllDay = checked
                                 if (checked) {
                                     if (endDate.isBefore(startDate)) endDate = startDate
@@ -782,8 +799,14 @@ fun EventEditorScreen(
                             val selected = reminderMinutes == offset
                             FilterChip(
                                 selected = selected,
-                                onClick = { if (!isReadOnly) reminderMinutes = offset },
+                                onClick = {
+                                    if (!isReadOnly && reminderMinutes != offset) {
+                                        haptics.tick()
+                                        reminderMinutes = offset
+                                    }
+                                },
                                 enabled = !isReadOnly,
+                                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                                 label = {
                                     Text(
                                         text = reminderLabel(offset),
@@ -791,7 +814,8 @@ fun EventEditorScreen(
                                             fontFeatureSettings = TABULAR_NUMBERS
                                         ),
                                         maxLines = 1,
-                                        softWrap = false
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -883,7 +907,8 @@ fun EventEditorScreen(
                                 trailingIcon = {
                                     IconButton(
                                         onClick = addAttendee,
-                                        enabled = attendeeInput.isNotBlank()
+                                        enabled = attendeeInput.isNotBlank(),
+                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Add,
@@ -915,10 +940,12 @@ fun EventEditorScreen(
                                         selected = false,
                                         onClick = {
                                             if (!isReadOnly) {
+                                                haptics.tick()
                                                 attendees = attendees.filterNot { it == attendee }
                                             }
                                         },
                                         enabled = !isReadOnly,
+                                        modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                                         label = {
                                             Text(
                                                 text = attendee,
@@ -972,7 +999,8 @@ fun EventEditorScreen(
                                 if (isTask) R.string.editor_delete_task else R.string.editor_delete_event
                             ),
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1046,6 +1074,7 @@ fun EventEditorScreen(
                 activeDateTarget = ActiveDateTarget.RECURRENCE_UNTIL
             },
             onSelectRRule = { newRule ->
+                haptics.tick()
                 rrule = newRule
                 showRecurrenceSheet = false
             },
@@ -1056,8 +1085,19 @@ fun EventEditorScreen(
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = { Text(stringResource(R.string.editor_discard_dialog_title)) },
-            text = { Text(stringResource(R.string.editor_discard_dialog_message)) },
+            title = {
+                Text(
+                    text = stringResource(R.string.editor_discard_dialog_title),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.editor_discard_dialog_message),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1066,14 +1106,28 @@ fun EventEditorScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(stringResource(R.string.editor_action_discard))
+                    Text(
+                        text = stringResource(R.string.editor_action_discard),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
-                    Text(stringResource(R.string.editor_action_keep_editing))
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = stringResource(R.string.editor_action_keep_editing),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -1082,8 +1136,19 @@ fun EventEditorScreen(
     if (showDeleteDialog && initialEvent != null && onDelete != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text(stringResource(R.string.editor_delete_dialog_title)) },
-            text = { Text(stringResource(R.string.editor_delete_dialog_message)) },
+            title = {
+                Text(
+                    text = stringResource(R.string.editor_delete_dialog_title),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.editor_delete_dialog_message),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1092,14 +1157,28 @@ fun EventEditorScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(stringResource(R.string.editor_action_delete))
+                    Text(
+                        text = stringResource(R.string.editor_action_delete),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
-                    Text(stringResource(R.string.editor_action_cancel))
+                TextButton(
+                    onClick = { showDeleteDialog = false },
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = stringResource(R.string.editor_action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -1157,12 +1236,15 @@ private fun EditorTopBar(
                     onClick = onSave,
                     enabled = saveEnabled,
                     shape = RoundedCornerShape(PharosCornerRadius.control),
-                    modifier = Modifier.padding(end = PharosSpacing.xxs)
+                    modifier = Modifier
+                        .heightIn(min = PharosSpacing.minTouchTarget)
+                        .padding(end = PharosSpacing.xxs)
                 ) {
                     Text(
                         text = stringResource(R.string.editor_action_save),
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1231,7 +1313,8 @@ private fun TypeSegmentedToggle(
                 Text(
                     text = stringResource(R.string.editor_type_event),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         )
@@ -1252,13 +1335,15 @@ private fun TypeSegmentedToggle(
                 Text(
                     text = stringResource(R.string.editor_type_task),
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleEndpointRow(
     label: String,
@@ -1268,68 +1353,82 @@ private fun ScheduleEndpointRow(
     onDateClick: () -> Unit,
     onTimeClick: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = PharosSpacing.listRowMinHeight)
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
 
-        Surface(
-            onClick = onDateClick,
-            enabled = enabled,
-            shape = RoundedCornerShape(PharosCornerRadius.chip),
-            color = PharosTheme.colors.surfaceSubtle
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CalendarToday,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = dateText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-
-        if (timeText != null) {
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
             Surface(
-                onClick = onTimeClick,
+                onClick = onDateClick,
                 enabled = enabled,
                 shape = RoundedCornerShape(PharosCornerRadius.chip),
-                color = PharosTheme.colors.surfaceSubtle
+                color = PharosTheme.colors.surfaceSubtle,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
-                Text(
-                    text = timeText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarToday,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = dateText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFeatureSettings = TABULAR_NUMBERS
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (timeText != null) {
+                Surface(
+                    onClick = onTimeClick,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = PharosTheme.colors.surfaceSubtle,
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -1353,14 +1452,28 @@ private fun EditorDatePickerDialog(
                 onClick = {
                     val chosen = datePickerState.selectedDateMillis?.toEditorUtcLocalDate() ?: initialDate
                     onConfirm(chosen)
-                }
+                },
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
-                Text(stringResource(R.string.editor_action_confirm))
+                Text(
+                    text = stringResource(R.string.editor_action_confirm),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.editor_action_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.editor_action_cancel),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     ) {
@@ -1388,10 +1501,18 @@ private fun EditorTimePickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = {
+            Text(
+                text = title,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         text = {
             Box(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 contentAlignment = Alignment.Center
             ) {
                 TimePicker(state = timePickerState)
@@ -1401,14 +1522,28 @@ private fun EditorTimePickerDialog(
             TextButton(
                 onClick = {
                     onConfirm(LocalTime.of(timePickerState.hour, timePickerState.minute))
-                }
+                },
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
-                Text(stringResource(R.string.editor_action_confirm))
+                Text(
+                    text = stringResource(R.string.editor_action_confirm),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.editor_action_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.editor_action_cancel),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1579,7 +1714,10 @@ private fun RecurrencePickerSheet(
                     ) {
                         Text(
                             text = stringResource(R.string.editor_repeat_interval_label),
-                            style = MaterialTheme.typography.bodyLarge
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1589,7 +1727,8 @@ private fun RecurrencePickerSheet(
                                 onClick = {
                                     customInterval = (customInterval - 1).coerceAtLeast(MIN_RECURRENCE_INTERVAL)
                                 },
-                                enabled = customInterval > MIN_RECURRENCE_INTERVAL
+                                enabled = customInterval > MIN_RECURRENCE_INTERVAL,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Remove,
@@ -1601,13 +1740,16 @@ private fun RecurrencePickerSheet(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFeatureSettings = TABULAR_NUMBERS
                                 ),
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = PharosSpacing.xs)
                             )
                             IconButton(
                                 onClick = {
                                     customInterval = (customInterval + 1).coerceAtMost(MAX_RECURRENCE_INTERVAL)
                                 },
-                                enabled = customInterval < MAX_RECURRENCE_INTERVAL
+                                enabled = customInterval < MAX_RECURRENCE_INTERVAL,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -1631,7 +1773,15 @@ private fun RecurrencePickerSheet(
                             FilterChip(
                                 selected = customFreq == freq,
                                 onClick = { customFreq = freq },
-                                label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
+                                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                                label = {
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = PharosTheme.colors.accentSoft,
                                     selectedLabelColor = PharosTheme.colors.accentInk
@@ -1655,23 +1805,33 @@ private fun RecurrencePickerSheet(
                                 ORDERED_WEEKDAYS.forEach { day ->
                                     val selected = day in customWeekdays
                                     val label = day.getDisplayName(TextStyle.NARROW, locale)
-                                    Surface(
-                                        onClick = {
-                                            customWeekdays = if (selected && customWeekdays.size > 1) {
-                                                customWeekdays - day
-                                            } else {
-                                                customWeekdays + day
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            PharosTheme.colors.surfaceSubtle
-                                        },
-                                        modifier = Modifier.size(WeekdayChipSize)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = PharosSpacing.minTouchTarget)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Checkbox) {
+                                                customWeekdays = if (selected && customWeekdays.size > 1) {
+                                                    customWeekdays - day
+                                                } else {
+                                                    customWeekdays + day
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(WeekdayChipVisualSize)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        PharosTheme.colors.surfaceSubtle
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             Text(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelLarge,
@@ -1708,7 +1868,15 @@ private fun RecurrencePickerSheet(
                                 FilterChip(
                                     selected = endMode == mode,
                                     onClick = { endMode = mode },
-                                    label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                                    label = {
+                                        Text(
+                                            text = stringResource(labelRes),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = PharosTheme.colors.accentSoft,
                                         selectedLabelColor = PharosTheme.colors.accentInk
@@ -1741,7 +1909,9 @@ private fun RecurrencePickerSheet(
                                     }
                                 },
                                 shape = RoundedCornerShape(PharosCornerRadius.control),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = PharosSpacing.minTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CalendarToday,
@@ -1756,7 +1926,9 @@ private fun RecurrencePickerSheet(
                                     ),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFeatureSettings = TABULAR_NUMBERS
-                                    )
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -1766,8 +1938,16 @@ private fun RecurrencePickerSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
                     ) {
-                        TextButton(onClick = { showCustom = false }) {
-                            Text(stringResource(R.string.editor_action_cancel))
+                        TextButton(
+                            onClick = { showCustom = false },
+                            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.editor_action_cancel),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Button(
                             onClick = {
@@ -1803,9 +1983,15 @@ private fun RecurrencePickerSheet(
                                 )
                                 onSelectRRule(formatted)
                             },
-                            shape = RoundedCornerShape(PharosCornerRadius.control)
+                            shape = RoundedCornerShape(PharosCornerRadius.control),
+                            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
                         ) {
-                            Text(stringResource(R.string.editor_action_done))
+                            Text(
+                                text = stringResource(R.string.editor_action_done),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

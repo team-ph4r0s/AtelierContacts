@@ -1,6 +1,5 @@
 package team.pharos.calendar.ui
 
-import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,22 +36,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import androidx.core.net.toUri
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Locale
 import team.pharos.calendar.R
 import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
-import team.pharos.design.components.PharosSupportBanner
+import team.pharos.design.components.PharosUpdatesSettingsSection
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -79,60 +78,24 @@ private val DEFAULT_REMINDER_OPTIONS: List<Int> = listOf(
     MINUTES_PER_DAY
 )
 
-private const val SUPPORT_DOMAIN_FALLBACK = "app.lava.top"
-private const val SUPPORT_PREFS_NAME = "pharos_calendar_support_prefs"
-private const val KEY_SUPPORT_FIRST_LAUNCH_MS = "first_launch_ms"
-private const val KEY_SUPPORT_LAUNCH_COUNT = "launch_count"
-private const val KEY_SUPPORT_DISMISSED_FOREVER = "dismissed_forever"
-private const val KEY_SUPPORT_LATER_UNTIL_MS = "later_until_ms"
-private const val SUPPORT_MIN_LAUNCHES = 5
-private const val SUPPORT_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
+private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
+private const val SUPPORT_DOMAIN_PREFIX = "app."
 
-private object CalendarSupportBannerGate {
-    private val sessionLaunchRecorded = AtomicBoolean(false)
-
-    fun evaluateAndRecordSession(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        val storedFirstLaunch = prefs.getLong(KEY_SUPPORT_FIRST_LAUNCH_MS, 0L)
-        val firstLaunch = if (storedFirstLaunch > 0L) storedFirstLaunch else nowMs
-        val currentLaunches = prefs.getInt(KEY_SUPPORT_LAUNCH_COUNT, 0)
-        val launchCount = if (sessionLaunchRecorded.compareAndSet(false, true)) {
-            val incremented = currentLaunches + 1
-            prefs.edit {
-                if (storedFirstLaunch <= 0L) {
-                    putLong(KEY_SUPPORT_FIRST_LAUNCH_MS, firstLaunch)
-                }
-                putInt(KEY_SUPPORT_LAUNCH_COUNT, incremented)
-            }
-            incremented
+@Composable
+private fun rememberIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
         } else {
-            if (storedFirstLaunch <= 0L) {
-                prefs.edit { putLong(KEY_SUPPORT_FIRST_LAUNCH_MS, firstLaunch) }
-            }
-            currentLaunches
+            configuration.locales[0]
         }
-        val dismissedForever = prefs.getBoolean(KEY_SUPPORT_DISMISSED_FOREVER, false)
-        val laterUntil = prefs.getLong(KEY_SUPPORT_LATER_UNTIL_MS, 0L)
-        val elapsed = (nowMs - firstLaunch).coerceAtLeast(0L)
-        return !dismissedForever &&
-            launchCount >= SUPPORT_MIN_LAUNCHES &&
-            elapsed >= SUPPORT_COOLDOWN_MS &&
-            nowMs >= laterUntil
-    }
-
-    fun deferPrompt(context: Context, nowMs: Long = System.currentTimeMillis()) {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { putLong(KEY_SUPPORT_LATER_UNTIL_MS, nowMs + SUPPORT_COOLDOWN_MS) }
-    }
-
-    fun dismissForever(context: Context) {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { putBoolean(KEY_SUPPORT_DISMISSED_FOREVER, true) }
+        locale.language.equals("ru", ignoreCase = true)
     }
 }
+
+private fun settingsText(isRu: Boolean, ru: String, en: String): String =
+    if (isRu) ru else en
 
 @Composable
 fun CalendarSettingsScreen(
@@ -157,12 +120,18 @@ fun CalendarSettingsScreen(
     onOpenAuditLog: () -> Unit,
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenHelpGuide: () -> Unit = {},
+    updateIntervalDays: Int = 7,
+    updateLastCheckedMillis: Long = 0L,
+    isCheckingUpdate: Boolean = false,
+    updateStatusMessage: String? = null,
+    onUpdateIntervalChange: (Int) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
 ) {
-    val context = LocalContext.current
-    var showSupportBanner by remember(context) {
-        mutableStateOf(CalendarSupportBannerGate.evaluateAndRecordSession(context))
-    }
+    val haptics = rememberPharosHaptics()
+    val isRu = rememberIsRussian()
 
     Column(
         modifier = modifier
@@ -174,65 +143,112 @@ fun CalendarSettingsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
+        // (1) Appearance
         AppearanceSection(
+            isRu = isRu,
             themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
+            onThemeModeChange = { mode ->
+                haptics.tick()
+                onThemeModeChange(mode)
+            },
             dynamicColor = dynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
+            onDynamicColorChange = { enabled ->
+                haptics.tick()
+                onDynamicColorChange(enabled)
+            },
             hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = onHapticsEnabledChange
+            onHapticsEnabledChange = { enabled ->
+                haptics.tick()
+                onHapticsEnabledChange(enabled)
+            }
         )
 
-        CalendarPreferencesSection(
+        // (2) Calendar display, reminders, calendars & ICS
+        CalendarAndDataSection(
+            isRu = isRu,
             preferences = preferences,
-            onPreferencesChange = onPreferencesChange
-        )
-
-        CalendarsAndDataSection(
+            onPreferencesChange = { next ->
+                haptics.tick()
+                onPreferencesChange(next)
+            },
             calendarsCount = calendarsCount,
             eventsCount = eventsCount,
-            onOpenCalendarManager = onOpenCalendarManager,
-            onImportIcs = onImportIcs,
-            onExportIcs = onExportIcs
+            onOpenCalendarManager = {
+                haptics.tick()
+                onOpenCalendarManager()
+            },
+            onImportIcs = {
+                haptics.tick()
+                onImportIcs()
+            },
+            onExportIcs = {
+                haptics.tick()
+                onExportIcs()
+            }
         )
 
-        PrivacyAndBackupSection(
+        // (3) Privacy & data + Updates
+        PrivacyAndDataSection(
+            isRu = isRu,
             isOfflineFlavor = isOfflineFlavor,
-            onOpenVaultBackup = onOpenVaultBackup,
-            onOpenCloudSync = onOpenCloudSync,
-            onOpenAuditLog = onOpenAuditLog
+            onOpenVaultBackup = {
+                haptics.tick()
+                onOpenVaultBackup()
+            },
+            onOpenCloudSync = {
+                haptics.tick()
+                onOpenCloudSync()
+            },
+            onOpenAuditLog = {
+                haptics.tick()
+                onOpenAuditLog()
+            }
         )
 
-        if (showSupportBanner) {
-            PharosSupportBanner(
-                title = stringResource(R.string.cal_settings_support_banner_title),
-                body = stringResource(R.string.cal_settings_support_banner_body),
-                ctaLabel = stringResource(R.string.cal_settings_support_banner_cta),
-                dismissLabel = stringResource(R.string.cal_settings_support_banner_dismiss_forever),
-                laterLabel = stringResource(R.string.cal_settings_support_banner_later),
-                onSupport = onOpenDonation,
-                onDismissForever = {
-                    CalendarSupportBannerGate.dismissForever(context)
-                    showSupportBanner = false
-                },
-                onLater = {
-                    CalendarSupportBannerGate.deferPrompt(context)
-                    showSupportBanner = false
-                }
-            )
-        }
+        PharosUpdatesSettingsSection(
+            isOfflineEdition = isOfflineFlavor,
+            intervalDays = updateIntervalDays,
+            lastCheckedMillis = updateLastCheckedMillis,
+            isChecking = isCheckingUpdate,
+            statusMessage = updateStatusMessage,
+            onIntervalChange = { days ->
+                haptics.tick()
+                onUpdateIntervalChange(days)
+            },
+            onCheckNow = {
+                haptics.tick()
+                onCheckUpdateNow()
+            },
+            onOpenReleasesPage = {
+                haptics.tick()
+                onOpenReleasesPage()
+            }
+        )
 
-        SupportAndAboutSection(
+        // (4) Support & about
+        ProjectAndSupportSection(
+            isRu = isRu,
             editionLabel = editionLabel,
             versionName = versionName,
-            onOpenDonation = onOpenDonation,
-            onOpenAbout = onOpenAbout
+            onOpenHelpGuide = {
+                haptics.tick()
+                onOpenHelpGuide()
+            },
+            onOpenDonation = {
+                haptics.tick()
+                onOpenDonation()
+            },
+            onOpenAbout = {
+                haptics.tick()
+                onOpenAbout()
+            }
         )
     }
 }
 
 @Composable
 private fun AppearanceSection(
+    isRu: Boolean,
     themeMode: PharosThemeMode,
     onThemeModeChange: (PharosThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -240,7 +256,7 @@ private fun AppearanceSection(
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit
 ) {
-    PharosGroupedSection(title = stringResource(R.string.settings_appearance)) {
+    PharosGroupedSection(title = settingsText(isRu, "Оформление", "Appearance")) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -277,11 +293,21 @@ private fun AppearanceSection(
 }
 
 @Composable
-private fun CalendarPreferencesSection(
+private fun CalendarAndDataSection(
+    isRu: Boolean,
     preferences: CalendarPreferences,
-    onPreferencesChange: (CalendarPreferences) -> Unit
+    onPreferencesChange: (CalendarPreferences) -> Unit,
+    calendarsCount: Int,
+    eventsCount: Int,
+    onOpenCalendarManager: () -> Unit,
+    onImportIcs: () -> Unit,
+    onExportIcs: () -> Unit
 ) {
-    PharosGroupedSection(title = stringResource(R.string.settings_calendar_section)) {
+    val safeCalendarsCount = calendarsCount.coerceAtLeast(0)
+    val safeEventsCount = eventsCount.coerceAtLeast(0)
+    val eventsLabel = pluralStringResource(R.plurals.events_count, safeEventsCount, safeEventsCount)
+
+    PharosGroupedSection(title = settingsText(isRu, "Календарь и данные", "Calendar & data")) {
         SettingsToggleRow(
             title = stringResource(R.string.settings_start_monday),
             checked = preferences.startOnMonday,
@@ -327,6 +353,31 @@ private fun CalendarPreferencesSection(
             onSelectMinutes = { minutes ->
                 onPreferencesChange(preferences.copy(defaultReminderMinutes = minutes))
             }
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = stringResource(R.string.cal_settings_manage_calendars),
+            subtitle = settingsText(
+                isRu,
+                "Локальные календари, цвета, календарь по умолчанию ($safeCalendarsCount)",
+                "Local calendars, colors, and default calendar ($safeCalendarsCount)"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenCalendarManager
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = stringResource(R.string.cal_settings_import_ics),
+            subtitle = stringResource(R.string.cal_settings_import_ics_desc),
+            trailing = { RowChevronIcon() },
+            onClick = onImportIcs
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = stringResource(R.string.cal_settings_export_ics),
+            subtitle = stringResource(R.string.cal_settings_export_ics_desc, eventsLabel),
+            trailing = { RowChevronIcon() },
+            onClick = onExportIcs
         )
     }
 }
@@ -414,55 +465,28 @@ private fun formatReminderOptionLabel(minutes: Int): String = when {
 }
 
 @Composable
-private fun CalendarsAndDataSection(
-    calendarsCount: Int,
-    eventsCount: Int,
-    onOpenCalendarManager: () -> Unit,
-    onImportIcs: () -> Unit,
-    onExportIcs: () -> Unit
-) {
-    val safeCalendarsCount = calendarsCount.coerceAtLeast(0)
-    val safeEventsCount = eventsCount.coerceAtLeast(0)
-    val eventsLabel = pluralStringResource(R.plurals.events_count, safeEventsCount, safeEventsCount)
-
-    PharosGroupedSection(title = stringResource(R.string.cal_settings_data_section)) {
-        PharosListRow(
-            title = stringResource(R.string.cal_settings_manage_calendars),
-            subtitle = stringResource(R.string.cal_settings_manage_calendars_desc, safeCalendarsCount),
-            trailing = { RowChevronIcon() },
-            onClick = onOpenCalendarManager
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.cal_settings_import_ics),
-            subtitle = stringResource(R.string.cal_settings_import_ics_desc),
-            trailing = { RowChevronIcon() },
-            onClick = onImportIcs
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.cal_settings_export_ics),
-            subtitle = stringResource(R.string.cal_settings_export_ics_desc, eventsLabel),
-            trailing = { RowChevronIcon() },
-            onClick = onExportIcs
-        )
-    }
-}
-
-@Composable
-private fun PrivacyAndBackupSection(
+private fun PrivacyAndDataSection(
+    isRu: Boolean,
     isOfflineFlavor: Boolean,
     onOpenVaultBackup: () -> Unit,
     onOpenCloudSync: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
-    val cloudSyncSubtitle = if (isOfflineFlavor) {
-        stringResource(R.string.cal_settings_cloud_sync_offline_desc)
+    val syncSubtitle = if (isOfflineFlavor) {
+        settingsText(
+            isRu,
+            "Локальная папка на устройстве (облако отключено в офлайн-версии)",
+            "Local folder on this device (cloud disabled in Offline edition)"
+        )
     } else {
-        stringResource(R.string.cal_settings_cloud_sync_desc)
+        settingsText(
+            isRu,
+            "Зашифрованная копия в выбранной папке или облаке",
+            "Encrypted copy in a local folder or cloud storage"
+        )
     }
 
-    PharosGroupedSection(title = stringResource(R.string.cal_settings_privacy_section)) {
+    PharosGroupedSection(title = settingsText(isRu, "Приватность и данные", "Privacy & data")) {
         PharosListRow(
             title = stringResource(R.string.cal_settings_vault_backup),
             subtitle = stringResource(R.string.cal_settings_vault_backup_desc),
@@ -471,15 +495,19 @@ private fun PrivacyAndBackupSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = stringResource(R.string.cal_settings_cloud_sync),
-            subtitle = cloudSyncSubtitle,
+            title = settingsText(isRu, "Синхронизация и папка", "Sync & folder"),
+            subtitle = syncSubtitle,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = stringResource(R.string.cal_settings_audit_log),
-            subtitle = stringResource(R.string.cal_settings_audit_log_desc),
+            title = settingsText(isRu, "Журнал сети", "Network log"),
+            subtitle = settingsText(
+                isRu,
+                "Без телеметрии. Проверка исходящих запросов локально.",
+                "Zero telemetry. Review outbound requests locally."
+            ),
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -487,9 +515,11 @@ private fun PrivacyAndBackupSection(
 }
 
 @Composable
-private fun SupportAndAboutSection(
+private fun ProjectAndSupportSection(
+    isRu: Boolean,
     editionLabel: String,
     versionName: String,
+    onOpenHelpGuide: () -> Unit,
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
@@ -497,11 +527,25 @@ private fun SupportAndAboutSection(
         SupportLinks.DONATION_URL
             .toUri()
             .host
+            ?.removePrefix(SUPPORT_DOMAIN_PREFIX)
             ?.takeIf(String::isNotBlank)
             ?: SUPPORT_DOMAIN_FALLBACK
     }
 
-    PharosGroupedSection(title = stringResource(R.string.cal_settings_support_section)) {
+    PharosGroupedSection(
+        title = settingsText(isRu, "Поддержка и о приложении", "Support & about")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "Справка и руководство", "Help & guide"),
+            subtitle = settingsText(
+                isRu,
+                "Быстрый ввод, повторения, напоминания, .ics и приватность",
+                "Quick Entry, recurrence, reminders, .ics, and privacy"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenHelpGuide
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.cal_settings_support_desc),
@@ -525,13 +569,8 @@ private fun SupportAndAboutSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = stringResource(R.string.settings_edition_row),
-            meta = editionLabel
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.settings_version_row),
-            meta = versionName
+            title = settingsText(isRu, "Сборка", "Build"),
+            meta = "$versionName · $editionLabel"
         )
     }
 }

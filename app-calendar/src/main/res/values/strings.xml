@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosCalendar</string>
-    <string name="app_tagline">Local-first schedule, events, and ICS sync.</string>
-    <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -174,13 +172,13 @@
     <string name="editor_repeat_weekdays_label">On days</string>
     <string name="editor_repeat_ends_label">Ends</string>
     <string name="editor_repeat_end_never">Never</string>
-    <string name="editor_repeat_end_count">After count</string>
+    <string name="editor_repeat_end_count">After</string>
     <string name="editor_repeat_end_until">On date</string>
     <string name="editor_repeat_count_label">Occurrences</string>
     <string name="editor_repeat_until_date_label">Until %1$s</string>
     <string name="editor_section_reminder">Reminder</string>
     <string name="editor_reminder_none">None</string>
-    <string name="editor_reminder_at_time">At time</string>
+    <string name="editor_reminder_at_time">At start</string>
     <string name="editor_reminder_minutes">%1$d min</string>
     <string name="editor_reminder_hours">%1$d h</string>
     <string name="editor_reminder_days">%1$d d</string>
@@ -252,7 +250,7 @@
     <string name="cal_manager_system_title">Device calendars</string>
     <string name="cal_manager_system_subtitle">Show calendars synced with Android</string>
     <string name="cal_manager_system_empty">No device calendars found</string>
-    <string name="cal_manager_birthdays_title">Contacts birthdays</string>
+    <string name="cal_manager_birthdays_title">Contact birthdays</string>
     <string name="cal_manager_birthdays_subtitle">Annual dates from your contacts</string>
     <string name="cal_manager_dialog_create_title">New calendar</string>
     <string name="cal_manager_dialog_edit_title">Edit calendar</string>
@@ -299,8 +297,8 @@
     <string name="cal_settings_privacy_section">Privacy &amp; backup</string>
     <string name="cal_settings_vault_backup">Encrypted vault backup</string>
     <string name="cal_settings_vault_backup_desc">Passphrase-protected .phvault archive</string>
-    <string name="cal_settings_cloud_sync">E2EE cloud sync</string>
-    <string name="cal_settings_cloud_sync_desc">Encrypted sync via SAF folder, WebDAV, or cloud storage</string>
+    <string name="cal_settings_cloud_sync">Encrypted cloud sync</string>
+    <string name="cal_settings_cloud_sync_desc">Sync via device folder, WebDAV, or cloud storage</string>
     <string name="cal_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
     <string name="cal_settings_audit_log">Network audit log</string>
     <string name="cal_settings_audit_log_desc">Zero telemetry. Review outbound requests locally.</string>
@@ -324,7 +322,7 @@
     <string name="cal_passphrase_import_title">Decrypt backup</string>
     <string name="cal_passphrase_import_body">Enter the passphrase used to encrypt this .phvault file.</string>
     <string name="cal_passphrase_sync_title">Sync passphrase</string>
-    <string name="cal_passphrase_sync_body">Kept in memory only to encrypt your sync snapshot (at least %1$d characters).</string>
+    <string name="cal_passphrase_sync_body">Kept in memory only to encrypt synced data (at least %1$d characters).</string>
     <string name="cal_passphrase_label">Passphrase</string>
     <string name="cal_passphrase_confirm_label">Confirm passphrase</string>
     <string name="cal_passphrase_mismatch">Passphrases do not match</string>

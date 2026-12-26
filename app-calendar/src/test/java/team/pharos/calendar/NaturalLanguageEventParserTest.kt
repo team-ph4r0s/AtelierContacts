@@ -1034,4 +1034,47 @@ class NaturalLanguageEventParserTest {
         assertEquals(expectedEnd, event.endEpochMillis)
         assertFalse(event.isAllDay)
     }
+
+    @Test
+    fun toCalendarEventRuOvernightWordRangeWrapsToNextDay() {
+        val parsed = parse("Ночной деплой завтра с 23:00 до 01:30")
+        assertEquals("Ночной деплой", parsed.title)
+        assertEquals(23 * 60, parsed.startMinutes)
+        assertEquals(150, parsed.durationMinutes)
+        assertFalse(parsed.isAllDay)
+
+        val event = NaturalLanguageEventParser.toCalendarEvent(parsed, "local:1", moscow, null)
+        val expectedStart = LocalDateTime.of(2026, 5, 12, 23, 0).atZone(moscow).toInstant().toEpochMilli()
+        val expectedEnd = LocalDateTime.of(2026, 5, 13, 1, 30).atZone(moscow).toInstant().toEpochMilli()
+
+        assertEquals(expectedStart, event.startEpochMillis)
+        assertEquals(expectedEnd, event.endEpochMillis)
+        assertFalse(event.isAllDay)
+    }
+
+    @Test
+    fun toCalendarEventEnOvernightAmPmRangeWrapsToNextDay() {
+        val parsed = parse("On-call tomorrow from 11pm to 1:30am")
+        assertEquals("On-call", parsed.title)
+        assertEquals(23 * 60, parsed.startMinutes)
+        assertEquals(150, parsed.durationMinutes)
+        assertFalse(parsed.isAllDay)
+
+        val event = NaturalLanguageEventParser.toCalendarEvent(parsed, "local:1", moscow, null)
+        val expectedStart = LocalDateTime.of(2026, 5, 12, 23, 0).atZone(moscow).toInstant().toEpochMilli()
+        val expectedEnd = LocalDateTime.of(2026, 5, 13, 1, 30).atZone(moscow).toInstant().toEpochMilli()
+
+        assertEquals(expectedStart, event.startEpochMillis)
+        assertEquals(expectedEnd, event.endEpochMillis)
+        assertFalse(event.isAllDay)
+    }
+
+    @Test
+    fun timeRangeIdenticalStartAndEndUsesDefaultDuration() =
+        assertRangeResult(
+            "Sync 10:00-10:00",
+            10 * 60,
+            NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES,
+            "Sync"
+        )
 }
