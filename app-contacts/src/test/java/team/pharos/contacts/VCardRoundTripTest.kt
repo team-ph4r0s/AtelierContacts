@@ -3,6 +3,7 @@ package team.pharos.contacts
 import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -229,5 +230,107 @@ class VCardRoundTripTest {
 
         val parsed = VCardParser.parse(encoded.toByteArray(Charsets.UTF_8)).single()
         assertEquals(longNote, parsed.note)
+    }
+
+    @Test
+    fun maxVCardBytesIs32MiB() {
+        val expected = 32 * 1024 * 1024
+        assertEquals(expected, VCardParser.MAX_VCARD_BYTES)
+        assertEquals(expected, VCardSerializer.MAX_VCARD_BYTES)
+    }
+
+    @Test
+    fun categoriesPreserveBothTagsAndGroupsAcrossRoundTrip() {
+        val contact = ContactRecord(
+            id = 21L,
+            displayName = "Мария Лебедева",
+            tags = setOf("важное"),
+            groups = setOf("Семья", "Работа, отдел")
+        )
+        val expectedCategories = setOf("важное", "Семья", "Работа, отдел")
+
+        listOf(VCardSerializer.VERSION_3_0, VCardSerializer.VERSION_4_0).forEach { version ->
+            val encodedBytes = VCardSerializer.serialize(listOf(contact), version = version)
+            val encodedText = encodedBytes.toString(Charsets.UTF_8)
+            assertTrue(encodedText.contains("CATEGORIES:"))
+            assertTrue(encodedText.contains("Работа\\, отдел"))
+
+            val parsed = VCardParser.parse(encodedBytes).single()
+            assertEquals(expectedCategories, parsed.tags)
+            assertEquals(expectedCategories, parsed.groups)
+        }
+
+        val raw = buildString {
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("FN:Олег Орлов\r\n")
+            append("CATEGORIES:Друзья,Коллеги\\, IT,VIP\r\n")
+            append("END:VCARD\r\n")
+        }
+        val parsedRaw = VCardParser.parse(raw.toByteArray(Charsets.UTF_8)).single()
+        assertEquals(setOf("Друзья", "Коллеги, IT", "VIP"), parsedRaw.tags)
+        assertEquals(setOf("Друзья", "Коллеги, IT", "VIP"), parsedRaw.groups)
+    }
+
+    @Test
+    fun filterDuplicatesReportsAccurateCountsAndRetainsOnlyNewPhotos() {
+        val existing = listOf(
+            ContactRecord(
+                id = 100L,
+                displayName = "Иван Петров",
+                phones = listOf("+79991234567")
+            )
+        )
+        val tinyPngBase64 = Base64.getEncoder().encodeToString(
+            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        )
+        val raw = buildString {
+            // Card 1: matches existing contact by normalized phone
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("FN:Иван Петров\r\n")
+            append("TEL;TYPE=CELL:8 (999) 123-45-67\r\n")
+            append("END:VCARD\r\n")
+            // Card 2: new contact with valid photo
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("FN:Ольга Новикова\r\n")
+            append("TEL;TYPE=CELL:+79995556677\r\n")
+            append("PHOTO;ENCODING=b;TYPE=PNG:").append(tinyPngBase64).append("\r\n")
+            append("END:VCARD\r\n")
+            // Card 3: duplicate within the same import batch
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("FN:Ольга Новикова\r\n")
+            append("TEL;TYPE=CELL:+79995556677\r\n")
+            append("END:VCARD\r\n")
+            // Card 4: empty card -> skippedCardCount
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("END:VCARD\r\n")
+            // Card 5: new contact with invalid photo -> rejectedPhotoCount
+            append("BEGIN:VCARD\r\n")
+            append("VERSION:3.0\r\n")
+            append("FN:Виктор Сидоров\r\n")
+            append("TEL;TYPE=WORK:+79998889900\r\n")
+            append("PHOTO;ENCODING=b;TYPE=JPEG:!!!invalid!!!\r\n")
+            append("END:VCARD\r\n")
+        }
+
+        val parsed = VCardParser.parseWithPhotos(raw.toByteArray(Charsets.UTF_8))
+        val plan = VCardParser.filterDuplicates(parsed, existing)
+
+        assertEquals(4, parsed.contacts.size)
+        assertEquals(1, parsed.skippedCards)
+        assertEquals(1, parsed.rejectedPhotos)
+
+        assertEquals(listOf("Ольга Новикова", "Виктор Сидоров"), plan.toInsert.map { it.displayName })
+        assertEquals(2, plan.skippedDuplicateCount)
+        assertEquals(1, plan.skippedCardCount)
+        assertEquals(1, plan.rejectedPhotoCount)
+        assertEquals(3, plan.totalSkippedCount)
+        assertEquals(2, plan.photosByIndex.size)
+        assertNotNull(plan.photosByIndex[0])
+        assertNull(plan.photosByIndex[1])
     }
 }

@@ -61,7 +61,7 @@ import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
 
 class ContactsViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = ContactsRepository(application.contentResolver)
+    private val repository = ContactsRepository(application)
     private val writeManager = ContactsSystemWriteManager(
         resolver = application.contentResolver,
         context = application
@@ -302,7 +302,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         state.copy(
                             isLoading = false,
                             canWriteContacts = writeGranted,
-                            errorMessage = result.message
+                            errorMessage = result.message.takeIf { it.isNotBlank() } ?: ""
                         )
                     }
                 }
@@ -413,11 +413,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                                 undoRepository.recordUndo(UNDO_FAVORITE, contact)
                             }
                         }
-                        val message = if (updated.favorite) {
-                            localized("Добавлено в избранное", "Added to favorites")
-                        } else {
-                            localized("Убрано из избранного", "Removed from favorites")
-                        }
+                        val message = getStringRes(R.string.undo_op_favorite)
                         postSnackbar(message, isUndoable = true)
                         refreshContacts()
                     }
@@ -453,17 +449,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
             clearSelection()
             val message = if (succeededOriginals.isNotEmpty()) {
-                if (favorite) {
-                    localized(
-                        "В избранное: ${succeededOriginals.size}",
-                        "Added to favorites: ${succeededOriginals.size}"
-                    )
-                } else {
-                    localized(
-                        "Убрано из избранного: ${succeededOriginals.size}",
-                        "Removed from favorites: ${succeededOriginals.size}"
-                    )
-                }
+                val countLabel = getQuantityStringRes(
+                    R.plurals.contacts_count_plural,
+                    succeededOriginals.size,
+                    succeededOriginals.size
+                )
+                "${getStringRes(R.string.undo_op_favorite)} ($countLabel)"
             } else {
                 localized("Изменений нет", "No changes applied")
             }
@@ -502,10 +493,16 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
                 clearSelection()
                 val message = if (deleted.isNotEmpty()) {
-                    localized(
-                        "Перемещено в корзину: ${deleted.size}",
-                        "Moved to trash: ${deleted.size}"
-                    )
+                    if (deleted.size == 1) {
+                        getStringRes(R.string.contact_deleted)
+                    } else {
+                        val countLabel = getQuantityStringRes(
+                            R.plurals.contacts_count_plural,
+                            deleted.size,
+                            deleted.size
+                        )
+                        "${getStringRes(R.string.contact_deleted)} ($countLabel)"
+                    }
                 } else {
                     localized("Не удалось удалить контакты", "Failed to delete contacts")
                 }
@@ -942,7 +939,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val selectedContacts = state.allContacts.filter { it.id in state.selectedIds }
         if (selectedContacts.isEmpty()) {
-            postSnackbar(localized("Нет выбранных контактов", "No contacts selected"))
+            postSnackbar(getQuantityStringRes(R.plurals.selected_contacts_count, 0, 0))
             return
         }
         exportContactsToVcf(
@@ -1230,10 +1227,13 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 _isSimLoading.value = true
                 val result = try {
                     runCatchingCancellable {
-                        SimContactsReader(getApplication<Application>().contentResolver)
+                        SimContactsReader(getApplication<Application>())
                             .readContacts(existingContacts)
                     }.getOrElse { error ->
-                        SimReadResult.Unavailable(error.message.orEmpty())
+                        SimReadResult.Unavailable(
+                            error.message?.takeIf { it.isNotBlank() }
+                                ?: getStringRes(R.string.sim_import_unavailable_desc)
+                        )
                     }
                 } finally {
                     _isSimLoading.value = false
@@ -1597,13 +1597,25 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     ): String {
         val parts = buildList {
             if (includeInsertedCount) {
-                add(localized("добавлено: ${summary.inserted}", "added: ${summary.inserted}"))
+                add(
+                    getQuantityStringRes(
+                        R.plurals.imported_contacts_plural,
+                        summary.inserted,
+                        summary.inserted
+                    )
+                )
             }
             if (summary.updated > 0) {
                 add(localized("обновлено: ${summary.updated}", "updated: ${summary.updated}"))
             }
             if (summary.skippedDuplicates > 0) {
-                add(localized("дубли: ${summary.skippedDuplicates}", "duplicates skipped: ${summary.skippedDuplicates}"))
+                add(
+                    getQuantityStringRes(
+                        R.plurals.skipped_duplicates_plural,
+                        summary.skippedDuplicates,
+                        summary.skippedDuplicates
+                    )
+                )
             }
             if (summary.failed > 0) {
                 add(localized("пропущено: ${summary.failed}", "skipped: ${summary.failed}"))
@@ -1655,6 +1667,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     private fun getStringRes(resId: Int): String =
         getApplication<Application>().getString(resId)
+
+    private fun getQuantityStringRes(resId: Int, quantity: Int, vararg formatArgs: Any): String =
+        getApplication<Application>().resources.getQuantityString(resId, quantity, *formatArgs)
 
     private fun localized(ru: String, en: String): String =
         if (Locale.getDefault().language == "ru") ru else en

@@ -1,11 +1,14 @@
 package team.pharos.contacts
 
+import java.time.Instant
 import java.time.LocalDate
+import java.util.TimeZone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import team.pharos.common.ContactRecord
 import team.pharos.contacts.data.BirthdayBucket
+import team.pharos.contacts.data.BirthdayCalendarSyncManager
 import team.pharos.contacts.data.BirthdaysHelper
 
 class BirthdaysLogicTest {
@@ -145,5 +148,59 @@ class BirthdaysLogicTest {
         assertEquals(LocalDate.of(2027, 1, 5), upcoming[2].nextDate)
         assertEquals(6, upcoming[2].daysUntil)
         assertNull(upcoming[2].turningAge)
+    }
+
+    @Test
+    fun computeAllDayUtcBoundsReturnsUtcMidnightAndExact24HourSpan() {
+        val manager = allocateBirthdaySyncManager()
+        val oneDayMillis = 86_400_000L
+
+        val cases = listOf(
+            LocalDate.of(2026, 6, 15) to ("2026-06-15T00:00:00Z" to "2026-06-16T00:00:00Z"),
+            LocalDate.of(2024, 2, 29) to ("2024-02-29T00:00:00Z" to "2024-03-01T00:00:00Z"),
+            LocalDate.of(2026, 12, 31) to ("2026-12-31T00:00:00Z" to "2027-01-01T00:00:00Z")
+        )
+        cases.forEach { (date, expectedIso) ->
+            val (startMs, endMs) = manager.computeAllDayUtcBounds(date)
+            assertEquals(Instant.parse(expectedIso.first).toEpochMilli(), startMs)
+            assertEquals(Instant.parse(expectedIso.second).toEpochMilli(), endMs)
+            assertEquals(oneDayMillis, endMs - startMs)
+        }
+    }
+
+    @Test
+    fun computeAllDayUtcBoundsIgnoresJvmDefaultTimezoneAndDst() {
+        val manager = allocateBirthdaySyncManager()
+        val oneDayMillis = 86_400_000L
+        val originalZone = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+            val (springStart, springEnd) = manager.computeAllDayUtcBounds(LocalDate.of(2026, 3, 8))
+            assertEquals(Instant.parse("2026-03-08T00:00:00Z").toEpochMilli(), springStart)
+            assertEquals(Instant.parse("2026-03-09T00:00:00Z").toEpochMilli(), springEnd)
+            assertEquals(oneDayMillis, springEnd - springStart)
+
+            val (fallStart, fallEnd) = manager.computeAllDayUtcBounds(LocalDate.of(2026, 11, 1))
+            assertEquals(Instant.parse("2026-11-01T00:00:00Z").toEpochMilli(), fallStart)
+            assertEquals(Instant.parse("2026-11-02T00:00:00Z").toEpochMilli(), fallEnd)
+            assertEquals(oneDayMillis, fallEnd - fallStart)
+
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"))
+            val (mskStart, mskEnd) = manager.computeAllDayUtcBounds(LocalDate.of(2026, 5, 15))
+            assertEquals(Instant.parse("2026-05-15T00:00:00Z").toEpochMilli(), mskStart)
+            assertEquals(Instant.parse("2026-05-16T00:00:00Z").toEpochMilli(), mskEnd)
+            assertEquals(oneDayMillis, mskEnd - mskStart)
+        } finally {
+            TimeZone.setDefault(originalZone)
+        }
+    }
+
+    private fun allocateBirthdaySyncManager(): BirthdayCalendarSyncManager {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = theUnsafeField.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(unsafe, BirthdayCalendarSyncManager::class.java)
+            as BirthdayCalendarSyncManager
     }
 }

@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosContacts</string>
-    <string name="app_tagline">Private address book, cleanup, and vCard vault.</string>
-    <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -36,7 +34,7 @@
     <string name="contacts_reset_filters">Reset filters</string>
     <string name="contacts_error_title">Could not load contacts</string>
     <string name="contacts_retry">Retry</string>
-    <string name="contacts_unnamed">Unnamed contact</string>
+    <string name="contacts_unnamed">Unnamed</string>
 
     <!-- Navigation tabs -->
     <string name="tab_contacts">Contacts</string>
@@ -56,18 +54,15 @@
     <string name="action_sort_last_name">Sort by last name</string>
     <string name="action_sort_first_name">Sort by first name</string>
     <string name="action_add_contact">Add contact</string>
-    <string name="action_copy_phone">Copy phone</string>
+    <string name="action_import">Import</string>
+    <string name="action_export_selected_vcf">Export (.vcf)</string>
 
     <!-- Dialogs and feedback -->
     <string name="delete_selected_title">Move contacts to trash?</string>
     <string name="delete_selected_message">Selected contacts will be removed from your address book. You can undo this right away.</string>
-    <string name="phone_copied">Phone number copied</string>
     <string name="copied_to_clipboard">Copied</string>
 
     <!-- Cleanup and birthdays -->
-    <string name="hygiene_section_summary">Summary</string>
-    <string name="hygiene_attention_row">Contacts needing attention</string>
-    <string name="hygiene_duplicates_row">Potential duplicate groups</string>
     <string name="birthdays_empty_title">No upcoming birthdays</string>
     <string name="birthdays_empty_desc">Add birth dates to your contacts to keep track of upcoming dates here.</string>
 
@@ -80,7 +75,6 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Dynamic colors</string>
     <string name="settings_haptics">Haptic feedback</string>
-    <string name="settings_about_section">About</string>
     <string name="settings_about_support">About and support</string>
     <string name="settings_version_row">Version</string>
     <string name="settings_support_link">Support Pharos Team</string>
@@ -96,7 +90,7 @@
     <string name="detail_ringtone">Ringtone</string>
     <string name="detail_block_number">Block number</string>
     <string name="detail_unblock_number">Unblock number</string>
-    <string name="detail_blocked_banner">This contact is blocked locally</string>
+    <string name="detail_blocked_banner">Blocked in this app only</string>
     <string name="detail_section_phones">Phones</string>
     <string name="detail_section_emails">Emails</string>
     <string name="detail_section_birthday">Birthday</string>
@@ -161,7 +155,7 @@
     <!-- Feedback -->
     <string name="contact_saved">Contact saved</string>
     <string name="contact_deleted">Contact moved to trash</string>
-    <string name="contact_blocked">Contact blocked locally</string>
+    <string name="contact_blocked">Blocked in this app only</string>
     <string name="contact_unblocked">Contact unblocked</string>
     <string name="contact_shortcut_requested">Home screen shortcut requested</string>
     <string name="contact_ringtone_updated">Ringtone updated</string>
@@ -182,12 +176,14 @@
     <string name="hygiene_section_incomplete_items">Incomplete contacts</string>
     <string name="hygiene_note_prefix">Note</string>
     <string name="hygiene_missing_contact_info">No phone number or email</string>
+    <string name="hygiene_show_all">Show all (%1$d)</string>
+    <string name="hygiene_show_less">Show less</string>
     <string name="trash_title">Trash and undo</string>
     <string name="trash_section_deleted">Deleted contacts</string>
     <string name="trash_section_undo">Recent changes</string>
     <string name="trash_empty_action">Empty trash</string>
     <string name="trash_empty_confirm_title">Empty trash?</string>
-    <string name="trash_empty_confirm_message">All deleted contacts in trash will be permanently removed.</string>
+    <string name="trash_empty_confirm_message">All deleted contacts in trash will be removed permanently. This cannot be undone.</string>
     <string name="trash_restore">Restore</string>
     <string name="trash_delete_forever">Delete permanently</string>
     <string name="trash_none_title">Trash is empty</string>
@@ -225,7 +221,7 @@
     <string name="vault_import_subtitle">Restore contacts from a .phvault file</string>
     <string name="vault_section_vcard">vCard files</string>
     <string name="vault_vcard_export_title">Export vCard (.vcf)</string>
-    <string name="vault_vcard_export_subtitle">Save %1$d contacts in standard vCard format</string>
+    <string name="vault_vcard_export_subtitle">Export in standard vCard format (%1$d)</string>
     <string name="vault_vcard_import_title">Import vCard (.vcf)</string>
     <string name="vault_vcard_import_subtitle">Add contacts from a standard .vcf file</string>
     <string name="vault_section_sync">Sync and transparency</string>
@@ -261,7 +257,7 @@
     <string name="vault_imported">Encrypted backup imported</string>
     <string name="sync_completed">Sync completed</string>
     <string name="sync_failed">Sync failed</string>
-    <string name="oauth_not_configured">Cloud sign-in is not configured in this build</string>
+    <string name="oauth_not_configured">Cloud sign-in is not set up yet</string>
     <string name="saf_folder_saved">Sync folder saved</string>
     <string name="settings_backup_sync">Backup and encrypted sync</string>
     <string name="settings_backup_sync_desc">Encrypted vault, vCard files, sync folder, and network log</string>
@@ -294,22 +290,26 @@
     <string name="widget_quick_contact_title">Quick contact</string>
 
     <!-- Settings and support banner -->
-    <string name="settings_about_license">About and license</string>
+    <string name="settings_about_license">About &amp; license</string>
     <string name="settings_about_license_desc">Project details, privacy note, and open-source license</string>
     <string name="settings_account_filter">Visible accounts</string>
     <string name="settings_contacts_section">Contacts</string>
     <string name="settings_data_privacy_section">Data and privacy</string>
     <string name="settings_edition_row">Edition</string>
-    <string name="settings_project_support_section">Project and support</string>
+    <string name="settings_help_guide">Help &amp; guide</string>
+    <string name="settings_help_guide_desc">Search, transfer, cleanup &amp; privacy</string>
+    <string name="settings_project_support_section">Support &amp; about</string>
     <string name="settings_sim_import">Import from SIM</string>
     <string name="settings_sim_import_desc">Copy saved numbers from your SIM card</string>
+    <string name="settings_transfer_hub">Import, export &amp; backups</string>
+    <string name="settings_transfer_hub_desc">SIM card, vCard, vault &amp; sync</string>
     <string name="support_banner_body">PharosContacts stays free, local, and ad-free. If it helps you, consider supporting the team.</string>
     <string name="support_banner_cta">Support</string>
     <string name="support_banner_dismiss_forever">Don\'t show again</string>
     <string name="support_banner_title">Support independent development</string>
 
     <!-- Stage II feedback -->
-    <string name="birthdays_synced">Synced %1$d birthdays to calendar</string>
+    <string name="birthdays_synced">Added to calendar: %1$d</string>
     <string name="birthdays_sync_unavailable">Could not sync birthdays to calendar</string>
-    <string name="sim_contacts_imported">Imported %1$d contacts from SIM</string>
+    <string name="sim_contacts_imported">Imported from SIM: %1$d</string>
 </resources>

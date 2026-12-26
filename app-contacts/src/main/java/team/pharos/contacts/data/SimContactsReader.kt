@@ -1,6 +1,7 @@
 package team.pharos.contacts.data
 
 import android.content.ContentResolver
+import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import java.util.Locale
@@ -9,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneNormalizer
+import team.pharos.contacts.R
 
 /**
  * Normalized SIM directory entry with deduplication metadata.
@@ -62,19 +64,23 @@ internal data class NormalizedSimBatch(
 
 class SimContactsReader(
     private val resolver: ContentResolver?,
-    private val simUriStrings: List<String> = DEFAULT_SIM_URI_STRINGS
+    private val simUriStrings: List<String> = DEFAULT_SIM_URI_STRINGS,
+    private val unavailableMessage: String = ""
 ) {
+    constructor(context: Context) : this(
+        resolver = context.contentResolver,
+        unavailableMessage = context.getString(R.string.sim_import_unavailable_desc)
+    )
 
     suspend fun readContacts(
         existingContacts: List<ContactRecord>,
         defaultRegion: String = DEFAULT_REGION
     ): SimReadResult = withContext(Dispatchers.IO) {
         val contentResolver = resolver
-            ?: return@withContext SimReadResult.Unavailable(REASON_RESOLVER_UNAVAILABLE)
+            ?: return@withContext SimReadResult.Unavailable(unavailableMessage)
 
         val collectedEntries = ArrayList<RawSimEntry>()
         var anyReadableCursor = false
-        var firstFailureReason: String? = null
 
         for (uriString in simUriStrings) {
             val uri = try {
@@ -82,14 +88,12 @@ class SimContactsReader(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                if (firstFailureReason == null) firstFailureReason = REASON_URI_UNSUPPORTED
                 continue
             }
 
             try {
                 val cursor = contentResolver.query(uri, null, null, null, null)
                 if (cursor == null) {
-                    if (firstFailureReason == null) firstFailureReason = REASON_PROVIDER_EMPTY
                     continue
                 }
                 anyReadableCursor = true
@@ -102,11 +106,11 @@ class SimContactsReader(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: SecurityException) {
-                if (firstFailureReason == null) firstFailureReason = REASON_PERMISSION_DENIED
+                continue
             } catch (_: IllegalArgumentException) {
-                if (firstFailureReason == null) firstFailureReason = REASON_URI_UNSUPPORTED
+                continue
             } catch (_: Exception) {
-                if (firstFailureReason == null) firstFailureReason = REASON_GENERIC_UNAVAILABLE
+                continue
             }
         }
 
@@ -114,7 +118,7 @@ class SimContactsReader(
             return@withContext if (anyReadableCursor) {
                 SimReadResult.Empty
             } else {
-                SimReadResult.Unavailable(firstFailureReason ?: REASON_GENERIC_UNAVAILABLE)
+                SimReadResult.Unavailable(unavailableMessage)
             }
         }
 
@@ -243,12 +247,6 @@ class SimContactsReader(
         private const val MAX_SIM_ROWS = 2000
         private const val MAX_NAME_LENGTH = 256
         private const val MAX_PHONE_LENGTH = 64
-
-        private const val REASON_RESOLVER_UNAVAILABLE = "SIM contacts provider is unavailable on this device."
-        private const val REASON_PERMISSION_DENIED = "Access to SIM card contacts was denied by the system."
-        private const val REASON_URI_UNSUPPORTED = "This device does not expose a readable SIM contacts directory."
-        private const val REASON_PROVIDER_EMPTY = "No readable SIM card directory was returned by the system."
-        private const val REASON_GENERIC_UNAVAILABLE = "Unable to read contacts from the SIM card on this device."
     }
 }
 

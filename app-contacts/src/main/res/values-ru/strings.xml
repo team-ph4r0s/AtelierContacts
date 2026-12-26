@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosContacts</string>
-    <string name="app_tagline">Приватная адресная книга, очистка и хранилище vCard.</string>
-    <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
 
@@ -56,18 +54,15 @@
     <string name="action_sort_last_name">Сортировать по фамилии</string>
     <string name="action_sort_first_name">По имени</string>
     <string name="action_add_contact">Добавить контакт</string>
-    <string name="action_copy_phone">Копировать номер</string>
+    <string name="action_import">Импортировать</string>
+    <string name="action_export_selected_vcf">Экспорт (.vcf)</string>
 
     <!-- Диалоги и уведомления -->
     <string name="delete_selected_title">Переместить контакты в корзину?</string>
     <string name="delete_selected_message">Выбранные контакты будут удалены из адресной книги. Действие можно сразу отменить.</string>
-    <string name="phone_copied">Номер скопирован</string>
     <string name="copied_to_clipboard">Скопировано</string>
 
     <!-- Очистка и дни рождения -->
-    <string name="hygiene_section_summary">Сводка</string>
-    <string name="hygiene_attention_row">Контакты, требующие внимания</string>
-    <string name="hygiene_duplicates_row">Возможные группы дубликатов</string>
     <string name="birthdays_empty_title">Ближайших дней рождения нет</string>
     <string name="birthdays_empty_desc">Добавьте даты рождения в карточки контактов, чтобы отслеживать их здесь.</string>
 
@@ -80,7 +75,6 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Динамические цвета</string>
     <string name="settings_haptics">Тактильный отклик</string>
-    <string name="settings_about_section">О приложении</string>
     <string name="settings_about_support">О проекте и поддержка</string>
     <string name="settings_version_row">Версия</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
@@ -96,7 +90,7 @@
     <string name="detail_ringtone">Мелодия звонка</string>
     <string name="detail_block_number">Заблокировать номер</string>
     <string name="detail_unblock_number">Разблокировать номер</string>
-    <string name="detail_blocked_banner">Контакт заблокирован локально</string>
+    <string name="detail_blocked_banner">Заблокирован только в приложении</string>
     <string name="detail_section_phones">Телефоны</string>
     <string name="detail_section_emails">Эл. почта</string>
     <string name="detail_section_birthday">День рождения</string>
@@ -161,7 +155,7 @@
     <!-- Уведомления -->
     <string name="contact_saved">Контакт сохранён</string>
     <string name="contact_deleted">Контакт перемещён в корзину</string>
-    <string name="contact_blocked">Контакт заблокирован локально</string>
+    <string name="contact_blocked">Заблокирован только в приложении</string>
     <string name="contact_unblocked">Контакт разблокирован</string>
     <string name="contact_shortcut_requested">Запрошено добавление ярлыка на экран</string>
     <string name="contact_ringtone_updated">Мелодия звонка обновлена</string>
@@ -182,12 +176,14 @@
     <string name="hygiene_section_incomplete_items">Неполные контакты</string>
     <string name="hygiene_note_prefix">Заметка</string>
     <string name="hygiene_missing_contact_info">Нет телефона и почты</string>
+    <string name="hygiene_show_all">Показать все (%1$d)</string>
+    <string name="hygiene_show_less">Свернуть</string>
     <string name="trash_title">Корзина и история</string>
     <string name="trash_section_deleted">Удалённые контакты</string>
     <string name="trash_section_undo">Недавние изменения</string>
     <string name="trash_empty_action">Очистить корзину</string>
     <string name="trash_empty_confirm_title">Очистить корзину?</string>
-    <string name="trash_empty_confirm_message">Все удалённые контакты в корзине будут удалены безвозвратно.</string>
+    <string name="trash_empty_confirm_message">Все контакты в корзине будут удалены навсегда. Отменить это действие нельзя.</string>
     <string name="trash_restore">Восстановить</string>
     <string name="trash_delete_forever">Удалить навсегда</string>
     <string name="trash_none_title">Корзина пуста</string>
@@ -225,7 +221,7 @@
     <string name="vault_import_subtitle">Восстановить контакты из файла .phvault</string>
     <string name="vault_section_vcard">Файлы vCard</string>
     <string name="vault_vcard_export_title">Экспорт vCard (.vcf)</string>
-    <string name="vault_vcard_export_subtitle">Сохранить контактов: %1$d в стандартном формате vCard</string>
+    <string name="vault_vcard_export_subtitle">Стандартный формат vCard (%1$d)</string>
     <string name="vault_vcard_import_title">Импорт vCard (.vcf)</string>
     <string name="vault_vcard_import_subtitle">Добавить контакты из файла .vcf</string>
     <string name="vault_section_sync">Синхронизация и контроль</string>
@@ -261,7 +257,7 @@
     <string name="vault_imported">Зашифрованная копия импортирована</string>
     <string name="sync_completed">Синхронизация завершена</string>
     <string name="sync_failed">Ошибка синхронизации</string>
-    <string name="oauth_not_configured">Вход в облако не настроен в этой сборке</string>
+    <string name="oauth_not_configured">Вход в облако пока не настроен</string>
     <string name="saf_folder_saved">Папка синхронизации сохранена</string>
     <string name="settings_backup_sync">Резервные копии и синхронизация</string>
     <string name="settings_backup_sync_desc">Зашифрованный архив, файлы vCard, папка синхронизации и журнал сети</string>
@@ -296,20 +292,24 @@
     <!-- Настройки и баннер поддержки -->
     <string name="settings_about_license">О приложении и лицензия</string>
     <string name="settings_about_license_desc">Сведения о проекте, приватность и лицензия</string>
-    <string name="settings_account_filter">Отображаемые аккаунты</string>
+    <string name="settings_account_filter">Аккаунты в списке</string>
     <string name="settings_contacts_section">Контакты</string>
     <string name="settings_data_privacy_section">Данные и приватность</string>
-    <string name="settings_edition_row">Редакция</string>
-    <string name="settings_project_support_section">Проект и поддержка</string>
+    <string name="settings_edition_row">Сборка</string>
+    <string name="settings_help_guide">Справка и руководство</string>
+    <string name="settings_help_guide_desc">Поиск, перенос, дубли и приватность</string>
+    <string name="settings_project_support_section">Поддержка и о приложении</string>
     <string name="settings_sim_import">Импорт с SIM-карты</string>
     <string name="settings_sim_import_desc">Скопировать сохранённые номера с SIM-карты</string>
+    <string name="settings_transfer_hub">Импорт, экспорт и копии</string>
+    <string name="settings_transfer_hub_desc">SIM-карта, vCard, архив и синхронизация</string>
     <string name="support_banner_body">PharosContacts остаётся бесплатным, локальным и без рекламы. Если приложение полезно, поддержите команду.</string>
     <string name="support_banner_cta">Поддержать</string>
     <string name="support_banner_dismiss_forever">Не показывать</string>
     <string name="support_banner_title">Поддержка независимой разработки</string>
 
     <!-- Уведомления этапа II -->
-    <string name="birthdays_synced">В календарь добавлено дней рождения: %1$d</string>
+    <string name="birthdays_synced">Добавлено в календарь: %1$d</string>
     <string name="birthdays_sync_unavailable">Не удалось синхронизировать дни рождения с календарём</string>
-    <string name="sim_contacts_imported">Импортировано контактов с SIM: %1$d</string>
+    <string name="sim_contacts_imported">Импортировано с SIM: %1$d</string>
 </resources>

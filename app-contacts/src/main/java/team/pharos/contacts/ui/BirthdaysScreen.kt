@@ -266,7 +266,10 @@ private fun UpcomingBirthdayRow(
         )
 
         if (primaryPhone != null) {
-            IconButton(onClick = { onCallClick(primaryPhone) }) {
+            IconButton(
+                onClick = { onCallClick(primaryPhone) },
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.Call,
                     contentDescription = stringResource(R.string.action_call),
@@ -274,7 +277,10 @@ private fun UpcomingBirthdayRow(
                     modifier = Modifier.size(ActionIconSize)
                 )
             }
-            IconButton(onClick = { onSmsClick(primaryPhone) }) {
+            IconButton(
+                onClick = { onSmsClick(primaryPhone) },
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.Sms,
                     contentDescription = stringResource(R.string.action_message),

@@ -1,6 +1,7 @@
 package team.pharos.contacts.data
 
 import android.content.ContentResolver
+import android.content.Context
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Event
@@ -16,7 +17,6 @@ import android.provider.ContactsContract.Groups
 import android.provider.ContactsContract.RawContacts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactGroupInfo
@@ -26,6 +26,7 @@ import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.PostalAddressEntry
 import team.pharos.common.runCatchingCancellable
+import team.pharos.contacts.R
 
 sealed class ContactsLoadResult {
     data class Loaded(
@@ -44,12 +45,16 @@ sealed class ContactsLoadResult {
 
 class ContactsRepository(
     private val resolver: ContentResolver?,
-    private val unnamedContactLabel: String = defaultUnnamedContactLabel()
+    private val unnamedContactLabel: String = ""
 ) {
+    constructor(context: Context) : this(
+        resolver = context.contentResolver,
+        unnamedContactLabel = context.getString(R.string.contacts_unnamed)
+    )
 
     suspend fun loadAll(): ContactsLoadResult = withContext(Dispatchers.IO) {
         val contentResolver = resolver
-            ?: return@withContext ContactsLoadResult.Error("ContentResolver is unavailable")
+            ?: return@withContext ContactsLoadResult.Error("")
 
         runCatchingCancellable {
             val builders = queryContacts(contentResolver, contactId = null)
@@ -88,7 +93,7 @@ class ContactsRepository(
                 ContactsLoadResult.PermissionRequired
             } else {
                 ContactsLoadResult.Error(
-                    message = error.message?.takeIf { it.isNotBlank() } ?: "Failed to load contacts",
+                    message = error.message?.takeIf { it.isNotBlank() }.orEmpty(),
                     cause = error
                 )
             }
@@ -541,9 +546,6 @@ class ContactsRepository(
 
     private companion object {
         const val MAX_SQL_IN_PARAMS = 500
-
-        fun defaultUnnamedContactLabel(): String =
-            if (Locale.getDefault().language.equals("ru", ignoreCase = true)) "Без имени" else "Unnamed contact"
 
         val CONTACTS_PROJECTION = arrayOf(
             Contacts._ID,

@@ -17,4 +17,22 @@
         <item quantity="many">Переместить %d контактов в корзину?</item>
         <item quantity="other">Переместить %d контакта в корзину?</item>
     </plurals>
+    <plurals name="contacts_count_plural">
+        <item quantity="one">%d контакт</item>
+        <item quantity="few">%d контакта</item>
+        <item quantity="many">%d контактов</item>
+        <item quantity="other">%d контакта</item>
+    </plurals>
+    <plurals name="imported_contacts_plural">
+        <item quantity="one">Импортирован %d контакт</item>
+        <item quantity="few">Импортировано %d контакта</item>
+        <item quantity="many">Импортировано %d контактов</item>
+        <item quantity="other">Импортировано %d контакта</item>
+    </plurals>
+    <plurals name="skipped_duplicates_plural">
+        <item quantity="one">Пропущен %d дубликат</item>
+        <item quantity="few">Пропущено %d дубликата</item>
+        <item quantity="many">Пропущено %d дубликатов</item>
+        <item quantity="other">Пропущено %d дубликата</item>
+    </plurals>
 </resources>

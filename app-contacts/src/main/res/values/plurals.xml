@@ -11,4 +11,16 @@
         <item quantity="one">Move %d contact to trash?</item>
         <item quantity="other">Move %d contacts to trash?</item>
     </plurals>
+    <plurals name="contacts_count_plural">
+        <item quantity="one">%d contact</item>
+        <item quantity="other">%d contacts</item>
+    </plurals>
+    <plurals name="imported_contacts_plural">
+        <item quantity="one">Imported %d contact</item>
+        <item quantity="other">Imported %d contacts</item>
+    </plurals>
+    <plurals name="skipped_duplicates_plural">
+        <item quantity="one">Skipped %d duplicate</item>
+        <item quantity="other">Skipped %d duplicates</item>
+    </plurals>
 </resources>

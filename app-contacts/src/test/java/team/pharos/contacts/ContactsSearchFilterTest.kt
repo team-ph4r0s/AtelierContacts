@@ -216,4 +216,61 @@ class ContactsSearchFilterTest {
         assertEquals(listOf(ContactsHighlightRange(5, 8)), ranges)
         assertEquals("Пет", "Иван Петров".substring(ranges.single().start, ranges.single().endExclusive))
     }
+
+    @Test
+    fun sortByLastNameHandlesRussianThreeWordFioAndTwoWordName() {
+        val contacts = listOf(
+            ContactRecord(id = 1L, displayName = "Иванов Иван Иванович", phones = listOf("+79991112201")),
+            ContactRecord(id = 2L, displayName = "Иван Иванов", phones = listOf("+79991112202")),
+            ContactRecord(id = 3L, displayName = "Анна Петровна Соколова", phones = listOf("+79991112203")),
+            ContactRecord(id = 4L, displayName = "Смирнова Елена Сергеевна", phones = listOf("+79991112204")),
+            ContactRecord(id = 5L, displayName = "Ёлкина Анна Ильинична", phones = listOf("+79991112205")),
+            ContactRecord(id = 6L, displayName = "Иван Абрамов", phones = listOf("+79991112206"))
+        )
+
+        assertEquals("И", ContactsSearchFilter.sectionKey("Иванов Иван Иванович", sortByLastName = true))
+        assertEquals("И", ContactsSearchFilter.sectionKey("Иван Иванов", sortByLastName = true))
+        assertEquals("С", ContactsSearchFilter.sectionKey("Анна Петровна Соколова", sortByLastName = true))
+        assertEquals("С", ContactsSearchFilter.sectionKey("Смирнова Елена Сергеевна", sortByLastName = true))
+        assertEquals("Е", ContactsSearchFilter.sectionKey("Ёлкина Анна Ильинична", sortByLastName = true))
+
+        val sections = ContactsSearchFilter.buildSections(
+            contacts = contacts,
+            query = "",
+            filter = ContactFilter.ALL,
+            sortByLastName = true
+        )
+
+        assertEquals(listOf("А", "Е", "И", "С"), sections.map { it.key })
+        assertEquals(
+            listOf("Иван Иванов", "Иванов Иван Иванович"),
+            sections[2].items.map { it.contact.displayName }
+        )
+        assertEquals(
+            listOf("Смирнова Елена Сергеевна", "Анна Петровна Соколова"),
+            sections[3].items.map { it.contact.displayName }
+        )
+    }
+
+    @Test
+    fun sortByLastNamePreservesFirstNameOrderingWhenDisabled() {
+        val contacts = listOf(
+            ContactRecord(id = 1L, displayName = "Иванов Иван Иванович", phones = listOf("+79991112201")),
+            ContactRecord(id = 2L, displayName = "Иван Иванов", phones = listOf("+79991112202")),
+            ContactRecord(id = 3L, displayName = "Анна Петровна Соколова", phones = listOf("+79991112203"))
+        )
+
+        val sections = ContactsSearchFilter.buildSections(
+            contacts = contacts,
+            query = "",
+            filter = ContactFilter.ALL,
+            sortByLastName = false
+        )
+
+        assertEquals(listOf("А", "И"), sections.map { it.key })
+        assertEquals(
+            listOf("Иван Иванов", "Иванов Иван Иванович"),
+            sections[1].items.map { it.contact.displayName }
+        )
+    }
 }

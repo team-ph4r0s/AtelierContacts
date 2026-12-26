@@ -36,21 +36,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import java.util.Locale
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.SupportLinks
 import team.pharos.contacts.R
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
-import team.pharos.design.components.PharosSupportBanner
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
@@ -91,7 +88,8 @@ fun ContactsSettingsScreen(
     onSupportBannerLater: () -> Unit,
     onSupportBannerDismissForever: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenTransferHub: () -> Unit = {}
+    onOpenTransferHub: () -> Unit = {},
+    onOpenHelpGuide: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
 
@@ -105,18 +103,6 @@ fun ContactsSettingsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
-        if (showSupportBanner) {
-            PharosSupportBanner(
-                title = stringResource(R.string.support_banner_title),
-                body = stringResource(R.string.support_banner_body),
-                ctaLabel = stringResource(R.string.support_banner_cta),
-                dismissLabel = stringResource(R.string.support_banner_dismiss_forever),
-                onSupport = onOpenSupportUrl,
-                onDismissForever = onSupportBannerDismissForever,
-                onLater = onSupportBannerLater
-            )
-        }
-
         AppearanceSection(
             themeMode = themeMode,
             onThemeModeChange = { mode ->
@@ -160,6 +146,10 @@ fun ContactsSettingsScreen(
         ProjectAndSupportSection(
             editionLabel = editionLabel,
             versionName = versionName,
+            onOpenHelpGuide = {
+                haptics.tick()
+                onOpenHelpGuide()
+            },
             onOpenSupportUrl = onOpenSupportUrl,
             onOpenAbout = onOpenAbout
         )
@@ -375,22 +365,10 @@ private fun DataAndPrivacySection(
     onOpenTransferHub: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
-    val isRu = isSettingsRussianLocale()
-    val transferTitle = if (isRu) {
-        "Импорт, экспорт и копии"
-    } else {
-        "Import, export & backups"
-    }
-    val transferSubtitle = if (isRu) {
-        "vCard (.vcf), SIM-карта, зашифрованные копии и синхронизация"
-    } else {
-        "vCard (.vcf), SIM card, encrypted vault, and sync"
-    }
-
     PharosGroupedSection(title = stringResource(R.string.settings_data_privacy_section)) {
         PharosListRow(
-            title = transferTitle,
-            subtitle = transferSubtitle,
+            title = stringResource(R.string.settings_transfer_hub),
+            subtitle = stringResource(R.string.settings_transfer_hub_desc),
             trailing = { RowChevronIcon() },
             onClick = onOpenTransferHub
         )
@@ -408,6 +386,7 @@ private fun DataAndPrivacySection(
 private fun ProjectAndSupportSection(
     editionLabel: String,
     versionName: String,
+    onOpenHelpGuide: () -> Unit,
     onOpenSupportUrl: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
@@ -421,6 +400,13 @@ private fun ProjectAndSupportSection(
     }
 
     PharosGroupedSection(title = stringResource(R.string.settings_project_support_section)) {
+        PharosListRow(
+            title = stringResource(R.string.settings_help_guide),
+            subtitle = stringResource(R.string.settings_help_guide_desc),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenHelpGuide
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.settings_support_desc),
@@ -445,12 +431,7 @@ private fun ProjectAndSupportSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_edition_row),
-            meta = editionLabel
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.settings_version_row),
-            meta = versionName
+            meta = "$versionName · $editionLabel"
         )
     }
 }
@@ -528,14 +509,3 @@ private fun RowChevronIcon() {
 
 private fun ContactAccountInfo.displayLabel(): String =
     name.ifBlank { type }
-
-@Composable
-private fun isSettingsRussianLocale(): Boolean {
-    val configuration = LocalConfiguration.current
-    val locale = if (configuration.locales.isEmpty) {
-        Locale.getDefault()
-    } else {
-        configuration.locales[0]
-    }
-    return locale.language.equals("ru", ignoreCase = true)
-}

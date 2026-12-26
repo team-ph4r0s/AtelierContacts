@@ -686,20 +686,30 @@ private fun BirthdaySection(
     onCopy: (String, String) -> Unit
 ) {
     val sectionTitle = stringResource(R.string.detail_section_birthday)
-    val todayLabel = stringResource(R.string.detail_birthday_today)
     val locale = Locale.getDefault()
     val today = remember { LocalDate.now() }
 
     val formattedDate = remember(rawBirthday, locale) {
         DateTimeFormatters.formatBirthday(rawBirthday, locale) ?: rawBirthday
     }
-    val subtitle = remember(rawBirthday, today, locale, todayLabel) {
-        formatBirthdaySubtitle(
-            birthdayIso = rawBirthday,
-            today = today,
-            locale = locale,
-            todayLabel = todayLabel
-        )
+    val daysUntil = remember(rawBirthday, today) {
+        DateTimeFormatters.daysUntilBirthday(rawBirthday, today)
+    }
+    val turningAge = remember(rawBirthday, today) {
+        DateTimeFormatters.ageOnNextBirthday(rawBirthday, today)
+            ?.takeIf { it in 1..MAX_PLAUSIBLE_AGE_YEARS }
+    }
+    val subtitle = daysUntil?.let { days ->
+        val countdown = when (days) {
+            0 -> stringResource(R.string.detail_birthday_today)
+            1 -> stringResource(R.string.birthdays_tomorrow)
+            else -> stringResource(R.string.birthdays_in_days, days)
+        }
+        if (turningAge != null) {
+            "$countdown · ${stringResource(R.string.birthdays_turning_age, turningAge)}"
+        } else {
+            countdown
+        }
     }
 
     PharosGroupedSection(title = sectionTitle) {
@@ -952,46 +962,6 @@ private fun collectGroupsAndTags(groups: Set<String>, tags: Set<String>): List<S
         .filter { it.isNotEmpty() }
         .distinct()
         .sortedBy { it.lowercase() }
-
-private fun formatBirthdaySubtitle(
-    birthdayIso: String,
-    today: LocalDate,
-    locale: Locale,
-    todayLabel: String
-): String? {
-    val daysUntil = DateTimeFormatters.daysUntilBirthday(birthdayIso, today) ?: return null
-    val turningAge = DateTimeFormatters.ageOnNextBirthday(birthdayIso, today)
-        ?.takeIf { it in 1..MAX_PLAUSIBLE_AGE_YEARS }
-    val isRussian = locale.language.equals("ru", ignoreCase = true)
-
-    val countdown = when (daysUntil) {
-        0 -> todayLabel
-        1 -> if (isRussian) "Завтра" else "Tomorrow"
-        else -> if (isRussian) {
-            "Через $daysUntil ${resolveRussianDayWord(daysUntil)}"
-        } else {
-            "In $daysUntil days"
-        }
-    }
-
-    return if (turningAge != null) {
-        val ageText = if (isRussian) "исполняется $turningAge" else "turning $turningAge"
-        "$countdown · $ageText"
-    } else {
-        countdown
-    }
-}
-
-private fun resolveRussianDayWord(days: Int): String {
-    val mod100 = days % 100
-    val mod10 = days % 10
-    return when {
-        mod100 in 11..14 -> "дней"
-        mod10 == 1 -> "день"
-        mod10 in 2..4 -> "дня"
-        else -> "дней"
-    }
-}
 
 private data class CachedContactPhoto(
     val image: ImageBitmap,

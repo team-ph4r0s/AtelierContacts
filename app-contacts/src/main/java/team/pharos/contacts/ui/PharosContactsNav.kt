@@ -117,12 +117,6 @@ private const val PERMISSION_PREFS_NAME = "pharos_contacts_permissions"
 private const val KEY_CONTACTS_PERMISSION_REQUESTED = "contacts_permission_requested"
 private const val VAULT_ACTION_EXPORT = "EXPORT"
 private const val VAULT_ACTION_IMPORT = "IMPORT"
-private const val UNDO_OP_EDIT = "edit"
-
-private data class SnackbarPayload(
-    val message: String,
-    val isUndoable: Boolean
-)
 
 private val CONTACTS_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -197,6 +191,7 @@ fun PharosContactsApp(
     var showVaultBackup by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
     var webDavTestState by remember { mutableStateOf<WebDavTestState>(WebDavTestState.Idle) }
     var showSyncPassphraseDialog by rememberSaveable { mutableStateOf(false) }
@@ -205,15 +200,6 @@ fun PharosContactsApp(
     var pendingExportSelectedUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingVaultExportPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var pendingVaultImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
-    var lastObservedUndoId by remember { mutableStateOf<Long?>(undoHistory.firstOrNull()?.id) }
-    var hasUndoBaseline by remember { mutableStateOf(undoHistory.isNotEmpty()) }
-
-    LaunchedEffect(undoHistory, uiState.pendingSnackbarMessage) {
-        if (!hasUndoBaseline && undoHistory.isNotEmpty() && uiState.pendingSnackbarMessage == null) {
-            lastObservedUndoId = undoHistory.firstOrNull()?.id
-            hasUndoBaseline = true
-        }
-    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -237,7 +223,6 @@ fun PharosContactsApp(
     val latestAllContacts by rememberUpdatedState(uiState.allContacts)
     val latestSelectedIds by rememberUpdatedState(uiState.selectedIds)
     val latestCanUndo by rememberUpdatedState(uiState.canUndo)
-    val latestUndoHistory by rememberUpdatedState(undoHistory)
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
     val refreshPermissionStatus = remember(context, viewModel) {
         { requested: Boolean ->
@@ -270,6 +255,7 @@ fun PharosContactsApp(
         showVaultBackup = false
         showCloudSync = false
         showAuditLog = false
+        showHelpGuide = false
         showWebDavDialog = false
         webDavTestState = WebDavTestState.Idle
         showSyncPassphraseDialog = false
@@ -493,6 +479,13 @@ fun PharosContactsApp(
         showDuplicates = false
     }
 
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
+            !showVaultBackup && !showTransferHub && !showTrash && !showDuplicates && showHelpGuide
+    ) {
+        showHelpGuide = false
+    }
+
     LaunchedEffect(Unit) {
         refreshPermissionStatus(latestHasRequested)
     }
@@ -583,26 +576,13 @@ fun PharosContactsApp(
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
-        val latestUndo = latestUndoHistory.firstOrNull()
-        val hasNewUndoEntry = latestUndo != null && latestUndo.id != lastObservedUndoId
-        lastObservedUndoId = latestUndo?.id
-        hasUndoBaseline = true
-        val payload = SnackbarPayload(
-            message = message,
-            isUndoable = isUndoableSnackbarMessage(
-                message = message,
-                canUndo = latestCanUndo,
-                latestUndoOperationType = latestUndo?.operationType,
-                hasNewUndoEntry = hasNewUndoEntry,
-                context = context
-            )
-        )
+        val isUndoable = uiState.snackbarIsUndoable && latestCanUndo
         val result = snackbarHostState.showSnackbar(
-            message = payload.message,
-            actionLabel = if (payload.isUndoable) undoLabel else null,
+            message = message,
+            actionLabel = if (isUndoable) undoLabel else null,
             duration = SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed && payload.isUndoable && latestCanUndo) {
+        if (result == SnackbarResult.ActionPerformed && isUndoable && latestCanUndo) {
             viewModel.undoLastAction()
         }
         viewModel.clearSnackbar()
@@ -618,7 +598,7 @@ fun PharosContactsApp(
             id = PharosContactsTab.HYGIENE.name,
             label = stringResource(R.string.tab_hygiene),
             icon = Icons.Rounded.CleaningServices,
-            badgeCount = uiState.needsAttentionCount + uiState.duplicateClusterCount
+            badgeCount = uiState.hygieneAttentionCount + uiState.duplicateClusterCount
         ),
         PharosNavItem(
             id = PharosContactsTab.BIRTHDAYS.name,
@@ -648,7 +628,8 @@ fun PharosContactsApp(
         showTransferHub ||
         showVaultBackup ||
         showCloudSync ||
-        showAuditLog
+        showAuditLog ||
+        showHelpGuide
 
     Box(modifier = Modifier.fillMaxSize()) {
         PharosScaffold(
@@ -822,6 +803,7 @@ fun PharosContactsApp(
                             onOpenBackupSync = { showVaultBackup = true },
                             onOpenTransferHub = { showTransferHub = true },
                             onOpenAuditLog = { showAuditLog = true },
+                            onOpenHelpGuide = { showHelpGuide = true },
                             onOpenSupportUrl = {
                                 if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
                                     ContactActionsHelper.copyToClipboard(
@@ -977,6 +959,12 @@ fun PharosContactsApp(
                 entries = auditEntries,
                 onBack = { showAuditLog = false },
                 onClearLog = viewModel::clearAuditLog
+            )
+        }
+
+        if (showHelpGuide) {
+            ContactsHelpGuideScreen(
+                onBack = { showHelpGuide = false }
             )
         }
 
@@ -1185,16 +1173,16 @@ fun PharosContactsApp(
             )
         } else {
             navLocalized(
-                "Прямая проверка WebDAV ещё не подключена в этой сборке. Для синхронизации используйте выбранную папку (SAF) или локальные копии .phvault.",
-                "Direct WebDAV connection testing is not wired in this build yet. Use a selected sync folder (SAF) or local .phvault backups for now."
+                "Прямая проверка WebDAV ещё не подключена в этой сборке. Для синхронизации используйте локальную папку или локальные копии .phvault.",
+                "Direct WebDAV connection testing is not wired in this build yet. Use a local folder or local .phvault backups for now."
             )
         }
         val webDavSaveStatus = if (isOfflineFlavor) {
             webDavTestStatus
         } else {
             navLocalized(
-                "Сохранение профиля WebDAV ещё не подключено в этой сборке. Для синхронизации используйте выбранную папку (SAF).",
-                "Saving WebDAV profiles is not wired in this build yet. Use a selected sync folder (SAF) for now."
+                "Сохранение профиля WebDAV ещё не подключено в этой сборке. Для синхронизации используйте локальную папку.",
+                "Saving WebDAV profiles is not wired in this build yet. Use a local folder for now."
             )
         }
         WebDavDialog(
@@ -1653,39 +1641,6 @@ private fun TransferVaultPassphraseDialog(
             }
         }
     )
-}
-
-private fun isUndoableSnackbarMessage(
-    message: String,
-    canUndo: Boolean,
-    latestUndoOperationType: String?,
-    hasNewUndoEntry: Boolean,
-    context: Context
-): Boolean {
-    if (!canUndo) return false
-    val normalized = message.trim()
-    if (normalized == context.getString(R.string.contact_saved)) {
-        return hasNewUndoEntry && latestUndoOperationType == UNDO_OP_EDIT
-    }
-    val undoableExact = setOf(
-        context.getString(R.string.contact_deleted),
-        context.getString(R.string.hygiene_applied),
-        context.getString(R.string.duplicates_merged),
-        "Добавлено в избранное",
-        "Убрано из избранного",
-        "Added to favorites",
-        "Removed from favorites"
-    )
-    if (normalized in undoableExact) return true
-    val undoablePrefixes = listOf(
-        "В избранное:",
-        "Убрано из избранного:",
-        "Added to favorites:",
-        "Removed from favorites:",
-        "Перемещено в корзину:",
-        "Moved to trash:"
-    )
-    return undoablePrefixes.any { normalized.startsWith(it) }
 }
 
 private fun buildSyncStatusSummary(

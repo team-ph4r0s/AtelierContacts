@@ -97,7 +97,7 @@ object ContactActionsHelper {
         }
     }
 
-    fun buildShareableText(contact: ContactRecord): String {
+    fun buildShareableText(contact: ContactRecord, context: Context? = null): String {
         val lines = mutableListOf<String>()
 
         val name = contact.displayName.trim()
@@ -111,33 +111,39 @@ object ContactActionsHelper {
             lines.add(roleParts.joinToString(", "))
         }
 
+        val phoneLabel = context?.getString(R.string.editor_phone_label) ?: "Phone"
+        val emailLabel = context?.getString(R.string.editor_email_label) ?: "Email"
+        val addressLabel = context?.getString(R.string.editor_address_label) ?: "Address"
+        val websiteLabel = context?.getString(R.string.editor_website_label) ?: "Website"
+        val noteLabel = context?.getString(R.string.editor_note_label) ?: "Note"
+
         val phones = contact.effectivePhones()
             .map { it.number.trim() }
             .filter(String::isNotEmpty)
             .distinct()
-        phones.forEach { phone -> lines.add("Phone: $phone") }
+        phones.forEach { phone -> lines.add("$phoneLabel: $phone") }
 
         val emails = contact.effectiveEmails()
             .map { it.address.trim() }
             .filter(String::isNotEmpty)
             .distinct()
-        emails.forEach { email -> lines.add("Email: $email") }
+        emails.forEach { email -> lines.add("$emailLabel: $email") }
 
         val addresses = contact.addresses
             .map { it.formatted.trim() }
             .filter(String::isNotEmpty)
             .distinct()
-        addresses.forEach { address -> lines.add("Address: $address") }
+        addresses.forEach { address -> lines.add("$addressLabel: $address") }
 
         val websites = contact.websites
             .map(String::trim)
             .filter(String::isNotEmpty)
             .distinct()
-        websites.forEach { website -> lines.add("Website: $website") }
+        websites.forEach { website -> lines.add("$websiteLabel: $website") }
 
         val note = contact.note.trim()
         if (note.isNotEmpty()) {
-            lines.add("Note: $note")
+            lines.add("$noteLabel: $note")
         }
 
         return lines.joinToString("\n")
@@ -219,7 +225,7 @@ object ContactActionsHelper {
     }
 
     fun shareText(context: Context, contact: ContactRecord): Boolean {
-        val text = buildShareableText(contact)
+        val text = buildShareableText(contact, context)
         if (text.isBlank()) return false
         return runCatching {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -299,7 +305,7 @@ object ContactActionsHelper {
 
             val label = stripControlCharsToSpace(contact.displayName)
                 .trim()
-                .ifBlank { FALLBACK_CONTACT_LABEL }
+                .ifBlank { context.getString(R.string.contacts_unnamed) }
             val shortLabel = label.take(MAX_SHORTCUT_SHORT_LABEL_LENGTH)
             val shortcutIntent = Intent(Intent.ACTION_VIEW, contactUri)
 
