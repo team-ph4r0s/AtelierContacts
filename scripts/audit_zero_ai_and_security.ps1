@@ -10,6 +10,7 @@
       [BLOCKING 3] Zero credential/secret patterns in tracked text files.
       [BLOCKING 4] Zero forbidden permissions in src/main/AndroidManifest.xml files.
       [BLOCKING 5] Zero AI-tool or Co-Authored-By traces in git log --all.
+      [BLOCKING 6] Zero local path leaks (.gemini, antigravity/brain, hardcoded Windows user paths).
       [REPORT-ONLY] Occurrences of "atelier" outside github.com/team-ph4r0s/AtelierContacts, github.com/team-ph4r0s/PharosSuite, and ATEL01.
 
     Uses pure ASCII script source and explicit UTF-8 I/O so it runs cleanly on
@@ -60,6 +61,9 @@ $SelfRelativePath = 'scripts/audit_zero_ai_and_security.ps1'
 # Note: \u043d\u0435\u0439\u0440\u043e\u0441\u043b\u043e\u043f is Cyrillic "neiroslop".
 $AiTracePattern = 'claude|anthropic|codex|openai|chatgpt|gemini|copilot|antigravity|ai-generated|co-authored-by|\bllm\b|\u043d\u0435\u0439\u0440\u043e\u0441\u043b\u043e\u043f'
 $AiTraceRegex = [regex]::new($AiTracePattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+
+$LocalPathLeakPattern = '\.gemini(?=[/\\]|\b)|antigravity[/\\]+brain|\b[A-Za-z]:[/\\]+Users[/\\]+(?!(?:username|user|example|your[_-]?user|public|default)(?:[/\\]|\s|$|[''",;)\]]))([A-Za-z0-9._-]+)'
+$LocalPathLeakRegex = [regex]::new($LocalPathLeakPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
 $SensitiveFilePattern = '(^|/)(signing/|local\.properties$|\.env($|\.)|.*\.(jks|keystore|p12|pem|key)$)'
 $SensitiveFileRegex = [regex]::new($SensitiveFilePattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
@@ -266,6 +270,7 @@ function Invoke-Audit {
     Write-Host ''
 
     $aiHits = New-Object System.Collections.Generic.List[string]
+    $localPathHits = New-Object System.Collections.Generic.List[string]
     $sensitiveHits = New-Object System.Collections.Generic.List[string]
     $secretHits = New-Object System.Collections.Generic.List[string]
     $manifestHits = New-Object System.Collections.Generic.List[string]
@@ -283,11 +288,11 @@ function Invoke-Audit {
             $sensitiveHits.Add($relPath)
         }
 
-        # Skip self (and audit_i18n_and_manifests regex definition) from content regex scans so embedded pattern literals do not self-match
-        if ([string]::Equals($relPath, $SelfRelativePath, [System.StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($relPath, 'scripts/audit_i18n_and_manifests.ps1', [System.StringComparison]::OrdinalIgnoreCase)) {
+        # Skip self from content regex scans so embedded pattern literals do not self-match.
+        if ([string]::Equals($relPath, $SelfRelativePath, [System.StringComparison]::OrdinalIgnoreCase)) {
             continue
         }
+        $skipPatternLiteralChecks = [string]::Equals($relPath, 'scripts/audit_i18n_and_manifests.ps1', [System.StringComparison]::OrdinalIgnoreCase)
 
         $ext = [System.IO.Path]::GetExtension($relPath)
         if ($BinaryExtensions.Contains($ext)) {
@@ -317,6 +322,16 @@ function Invoke-Audit {
         for ($i = 0; $i -lt $lines.Length; $i++) {
             $lineNo = $i + 1
             $line = $lines[$i]
+
+            # Check 6: Local path / agent-dir leaks (applies to all tracked text files except self)
+            $leakMatch = $LocalPathLeakRegex.Match($line)
+            if ($leakMatch.Success) {
+                $localPathHits.Add(("{0}:{1} [{2}] {3}" -f $relPath, $lineNo, $leakMatch.Value, (Get-TruncatedSnippet -Text $line)))
+            }
+
+            if ($skipPatternLiteralChecks) {
+                continue
+            }
 
             # Check 1: AI-tool traces
             $aiMatch = $AiTraceRegex.Match($line)
@@ -393,6 +408,9 @@ function Invoke-Audit {
     Write-CheckSummary -Name 'AI-tool traces (tracked files)' -HitCount $aiHits.Count
     foreach ($hit in $aiHits) { Write-Host "  - $hit" }
 
+    Write-CheckSummary -Name 'Local path leaks (tracked files)' -HitCount $localPathHits.Count
+    foreach ($hit in $localPathHits) { Write-Host "  - $hit" }
+
     Write-CheckSummary -Name 'Sensitive tracked files' -HitCount $sensitiveHits.Count
     foreach ($hit in $sensitiveHits) { Write-Host "  - $hit" }
 
@@ -410,7 +428,7 @@ function Invoke-Audit {
     foreach ($hit in $atelierReportHits) { Write-Host "  * $hit" }
 
     Write-Host ''
-    $blockingTotal = $aiHits.Count + $sensitiveHits.Count + $secretHits.Count + $manifestHits.Count + $gitLogHits.Count
+    $blockingTotal = $aiHits.Count + $localPathHits.Count + $sensitiveHits.Count + $secretHits.Count + $manifestHits.Count + $gitLogHits.Count
     if ($blockingTotal -eq 0) {
         Write-Host 'RESULT: PASS (0 blocking hits)'
         return 0

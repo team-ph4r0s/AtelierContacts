@@ -7,7 +7,7 @@
 .DESCRIPTION
     Audits EN (values) vs RU (values-ru) strings.xml and plurals.xml,
     validates R.string.* / R.plurals.* references in src/main Kotlin/Java code,
-    enforces zero INTERNET and USE_EXACT_ALARM in all src/main/AndroidManifest.xml
+    enforces zero INTERNET, USE_EXACT_ALARM, and MANAGE_EXTERNAL_STORAGE in all src/main/AndroidManifest.xml
     files, lists permissions in src/standard/AndroidManifest.xml, and scans
     res/values*/strings.xml for leftover brand/AI terms (report-only).
 
@@ -52,7 +52,8 @@ $CoreModules = @(
 
 $ForbiddenMainPermissions = @(
     'android.permission.INTERNET',
-    'android.permission.USE_EXACT_ALARM'
+    'android.permission.USE_EXACT_ALARM',
+    'android.permission.MANAGE_EXTERNAL_STORAGE'
 )
 
 $BrandWordsPattern = '(?i)\b(claude|anthropic|codex|openai|chatgpt|gemini|atelier)\b'

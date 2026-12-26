@@ -262,12 +262,12 @@
     <string name="rec_diag_format_m4a">M4A</string>
     <string name="rec_diag_format_opus">Opus</string>
     <string name="rec_diag_format_wav">WAV</string>
-    <string name="rec_diag_format_hint_m4a">Компактный AAC с широкой совместимостью плееров.</string>
+    <string name="rec_diag_format_hint_m4a">Компактный AAC, поддерживается большинством плееров.</string>
     <string name="rec_diag_format_hint_opus">Небольшие файлы для речи на Android 10 и выше.</string>
     <string name="rec_diag_format_hint_wav">Несжатый звук PCM: максимальное качество, больший размер.</string>
     <string name="rec_diag_format_opus_fallback_note">На этой версии Android используется M4A, если кодирование Opus недоступно.</string>
     <string name="rec_diag_section_capture">Параметры захвата</string>
-    <string name="rec_diag_speakerphone_title">Автогромкая связь</string>
+    <string name="rec_diag_speakerphone_title">Громкая связь при записи</string>
     <string name="rec_diag_speakerphone_desc">Включать громкую связь во время обычной записи, чтобы лучше было слышно собеседника.</string>
     <string name="rec_diag_compliance_tone_title">Сигнал начала записи</string>
     <string name="rec_diag_compliance_tone_desc">Воспроизводить короткий звуковой сигнал при старте записи.</string>

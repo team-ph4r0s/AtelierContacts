@@ -183,7 +183,7 @@
 
     <!-- Vault & passphrase dialogs -->
     <string name="clock_vault_dialog_title">Зашифрованная копия</string>
-    <string name="clock_vault_dialog_body">Сохраните будильники, мировое время и пресеты таймеров в зашифрованный файл .phvault или восстановите из него.</string>
+    <string name="clock_vault_dialog_body">Сохраните будильники, мировое время и пресеты таймеров в зашифрованный файл .phvault или восстановите данные из него.</string>
     <string name="clock_vault_action_export">Экспортировать копию</string>
     <string name="clock_vault_action_export_desc">Сохранить зашифрованный архив .phvault</string>
     <string name="clock_vault_action_import">Восстановить копию</string>

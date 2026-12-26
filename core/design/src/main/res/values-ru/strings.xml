@@ -22,7 +22,7 @@
     <string name="pharos_updates_interval_off">Отключена</string>
     <string name="pharos_updates_interval_7">Раз в 7 дней</string>
     <string name="pharos_updates_interval_14">Раз в 14 дней</string>
-    <string name="pharos_updates_interval_21">Раз в 21 дней</string>
+    <string name="pharos_updates_interval_21">Раз в 21 день</string>
     <string name="pharos_updates_interval_30">Раз в 30 дней</string>
     <string name="pharos_updates_check_now">Проверить сейчас</string>
     <string name="pharos_updates_checking">Проверка…</string>

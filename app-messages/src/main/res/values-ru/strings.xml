@@ -248,7 +248,7 @@
     <string name="settings_sync_offline_title">Сетевая синхронизация отключена</string>
     <string name="settings_sync_offline_desc">Офлайн-версия хранит резервные копии только в выбранных вами локальных файлах.</string>
     <string name="settings_audit_log_title">Журнал сетевых запросов</string>
-    <string name="settings_audit_log_desc">Проверка отсутствия неожиданных обращений к сети</string>
+    <string name="settings_audit_log_desc">Проверка отсутствия лишних запросов к сети</string>
     <string name="backup_dialog_export_title">Экспорт резервной копии</string>
     <string name="backup_dialog_import_title">Импорт резервной копии</string>
     <string name="backup_dialog_export_body">Задайте пароль для шифрования файла .phvault на этом устройстве.</string>
@@ -288,7 +288,7 @@
     <string name="help_title">Руководство</string>
     <string name="help_section_features">Как работает PharosMessages</string>
     <string name="help_otp_title">Одноразовые коды</string>
-    <string name="help_otp_summary">Коды из 4–8 цифр распознаются локально и предлагаются кнопкой быстрого копирования с пометкой конфиденциальных данных в буфере обмена.</string>
+    <string name="help_otp_summary">Коды из 4–8 цифр распознаются локально: их можно скопировать одним нажатием, а в буфере обмена они помечаются как конфиденциальные.</string>
     <string name="help_spam_title">Локальная фильтрация спама</string>
     <string name="help_spam_summary">Правила по точному номеру, префиксу и ключевым словам работают полностью на устройстве. Заблокированные сообщения попадают в карантин для проверки и восстановления.</string>
     <string name="help_links_title">Локальная проверка ссылок</string>

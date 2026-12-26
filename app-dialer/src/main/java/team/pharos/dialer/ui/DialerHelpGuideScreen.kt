@@ -75,7 +75,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
             id = "t9_search",
             title = "Cyrillic & Latin T9 search",
             body = "Type digits directly on the keypad to search both Cyrillic and Latin contact names as well as phone numbers. " +
-                "For example, pressing digits matches matching letters from either alphabet without switching languages.",
+                "For example, pressing digits matches letters from either alphabet without switching languages.",
             keywords = listOf("t9", "search", "keypad", "cyrillic", "latin", "contacts", "digits")
         ),
         PharosGuideItem(
@@ -122,7 +122,7 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
 private fun callRecordingSectionEn() = PharosGuideSection(
     id = "call_recording",
     title = "Call recording",
-    summary = "Compare standard non-root, Shizuku, and root capture honestly",
+    summary = "Compare standard non-root, Shizuku, and root capture",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -137,7 +137,7 @@ private fun callRecordingSectionEn() = PharosGuideSection(
                 "speakerphone", "downlink", "capture", "audio"
             ),
             table = PharosGuideTable(
-                headers = listOf("Mode", "Requirements", "How capture works", "Honest caveats & status"),
+                headers = listOf("Mode", "Requirements", "How capture works", "Status & caveats"),
                 rows = listOf(
                     listOf(
                         "Standard (non-root, neither Root nor Shizuku)",
@@ -174,7 +174,7 @@ private fun callRecordingSectionEn() = PharosGuideSection(
 private fun callRecordingSectionRu() = PharosGuideSection(
     id = "call_recording",
     title = "Запись разговоров",
-    summary = "Честное сравнение обычной записи без root, Shizuku и root",
+    summary = "Сравнение обычной записи без root, Shizuku и root",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -189,7 +189,7 @@ private fun callRecordingSectionRu() = PharosGuideSection(
                 "громкая связь", "линия", "звук", "микрофон"
             ),
             table = PharosGuideTable(
-                headers = listOf("Режим", "Что нужно", "Как работает запись", "Честные особенности"),
+                headers = listOf("Режим", "Что нужно", "Как работает запись", "Особенности и статус"),
                 rows = listOf(
                     listOf(
                         "Стандартный без root (нет ни Root, ни Shizuku)",

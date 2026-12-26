@@ -432,7 +432,7 @@ class NoteExportEngineTest {
         assertTrue(total <= NoteExportEngine.MAX_ZIP_BYTES)
     }
 
-    // --- Wave 51 HTML Parity, XSS, Traversal & Honest Export Counts ---
+    // --- HTML Parity, XSS, Traversal & Honest Export Counts ---
 
     @Test
     fun exportHtmlSupportsEmphasisVariantsAndWordBoundarySafeUnderscores() {

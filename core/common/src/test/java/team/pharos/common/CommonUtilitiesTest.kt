@@ -25,10 +25,10 @@ class CommonUtilitiesTest {
     @Test
     fun supportLinksExposeCanonicalUrls() {
         assertEquals("https://app.lava.top/pharosteam", SupportLinks.DONATION_URL)
-        assertEquals("https://github.com/team-ph4r0s/AtelierContacts", SupportLinks.REPO_URL)
+        assertEquals("https://github.com/team-ph4r0s/PharosSuite", SupportLinks.REPO_URL)
         assertEquals("https://github.com/team-ph4r0s", SupportLinks.ORG_URL)
         assertEquals(
-            "https://github.com/team-ph4r0s/AtelierContacts/blob/main/PRIVACY_POLICY.md",
+            "https://github.com/team-ph4r0s/PharosSuite/blob/main/PRIVACY_POLICY.md",
             SupportLinks.PRIVACY_URL
         )
         assertTrue(SupportLinks.REPO_URL.startsWith(SupportLinks.ORG_URL))
@@ -47,6 +47,11 @@ class CommonUtilitiesTest {
         assertEquals(expected, SupportLinks.TEAM_HANDLES)
         assertEquals(5, SupportLinks.TEAM_HANDLES.size)
         assertEquals(5, SupportLinks.TEAM_HANDLES.toSet().size)
+        assertEquals(listOf("@team-ph4r0s", "@ph4r0s-team"), SupportLinks.ORG_HANDLES)
+        assertEquals(
+            listOf("@Johnny-Wickky", "@bezpaniki-arch", "@ghostoftheeleven"),
+            SupportLinks.DEVELOPER_HANDLES
+        )
         assertTrue(SupportLinks.TEAM_HANDLES.all { it.startsWith("@") && it.length > 1 })
     }
 

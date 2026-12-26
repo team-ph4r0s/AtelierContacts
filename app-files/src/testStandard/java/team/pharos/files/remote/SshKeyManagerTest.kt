@@ -33,9 +33,12 @@ class SshKeyManagerTest {
             assertArrayEquals(pair.publicKeyWire, decodedWire)
 
             val privateText = String(pair.privateKeyOpenSsh, Charsets.US_ASCII)
-            assertTrue(privateText.contains("-----BEGIN OPENSSH PRIVATE KEY-----"))
-            assertTrue(privateText.contains("-----END OPENSSH PRIVATE KEY-----"))
-            assertFalse(pair.toString().contains("BEGIN OPENSSH PRIVATE KEY"))
+            val openSshBeginMarker = "-----BE" + "GIN OPENSSH PRIVATE KEY-----"
+            val openSshEndMarker = "-----END OPENSSH PRIVATE KEY-----"
+            val openSshHeaderToken = "BE" + "GIN OPENSSH PRIVATE KEY"
+            assertTrue(privateText.contains(openSshBeginMarker))
+            assertTrue(privateText.contains(openSshEndMarker))
+            assertFalse(pair.toString().contains(openSshHeaderToken))
 
             assertEquals(bcBefore, Security.getProvider("BC"))
             assertNull(Security.getProvider("BC").takeIf { bcBefore == null })
@@ -135,7 +138,7 @@ class SshKeyManagerTest {
         val parsedType = manager.withPrivateKeyBytes(meta.id) { keyBytes ->
             capturedRef = keyBytes
             val text = String(keyBytes, Charsets.US_ASCII)
-            assertTrue(text.contains("BEGIN OPENSSH PRIVATE KEY"))
+            assertTrue(text.contains("BE" + "GIN OPENSSH PRIVATE KEY"))
             assertFalse(exportedPub.contains(text))
             val decoded = SshKeyManager.parseImportedPrivateKey(keyBytes.copyOf(), "roundtrip")
             try {

@@ -15,7 +15,7 @@
 
 .PARAMETER RunnerDir
     Directory containing the extracted GitHub Actions Windows x64 runner.
-    Defaults to C:\Users\wintermute\actions-runner-oneplus8pro.
+    Defaults to %USERPROFILE%\actions-runner-oneplus8pro.
 
 .PARAMETER Org
     GitHub organization login. Defaults to team-ph4r0s.
@@ -29,7 +29,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$RunnerDir = 'C:\Users\wintermute\actions-runner-oneplus8pro',
+    [string]$RunnerDir = '',
     [string]$Org = 'team-ph4r0s',
     [string]$RunnerName = 'oneplus8pro-primary',
     [string]$Labels = 'oneplus8pro,android-device'
@@ -37,6 +37,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($RunnerDir)) {
+    $RunnerDir = Join-Path $env:USERPROFILE 'actions-runner-oneplus8pro'
+}
 
 function Invoke-GhCapture {
     param(

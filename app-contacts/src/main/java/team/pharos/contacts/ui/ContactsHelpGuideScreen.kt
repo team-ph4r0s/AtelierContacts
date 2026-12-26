@@ -153,7 +153,7 @@ private fun cleanupSectionEn() = PharosGuideSection(
                 "Recent edits, merges, and cleanup changes are recorded in local Undo history (up to 100 entries).",
             keywords = listOf("trash", "restore", "undo", "history", "30 days", "delete", "permanent"),
             callout = PharosGuideCallout(
-                title = "Honest limits of Undo",
+                title = "Limits of Undo",
                 body = "Undo works while the app keeps the saved snapshot in its local history. " +
                     "If history is cleared, older entries rotate out, or you permanently empty Trash, the action cannot be undone.",
                 tone = PharosCalloutTone.CAUTION

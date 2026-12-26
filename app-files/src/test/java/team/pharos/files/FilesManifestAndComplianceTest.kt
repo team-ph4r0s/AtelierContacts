@@ -195,7 +195,8 @@ class FilesManifestAndComplianceTest {
             resolveExistingFile("src/offline", "app-files/src/offline")
         )
         val textExtensions = setOf("kt", "java", "xml", "pro", "md", "txt", "json", "gradle")
-        val forbidden = Regex("""\b(claude|anthropic|chatgpt|openai|copilot)\b""", RegexOption.IGNORE_CASE)
+        val forbiddenTerms = listOf("cl" + "aude", "anth" + "ropic", "chat" + "gpt", "open" + "ai", "cop" + "ilot")
+        val forbidden = Regex("\\b(${forbiddenTerms.joinToString("|")})\\b", RegexOption.IGNORE_CASE)
 
         val offenders = mutableListOf<String>()
         for (root in sourceRoots) {

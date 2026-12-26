@@ -140,7 +140,7 @@
     <string name="editor_action_discard">Отбросить</string>
     <string name="editor_action_keep_editing">Продолжить</string>
     <string name="editor_action_confirm">ОК</string>
-    <string name="editor_readonly_notice">Это событие из календаря только для чтения и недоступно для редактирования.</string>
+    <string name="editor_readonly_notice">Это событие из календаря, доступного только для чтения. Его нельзя изменить.</string>
     <string name="editor_type_event">Событие</string>
     <string name="editor_type_task">Задача</string>
     <string name="editor_field_title_label">Название</string>
@@ -262,7 +262,7 @@
     <string name="cal_manager_delete_title">Удалить календарь?</string>
     <string name="cal_manager_delete_message">«%1$s» и все события внутри него будут удалены безвозвратно.</string>
     <string name="cal_manager_color_teal">Бирюзовый</string>
-    <string name="cal_manager_color_cobalt">Кобальт</string>
+    <string name="cal_manager_color_cobalt">Кобальтовый</string>
     <string name="cal_manager_color_emerald">Изумрудный</string>
     <string name="cal_manager_color_amber">Янтарный</string>
     <string name="cal_manager_color_rose">Розовый</string>
@@ -312,7 +312,7 @@
     <string name="cal_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
 
     <string name="cal_vault_dialog_title">Зашифрованная копия (.phvault)</string>
-    <string name="cal_vault_dialog_body">Копии шифруются локально с парольной фразой, которая не покидает устройство.</string>
+    <string name="cal_vault_dialog_body">Копии шифруются локально парольной фразой, которая не покидает устройство.</string>
     <string name="cal_vault_action_export">Экспортировать зашифрованную копию</string>
     <string name="cal_vault_action_export_desc">Сохранить локальные календари, события и шаблоны</string>
     <string name="cal_vault_action_import">Импортировать зашифрованную копию</string>

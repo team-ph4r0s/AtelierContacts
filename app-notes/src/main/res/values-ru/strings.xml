@@ -329,10 +329,10 @@
     <string name="notes_templates_subtitle">Начните новую заметку со структурированного шаблона Markdown</string>
     <string name="notes_templates_close">Закрыть шаблоны</string>
     <string name="notes_templates_group_everyday">Повседневные</string>
-    <string name="notes_templates_group_work">Работа и инженерия</string>
+    <string name="notes_templates_group_work">Работа и разработка</string>
     <string name="notes_templates_meeting_title">Итоги встречи</string>
     <string name="notes_templates_meeting_desc">Повестка, тезисы, решения и задачи</string>
-    <string name="notes_templates_daily_title">Дневник дня</string>
+    <string name="notes_templates_daily_title">Ежедневник</string>
     <string name="notes_templates_daily_desc">Приоритеты, заметки дня и вечерние итоги</string>
     <string name="notes_templates_project_title">Бриф проекта</string>
     <string name="notes_templates_project_desc">Цель, рамки, этапы и открытые вопросы</string>

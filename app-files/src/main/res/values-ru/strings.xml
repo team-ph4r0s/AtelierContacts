@@ -167,7 +167,7 @@
     <string name="files_settings_grid_view">Сетка</string>
     <string name="files_settings_grid_view_desc">Показывать файлы карточками вместо списка</string>
     <string name="files_settings_saf_folders">Внешние папки</string>
-    <string name="files_settings_saf_folders_desc">Предоставить доступ к папке через систему</string>
+    <string name="files_settings_saf_folders_desc">Предоставить доступ к папке через системный диалог</string>
     <string name="files_settings_section_privacy">Приватность и сеть</string>
     <string name="files_settings_audit_log">Журнал сетевых запросов</string>
     <string name="files_settings_audit_log_desc">Проверка отсутствия скрытых сетевых обращений</string>

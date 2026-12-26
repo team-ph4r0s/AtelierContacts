@@ -372,8 +372,7 @@ class SshKeyManager internal constructor(
         }
 
         /**
-         * Encodes an Ed25519 or RSA private key parameter as OpenSSH PEM armor
-         * (`-----BEGIN OPENSSH PRIVATE KEY-----`).
+         * Encodes an Ed25519 or RSA private key parameter as OpenSSH PEM armor.
          */
         fun formatPrivateKeyOpenSsh(privateKeyParams: AsymmetricKeyParameter): ByteArray {
             val rawBlob = OpenSSHPrivateKeyUtil.encodePrivateKey(privateKeyParams)

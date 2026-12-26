@@ -42,10 +42,13 @@ import team.pharos.design.tokens.PharosSpacing
 
 private const val LICENSE_LABEL = "GPL-3.0-or-later (§7(b))"
 
-private val PharosAuthorsFallback = listOf(
+private val PharosOrgHandlesFallback = listOf(
     "@team-ph4r0s",
+    "@ph4r0s-team"
+)
+
+private val PharosDeveloperHandlesFallback = listOf(
     "@Johnny-Wickky",
-    "@ph4r0s-team",
     "@bezpaniki-arch",
     "@ghostoftheeleven"
 )
@@ -87,7 +90,7 @@ data class PharosAboutStrings(
             privacyTitle = "Политика конфиденциальности",
             authorsSectionTitle = "Авторы",
             organizationTitle = "Pharos Team",
-            contributorsTitle = "Участники",
+            contributorsTitle = "Разработчики",
             supportSectionTitle = "Поддержка проекта",
             supportDescription = "Приложение распространяется бесплатно и без рекламы. " +
                 "Если оно полезно, вы можете добровольно поддержать разработку на lava.top.",
@@ -107,7 +110,7 @@ data class PharosAboutStrings(
             privacyTitle = "Privacy policy",
             authorsSectionTitle = "Authors",
             organizationTitle = "Pharos Team",
-            contributorsTitle = "Contributors",
+            contributorsTitle = "Developers",
             supportSectionTitle = "Support development",
             supportDescription = "This app is free, open source, and ad-free. " +
                 "If you find it useful, you can voluntarily support development on lava.top.",
@@ -130,8 +133,11 @@ fun PharosAboutSupportContent(
     modifier: Modifier = Modifier,
     strings: PharosAboutStrings = defaultPharosAboutStrings()
 ) {
-    val teamHandles = remember {
-        (SupportLinks.TEAM_HANDLES + PharosAuthorsFallback).distinct()
+    val orgHandles = remember {
+        (SupportLinks.ORG_HANDLES + PharosOrgHandlesFallback).distinct()
+    }
+    val developerHandles = remember {
+        (SupportLinks.DEVELOPER_HANDLES + PharosDeveloperHandlesFallback).distinct()
     }
     val actionShape = RoundedCornerShape(PharosCornerRadius.control)
 
@@ -209,8 +215,9 @@ fun PharosAboutSupportContent(
 
         PharosGroupedSection(title = strings.authorsSectionTitle) {
             PharosListRow(
-                title = strings.organizationTitle,
+                title = "${strings.organizationTitle} (${orgHandles.joinToString(separator = ", ")})",
                 subtitle = SupportLinks.ORG_URL,
+                singleLineTitle = false,
                 onClick = { onOpenUrl(SupportLinks.ORG_URL) },
                 trailing = {
                     Icon(
@@ -236,7 +243,7 @@ fun PharosAboutSupportContent(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = teamHandles.joinToString(separator = ", "),
+                    text = developerHandles.joinToString(separator = ", "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

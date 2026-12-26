@@ -172,7 +172,7 @@
     <string name="hygiene_clean_desc">Дубликатов, ошибок формата и неполных карточек не найдено.</string>
     <string name="hygiene_section_overview">Обзор</string>
     <string name="hygiene_section_phone_items">Форматирование номеров</string>
-    <string name="hygiene_section_name_items">Предложения по именам</string>
+    <string name="hygiene_section_name_items">Исправление имён</string>
     <string name="hygiene_section_incomplete_items">Неполные контакты</string>
     <string name="hygiene_note_prefix">Заметка</string>
     <string name="hygiene_missing_contact_info">Нет телефона и почты</string>
@@ -205,7 +205,7 @@
     <string name="duplicates_choose_name">Основное имя</string>
     <string name="duplicates_preview_result">Итоговый контакт</string>
     <string name="duplicates_merge_confirm">Объединить</string>
-    <string name="duplicates_undo_hint">Исходные контакты сохраняются в истории отмен перед объединением.</string>
+    <string name="duplicates_undo_hint">Перед объединением исходные контакты сохраняются в истории изменений.</string>
     <string name="duplicates_reason_exact_phone">Одинаковый номер</string>
     <string name="duplicates_reason_phone_suffix">Совпадает окончание номера</string>
     <string name="duplicates_reason_exact_email">Одинаковая почта</string>
