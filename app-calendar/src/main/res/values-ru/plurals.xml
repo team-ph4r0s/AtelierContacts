@@ -1,0 +1,8 @@
+<resources>
+    <plurals name="events_count">
+        <item quantity="one">%d событие</item>
+        <item quantity="few">%d события</item>
+        <item quantity="many">%d событий</item>
+        <item quantity="other">%d события</item>
+    </plurals>
+</resources>

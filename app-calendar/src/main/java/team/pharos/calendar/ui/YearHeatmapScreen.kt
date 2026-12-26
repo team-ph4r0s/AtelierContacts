@@ -1,0 +1,518 @@
+package team.pharos.calendar.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.Month
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
+import team.pharos.calendar.R
+import team.pharos.calendar.core.ExpandedOccurrence
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+
+private const val TABULAR_NUMBERS = "tnum"
+private const val MONTHS_IN_YEAR = 12
+private const val DAYS_IN_WEEK = 7
+private const val MAX_WEEK_ROWS = 6
+private const val MIN_YEAR = 1
+private const val MAX_YEAR = 9999
+private const val WIDE_GRID_COLUMNS = 3
+private const val NARROW_GRID_COLUMNS = 2
+
+private const val LEVEL_ZERO_ALPHA = 0.55f
+private const val LEVEL_ONE_ALPHA = 0.20f
+private const val LEVEL_TWO_THREE_ALPHA = 0.48f
+private const val LEVEL_FOUR_PLUS_ALPHA = 0.82f
+private const val CELL_CORNER_RATIO = 0.22f
+
+private val NarrowGridThreshold = 310.dp
+private val MaxContentWidth = 560.dp
+private val TopBarRowHeight = 64.dp
+private val CardBorderWidth = 0.5.dp
+private val GridGap = 8.dp
+private val CellGap = 2.dp
+private val MinCellCornerRadius = 1.5.dp
+private val TodayBorderWidth = 1.5.dp
+private val LegendSwatchSize = 11.dp
+private val LegendSwatchCorner = 3.dp
+
+private data class MonthHeatmapData(
+    val yearMonth: YearMonth,
+    val dayCounts: List<Int>,
+    val totalCount: Int
+)
+
+@Composable
+fun YearHeatmapScreen(
+    year: Int,
+    occurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>>,
+    startOnMonday: Boolean,
+    onNavigateYear: (Int) -> Unit,
+    onSelectMonth: (YearMonth) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
+    }
+    val today = remember { LocalDate.now() }
+    val firstDayOfWeek = if (startOnMonday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY
+
+    val months = remember(year, occurrencesByDate) {
+        buildYearHeatmapData(year, occurrencesByDate)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+    ) {
+        YearHeatmapTopBar(
+            year = year,
+            onNavigateYear = onNavigateYear,
+            onBack = onBack
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val columns = if (maxWidth < NarrowGridThreshold) {
+                NARROW_GRID_COLUMNS
+            } else {
+                WIDE_GRID_COLUMNS
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = MaxContentWidth),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                YearHeatmapGrid(
+                    months = months,
+                    columns = columns,
+                    firstDayOfWeek = firstDayOfWeek,
+                    today = today,
+                    locale = locale,
+                    onSelectMonth = onSelectMonth
+                )
+
+                HeatmapLegendRow()
+            }
+        }
+    }
+}
+
+@Composable
+private fun YearHeatmapTopBar(
+    year: Int,
+    onNavigateYear: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        PharosTopBar(
+            title = "",
+            onBack = onBack,
+            backContentDescription = stringResource(R.string.year_heatmap_back),
+            showBottomHairline = true
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .statusBarsPadding()
+                .heightIn(min = TopBarRowHeight)
+                .padding(horizontal = PharosSpacing.minTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            IconButton(
+                onClick = { onNavigateYear(year - 1) },
+                enabled = year > MIN_YEAR,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = stringResource(R.string.year_heatmap_prev_year),
+                    tint = if (year > MIN_YEAR) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    }
+                )
+            }
+
+            Text(
+                text = year.toString(),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFeatureSettings = TABULAR_NUMBERS
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .padding(horizontal = PharosSpacing.xs)
+                    .semantics { heading() }
+            )
+
+            IconButton(
+                onClick = { onNavigateYear(year + 1) },
+                enabled = year < MAX_YEAR,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = stringResource(R.string.year_heatmap_next_year),
+                    tint = if (year < MAX_YEAR) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YearHeatmapGrid(
+    months: List<MonthHeatmapData>,
+    columns: Int,
+    firstDayOfWeek: DayOfWeek,
+    today: LocalDate,
+    locale: Locale,
+    onSelectMonth: (YearMonth) -> Unit
+) {
+    val rows = remember(months, columns) { months.chunked(columns) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(GridGap)
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(GridGap)
+            ) {
+                rowItems.forEach { monthData ->
+                    MiniMonthCard(
+                        data = monthData,
+                        firstDayOfWeek = firstDayOfWeek,
+                        today = today,
+                        locale = locale,
+                        onClick = { onSelectMonth(monthData.yearMonth) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                repeat(columns - rowItems.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniMonthCard(
+    data: MonthHeatmapData,
+    firstDayOfWeek: DayOfWeek,
+    today: LocalDate,
+    locale: Locale,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = PharosTheme.colors.isDark
+    val accentColor = MaterialTheme.colorScheme.primary
+    val emptyColor = PharosTheme.colors.surfaceSubtle.copy(alpha = LEVEL_ZERO_ALPHA)
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val isCurrentMonth = data.yearMonth == YearMonth.from(today)
+    val shape = RoundedCornerShape(PharosCornerRadius.control)
+    val border = if (!isDark) {
+        BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    val shortTitle = remember(data.yearMonth.month, locale) {
+        formatMonthLabel(data.yearMonth.month, TextStyle.SHORT_STANDALONE, locale)
+    }
+    val fullTitle = remember(data.yearMonth.month, locale) {
+        formatMonthLabel(data.yearMonth.month, TextStyle.FULL_STANDALONE, locale)
+    }
+    val summary = if (data.totalCount > 0) {
+        stringResource(R.string.year_heatmap_month_summary, fullTitle, data.yearMonth.year, data.totalCount)
+    } else {
+        stringResource(R.string.year_heatmap_month_empty, fullTitle, data.yearMonth.year)
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = summary },
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs + 2.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = shortTitle,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isCurrentMonth) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (isCurrentMonth) accentColor else onSurfaceColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (data.totalCount > 0) {
+                    Text(
+                        text = data.totalCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = TABULAR_NUMBERS
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(start = PharosSpacing.xxs)
+                    )
+                }
+            }
+
+            MiniMonthGridCanvas(
+                data = data,
+                firstDayOfWeek = firstDayOfWeek,
+                today = today,
+                accentColor = accentColor,
+                emptyColor = emptyColor,
+                strongTodayBorderColor = onSurfaceColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniMonthGridCanvas(
+    data: MonthHeatmapData,
+    firstDayOfWeek: DayOfWeek,
+    today: LocalDate,
+    accentColor: Color,
+    emptyColor: Color,
+    strongTodayBorderColor: Color
+) {
+    val leadingEmptyCells = remember(data.yearMonth, firstDayOfWeek) {
+        val firstDay = data.yearMonth.atDay(1).dayOfWeek
+        (firstDay.value - firstDayOfWeek.value + DAYS_IN_WEEK) % DAYS_IN_WEEK
+    }
+    val todayDayOfMonth = if (today.year == data.yearMonth.year && today.month == data.yearMonth.month) {
+        today.dayOfMonth
+    } else {
+        -1
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val cellSize = ((maxWidth - CellGap * (DAYS_IN_WEEK - 1)) / DAYS_IN_WEEK)
+            .coerceAtLeast(1.dp)
+        val gridHeight = cellSize * MAX_WEEK_ROWS + CellGap * (MAX_WEEK_ROWS - 1)
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(gridHeight)
+        ) {
+            val gapPx = CellGap.toPx()
+            val cellSizePx = (size.width - gapPx * (DAYS_IN_WEEK - 1)) / DAYS_IN_WEEK
+            val cornerPx = (cellSizePx * CELL_CORNER_RATIO).coerceAtLeast(MinCellCornerRadius.toPx())
+            val cornerRadius = CornerRadius(cornerPx, cornerPx)
+            val strokePx = TodayBorderWidth.toPx()
+            val halfStroke = strokePx / 2f
+
+            for (day in 1..data.dayCounts.size) {
+                val index = leadingEmptyCells + (day - 1)
+                val col = index % DAYS_IN_WEEK
+                val row = index / DAYS_IN_WEEK
+                val left = col * (cellSizePx + gapPx)
+                val top = row * (cellSizePx + gapPx)
+                val count = data.dayCounts[day - 1]
+
+                drawRoundRect(
+                    color = heatmapCellColor(count, accentColor, emptyColor),
+                    topLeft = Offset(left, top),
+                    size = Size(cellSizePx, cellSizePx),
+                    cornerRadius = cornerRadius
+                )
+
+                if (day == todayDayOfMonth && cellSizePx > strokePx) {
+                    val borderColor = if (count >= 2) strongTodayBorderColor else accentColor
+                    drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(left + halfStroke, top + halfStroke),
+                        size = Size(cellSizePx - strokePx, cellSizePx - strokePx),
+                        cornerRadius = cornerRadius,
+                        style = Stroke(width = strokePx)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeatmapLegendRow() {
+    val accentColor = MaterialTheme.colorScheme.primary
+    val emptyColor = PharosTheme.colors.surfaceSubtle.copy(alpha = LEVEL_ZERO_ALPHA)
+    val legendDescription = stringResource(R.string.year_heatmap_legend_description)
+
+    val items = listOf(
+        emptyColor to stringResource(R.string.year_heatmap_legend_0),
+        accentColor.copy(alpha = LEVEL_ONE_ALPHA) to stringResource(R.string.year_heatmap_legend_1),
+        accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA) to stringResource(R.string.year_heatmap_legend_2_3),
+        accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA) to stringResource(R.string.year_heatmap_legend_4_plus)
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = PharosSpacing.xxs, bottom = PharosSpacing.sm)
+            .semantics(mergeDescendants = true) {
+                contentDescription = legendDescription
+            },
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.md, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEach { (swatchColor, label) ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val swatchShape = RoundedCornerShape(LegendSwatchCorner)
+                Box(
+                    modifier = Modifier
+                        .size(LegendSwatchSize)
+                        .clip(swatchShape)
+                        .background(swatchColor)
+                        .border(
+                            width = CardBorderWidth,
+                            color = PharosTheme.colors.hairline,
+                            shape = swatchShape
+                        )
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+private fun buildYearHeatmapData(
+    year: Int,
+    occurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>>
+): List<MonthHeatmapData> = List(MONTHS_IN_YEAR) { index ->
+    val yearMonth = YearMonth.of(year, index + 1)
+    val days = yearMonth.lengthOfMonth()
+    var total = 0
+    val counts = List(days) { dayIndex ->
+        val count = occurrencesByDate[yearMonth.atDay(dayIndex + 1)]?.size ?: 0
+        total += count
+        count
+    }
+    MonthHeatmapData(
+        yearMonth = yearMonth,
+        dayCounts = counts,
+        totalCount = total
+    )
+}
+
+private fun heatmapCellColor(count: Int, accentColor: Color, emptyColor: Color): Color = when {
+    count <= 0 -> emptyColor
+    count == 1 -> accentColor.copy(alpha = LEVEL_ONE_ALPHA)
+    count in 2..3 -> accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA)
+    else -> accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA)
+}
+
+private fun formatMonthLabel(month: Month, style: TextStyle, locale: Locale): String =
+    month.getDisplayName(style, locale).replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+    }

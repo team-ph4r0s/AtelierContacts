@@ -4,4 +4,93 @@
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
+
+    <string name="agenda_add_event">Добавить событие</string>
+    <string name="agenda_all_day">Весь день</string>
+    <string name="agenda_clear_search">Очистить поиск</string>
+    <string name="agenda_empty_description">Ближайших событий пока нет. Добавьте событие или задачу.</string>
+    <string name="agenda_empty_title">Нет предстоящих событий</string>
+    <string name="agenda_event_untitled">Без названия</string>
+    <string name="agenda_from_time">С %1$s</string>
+    <string name="agenda_no_events_today">Сегодня нет событий. Нажмите, чтобы добавить.</string>
+    <string name="agenda_search_empty_description">Попробуйте другой запрос или очистите поиск.</string>
+    <string name="agenda_search_empty_title">События не найдены</string>
+    <string name="agenda_search_placeholder">Поиск событий, мест и людей</string>
+    <string name="agenda_task_toggle_cd">Отметить выполнение задачи</string>
+    <string name="agenda_today">Сегодня</string>
+    <string name="agenda_tomorrow">Завтра</string>
+    <string name="agenda_until_time">До %1$s</string>
+    <string name="agenda_yesterday">Вчера</string>
+
+    <string name="calendar_all_day">Весь день</string>
+    <string name="calendar_month_add_event">Добавить</string>
+    <string name="calendar_month_day_a11y_events">%1$s, событий: %2$d</string>
+    <string name="calendar_month_more_events">+%1$d</string>
+    <string name="calendar_month_next">Следующий месяц</string>
+    <string name="calendar_month_no_events">В этот день нет событий</string>
+    <string name="calendar_month_no_events_hint">Нажмите «Добавить», чтобы запланировать.</string>
+    <string name="calendar_month_pick_date">Выбрать дату</string>
+    <string name="calendar_month_prev">Предыдущий месяц</string>
+    <string name="calendar_month_year_heatmap">Обзор года</string>
+    <string name="calendar_task_mark_done">Отметить выполненной</string>
+    <string name="calendar_task_mark_undone">Отметить невыполненной</string>
+    <string name="calendar_today">Сегодня</string>
+    <string name="calendar_untitled_event">Без названия</string>
+    <string name="calendar_week_number_short">Н</string>
+
+    <string name="year_heatmap_back">Назад</string>
+    <string name="year_heatmap_legend_0">0</string>
+    <string name="year_heatmap_legend_1">1</string>
+    <string name="year_heatmap_legend_2_3">2–3</string>
+    <string name="year_heatmap_legend_4_plus">4+</string>
+    <string name="year_heatmap_legend_description">Плотность событий по дням</string>
+    <string name="year_heatmap_month_empty">%1$s %2$d, нет событий</string>
+    <string name="year_heatmap_month_summary">%1$s %2$d, событий: %3$d</string>
+    <string name="year_heatmap_next_year">Следующий год</string>
+    <string name="year_heatmap_prev_year">Предыдущий год</string>
+
+    <string name="date_picker_cancel">Отмена</string>
+    <string name="date_picker_confirm">Перейти</string>
+    <string name="date_picker_jump_next_month">Через месяц</string>
+    <string name="date_picker_jump_next_week">Через неделю</string>
+    <string name="date_picker_jump_next_year">Через год</string>
+    <string name="date_picker_jump_today">Сегодня</string>
+    <string name="date_picker_title">Перейти к дате</string>
+
+    <string name="tab_agenda">Повестка</string>
+    <string name="tab_month">Месяц</string>
+    <string name="tab_grid">Сетка</string>
+    <string name="tab_settings">Настройки</string>
+    <string name="action_add_event">Добавить событие</string>
+    <string name="action_jump_today">К сегодняшнему дню</string>
+    <string name="action_close">Закрыть</string>
+    <string name="grid_placeholder_title">Почасовая сетка</string>
+    <string name="grid_placeholder_desc">Представление дня и недели появится в следующем обновлении. Пока используйте Повестку или Месяц.</string>
+    <string name="editor_coming_next_wave">Редактор событий появится в следующем обновлении.</string>
+
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme_mode">Тема</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Динамические цвета</string>
+    <string name="settings_haptics">Тактильный отклик</string>
+    <string name="settings_calendar_section">Календарь</string>
+    <string name="settings_start_monday">Начинать неделю с понедельника</string>
+    <string name="settings_show_week_numbers">Показывать номера недель</string>
+    <string name="settings_show_birthdays">Показывать дни рождения из контактов</string>
+    <string name="settings_about_section">О приложении</string>
+    <string name="settings_about_support">О приложении и лицензия</string>
+    <string name="settings_support_link">Поддержать Pharos Team</string>
+    <string name="settings_support_desc">Добровольная поддержка на lava.top</string>
+    <string name="settings_version_row">Версия</string>
+    <string name="settings_edition_row">Издание</string>
+
+    <string name="snackbar_link_copied">Ссылка скопирована</string>
+    <string name="snackbar_copied">Скопировано</string>
+    <string name="event_detail_location">Место</string>
+    <string name="event_detail_notes">Заметки</string>
+    <string name="event_detail_task_done">Выполнено</string>
+    <string name="event_detail_task_open">Отметить выполненной</string>
 </resources>
