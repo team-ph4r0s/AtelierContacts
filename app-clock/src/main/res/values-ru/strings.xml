@@ -4,4 +4,238 @@
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
+
+    <!-- Navigation & sub-tabs -->
+    <string name="clock_tab_clock">Часы</string>
+    <string name="clock_tab_timers">Таймеры</string>
+    <string name="clock_tab_stopwatch">Секундомер</string>
+    <string name="clock_tab_settings">Настройки</string>
+    <string name="clock_subtab_alarms">Будильники</string>
+    <string name="clock_subtab_world">Мировое время</string>
+
+    <!-- Shared actions & snackbars -->
+    <string name="clock_action_cancel">Отмена</string>
+    <string name="clock_action_clear_search">Очистить поиск</string>
+    <string name="clock_action_close">Закрыть</string>
+    <string name="clock_action_delete">Удалить</string>
+    <string name="clock_action_save">Сохранить</string>
+    <string name="clock_snackbar_copied">Скопировано</string>
+    <string name="clock_snackbar_link_copied">Ссылка скопирована</string>
+    <string name="clock_minutes_short">%1$d мин</string>
+    <string name="clock_seconds_short">%1$d с</string>
+    <string name="clock_option_off">Выкл.</string>
+
+    <!-- Alarms -->
+    <string name="clock_alarms_add_action">Добавить будильник</string>
+    <string name="clock_alarms_badge_ramp">Плавно %1$d с</string>
+    <string name="clock_alarms_empty_description">Создайте будильник с повтором по дням, плавным нарастанием громкости или задачей на выключение.</string>
+    <string name="clock_alarms_empty_title">Будильников пока нет</string>
+    <string name="clock_alarms_in_hours">Через %1$d ч</string>
+    <string name="clock_alarms_in_hours_minutes">Через %1$d ч %2$d мин</string>
+    <string name="clock_alarms_in_less_than_minute">Меньше чем через минуту</string>
+    <string name="clock_alarms_in_minutes">Через %1$d мин</string>
+    <string name="clock_alarms_next_none">Нет ближайших будильников</string>
+    <string name="clock_alarms_next_title">Следующий будильник в %1$s</string>
+    <string name="clock_alarms_skip_next">Пропустить</string>
+    <string name="clock_alarms_skipped_undo">Пропущен · Отменить</string>
+    <string name="clock_alarms_test_math">Проверить задачу</string>
+    <string name="clock_alarms_toggle_cd">Переключить будильник на %1$s</string>
+    <string name="clock_alarms_untitled">Будильник</string>
+
+    <!-- Days of week -->
+    <string name="clock_day_mon_short">Пн</string>
+    <string name="clock_day_tue_short">Вт</string>
+    <string name="clock_day_wed_short">Ср</string>
+    <string name="clock_day_thu_short">Чт</string>
+    <string name="clock_day_fri_short">Пт</string>
+    <string name="clock_day_sat_short">Сб</string>
+    <string name="clock_day_sun_short">Вс</string>
+
+    <!-- Dismiss modes & alarm editor -->
+    <string name="clock_dismiss_none">Обычный</string>
+    <string name="clock_dismiss_math_easy">Примеры (лёгкие)</string>
+    <string name="clock_dismiss_math_medium">Примеры (средние)</string>
+    <string name="clock_dismiss_math_hard">Примеры (сложные)</string>
+    <string name="clock_dismiss_shake">Встряхнуть</string>
+    <string name="clock_editor_dismiss_mode">Способ выключения</string>
+    <string name="clock_editor_gradual_volume">Плавная громкость</string>
+    <string name="clock_editor_label">Название</string>
+    <string name="clock_editor_label_placeholder">Подъём, лекарство, тренировка…</string>
+    <string name="clock_editor_repeat">Повтор</string>
+    <string name="clock_editor_repeat_everyday">Каждый день</string>
+    <string name="clock_editor_repeat_once">Один раз</string>
+    <string name="clock_editor_repeat_weekdays">По будням</string>
+    <string name="clock_editor_snooze">Длительность повтора</string>
+    <string name="clock_editor_title_edit">Изменить будильник</string>
+    <string name="clock_editor_title_new">Новый будильник</string>
+    <string name="clock_editor_vibrate">Вибрация</string>
+
+    <!-- Math challenge tester -->
+    <string name="clock_math_tester_answer_label">Ваш ответ</string>
+    <string name="clock_math_tester_check">Проверить</string>
+    <string name="clock_math_tester_correct">Верный ответ</string>
+    <string name="clock_math_tester_incorrect">Попробуйте ещё раз</string>
+    <string name="clock_math_tester_new">Другой пример</string>
+    <string name="clock_math_tester_title">Проверка примеров</string>
+
+    <!-- World clock -->
+    <string name="clock_world_add_action">Добавить город</string>
+    <string name="clock_world_already_added">Уже добавлен</string>
+    <string name="clock_world_empty_description">Добавьте города, чтобы сравнивать местное время и разницу дат полностью офлайн.</string>
+    <string name="clock_world_empty_title">Города не добавлены</string>
+    <string name="clock_world_local_time">Местное время</string>
+    <string name="clock_world_minus_days">-%1$d дн.</string>
+    <string name="clock_world_no_results">Города не найдены</string>
+    <string name="clock_world_offset_hours">%1$s%2$d ч</string>
+    <string name="clock_world_offset_hours_minutes">%1$s%2$d ч %3$d мин</string>
+    <string name="clock_world_picker_title">Добавить город</string>
+    <string name="clock_world_plus_days">+%1$d дн.</string>
+    <string name="clock_world_remove_cd">Удалить %1$s</string>
+    <string name="clock_world_same_time">То же время</string>
+    <string name="clock_world_search_placeholder">Поиск города или пояса</string>
+    <string name="clock_world_today">Сегодня</string>
+    <string name="clock_world_tomorrow">Завтра</string>
+    <string name="clock_world_yesterday">Вчера</string>
+
+    <!-- Timers -->
+    <string name="clock_timers_action_cancel">Отмена</string>
+    <string name="clock_timers_action_delete">Удалить таймер</string>
+    <string name="clock_timers_action_pause">Пауза</string>
+    <string name="clock_timers_action_reset">Сброс</string>
+    <string name="clock_timers_action_resume">Продолжить</string>
+    <string name="clock_timers_action_start">Старт</string>
+    <string name="clock_timers_active_title">Активные таймеры</string>
+    <string name="clock_timers_add_one_minute">+1 мин</string>
+    <string name="clock_timers_custom_action">Свой</string>
+    <string name="clock_timers_custom_dialog_title">Новый таймер</string>
+    <string name="clock_timers_default_label">Таймер</string>
+    <string name="clock_timers_delete_preset_cd">Удалить пресет %1$s</string>
+    <string name="clock_timers_duration_error">Укажите длительность больше нуля</string>
+    <string name="clock_timers_empty_desc">Нажмите на быстрый пресет выше или задайте свой таймер.</string>
+    <string name="clock_timers_empty_title">Активных таймеров нет</string>
+    <string name="clock_timers_label_hint">Название (необязательно)</string>
+    <string name="clock_timers_percent_format">%1$d%%</string>
+    <string name="clock_timers_preset_minutes_short">%1$d мин</string>
+    <string name="clock_timers_presets_title">Пресеты</string>
+    <string name="clock_timers_save_as_preset">Сохранить как пресет</string>
+    <string name="clock_timers_saved_preset_format">%1$s · %2$s</string>
+    <string name="clock_timers_start_preset_cd">Запустить таймер %1$s</string>
+    <string name="clock_timers_status_finished">Готово</string>
+    <string name="clock_timers_status_paused">Пауза</string>
+    <string name="clock_timers_total_label">Всего %1$s</string>
+    <string name="clock_timers_unit_hours">Часы</string>
+    <string name="clock_timers_unit_minutes">Мин</string>
+    <string name="clock_timers_unit_seconds">Сек</string>
+
+    <!-- Stopwatch -->
+    <string name="clock_stopwatch_action_lap">Круг</string>
+    <string name="clock_stopwatch_action_pause">Пауза</string>
+    <string name="clock_stopwatch_action_reset">Сброс</string>
+    <string name="clock_stopwatch_action_resume">Продолжить</string>
+    <string name="clock_stopwatch_action_start">Старт</string>
+    <string name="clock_stopwatch_clipboard_label">Круги секундомера</string>
+    <string name="clock_stopwatch_col_lap">Круг</string>
+    <string name="clock_stopwatch_col_split">Интервал</string>
+    <string name="clock_stopwatch_col_total">Всего</string>
+    <string name="clock_stopwatch_copy_laps_cd">Скопировать круги</string>
+    <string name="clock_stopwatch_current_lap">Текущий круг %1$s</string>
+    <string name="clock_stopwatch_lap_fastest">Лучший</string>
+    <string name="clock_stopwatch_lap_number">Круг %1$d</string>
+    <string name="clock_stopwatch_lap_slowest">Худший</string>
+    <string name="clock_stopwatch_laps_copied">Круги скопированы</string>
+    <string name="clock_stopwatch_laps_title">Круги</string>
+
+    <!-- Settings -->
+    <string name="clock_settings_about">О приложении и лицензия</string>
+    <string name="clock_settings_about_license_desc">Лицензия, ссылки и сведения о версии</string>
+    <string name="clock_settings_alarms_count">Сохранено будильников</string>
+    <string name="clock_settings_audit_log">Журнал сетевых запросов</string>
+    <string name="clock_settings_audit_log_desc">Просмотр зафиксированных исходящих запросов</string>
+    <string name="clock_settings_cloud_sync">Зашифрованная синхронизация</string>
+    <string name="clock_settings_cloud_sync_desc">Синхронизация через папку SAF или провайдера</string>
+    <string name="clock_settings_cloud_sync_offline_desc">В офлайн-версии доступна только синхронизация через папку SAF</string>
+    <string name="clock_settings_default_snooze">Повтор по умолчанию</string>
+    <string name="clock_settings_dynamic_color">Динамические цвета</string>
+    <string name="clock_settings_edition">Издание</string>
+    <string name="clock_settings_gradual_volume">Плавная громкость</string>
+    <string name="clock_settings_gradual_volume_desc">Постепенное повышение громкости для новых будильников</string>
+    <string name="clock_settings_gradual_volume_off">Выкл.</string>
+    <string name="clock_settings_haptics">Тактильный отклик</string>
+    <string name="clock_settings_minutes_short">%1$d мин</string>
+    <string name="clock_settings_seconds_short">%1$d с</string>
+    <string name="clock_settings_section_alarms">Будильники</string>
+    <string name="clock_settings_section_appearance">Оформление</string>
+    <string name="clock_settings_section_privacy">Приватность и копии</string>
+    <string name="clock_settings_section_support">Проект</string>
+    <string name="clock_settings_support">Поддержать Pharos Team</string>
+    <string name="clock_settings_support_banner_body">В PharosClock нет рекламы и слежки. Добровольная поддержка помогает развивать проект независимо.</string>
+    <string name="clock_settings_support_banner_cta">Поддержать</string>
+    <string name="clock_settings_support_banner_dismiss_forever">Больше не показывать</string>
+    <string name="clock_settings_support_banner_later">Позже</string>
+    <string name="clock_settings_support_banner_title">Нравится PharosClock?</string>
+    <string name="clock_settings_support_desc">Добровольное пожертвование на развитие проекта</string>
+    <string name="clock_settings_theme_amoled">AMOLED</string>
+    <string name="clock_settings_theme_dark">Тёмная</string>
+    <string name="clock_settings_theme_label">Тема</string>
+    <string name="clock_settings_theme_light">Светлая</string>
+    <string name="clock_settings_theme_system">Системная</string>
+    <string name="clock_settings_vault_backup">Зашифрованная копия</string>
+    <string name="clock_settings_vault_backup_desc">Экспорт или восстановление архива .phvault</string>
+    <string name="clock_settings_version">Версия</string>
+
+    <!-- Vault & passphrase dialogs -->
+    <string name="clock_vault_dialog_title">Зашифрованная копия</string>
+    <string name="clock_vault_dialog_body">Сохраните будильники, мировое время и пресеты таймеров в зашифрованный файл .phvault или восстановите из него.</string>
+    <string name="clock_vault_action_export">Экспортировать копию</string>
+    <string name="clock_vault_action_export_desc">Сохранить зашифрованный архив .phvault</string>
+    <string name="clock_vault_action_import">Восстановить копию</string>
+    <string name="clock_vault_action_import_desc">Загрузить данные из архива .phvault</string>
+    <string name="clock_passphrase_export_title">Защита копии</string>
+    <string name="clock_passphrase_import_title">Расшифровка копии</string>
+    <string name="clock_passphrase_sync_title">Парольная фраза синхронизации</string>
+    <string name="clock_passphrase_export_body">Задайте парольную фразу длиной не менее %1$d символов для шифрования копии. При утере её нельзя восстановить.</string>
+    <string name="clock_passphrase_import_body">Введите парольную фразу, которой был зашифрован этот архив .phvault.</string>
+    <string name="clock_passphrase_sync_body">Введите парольную фразу длиной не менее %1$d символов для шифрования снимков синхронизации. Она хранится только в памяти.</string>
+    <string name="clock_passphrase_export_confirm">Экспортировать</string>
+    <string name="clock_passphrase_import_confirm">Восстановить</string>
+    <string name="clock_passphrase_continue">Продолжить</string>
+    <string name="clock_passphrase_label">Парольная фраза</string>
+    <string name="clock_passphrase_confirm_label">Подтвердите фразу</string>
+    <string name="clock_passphrase_min_length">Введите не менее %1$d символов</string>
+    <string name="clock_passphrase_mismatch">Парольные фразы не совпадают</string>
+    <string name="clock_passphrase_show_cd">Показать фразу</string>
+    <string name="clock_passphrase_hide_cd">Скрыть фразу</string>
+
+    <!-- ViewModel messages -->
+    <string name="clock_msg_alarm_delete_failed">Не удалось удалить будильник</string>
+    <string name="clock_msg_alarm_deleted">Будильник удалён</string>
+    <string name="clock_msg_alarm_save_failed">Не удалось сохранить будильник</string>
+    <string name="clock_msg_alarm_saved">Будильник сохранён</string>
+    <string name="clock_msg_alarm_skip_cleared">Следующий будильник восстановлен</string>
+    <string name="clock_msg_alarm_skipped_next">Следующий сигнал пропущен</string>
+    <string name="clock_msg_audit_clear_failed">Не удалось очистить журнал</string>
+    <string name="clock_msg_audit_cleared">Журнал очищен</string>
+    <string name="clock_msg_oauth_not_configured">Учётные данные облачного провайдера не настроены в этой сборке</string>
+    <string name="clock_msg_oauth_offline_disabled">Облачные провайдеры отключены в офлайн-версии</string>
+    <string name="clock_msg_passphrase_required">Введите парольную фразу</string>
+    <string name="clock_msg_passphrase_too_short">Длина парольной фразы — не менее %1$d символов</string>
+    <string name="clock_msg_sync_completed">Синхронизация завершена (%1$d)</string>
+    <string name="clock_msg_sync_disconnected">Синхронизация отключена</string>
+    <string name="clock_msg_sync_folder_selected">Папка синхронизации выбрана</string>
+    <string name="clock_msg_timer_default_label">Таймер</string>
+    <string name="clock_msg_timer_finished">%1$s завершён</string>
+    <string name="clock_msg_timer_preset_delete_failed">Не удалось удалить пресет</string>
+    <string name="clock_msg_timer_preset_deleted">Пресет удалён</string>
+    <string name="clock_msg_timer_preset_save_failed">Не удалось сохранить пресет</string>
+    <string name="clock_msg_timer_preset_saved">Пресет сохранён</string>
+    <string name="clock_msg_vault_export_failed">Не удалось экспортировать копию</string>
+    <string name="clock_msg_vault_exported">Копия экспортирована (%1$d)</string>
+    <string name="clock_msg_vault_import_failed">Не удалось восстановить копию</string>
+    <string name="clock_msg_vault_imported">Копия восстановлена (%1$d)</string>
+    <string name="clock_msg_vault_wrong_passphrase">Неверная парольная фраза</string>
+    <string name="clock_msg_world_city_add_failed">Не удалось добавить город</string>
+    <string name="clock_msg_world_city_added">Город добавлен</string>
+    <string name="clock_msg_world_city_exists">Этот город уже в списке</string>
+    <string name="clock_msg_world_city_remove_failed">Не удалось удалить город</string>
+    <string name="clock_msg_world_city_removed">Город удалён</string>
 </resources>

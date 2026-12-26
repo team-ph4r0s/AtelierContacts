@@ -1,0 +1,929 @@
+package team.pharos.clock.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AvTimer
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalTime
+import java.util.UUID
+import kotlinx.coroutines.launch
+import team.pharos.clock.BuildConfig
+import team.pharos.clock.R
+import team.pharos.clock.core.AlarmItem
+import team.pharos.clock.sync.ClockSyncController
+import team.pharos.common.SupportLinks
+import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.components.PharosAboutSupportContent
+import team.pharos.design.components.PharosGroupedSection
+import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.openExternalUrl
+import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.theme.PharosThemeMode
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.sync.SyncProviderType
+import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.ui.SyncSetupScreen
+
+private const val DEFAULT_VAULT_FILENAME = "pharos-clock.phvault"
+private const val FLAVOR_OFFLINE = "offline"
+private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
+private val DialogChevronSize = 20.dp
+private val SegmentedTrackPadding = 3.dp
+private val SegmentedItemSpacing = 2.dp
+private val SegmentedMinHeight = 40.dp
+private val SegmentedItemVerticalPadding = 6.dp
+
+private enum class PassphraseDialogMode {
+    EXPORT_VAULT,
+    IMPORT_VAULT,
+    SYNC
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PharosClockApp(
+    viewModel: ClockViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
+    val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
+    val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
+
+    var didRequestNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var showWorldClockPicker by rememberSaveable { mutableStateOf(false) }
+    var pendingNewAlarm by remember { mutableStateOf<AlarmItem?>(null) }
+
+    var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
+    var showCloudSync by rememberSaveable { mutableStateOf(false) }
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
+
+    var pendingVaultUri by remember { mutableStateOf<Uri?>(null) }
+    var passphraseDialogMode by remember { mutableStateOf<PassphraseDialogMode?>(null) }
+    var syncAfterPassphrase by remember { mutableStateOf(false) }
+    var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            syncPassphrase?.fill('\u0000')
+            syncPassphrase = null
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully by Android notification settings. */ }
+
+    LaunchedEffect(Unit) {
+        if (!didRequestNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                didRequestNotificationPermission = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val exportVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultUri = uri
+            passphraseDialogMode = PassphraseDialogMode.EXPORT_VAULT
+        }
+    }
+
+    val importVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultUri = uri
+            passphraseDialogMode = PassphraseDialogMode.IMPORT_VAULT
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveSafFolder(uri)
+        }
+    }
+
+    LaunchedEffect(uiState.pendingSnackbarMessage) {
+        val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearSnackbar()
+    }
+
+    val appName = stringResource(R.string.app_name)
+    val editionLabel = stringResource(
+        if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
+    )
+    val linkCopiedMessage = stringResource(R.string.clock_snackbar_link_copied)
+    val copiedMessage = stringResource(R.string.clock_snackbar_copied)
+
+    val clockLabel = stringResource(R.string.clock_tab_clock)
+    val timersLabel = stringResource(R.string.clock_tab_timers)
+    val stopwatchLabel = stringResource(R.string.clock_tab_stopwatch)
+    val settingsLabel = stringResource(R.string.clock_tab_settings)
+
+    val navItems = remember(clockLabel, timersLabel, stopwatchLabel, settingsLabel) {
+        listOf(
+            PharosNavItem(
+                id = PharosClockTab.CLOCK.name,
+                label = clockLabel,
+                icon = Icons.Rounded.Alarm
+            ),
+            PharosNavItem(
+                id = PharosClockTab.TIMERS.name,
+                label = timersLabel,
+                icon = Icons.Rounded.Timer
+            ),
+            PharosNavItem(
+                id = PharosClockTab.STOPWATCH.name,
+                label = stopwatchLabel,
+                icon = Icons.Rounded.AvTimer
+            ),
+            PharosNavItem(
+                id = PharosClockTab.SETTINGS.name,
+                label = settingsLabel,
+                icon = Icons.Rounded.Settings
+            )
+        )
+    }
+
+    val topBarTitle = when (uiState.activeTab) {
+        PharosClockTab.CLOCK -> clockLabel
+        PharosClockTab.TIMERS -> timersLabel
+        PharosClockTab.STOPWATCH -> stopwatchLabel
+        PharosClockTab.SETTINGS -> settingsLabel
+    }
+
+    val openNewAlarmEditor: () -> Unit = {
+        val defaultTime = LocalTime.now().plusHours(1)
+        pendingNewAlarm = AlarmItem(
+            uid = UUID.randomUUID().toString(),
+            hour = defaultTime.hour,
+            minute = 0,
+            snoozeMinutes = uiState.defaultSnoozeMinutes,
+            gradualVolumeSeconds = uiState.defaultGradualVolumeSeconds
+        )
+    }
+
+    when {
+        showAuditLog -> {
+            BackHandler { showAuditLog = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                NetworkAuditLogScreen(
+                    entries = auditEntries,
+                    onBack = { showAuditLog = false },
+                    onClearLog = viewModel::clearAuditLog
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        showCloudSync -> {
+            BackHandler { showCloudSync = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                SyncSetupScreen(
+                    state = syncSetupState,
+                    onBack = { showCloudSync = false },
+                    onConnectGoogleDrive = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onConnectYandexDisk = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onOpenWebDavSetup = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onPickSafFolder = {
+                        haptics.tick()
+                        safFolderLauncher.launch(null)
+                    },
+                    onDisconnect = {
+                        haptics.warning()
+                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase = null
+                        viewModel.disconnectSync()
+                    },
+                    onSyncNow = {
+                        haptics.tick()
+                        if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
+                            safFolderLauncher.launch(null)
+                        } else {
+                            val currentPassphrase = syncPassphrase
+                            if (currentPassphrase == null || currentPassphrase.isEmpty()) {
+                                syncAfterPassphrase = true
+                                passphraseDialogMode = PassphraseDialogMode.SYNC
+                            } else {
+                                viewModel.syncNowWithSaf(currentPassphrase.copyOf())
+                            }
+                        }
+                    },
+                    onSetupPassphrase = {
+                        haptics.tick()
+                        syncAfterPassphrase = false
+                        passphraseDialogMode = PassphraseDialogMode.SYNC
+                    },
+                    onToggleWifiOnly = viewModel::toggleWifiOnly,
+                    onToggleChargingOnly = viewModel::toggleChargingOnly,
+                    onOpenConflicts = {
+                        haptics.tick()
+                        viewModel.refreshSyncState(
+                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true
+                        )
+                    },
+                    onOpenAuditLog = {
+                        haptics.tick()
+                        showAuditLog = true
+                    }
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        else -> {
+            PharosScaffold(
+                topBar = {
+                    PharosTopBar(
+                        title = topBarTitle,
+                        showBottomHairline = uiState.activeTab != PharosClockTab.CLOCK
+                    )
+                },
+                floatingActionButton = {
+                    if (uiState.activeTab == PharosClockTab.CLOCK) {
+                        val isAlarms = uiState.clockSubTab == ClockSubTab.ALARMS
+                        FloatingActionButton(
+                            onClick = {
+                                haptics.tick()
+                                if (isAlarms) {
+                                    openNewAlarmEditor()
+                                } else {
+                                    showWorldClockPicker = true
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = stringResource(
+                                    if (isAlarms) {
+                                        R.string.clock_alarms_add_action
+                                    } else {
+                                        R.string.clock_world_add_action
+                                    }
+                                )
+                            )
+                        }
+                    }
+                },
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                navItems = navItems,
+                selectedNavId = uiState.activeTab.name,
+                onNavSelect = { id ->
+                    val target = PharosClockTab.entries.firstOrNull { it.name == id }
+                        ?: return@PharosScaffold
+                    if (target != uiState.activeTab) {
+                        haptics.tick()
+                        viewModel.selectTab(target)
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    when (uiState.activeTab) {
+                        PharosClockTab.CLOCK -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                ClockSubTabSwitcher(
+                                    selected = uiState.clockSubTab,
+                                    onSelect = { next ->
+                                        if (next != uiState.clockSubTab) {
+                                            haptics.tick()
+                                            viewModel.selectClockSubTab(next)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = PharosSpacing.screenHorizontal,
+                                            vertical = PharosSpacing.xs
+                                        )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                ) {
+                                    when (uiState.clockSubTab) {
+                                        ClockSubTab.ALARMS -> {
+                                            AlarmsScreen(
+                                                alarms = uiState.alarms,
+                                                defaultSnoozeMinutes = uiState.defaultSnoozeMinutes,
+                                                defaultGradualVolumeSeconds = uiState.defaultGradualVolumeSeconds,
+                                                onToggleAlarm = viewModel::toggleAlarm,
+                                                onSaveAlarm = viewModel::saveAlarm,
+                                                onDeleteAlarm = viewModel::deleteAlarm,
+                                                onSkipNextAlarm = viewModel::skipNextAlarm,
+                                                onClearSkipNext = viewModel::clearSkipNext,
+                                                onCreateAlarmClick = openNewAlarmEditor,
+                                                externalEditorAlarm = pendingNewAlarm,
+                                                onDismissExternalEditor = { pendingNewAlarm = null }
+                                            )
+                                        }
+
+                                        ClockSubTab.WORLD -> {
+                                            WorldClockScreen(
+                                                worldClocks = uiState.worldClocks,
+                                                onAddCity = viewModel::addWorldClock,
+                                                onRemoveCity = viewModel::removeWorldClock,
+                                                showPicker = showWorldClockPicker,
+                                                onOpenPicker = {
+                                                    haptics.tick()
+                                                    showWorldClockPicker = true
+                                                },
+                                                onDismissPicker = { showWorldClockPicker = false }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        PharosClockTab.TIMERS -> {
+                            TimersScreen(
+                                presets = uiState.timerPresets,
+                                activeTimers = uiState.activeTimers,
+                                onStartTimer = { label, seconds ->
+                                    haptics.tick()
+                                    viewModel.startTimer(label, seconds)
+                                },
+                                onTogglePause = { id ->
+                                    haptics.tick()
+                                    viewModel.togglePauseTimer(id)
+                                },
+                                onAddOneMinute = { id ->
+                                    haptics.tick()
+                                    viewModel.addOneMinute(id)
+                                },
+                                onResetTimer = { id ->
+                                    haptics.tick()
+                                    viewModel.resetTimer(id)
+                                },
+                                onRemoveTimer = { id ->
+                                    haptics.warning()
+                                    viewModel.removeTimer(id)
+                                },
+                                onSavePreset = { label, seconds ->
+                                    haptics.confirm()
+                                    viewModel.addTimerPreset(label, seconds)
+                                },
+                                onDeletePreset = { id ->
+                                    haptics.warning()
+                                    viewModel.deleteTimerPreset(id)
+                                }
+                            )
+                        }
+
+                        PharosClockTab.STOPWATCH -> {
+                            StopwatchScreen(
+                                elapsedMillis = uiState.stopwatchElapsedMillis,
+                                isRunning = uiState.stopwatchRunning,
+                                laps = uiState.stopwatchLaps,
+                                onToggleStartPause = {
+                                    haptics.tick()
+                                    viewModel.toggleStopwatch()
+                                },
+                                onReset = {
+                                    haptics.tick()
+                                    viewModel.resetStopwatch()
+                                },
+                                onLap = {
+                                    haptics.tick()
+                                    viewModel.recordLap()
+                                },
+                                onCopiedMessage = viewModel::postInfoMessage
+                            )
+                        }
+
+                        PharosClockTab.SETTINGS -> {
+                            ClockSettingsScreen(
+                                editionLabel = editionLabel,
+                                versionName = BuildConfig.VERSION_NAME,
+                                isOfflineFlavor = isOfflineFlavor,
+                                alarmsCount = uiState.alarms.size,
+                                defaultSnoozeMinutes = uiState.defaultSnoozeMinutes,
+                                onDefaultSnoozeChange = { minutes ->
+                                    haptics.tick()
+                                    viewModel.setDefaultSnoozeMinutes(minutes)
+                                },
+                                defaultGradualVolumeSeconds = uiState.defaultGradualVolumeSeconds,
+                                onDefaultGradualVolumeChange = { seconds ->
+                                    haptics.tick()
+                                    viewModel.setDefaultGradualVolumeSeconds(seconds)
+                                },
+                                themeMode = themeMode,
+                                onThemeModeChange = onThemeModeChange,
+                                dynamicColor = dynamicColor,
+                                onDynamicColorChange = onDynamicColorChange,
+                                hapticsEnabled = hapticsEnabled,
+                                onHapticsEnabledChange = onHapticsEnabledChange,
+                                onOpenVaultBackup = {
+                                    haptics.tick()
+                                    showVaultBackupDialog = true
+                                },
+                                onOpenCloudSync = {
+                                    haptics.tick()
+                                    viewModel.refreshSyncState(
+                                        passphraseConfigured = syncPassphrase?.isNotEmpty() == true
+                                    )
+                                    showCloudSync = true
+                                },
+                                onOpenAuditLog = {
+                                    haptics.tick()
+                                    showAuditLog = true
+                                },
+                                onOpenDonation = {
+                                    if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
+                                        scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
+                                    }
+                                },
+                                onOpenAbout = { showAboutSheet = true }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showVaultBackupDialog) {
+        VaultBackupActionDialog(
+            onExport = {
+                haptics.tick()
+                showVaultBackupDialog = false
+                exportVaultLauncher.launch(DEFAULT_VAULT_FILENAME)
+            },
+            onImport = {
+                haptics.tick()
+                showVaultBackupDialog = false
+                importVaultLauncher.launch(VAULT_IMPORT_MIME_TYPES)
+            },
+            onDismiss = { showVaultBackupDialog = false }
+        )
+    }
+
+    val activePassphraseMode = passphraseDialogMode
+    if (activePassphraseMode != null) {
+        VaultPassphraseDialog(
+            mode = activePassphraseMode,
+            onDismiss = {
+                passphraseDialogMode = null
+                pendingVaultUri = null
+                syncAfterPassphrase = false
+            },
+            onConfirm = { chars ->
+                val targetUri = pendingVaultUri
+                val shouldSyncNow = syncAfterPassphrase
+                passphraseDialogMode = null
+                pendingVaultUri = null
+                syncAfterPassphrase = false
+                when (activePassphraseMode) {
+                    PassphraseDialogMode.EXPORT_VAULT -> {
+                        if (targetUri != null) {
+                            viewModel.exportVaultToUri(targetUri, chars)
+                        } else {
+                            chars.fill('\u0000')
+                        }
+                    }
+                    PassphraseDialogMode.IMPORT_VAULT -> {
+                        if (targetUri != null) {
+                            viewModel.importVaultFromUri(targetUri, chars)
+                        } else {
+                            chars.fill('\u0000')
+                        }
+                    }
+                    PassphraseDialogMode.SYNC -> {
+                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase = chars.copyOf()
+                        chars.fill('\u0000')
+                        viewModel.refreshSyncState(passphraseConfigured = true)
+                        if (shouldSyncNow) {
+                            val activePass = syncPassphrase
+                            if (activePass != null && activePass.isNotEmpty()) {
+                                viewModel.syncNowWithSaf(activePass.copyOf())
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (showAboutSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAboutSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            PharosAboutSupportContent(
+                appName = appName,
+                versionName = BuildConfig.VERSION_NAME,
+                editionLabel = editionLabel,
+                onOpenUrl = { url ->
+                    if (!openExternalUrl(context, url)) {
+                        scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
+                    }
+                },
+                onCopyText = { label, text ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+                    scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClockSubTabSwitcher(
+    selected: ClockSubTab,
+    onSelect: (ClockSubTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val alarmsLabel = stringResource(R.string.clock_subtab_alarms)
+    val worldLabel = stringResource(R.string.clock_subtab_world)
+    val options = remember(alarmsLabel, worldLabel) {
+        listOf(
+            ClockSubTab.ALARMS to alarmsLabel,
+            ClockSubTab.WORLD to worldLabel
+        )
+    }
+
+    Row(
+        modifier = modifier
+            .selectableGroup()
+            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(SegmentedTrackPadding),
+        horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
+    ) {
+        options.forEach { (tab, label) ->
+            val isSelected = tab == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = SegmentedMinHeight)
+                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                    .background(
+                        if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent
+                    )
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(tab) }
+                    )
+                    .padding(
+                        horizontal = PharosSpacing.sm,
+                        vertical = SegmentedItemVerticalPadding
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (isSelected) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultBackupActionDialog(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.clock_vault_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)) {
+                Text(
+                    text = stringResource(R.string.clock_vault_dialog_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PharosGroupedSection {
+                    PharosListRow(
+                        title = stringResource(R.string.clock_vault_action_export),
+                        subtitle = stringResource(R.string.clock_vault_action_export_desc),
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DialogChevronSize)
+                            )
+                        },
+                        onClick = onExport
+                    )
+                    PharosInsetDivider(startIndent = PharosSpacing.md)
+                    PharosListRow(
+                        title = stringResource(R.string.clock_vault_action_import),
+                        subtitle = stringResource(R.string.clock_vault_action_import_desc),
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DialogChevronSize)
+                            )
+                        },
+                        onClick = onImport
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.clock_action_close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun VaultPassphraseDialog(
+    mode: PassphraseDialogMode,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
+) {
+    val minLength = ClockSyncController.MIN_PASSPHRASE_LENGTH
+    var passphrase by remember(mode) { mutableStateOf("") }
+    var confirmPassphrase by remember(mode) { mutableStateOf("") }
+    var visible by remember(mode) { mutableStateOf(false) }
+
+    val requiresConfirm = mode == PassphraseDialogMode.EXPORT_VAULT
+    val requiresMinLength = mode != PassphraseDialogMode.IMPORT_VAULT
+    val isTooShort = requiresMinLength && passphrase.isNotEmpty() && passphrase.length < minLength
+    val isMismatch = requiresConfirm && confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase
+    val isValid = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> passphrase.length >= minLength && passphrase == confirmPassphrase
+        PassphraseDialogMode.IMPORT_VAULT -> passphrase.isNotEmpty()
+        PassphraseDialogMode.SYNC -> passphrase.length >= minLength
+    }
+
+    val titleRes = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> R.string.clock_passphrase_export_title
+        PassphraseDialogMode.IMPORT_VAULT -> R.string.clock_passphrase_import_title
+        PassphraseDialogMode.SYNC -> R.string.clock_passphrase_sync_title
+    }
+    val bodyText = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.clock_passphrase_export_body, minLength)
+        PassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.clock_passphrase_import_body)
+        PassphraseDialogMode.SYNC -> stringResource(R.string.clock_passphrase_sync_body, minLength)
+    }
+    val confirmRes = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> R.string.clock_passphrase_export_confirm
+        PassphraseDialogMode.IMPORT_VAULT -> R.string.clock_passphrase_import_confirm
+        PassphraseDialogMode.SYNC -> R.string.clock_passphrase_continue
+    }
+
+    val clearAndDismiss: () -> Unit = {
+        passphrase = ""
+        confirmPassphrase = ""
+        onDismiss()
+    }
+
+    AlertDialog(
+        onDismissRequest = clearAndDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text(stringResource(R.string.clock_passphrase_label)) },
+                    singleLine = true,
+                    isError = isTooShort,
+                    supportingText = if (isTooShort) {
+                        { Text(stringResource(R.string.clock_passphrase_min_length, minLength)) }
+                    } else {
+                        null
+                    },
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (visible) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = stringResource(
+                                    if (visible) {
+                                        R.string.clock_passphrase_hide_cd
+                                    } else {
+                                        R.string.clock_passphrase_show_cd
+                                    }
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(PharosCornerRadius.control),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (requiresConfirm) {
+                    OutlinedTextField(
+                        value = confirmPassphrase,
+                        onValueChange = { confirmPassphrase = it },
+                        label = { Text(stringResource(R.string.clock_passphrase_confirm_label)) },
+                        singleLine = true,
+                        isError = isMismatch,
+                        supportingText = if (isMismatch) {
+                            { Text(stringResource(R.string.clock_passphrase_mismatch)) }
+                        } else {
+                            null
+                        },
+                        visualTransformation = if (visible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        shape = RoundedCornerShape(PharosCornerRadius.control),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = isValid,
+                onClick = {
+                    val chars = passphrase.toCharArray()
+                    passphrase = ""
+                    confirmPassphrase = ""
+                    onConfirm(chars)
+                }
+            ) {
+                Text(stringResource(confirmRes))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = clearAndDismiss) {
+                Text(stringResource(R.string.clock_action_cancel))
+            }
+        }
+    )
+}
