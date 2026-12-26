@@ -1,9 +1,14 @@
 package team.pharos.notes.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,8 +96,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.UUID
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import team.pharos.common.SupportLinks
 import team.pharos.crypto.DecryptionAuthException
@@ -165,6 +176,59 @@ fun PharosNotesApp(
     var showEditor by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var editorPlaintext by remember { mutableStateOf("") }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasAudioPermission by remember(context) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAudioPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasAudioPermission = granted
+    }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val noteId = editingNote?.id ?: 0L
+        if (uri != null && noteId > 0L) {
+            viewModel.attachPhotoFromUri(noteId, uri)
+        }
+    }
+
+    val currentEditingNoteId = editingNote?.id ?: 0L
+    val editorRevisionsFlow = remember(currentEditingNoteId) {
+        if (currentEditingNoteId > 0L) {
+            viewModel.observeRevisions(currentEditingNoteId)
+        } else {
+            flowOf(emptyList())
+        }
+    }
+    val editorAttachmentsFlow = remember(currentEditingNoteId) {
+        if (currentEditingNoteId > 0L) {
+            viewModel.observeAttachments(currentEditingNoteId)
+        } else {
+            flowOf(emptyList())
+        }
+    }
+    val editorRevisions by editorRevisionsFlow.collectAsStateWithLifecycle(emptyList())
+    val editorAttachments by editorAttachmentsFlow.collectAsStateWithLifecycle(emptyList())
 
     var pendingUnlockNote by remember { mutableStateOf<NoteItem?>(null) }
     var unlockErrorRes by remember { mutableStateOf<Int?>(null) }
@@ -481,6 +545,34 @@ fun PharosNotesApp(
                     }
                 },
                 onDismiss = closeEditor,
+                allTags = uiState.allTags,
+                revisions = editorRevisions,
+                attachments = editorAttachments,
+                hasAudioPermission = hasAudioPermission,
+                onRequestAudioPermission = {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onPickPhoto = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSaveSketch = { relativePath, sizeBytes ->
+                    val noteId = editingNote?.id ?: 0L
+                    if (noteId > 0L) {
+                        viewModel.addSketchAttachment(noteId, relativePath, sizeBytes)
+                    }
+                },
+                onSaveVoiceMemo = { relativePath, sizeBytes, durationMillis ->
+                    val noteId = editingNote?.id ?: 0L
+                    if (noteId > 0L) {
+                        viewModel.addVoiceMemoAttachment(noteId, relativePath, sizeBytes, durationMillis)
+                    }
+                },
+                onDeleteAttachment = viewModel::deleteAttachment,
+                onError = { message ->
+                    scope.launch { snackbarHostState.showSnackbar(message) }
+                },
             )
         }
     }

@@ -1,12 +1,14 @@
 package team.pharos.notes.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,14 +17,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import team.pharos.crypto.DecryptionAuthException
+import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.MarkdownBlockParser
+import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.data.NotesRepository
+import team.pharos.notes.media.NoteAttachmentHelper
 
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val TRASH_RETENTION_DAYS = 30L
@@ -105,7 +111,8 @@ private fun deriveAllTags(notes: List<NoteItem>): List<String> =
         .toList()
 
 class NotesViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = NotesRepository(application.applicationContext)
+    private val appContext = application.applicationContext
+    private val repository = NotesRepository(appContext)
 
     private val _uiState = MutableStateFlow(NotesUiState())
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
@@ -494,6 +501,87 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     ru = "Перемещено в корзину: ${ids.size}",
                     en = "Moved to trash: ${ids.size}",
                 )
+            }
+        }
+    }
+
+    fun observeRevisions(noteId: Long): Flow<List<NoteRevision>> =
+        repository.observeRevisions(noteId)
+
+    fun observeAttachments(noteId: Long): Flow<List<NoteAttachment>> =
+        repository.observeAttachments(noteId)
+
+    fun attachPhotoFromUri(noteId: Long, uri: Uri) {
+        if (noteId <= 0L) return
+        viewModelScope.launch {
+            val result = NoteAttachmentHelper.copyPhotoStrippingExif(appContext, uri)
+            result.onSuccess { saved ->
+                try {
+                    repository.addAttachment(
+                        noteId = noteId,
+                        kind = AttachmentKind.IMAGE,
+                        relativePath = saved.relativePath,
+                        mimeType = saved.mimeType,
+                        sizeBytes = saved.sizeBytes,
+                    )
+                    showSnackbar(ru = "Фото добавлено", en = "Photo added")
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    NoteAttachmentHelper.deleteAttachmentFile(appContext, saved.relativePath)
+                    showSnackbar(ru = "Не удалось добавить фото", en = "Could not add photo")
+                }
+            }.onFailure {
+                showSnackbar(ru = "Не удалось добавить фото", en = "Could not add photo")
+            }
+        }
+    }
+
+    fun addSketchAttachment(noteId: Long, relativePath: String, sizeBytes: Long) {
+        if (noteId <= 0L) return
+        viewModelScope.launch {
+            runSafely {
+                repository.addAttachment(
+                    noteId = noteId,
+                    kind = AttachmentKind.SKETCH,
+                    relativePath = relativePath,
+                    mimeType = "image/png",
+                    sizeBytes = sizeBytes,
+                )
+                showSnackbar(ru = "Набросок сохранён", en = "Sketch saved")
+            }
+        }
+    }
+
+    fun addVoiceMemoAttachment(
+        noteId: Long,
+        relativePath: String,
+        sizeBytes: Long,
+        durationMillis: Long,
+    ) {
+        if (noteId <= 0L) return
+        val normalizedPath = relativePath.trim().removePrefix("attachments/")
+        viewModelScope.launch {
+            runSafely {
+                repository.addAttachment(
+                    noteId = noteId,
+                    kind = AttachmentKind.VOICE,
+                    relativePath = normalizedPath,
+                    mimeType = "audio/mp4",
+                    sizeBytes = sizeBytes,
+                    durationMillis = durationMillis,
+                )
+                showSnackbar(ru = "Голосовая заметка добавлена", en = "Voice memo added")
+            }
+        }
+    }
+
+    fun deleteAttachment(attachment: NoteAttachment) {
+        if (attachment.id <= 0L) return
+        viewModelScope.launch {
+            runSafely {
+                repository.deleteAttachment(attachment.id)
+                showSnackbar(ru = "Вложение удалено", en = "Attachment removed")
             }
         }
     }

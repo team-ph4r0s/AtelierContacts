@@ -187,4 +187,113 @@
     <string name="notes_settings_support">Support Pharos Team</string>
     <string name="notes_snackbar_link_copied">Link copied</string>
     <string name="notes_snackbar_copied">Copied</string>
+
+    <!-- Table editor -->
+    <string name="notes_table_add_column">Add column</string>
+    <string name="notes_table_add_row">Add row</string>
+    <string name="notes_table_align_center">Center</string>
+    <string name="notes_table_align_left">Left</string>
+    <string name="notes_table_align_right">Right</string>
+    <string name="notes_table_cancel">Cancel</string>
+    <string name="notes_table_cell_placeholder">Cell</string>
+    <string name="notes_table_close">Close table editor</string>
+    <string name="notes_table_cycle_alignment_desc">Column %1$d alignment: %2$s. Tap to change.</string>
+    <string name="notes_table_dimensions">%1$d columns · %2$d rows</string>
+    <string name="notes_table_header_placeholder">Column %1$d</string>
+    <string name="notes_table_insert">Insert table</string>
+    <string name="notes_table_max_columns_hint">Up to %1$d columns</string>
+    <string name="notes_table_remove_column_desc">Remove column %1$d</string>
+    <string name="notes_table_remove_row_desc">Remove row %1$d</string>
+    <string name="notes_table_sheet_title">Table editor</string>
+
+    <!-- Sketch canvas -->
+    <string name="notes_sketch_title">Sketch</string>
+    <string name="notes_sketch_close">Close</string>
+    <string name="notes_sketch_save">Save</string>
+    <string name="notes_sketch_tool_pen">Pen</string>
+    <string name="notes_sketch_tool_highlighter">Highlighter</string>
+    <string name="notes_sketch_tool_eraser">Eraser</string>
+    <string name="notes_sketch_undo">Undo</string>
+    <string name="notes_sketch_redo">Redo</string>
+    <string name="notes_sketch_clear">Clear</string>
+    <string name="notes_sketch_clear_title">Clear sketch?</string>
+    <string name="notes_sketch_clear_body">Remove all strokes from the canvas?</string>
+    <string name="notes_sketch_clear_confirm">Clear</string>
+    <string name="notes_sketch_cancel">Cancel</string>
+    <string name="notes_sketch_empty_hint">Draw here</string>
+    <string name="notes_sketch_canvas_description">Drawing canvas</string>
+    <string name="notes_sketch_color_black">Ink black</string>
+    <string name="notes_sketch_color_amber">Amber</string>
+    <string name="notes_sketch_color_cobalt">Cobalt</string>
+    <string name="notes_sketch_color_emerald">Emerald</string>
+    <string name="notes_sketch_color_rose">Rose</string>
+    <string name="notes_sketch_color_slate">Slate</string>
+    <string name="notes_sketch_width_thin">Thin stroke</string>
+    <string name="notes_sketch_width_medium">Medium stroke</string>
+    <string name="notes_sketch_width_thick">Thick stroke</string>
+    <string name="notes_sketch_save_error">Could not save sketch</string>
+
+    <!-- Voice memo -->
+    <string name="notes_voice_title">Voice memo</string>
+    <string name="notes_voice_close_cd">Close voice memo recorder</string>
+    <string name="notes_voice_permission_title">Microphone access needed</string>
+    <string name="notes_voice_permission_body">Recordings are stored locally inside this note on your device.</string>
+    <string name="notes_voice_permission_grant">Grant microphone access</string>
+    <string name="notes_voice_status_ready">Ready to record</string>
+    <string name="notes_voice_status_recording">Recording</string>
+    <string name="notes_voice_status_preview">Preview ready</string>
+    <string name="notes_voice_status_playing">Playing preview</string>
+    <string name="notes_voice_waveform_cd">Audio level waveform</string>
+    <string name="notes_voice_record_cd">Start recording</string>
+    <string name="notes_voice_stop_cd">Stop recording</string>
+    <string name="notes_voice_tap_to_record">Tap to record</string>
+    <string name="notes_voice_tap_to_stop">Tap to stop</string>
+    <string name="notes_voice_preview_play">Play preview</string>
+    <string name="notes_voice_preview_stop">Stop preview</string>
+    <string name="notes_voice_discard">Discard</string>
+    <string name="notes_voice_save">Save memo</string>
+    <string name="notes_voice_meta_summary">%1$s · %2$s</string>
+    <string name="notes_voice_error_start">Could not start recording. Check microphone availability.</string>
+    <string name="notes_voice_error_stop">Recording was too short or could not be saved.</string>
+    <string name="notes_voice_error_playback">Could not play this recording.</string>
+
+    <!-- Revisions & autocomplete -->
+    <string name="notes_revisions_title">Revision history</string>
+    <string name="notes_revisions_count_label">%1$d saved</string>
+    <string name="notes_revisions_close">Close</string>
+    <string name="notes_revisions_empty_title">No revision history</string>
+    <string name="notes_revisions_empty_desc">Snapshots are saved automatically as you edit or restore this note.</string>
+    <string name="notes_revisions_untitled">Untitled</string>
+    <string name="notes_revisions_empty_body">Empty note</string>
+    <string name="notes_revisions_time_today">Today, %1$s</string>
+    <string name="notes_revisions_words_count">%1$d words</string>
+    <string name="notes_revisions_delta_cd">Word count change: %1$s</string>
+    <string name="notes_revisions_expand">Show full text</string>
+    <string name="notes_revisions_collapse">Show less</string>
+    <string name="notes_revisions_restore">Restore</string>
+    <string name="notes_revisions_restore_title">Restore this revision?</string>
+    <string name="notes_revisions_restore_message">Current note content will be replaced with the version from %1$s. A snapshot of your current note is saved automatically before restoring.</string>
+    <string name="notes_revisions_restore_confirm">Restore</string>
+    <string name="notes_revisions_cancel">Cancel</string>
+    <string name="notes_autocomplete_tag_pill">#%1$s</string>
+    <string name="notes_autocomplete_insert_wikilink">Insert link to %1$s</string>
+    <string name="notes_autocomplete_insert_tag">Insert tag #%1$s</string>
+    <string name="notes_autocomplete_bar_label_wikilink">Link suggestions</string>
+    <string name="notes_autocomplete_bar_label_tag">Tag suggestions</string>
+
+    <!-- Rich editor & attachments -->
+    <string name="notes_editor_fmt_table">Table</string>
+    <string name="notes_editor_fmt_photo">Photo</string>
+    <string name="notes_editor_fmt_sketch">Sketch</string>
+    <string name="notes_editor_fmt_voice">Voice memo</string>
+    <string name="notes_editor_undo">Undo</string>
+    <string name="notes_editor_redo">Redo</string>
+    <string name="notes_editor_history">Revision history</string>
+    <string name="notes_editor_save_first_hint">Save the note first to use this tool</string>
+    <string name="notes_editor_attachments_label">Attachments</string>
+    <string name="notes_editor_attachment_delete_title">Remove attachment?</string>
+    <string name="notes_editor_attachment_delete_body">This attachment will be deleted from the note and device storage.</string>
+    <string name="notes_editor_attachment_share">Share attachment</string>
+    <string name="notes_editor_attachment_delete">Remove</string>
+    <string name="notes_editor_attachment_open_error">Could not open attachment</string>
 </resources>

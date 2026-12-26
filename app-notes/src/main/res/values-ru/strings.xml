@@ -187,4 +187,113 @@
     <string name="notes_settings_support">Поддержать Pharos Team</string>
     <string name="notes_snackbar_link_copied">Ссылка скопирована</string>
     <string name="notes_snackbar_copied">Скопировано</string>
+
+    <!-- Table editor -->
+    <string name="notes_table_add_column">Добавить столбец</string>
+    <string name="notes_table_add_row">Добавить строку</string>
+    <string name="notes_table_align_center">По центру</string>
+    <string name="notes_table_align_left">По левому краю</string>
+    <string name="notes_table_align_right">По правому краю</string>
+    <string name="notes_table_cancel">Отмена</string>
+    <string name="notes_table_cell_placeholder">Ячейка</string>
+    <string name="notes_table_close">Закрыть редактор таблицы</string>
+    <string name="notes_table_cycle_alignment_desc">Выравнивание столбца %1$d: %2$s. Нажмите, чтобы изменить.</string>
+    <string name="notes_table_dimensions">Столбцов: %1$d · Строк: %2$d</string>
+    <string name="notes_table_header_placeholder">Столбец %1$d</string>
+    <string name="notes_table_insert">Вставить таблицу</string>
+    <string name="notes_table_max_columns_hint">Не более %1$d столбцов</string>
+    <string name="notes_table_remove_column_desc">Удалить столбец %1$d</string>
+    <string name="notes_table_remove_row_desc">Удалить строку %1$d</string>
+    <string name="notes_table_sheet_title">Редактор таблицы</string>
+
+    <!-- Sketch canvas -->
+    <string name="notes_sketch_title">Набросок</string>
+    <string name="notes_sketch_close">Закрыть</string>
+    <string name="notes_sketch_save">Сохранить</string>
+    <string name="notes_sketch_tool_pen">Перо</string>
+    <string name="notes_sketch_tool_highlighter">Маркер</string>
+    <string name="notes_sketch_tool_eraser">Ластик</string>
+    <string name="notes_sketch_undo">Отменить</string>
+    <string name="notes_sketch_redo">Повторить</string>
+    <string name="notes_sketch_clear">Очистить</string>
+    <string name="notes_sketch_clear_title">Очистить набросок?</string>
+    <string name="notes_sketch_clear_body">Удалить все штрихи с холста?</string>
+    <string name="notes_sketch_clear_confirm">Очистить</string>
+    <string name="notes_sketch_cancel">Отмена</string>
+    <string name="notes_sketch_empty_hint">Рисуйте здесь</string>
+    <string name="notes_sketch_canvas_description">Холст для рисования</string>
+    <string name="notes_sketch_color_black">Чёрный</string>
+    <string name="notes_sketch_color_amber">Янтарный</string>
+    <string name="notes_sketch_color_cobalt">Кобальтовый</string>
+    <string name="notes_sketch_color_emerald">Изумрудный</string>
+    <string name="notes_sketch_color_rose">Розовый</string>
+    <string name="notes_sketch_color_slate">Сланцевый</string>
+    <string name="notes_sketch_width_thin">Тонкий штрих</string>
+    <string name="notes_sketch_width_medium">Средний штрих</string>
+    <string name="notes_sketch_width_thick">Толстый штрих</string>
+    <string name="notes_sketch_save_error">Не удалось сохранить набросок</string>
+
+    <!-- Voice memo -->
+    <string name="notes_voice_title">Голосовая заметка</string>
+    <string name="notes_voice_close_cd">Закрыть диктофон</string>
+    <string name="notes_voice_permission_title">Нужен доступ к микрофону</string>
+    <string name="notes_voice_permission_body">Записи сохраняются локально внутри этой заметки на вашем устройстве.</string>
+    <string name="notes_voice_permission_grant">Разрешить доступ к микрофону</string>
+    <string name="notes_voice_status_ready">Готово к записи</string>
+    <string name="notes_voice_status_recording">Запись</string>
+    <string name="notes_voice_status_preview">Готово к прослушиванию</string>
+    <string name="notes_voice_status_playing">Воспроизведение</string>
+    <string name="notes_voice_waveform_cd">Шкала уровня звука</string>
+    <string name="notes_voice_record_cd">Начать запись</string>
+    <string name="notes_voice_stop_cd">Остановить запись</string>
+    <string name="notes_voice_tap_to_record">Нажмите для записи</string>
+    <string name="notes_voice_tap_to_stop">Нажмите для остановки</string>
+    <string name="notes_voice_preview_play">Прослушать</string>
+    <string name="notes_voice_preview_stop">Остановить</string>
+    <string name="notes_voice_discard">Удалить</string>
+    <string name="notes_voice_save">Сохранить</string>
+    <string name="notes_voice_meta_summary">%1$s · %2$s</string>
+    <string name="notes_voice_error_start">Не удалось начать запись. Проверьте доступность микрофона.</string>
+    <string name="notes_voice_error_stop">Запись слишком короткая или не удалось её сохранить.</string>
+    <string name="notes_voice_error_playback">Не удалось воспроизвести запись.</string>
+
+    <!-- Revisions & autocomplete -->
+    <string name="notes_revisions_title">История изменений</string>
+    <string name="notes_revisions_count_label">Сохранено: %1$d</string>
+    <string name="notes_revisions_close">Закрыть</string>
+    <string name="notes_revisions_empty_title">История пуста</string>
+    <string name="notes_revisions_empty_desc">Снимки сохраняются автоматически при редактировании и восстановлении заметки.</string>
+    <string name="notes_revisions_untitled">Без названия</string>
+    <string name="notes_revisions_empty_body">Пустая заметка</string>
+    <string name="notes_revisions_time_today">Сегодня, %1$s</string>
+    <string name="notes_revisions_words_count">%1$d сл.</string>
+    <string name="notes_revisions_delta_cd">Изменение числа слов: %1$s</string>
+    <string name="notes_revisions_expand">Показать полностью</string>
+    <string name="notes_revisions_collapse">Свернуть</string>
+    <string name="notes_revisions_restore">Восстановить</string>
+    <string name="notes_revisions_restore_title">Восстановить эту версию?</string>
+    <string name="notes_revisions_restore_message">Текущее содержимое заметки будет заменено версией от %1$s. Перед восстановлением автоматически сохраняется снимок текущей версии.</string>
+    <string name="notes_revisions_restore_confirm">Восстановить</string>
+    <string name="notes_revisions_cancel">Отмена</string>
+    <string name="notes_autocomplete_tag_pill">#%1$s</string>
+    <string name="notes_autocomplete_insert_wikilink">Вставить ссылку на %1$s</string>
+    <string name="notes_autocomplete_insert_tag">Вставить тег #%1$s</string>
+    <string name="notes_autocomplete_bar_label_wikilink">Подсказки ссылок</string>
+    <string name="notes_autocomplete_bar_label_tag">Подсказки тегов</string>
+
+    <!-- Rich editor & attachments -->
+    <string name="notes_editor_fmt_table">Таблица</string>
+    <string name="notes_editor_fmt_photo">Фото</string>
+    <string name="notes_editor_fmt_sketch">Набросок</string>
+    <string name="notes_editor_fmt_voice">Голосовая заметка</string>
+    <string name="notes_editor_undo">Отменить</string>
+    <string name="notes_editor_redo">Повторить</string>
+    <string name="notes_editor_history">История изменений</string>
+    <string name="notes_editor_save_first_hint">Сначала сохраните заметку, чтобы использовать этот инструмент</string>
+    <string name="notes_editor_attachments_label">Вложения</string>
+    <string name="notes_editor_attachment_delete_title">Удалить вложение?</string>
+    <string name="notes_editor_attachment_delete_body">Вложение будет удалено из заметки и памяти устройства.</string>
+    <string name="notes_editor_attachment_share">Поделиться вложением</string>
+    <string name="notes_editor_attachment_delete">Удалить</string>
+    <string name="notes_editor_attachment_open_error">Не удалось открыть вложение</string>
 </resources>

@@ -1,5 +1,7 @@
 package team.pharos.notes.ui
 
+import android.content.Intent
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -38,8 +40,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -53,14 +58,20 @@ import androidx.compose.material.icons.rounded.FormatItalic
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.FormatStrikethrough
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HorizontalRule
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Unarchive
@@ -71,15 +82,19 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +108,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -126,13 +142,18 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
+import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.CalloutKind
 import team.pharos.notes.core.MarkdownBlock
 import team.pharos.notes.core.MarkdownBlockParser
+import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.core.WikilinkParser
 import team.pharos.notes.crypto.LockedNoteCrypto
+import team.pharos.notes.media.NoteAttachmentHelper
+import team.pharos.notes.media.VoiceMemoPlayer
 
 private val HairlineWidth = 0.5.dp
 private val TopBarHeight = 60.dp
@@ -146,6 +167,8 @@ private val TableCellMaxWidth = 220.dp
 private val BodyEditorialLineHeight = 25.sp
 private val LightWashAlpha = 0.055f
 private val DarkWashAlpha = 0.11f
+private const val MAX_UNDO_HISTORY = 50
+private const val ATTACHMENT_VOICE_PREFIX = "attachments/"
 
 private data class NoteTintOption(
     val colorArgb: Int,
@@ -178,6 +201,7 @@ private enum class LockDialogMode {
 
 private val InlineHexColorRegex = Regex("""^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$""")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoteEditorScreen(
     initialNote: NoteItem?,
@@ -193,6 +217,16 @@ fun NoteEditorScreen(
     onTrash: (NoteItem) -> Unit,
     onNavigateToWikilink: (targetTitle: String) -> Unit,
     onDismiss: () -> Unit,
+    allTags: List<String> = emptyList(),
+    revisions: List<NoteRevision> = emptyList(),
+    attachments: List<NoteAttachment> = emptyList(),
+    hasAudioPermission: Boolean = false,
+    onRequestAudioPermission: () -> Unit = {},
+    onPickPhoto: () -> Unit = {},
+    onSaveSketch: (relativePath: String, sizeBytes: Long) -> Unit = { _, _ -> },
+    onSaveVoiceMemo: (relativePath: String, sizeBytes: Long, durationMillis: Long) -> Unit = { _, _, _ -> },
+    onDeleteAttachment: (NoteAttachment) -> Unit = {},
+    onError: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val noteKey = remember(initialNote?.id, initialNote?.uid) {
@@ -248,7 +282,30 @@ fun NoteEditorScreen(
     var showColorDialog by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
+    var showTableSheet by remember { mutableStateOf(false) }
+    var showSketchSheet by remember { mutableStateOf(false) }
+    var showVoiceSheet by remember { mutableStateOf(false) }
+    var showRevisionsSheet by remember { mutableStateOf(false) }
+    var pendingDeleteAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
     var lockDialogMode by remember { mutableStateOf<LockDialogMode?>(null) }
+
+    var undoStack by remember(noteKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+    var redoStack by remember(noteKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+
+    val context = LocalContext.current
+    val voicePlayer = remember { VoiceMemoPlayer() }
+    var playingAttachmentId by remember(noteKey) { mutableStateOf<Long?>(null) }
+
+    DisposableEffect(noteKey) {
+        onDispose {
+            playingAttachmentId = null
+            voicePlayer.release()
+        }
+    }
+
+    val saveFirstHint = stringResource(R.string.notes_editor_save_first_hint)
+    val attachmentOpenError = stringResource(R.string.notes_editor_attachment_open_error)
+    val shareAttachmentTitle = stringResource(R.string.notes_editor_attachment_share)
 
     val bodyText = bodyField.text
     val isDirty = remember(title, bodyText, selectedNotebookId, tags, colorArgb, isPinned, savedSnapshot) {
@@ -334,6 +391,36 @@ fun NoteEditorScreen(
         if (isPreviewMode) MarkdownBlockParser.parseBlocks(bodyText) else emptyList()
     }
 
+    fun updateBodyField(next: TextFieldValue, recordUndo: Boolean = true) {
+        if (recordUndo && next.text != bodyField.text) {
+            undoStack = (undoStack + bodyField).takeLast(MAX_UNDO_HISTORY)
+            redoStack = emptyList()
+        }
+        bodyField = next
+    }
+
+    fun performUndo() {
+        val previous = undoStack.lastOrNull() ?: return
+        undoStack = undoStack.dropLast(1)
+        redoStack = (redoStack + bodyField).takeLast(MAX_UNDO_HISTORY)
+        bodyField = previous
+    }
+
+    fun performRedo() {
+        val next = redoStack.lastOrNull() ?: return
+        redoStack = redoStack.dropLast(1)
+        undoStack = (undoStack + bodyField).takeLast(MAX_UNDO_HISTORY)
+        bodyField = next
+    }
+
+    fun requireSavedNoteOrHint(action: () -> Unit) {
+        if (hasExistingNote) {
+            action()
+        } else {
+            onError(saveFirstHint)
+        }
+    }
+
     fun applyWrap(prefix: String, suffix: String) {
         val (updated, range) = MarkdownBlockParser.insertAroundSelection(
             text = bodyField.text,
@@ -344,7 +431,7 @@ fun NoteEditorScreen(
         )
         val safeStart = range.first.coerceIn(0, updated.length)
         val safeEnd = range.last.coerceIn(safeStart, updated.length)
-        bodyField = TextFieldValue(text = updated, selection = TextRange(safeStart, safeEnd))
+        updateBodyField(TextFieldValue(text = updated, selection = TextRange(safeStart, safeEnd)))
     }
 
     fun applyLinePrefix(prefix: String) {
@@ -354,7 +441,7 @@ fun NoteEditorScreen(
             prefix = prefix
         )
         val safeCursor = cursor.coerceIn(0, updated.length)
-        bodyField = TextFieldValue(text = updated, selection = TextRange(safeCursor))
+        updateBodyField(TextFieldValue(text = updated, selection = TextRange(safeCursor)))
     }
 
     fun applyDivider() {
@@ -373,7 +460,76 @@ fun NoteEditorScreen(
             suffix = ""
         )
         val cursor = range.last.coerceIn(0, updated.length)
-        bodyField = TextFieldValue(text = updated, selection = TextRange(cursor))
+        updateBodyField(TextFieldValue(text = updated, selection = TextRange(cursor)))
+    }
+
+    fun insertBlockMarkdown(markdown: String) {
+        val current = bodyField.text
+        val start = bodyField.selection.min.coerceIn(0, current.length)
+        val end = bodyField.selection.max.coerceIn(start, current.length)
+        val leading = when {
+            start == 0 -> ""
+            current[start - 1] == '\n' && (start < 2 || current[start - 2] == '\n') -> ""
+            current[start - 1] == '\n' -> "\n"
+            else -> "\n\n"
+        }
+        val trailing = if (end < current.length && current[end] == '\n') "\n" else "\n\n"
+        val insertion = "$leading$markdown$trailing"
+        val updated = buildString(current.length + insertion.length) {
+            append(current, 0, start)
+            append(insertion)
+            append(current, end, current.length)
+        }
+        val cursor = (start + insertion.length).coerceIn(0, updated.length)
+        updateBodyField(TextFieldValue(text = updated, selection = TextRange(cursor)))
+    }
+
+    fun handleAttachmentClick(attachment: NoteAttachment) {
+        val normalizedPath = attachment.relativePath.trim().removePrefix(ATTACHMENT_VOICE_PREFIX)
+        if (attachment.kind == AttachmentKind.VOICE) {
+            if (playingAttachmentId == attachment.id) {
+                voicePlayer.stop()
+                playingAttachmentId = null
+            } else {
+                val file = NoteAttachmentHelper.resolveContainedFile(context, normalizedPath)
+                val started = file != null && voicePlayer.play(file) {
+                    if (playingAttachmentId == attachment.id) {
+                        playingAttachmentId = null
+                    }
+                }
+                if (started) {
+                    playingAttachmentId = attachment.id
+                } else {
+                    playingAttachmentId = null
+                    onError(attachmentOpenError)
+                }
+            }
+            return
+        }
+
+        val uri = NoteAttachmentHelper.getShareableUri(context, normalizedPath)
+        if (uri == null) {
+            onError(attachmentOpenError)
+            return
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = attachment.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(sendIntent, shareAttachmentTitle))
+        }.onFailure {
+            onError(attachmentOpenError)
+        }
+    }
+
+    val autocompleteTrigger = remember(bodyField.text, bodyField.selection.start, bodyField.selection.collapsed) {
+        if (bodyField.selection.collapsed) {
+            EditorAutocompleteDetector.detectTrigger(bodyField.text, bodyField.selection.start)
+        } else {
+            null
+        }
     }
 
     fun handleLinkToolbarClick() {
@@ -429,6 +585,10 @@ fun NoteEditorScreen(
                     }
                 },
                 onOverflowExpandedChange = { showOverflowMenu = it },
+                onHistoryClick = {
+                    showOverflowMenu = false
+                    requireSavedNoteOrHint { showRevisionsSheet = true }
+                },
                 onArchiveClick = {
                     showOverflowMenu = false
                     if (hasExistingNote) {
@@ -479,6 +639,18 @@ fun NoteEditorScreen(
                     }
                 )
 
+                if (attachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                    EditorAttachmentStrip(
+                        attachments = attachments,
+                        playingAttachmentId = playingAttachmentId,
+                        onAttachmentClick = ::handleAttachmentClick,
+                        onRequestDelete = { attachment ->
+                            pendingDeleteAttachment = attachment
+                        },
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(PharosSpacing.md))
 
                 if (isPreviewMode) {
@@ -487,9 +659,11 @@ fun NoteEditorScreen(
                         onToggleChecklist = { lineIndex ->
                             val updated = MarkdownBlockParser.toggleChecklistAtLine(bodyText, lineIndex)
                             if (updated != bodyText) {
-                                bodyField = TextFieldValue(
-                                    text = updated,
-                                    selection = TextRange(updated.length)
+                                updateBodyField(
+                                    TextFieldValue(
+                                        text = updated,
+                                        selection = TextRange(updated.length)
+                                    )
                                 )
                             }
                         },
@@ -501,7 +675,7 @@ fun NoteEditorScreen(
                 } else {
                     EditorBodyField(
                         value = bodyField,
-                        onValueChange = { bodyField = it },
+                        onValueChange = { updateBodyField(it) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 360.dp)
@@ -516,11 +690,37 @@ fun NoteEditorScreen(
                 exit = fadeOut()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    EditorAutocompleteBar(
+                        trigger = autocompleteTrigger,
+                        allNotes = allNotes,
+                        allTags = allTags,
+                        currentNoteId = initialNote?.id ?: -1L,
+                        onSelectSuggestion = { suggestion ->
+                            val trigger = autocompleteTrigger ?: return@EditorAutocompleteBar
+                            val (updatedText, newCursor) = EditorAutocompleteDetector.applySuggestion(
+                                text = bodyField.text,
+                                cursor = bodyField.selection.start,
+                                trigger = trigger,
+                                value = suggestion,
+                            )
+                            val safeCursor = newCursor.coerceIn(0, updatedText.length)
+                            updateBodyField(
+                                TextFieldValue(
+                                    text = updatedText,
+                                    selection = TextRange(safeCursor),
+                                )
+                            )
+                        },
+                    )
                     HorizontalDivider(
                         thickness = HairlineWidth,
                         color = PharosTheme.colors.hairline
                     )
                     MarkdownFormattingToolbar(
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        onUndo = ::performUndo,
+                        onRedo = ::performRedo,
                         onHeading1 = { applyLinePrefix("# ") },
                         onHeading2 = { applyLinePrefix("## ") },
                         onHeading3 = { applyLinePrefix("### ") },
@@ -536,6 +736,10 @@ fun NoteEditorScreen(
                         onCallout = { applyLinePrefix("> [!NOTE] ") },
                         onDivider = ::applyDivider,
                         onLink = ::handleLinkToolbarClick,
+                        onTable = { showTableSheet = true },
+                        onPhoto = { requireSavedNoteOrHint(onPickPhoto) },
+                        onSketch = { requireSavedNoteOrHint { showSketchSheet = true } },
+                        onVoice = { requireSavedNoteOrHint { showVoiceSheet = true } },
                         containerColor = editorBackground,
                     )
                 }
@@ -610,9 +814,11 @@ fun NoteEditorScreen(
                     prefix = "[[$targetTitle]]",
                     suffix = ""
                 )
-                bodyField = TextFieldValue(
-                    text = updated,
-                    selection = TextRange(range.last.coerceIn(0, updated.length))
+                updateBodyField(
+                    TextFieldValue(
+                        text = updated,
+                        selection = TextRange(range.last.coerceIn(0, updated.length))
+                    )
                 )
                 showLinkDialog = false
             },
@@ -665,6 +871,112 @@ fun NoteEditorScreen(
             onDismiss = { lockDialogMode = null }
         )
     }
+
+    if (showTableSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTableSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            MarkdownTableEditorSheetContent(
+                onInsertTable = { markdown ->
+                    insertBlockMarkdown(markdown)
+                    showTableSheet = false
+                },
+                onDismiss = { showTableSheet = false },
+            )
+        }
+    }
+
+    if (showSketchSheet && initialNote != null && initialNote.id > 0L) {
+        ModalBottomSheet(
+            onDismissRequest = { showSketchSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            SketchCanvasSheetContent(
+                onSaveSketch = { relativePath, sizeBytes ->
+                    onSaveSketch(relativePath, sizeBytes)
+                    showSketchSheet = false
+                },
+                onDismiss = { showSketchSheet = false },
+                onError = onError,
+            )
+        }
+    }
+
+    if (showVoiceSheet && initialNote != null && initialNote.id > 0L) {
+        ModalBottomSheet(
+            onDismissRequest = { showVoiceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            VoiceMemoSheetContent(
+                hasAudioPermission = hasAudioPermission,
+                onRequestAudioPermission = onRequestAudioPermission,
+                onSaveMemo = { relativePath, sizeBytes, durationMillis ->
+                    onSaveVoiceMemo(relativePath, sizeBytes, durationMillis)
+                    showVoiceSheet = false
+                },
+                onDismiss = { showVoiceSheet = false },
+            )
+        }
+    }
+
+    if (showRevisionsSheet && initialNote != null && initialNote.id > 0L) {
+        ModalBottomSheet(
+            onDismissRequest = { showRevisionsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            RevisionHistorySheetContent(
+                revisions = revisions,
+                currentWordCount = wordCount,
+                onRestoreRevision = { revision ->
+                    persistNote(createRevision = true)
+                    title = revision.title
+                    updateBodyField(
+                        TextFieldValue(
+                            text = revision.contentMarkdown,
+                            selection = TextRange(revision.contentMarkdown.length),
+                        )
+                    )
+                    showRevisionsSheet = false
+                },
+                onDismiss = { showRevisionsSheet = false },
+            )
+        }
+    }
+
+    pendingDeleteAttachment?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAttachment = null },
+            title = { Text(text = stringResource(R.string.notes_editor_attachment_delete_title)) },
+            text = { Text(text = stringResource(R.string.notes_editor_attachment_delete_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (playingAttachmentId == target.id) {
+                            voicePlayer.stop()
+                            playingAttachmentId = null
+                        }
+                        pendingDeleteAttachment = null
+                        onDeleteAttachment(target)
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.notes_editor_attachment_delete),
+                        color = PharosTheme.colors.danger
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAttachment = null }) {
+                    Text(text = stringResource(R.string.notes_editor_cancel))
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -682,6 +994,7 @@ private fun EditorTopBar(
     onTogglePin: () -> Unit,
     onLockClick: () -> Unit,
     onOverflowExpandedChange: (Boolean) -> Unit,
+    onHistoryClick: () -> Unit,
     onArchiveClick: () -> Unit,
     onTrashClick: () -> Unit,
 ) {
@@ -782,6 +1095,18 @@ private fun EditorTopBar(
                 expanded = showOverflowMenu,
                 onDismissRequest = { onOverflowExpandedChange(false) }
             ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.notes_editor_history))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = onHistoryClick
+                )
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1110,7 +1435,124 @@ private fun EditorBodyField(
 }
 
 @Composable
+private fun EditorAttachmentStrip(
+    attachments: List<NoteAttachment>,
+    playingAttachmentId: Long?,
+    onAttachmentClick: (NoteAttachment) -> Unit,
+    onRequestDelete: (NoteAttachment) -> Unit,
+) {
+    val context = LocalContext.current
+    val stripLabel = stringResource(R.string.notes_editor_attachments_label)
+    val deleteDesc = stringResource(R.string.notes_editor_attachment_delete)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .semantics { contentDescription = stripLabel },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        attachments.forEach { attachment ->
+            val isPlaying = playingAttachmentId == attachment.id
+            val fileName = remember(attachment.relativePath) {
+                attachment.relativePath.substringAfterLast('/')
+            }
+            val sizeLabel = remember(context, attachment.sizeBytes) {
+                Formatter.formatShortFileSize(context, attachment.sizeBytes)
+            }
+            val metaLabel = remember(attachment.durationMillis, sizeLabel) {
+                val duration = attachment.durationMillis
+                if (duration != null && duration > 0L) {
+                    "${formatAttachmentDuration(duration)} · $sizeLabel"
+                } else {
+                    sizeLabel
+                }
+            }
+            val leadingIcon = when (attachment.kind) {
+                AttachmentKind.IMAGE -> Icons.Rounded.Image
+                AttachmentKind.SKETCH -> Icons.Rounded.Brush
+                AttachmentKind.VOICE -> when {
+                    isPlaying -> Icons.Rounded.Stop
+                    else -> Icons.Rounded.PlayArrow
+                }
+            }
+            val leadingTint = if (isPlaying || attachment.kind == AttachmentKind.VOICE) {
+                PharosTheme.colors.accentInk
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            Surface(
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                color = if (isPlaying) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle,
+                border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PharosCornerRadius.control))
+                    .clickable(role = Role.Button, onClick = { onAttachmentClick(attachment) })
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .padding(start = PharosSpacing.xs, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = leadingTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.widthIn(max = 128.dp)) {
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = metaLabel,
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = { onRequestDelete(attachment) })
+                            .semantics { contentDescription = deleteDesc },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAttachmentDuration(durationMillis: Long): String {
+    val totalSeconds = (durationMillis.coerceAtLeast(0L) / 1000L)
+    val seconds = totalSeconds % 60L
+    val minutes = totalSeconds / 60L
+    return String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+}
+
+@Composable
 private fun MarkdownFormattingToolbar(
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onHeading1: () -> Unit,
     onHeading2: () -> Unit,
     onHeading3: () -> Unit,
@@ -1126,6 +1568,10 @@ private fun MarkdownFormattingToolbar(
     onCallout: () -> Unit,
     onDivider: () -> Unit,
     onLink: () -> Unit,
+    onTable: () -> Unit,
+    onPhoto: () -> Unit,
+    onSketch: () -> Unit,
+    onVoice: () -> Unit,
     containerColor: Color,
 ) {
     Row(
@@ -1138,6 +1584,9 @@ private fun MarkdownFormattingToolbar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
+        ToolbarIconAction(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.notes_editor_undo), onUndo, enabled = canUndo)
+        ToolbarIconAction(Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.notes_editor_redo), onRedo, enabled = canRedo)
+        ToolbarVerticalRule()
         ToolbarTextAction("H1", stringResource(R.string.notes_editor_fmt_h1), onHeading1)
         ToolbarTextAction("H2", stringResource(R.string.notes_editor_fmt_h2), onHeading2)
         ToolbarTextAction("H3", stringResource(R.string.notes_editor_fmt_h3), onHeading3)
@@ -1156,6 +1605,11 @@ private fun MarkdownFormattingToolbar(
         ToolbarIconAction(Icons.Rounded.Info, stringResource(R.string.notes_editor_fmt_callout), onCallout)
         ToolbarIconAction(Icons.Rounded.HorizontalRule, stringResource(R.string.notes_editor_fmt_divider), onDivider)
         ToolbarIconAction(Icons.Rounded.Link, stringResource(R.string.notes_editor_fmt_link), onLink)
+        ToolbarVerticalRule()
+        ToolbarIconAction(Icons.Rounded.TableChart, stringResource(R.string.notes_editor_fmt_table), onTable)
+        ToolbarIconAction(Icons.Rounded.Image, stringResource(R.string.notes_editor_fmt_photo), onPhoto)
+        ToolbarIconAction(Icons.Rounded.Brush, stringResource(R.string.notes_editor_fmt_sketch), onSketch)
+        ToolbarIconAction(Icons.Rounded.Mic, stringResource(R.string.notes_editor_fmt_voice), onVoice)
     }
 }
 
@@ -1185,20 +1639,25 @@ private fun ToolbarTextAction(
 private fun ToolbarIconAction(
     icon: ImageVector,
     contentDesc: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Box(
         modifier = Modifier
             .size(38.dp)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = contentDesc },
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+            },
             modifier = Modifier.size(20.dp)
         )
     }
