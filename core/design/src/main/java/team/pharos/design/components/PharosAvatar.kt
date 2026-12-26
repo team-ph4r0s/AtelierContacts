@@ -22,10 +22,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import team.pharos.design.theme.PharosTheme
 
 @Immutable
@@ -70,9 +72,12 @@ fun PharosAvatar(
         palette[stableAvatarBucket(name, palette.size)]
     }
     val initials = remember(name) { extractAvatarInitials(name) }
-    val fontSize = remember(size) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontSize = remember(size, initials.length, fontScale) {
         val scale = if (initials.length > 1) 0.36f else 0.42f
-        (size.value * scale).coerceIn(11f, 34f).sp
+        val baseSp = (size.value * scale).coerceIn(11f, 34f)
+        val clampedScaleFactor = fontScale.coerceAtMost(MAX_AVATAR_FONT_SCALE) / fontScale
+        (baseSp * clampedScaleFactor).sp
     }
 
     Box(modifier = modifier.size(size)) {
@@ -128,8 +133,10 @@ fun PharosAvatar(
     }
 }
 
+private const val MAX_AVATAR_FONT_SCALE = 1.15f
+
 private fun stableAvatarBucket(name: String, bucketCount: Int): Int {
-    val normalized = name.trim().lowercase()
+    val normalized = name.trim().lowercase(Locale.ROOT)
     if (normalized.isEmpty()) return 0
     var hash = 0x811c9dc5.toInt()
     for (i in normalized.indices) {

@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +34,7 @@ private val SlotSpacing = 14.dp
 private val HairlineThickness = 0.5.dp
 private val MetaMaxWidth = 148.dp
 private val SectionActionMaxWidth = 160.dp
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 @Composable
 fun PharosListRow(
@@ -46,6 +48,7 @@ fun PharosListRow(
     titleColor: Color = Color.Unspecified,
     singleLineTitle: Boolean = true
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val resolvedTitleColor = if (titleColor != Color.Unspecified) {
         titleColor
     } else {
@@ -79,7 +82,11 @@ fun PharosListRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = resolvedTitleColor,
-                maxLines = if (singleLineTitle) 1 else Int.MAX_VALUE,
+                maxLines = when {
+                    !singleLineTitle -> Int.MAX_VALUE
+                    isLargeFontScale -> 2
+                    else -> 1
+                },
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -87,7 +94,7 @@ fun PharosListRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = if (isLargeFontScale) 4 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -99,8 +106,8 @@ fun PharosListRow(
                 text = meta,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = if (isLargeFontScale) 2 else 1,
+                softWrap = isLargeFontScale,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = MetaMaxWidth)
             )
@@ -135,28 +142,29 @@ fun PharosSectionHeader(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            .padding(
-                start = PharosSpacing.md,
-                end = if (actionLabel != null && onAction != null) PharosSpacing.xxs else PharosSpacing.md
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { heading() }
-        )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+
+    if (isLargeFontScale && !actionLabel.isNullOrBlank() && onAction != null) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(
+                    start = PharosSpacing.md,
+                    end = PharosSpacing.xs,
+                    top = PharosSpacing.xs,
+                    bottom = PharosSpacing.xxs
+                ),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = PharosSpacing.xs)
+                    .semantics { heading() }
+            )
             TextButton(
                 onClick = onAction,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -165,10 +173,50 @@ fun PharosSectionHeader(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = SectionActionMaxWidth)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    } else {
+        val hasAction = !actionLabel.isNullOrBlank() && onAction != null
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .padding(
+                    start = PharosSpacing.md,
+                    end = if (hasAction) PharosSpacing.xxs else PharosSpacing.md,
+                    top = PharosSpacing.xxs,
+                    bottom = PharosSpacing.xxs
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (isLargeFontScale) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() }
+            )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PharosTheme.colors.accentInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = SectionActionMaxWidth)
+                    )
+                }
             }
         }
     }

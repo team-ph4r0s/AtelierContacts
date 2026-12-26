@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -79,7 +80,7 @@ data class PharosAboutStrings(
 
         fun russian(): PharosAboutStrings = PharosAboutStrings(
             detailsSectionTitle = "О приложении",
-            editionLabel = "Издание",
+            editionLabel = "Сборка",
             licenseLabel = "Лицензия",
             repositoryTitle = "Исходный код",
             repositoryCopyLabel = "Ссылка на репозиторий",
@@ -127,7 +128,7 @@ fun PharosAboutSupportContent(
     onOpenUrl: (String) -> Unit,
     onCopyText: (String, String) -> Unit,
     modifier: Modifier = Modifier,
-    strings: PharosAboutStrings = remember { PharosAboutStrings.defaultFor() }
+    strings: PharosAboutStrings = defaultPharosAboutStrings()
 ) {
     val teamHandles = remember {
         (SupportLinks.TEAM_HANDLES + PharosAuthorsFallback).distinct()
@@ -196,7 +197,7 @@ fun PharosAboutSupportContent(
                 trailing = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = strings.openLinkContentDescription,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .padding(end = 12.dp)
@@ -214,7 +215,7 @@ fun PharosAboutSupportContent(
                 trailing = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = strings.openLinkContentDescription,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .padding(end = 12.dp)
@@ -312,6 +313,13 @@ fun openExternalUrl(context: Context, url: String): Boolean {
         copyToClipboard(context, label = "URL", text = trimmed)
         false
     }
+}
+
+@Composable
+private fun defaultPharosAboutStrings(): PharosAboutStrings {
+    val configuration = LocalConfiguration.current
+    val locale = configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
+    return remember(locale) { PharosAboutStrings.defaultFor(locale) }
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

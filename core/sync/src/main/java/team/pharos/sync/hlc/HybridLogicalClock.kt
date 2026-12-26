@@ -1,5 +1,8 @@
 package team.pharos.sync.hlc
 
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.util.Locale
 
 data class HlcTimestamp(
@@ -136,6 +139,15 @@ class HybridLogicalClock(
         HlcTimestamp(lastPhysical, lastCounter, sanitizedNodeId)
     }
 
+    fun seed(persisted: HlcTimestamp) = synchronized(lock) {
+        if (persisted.physicalMillis > lastPhysical) {
+            lastPhysical = persisted.physicalMillis
+            lastCounter = persisted.counter
+        } else if (persisted.physicalMillis == lastPhysical && persisted.counter > lastCounter) {
+            lastCounter = persisted.counter
+        }
+    }
+
     fun current(): HlcTimestamp = synchronized(lock) {
         HlcTimestamp(lastPhysical, lastCounter, sanitizedNodeId)
     }
@@ -153,5 +165,44 @@ class HybridLogicalClock(
             lastPhysical += 1L
             lastCounter = 0
         }
+    }
+}
+
+interface HlcStore {
+    fun load(appId: String): HlcTimestamp?
+    fun save(appId: String, timestamp: HlcTimestamp)
+}
+
+class SharedPrefsHlcStore(context: Context) : HlcStore {
+    private val preferences: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun load(appId: String): HlcTimestamp? {
+        require(appId.isNotBlank()) { "appId must not be blank" }
+        val raw = preferences.getString(keyFor(appId), null) ?: return null
+        return HlcTimestamp.parse(raw)
+    }
+
+    override fun save(appId: String, timestamp: HlcTimestamp) {
+        require(appId.isNotBlank()) { "appId must not be blank" }
+        val key = keyFor(appId)
+        synchronized(this) {
+            val existing = preferences.getString(key, null)?.let(HlcTimestamp::parse)
+            val shouldWrite = existing == null ||
+                timestamp.physicalMillis > existing.physicalMillis ||
+                (timestamp.physicalMillis == existing.physicalMillis && timestamp.counter > existing.counter)
+            if (shouldWrite) {
+                preferences.edit {
+                    putString(key, timestamp.toString())
+                }
+            }
+        }
+    }
+
+    private fun keyFor(appId: String): String = "$KEY_PREFIX$appId"
+
+    companion object {
+        private const val PREFS_NAME = "pharos_sync_hlc"
+        private const val KEY_PREFIX = "hlc_"
     }
 }

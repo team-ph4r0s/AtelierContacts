@@ -16,6 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import team.pharos.design.PharosAppAccent
+import team.pharos.design.haptics.LocalPharosHaptics
+import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.tokens.PharosShapes
 import team.pharos.design.tokens.PharosTypography
 
@@ -31,12 +33,17 @@ fun PharosTheme(
     accent: PharosAppAccent = PharosAppAccent.COBALT,
     mode: PharosThemeMode = PharosThemeMode.SYSTEM,
     dynamicColor: Boolean = false,
+    hapticsEnabled: Boolean = true,
     typography: Typography = PharosTypography,
     shapes: Shapes = PharosShapes,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val context = LocalContext.current
+    val appContext = context.applicationContext ?: context
+    val haptics = remember(appContext, hapticsEnabled) {
+        PharosHaptics(appContext, hapticsEnabled)
+    }
     val (colorScheme, extendedColors) = remember(accent, mode, systemDark, dynamicColor, context) {
         pharosColorScheme(
             accent = accent,
@@ -57,7 +64,10 @@ fun PharosTheme(
         }
     }
 
-    CompositionLocalProvider(LocalPharosColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalPharosColors provides extendedColors,
+        LocalPharosHaptics provides haptics
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,
@@ -67,7 +77,7 @@ fun PharosTheme(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

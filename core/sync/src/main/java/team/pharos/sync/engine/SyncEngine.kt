@@ -1,12 +1,18 @@
 package team.pharos.sync.engine
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HlcTimestamp
 import team.pharos.sync.hlc.HybridLogicalClock
 import team.pharos.sync.merge.SyncMergeEngine
+import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.model.SyncSnapshot
 
@@ -29,12 +35,14 @@ interface SyncRemoteStorage {
  * - Uploads are skipped when remote already matches the merged entity state.
  * - Passphrase copies are wiped by [PharosVaultStream] and the caller buffer is wiped in `finally`.
  * - No plaintext, passphrase, or raw exception detail is surfaced in logs or [SyncResult.Failure].
+ * - On any [SyncResult.Failure], the original `localEntities` list is returned unmodified.
  */
 class SyncEngine(
     private val appId: String,
     private val deviceId: String,
     private val clock: HybridLogicalClock = HybridLogicalClock(deviceId),
-    private val merger: SyncMergeEngine = SyncMergeEngine
+    private val merger: SyncMergeEngine = SyncMergeEngine,
+    private val hlcStore: HlcStore? = null
 ) {
     init {
         SyncScheduler.requireValidAppId(appId)
@@ -42,6 +50,18 @@ class SyncEngine(
     }
 
     val remoteKey: String = "pharos-sync/$appId/snapshot.phvault"
+
+    private class CorruptSnapshotException : Exception()
+
+    private data class DecodedSnapshot(
+        val snapshot: SyncSnapshot,
+        val verifiedSha256: String?
+    )
+
+    private data class EncryptedSnapshot(
+        val bytes: ByteArray,
+        val sha256: String
+    )
 
     suspend fun synchronize(
         localEntities: List<SyncEntity>,
@@ -56,29 +76,32 @@ class SyncEngine(
             return SyncResult.Skipped("Sync passphrase is unavailable") to localEntities
         }
 
-        var currentEntities = localEntities
         try {
+            hlcStore?.load(appId)?.let { clock.seed(it) }
+
             val remoteEncrypted = remoteStorage.downloadLatest(remoteKey)
             var bytesTransferred = remoteEncrypted?.size?.toLong() ?: 0L
 
             val pulledCount: Int
             val autoMergedCount: Int
-            val conflictCount: Int
+            val conflicts: List<SyncConflict>
             val shouldUpload: Boolean
             val mergedEntities: List<SyncEntity>
+            var computedSha256: String? = null
 
             if (remoteEncrypted != null) {
-                val remoteSnapshot = decryptAndDecode(
+                val decoded = decryptAndDecode(
                     remoteEncrypted = remoteEncrypted,
                     passphrase = passphrase,
+                    serializer = serializer,
                     deserializer = deserializer
-                ) ?: return SyncResult.Failure(
-                    message = "Failed to decrypt or decode remote sync snapshot"
-                ) to localEntities
+                )
+                val remoteSnapshot = decoded.snapshot
 
                 if (remoteSnapshot.appId != appId) {
                     return SyncResult.Failure(
-                        message = "Remote sync snapshot does not match app identifier"
+                        message = "Remote sync snapshot does not match app identifier",
+                        reason = SyncFailureReason.APP_MISMATCH
                     ) to localEntities
                 }
 
@@ -89,10 +112,10 @@ class SyncEngine(
                     remote = remoteSnapshot.entities
                 )
                 mergedEntities = outcome.mergedEntities
-                currentEntities = mergedEntities
                 pulledCount = remoteSnapshot.entities.size
                 autoMergedCount = outcome.autoMergedCount
-                conflictCount = outcome.conflicts.size
+                conflicts = outcome.conflicts
+                computedSha256 = decoded.verifiedSha256
                 shouldUpload = entitiesDiffer(mergedEntities, remoteSnapshot.entities)
             } else {
                 val canonicalLocal = merger.mergeSnapshots(
@@ -100,48 +123,59 @@ class SyncEngine(
                     remote = emptyList()
                 )
                 mergedEntities = canonicalLocal.mergedEntities
-                currentEntities = mergedEntities
                 pulledCount = 0
                 autoMergedCount = 0
-                conflictCount = 0
+                conflicts = emptyList()
                 shouldUpload = true
             }
 
             var pushedCount = 0
             if (shouldUpload) {
-                val encryptedPayload = encodeAndEncrypt(
+                val encryptedSnapshot = encodeAndEncrypt(
                     entities = mergedEntities,
                     passphrase = passphrase,
                     serializer = serializer
                 )
-                val uploaded = remoteStorage.upload(remoteKey, encryptedPayload)
+                val uploaded = remoteStorage.upload(remoteKey, encryptedSnapshot.bytes)
                 if (!uploaded) {
                     return SyncResult.Failure(
-                        message = "Failed to upload encrypted sync snapshot"
-                    ) to mergedEntities
+                        message = "Failed to upload encrypted sync snapshot",
+                        reason = SyncFailureReason.UPLOAD_FAILED
+                    ) to localEntities
                 }
-                bytesTransferred += encryptedPayload.size.toLong()
+                bytesTransferred += encryptedSnapshot.bytes.size.toLong()
                 pushedCount = mergedEntities.size
+                computedSha256 = encryptedSnapshot.sha256
             }
+
+            hlcStore?.save(appId, clock.current())
 
             val result = SyncResult.Success(
                 pushed = pushedCount,
                 pulled = pulledCount,
                 merged = autoMergedCount,
-                conflicts = conflictCount,
-                bytesTransferred = bytesTransferred
+                bytesTransferred = bytesTransferred,
+                conflicts = conflicts,
+                snapshotHash = computedSha256
             )
             return result to mergedEntities
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: DecryptionAuthException) {
             return SyncResult.Failure(
-                message = "Failed to authenticate remote sync snapshot"
-            ) to currentEntities
+                message = "Failed to authenticate remote sync snapshot",
+                reason = SyncFailureReason.AUTH_FAILED
+            ) to localEntities
+        } catch (_: CorruptSnapshotException) {
+            return SyncResult.Failure(
+                message = "Remote sync snapshot is invalid or corrupted",
+                reason = SyncFailureReason.CORRUPT_SNAPSHOT
+            ) to localEntities
         } catch (_: Exception) {
             return SyncResult.Failure(
-                message = "Sync operation failed"
-            ) to currentEntities
+                message = "Sync operation failed",
+                reason = SyncFailureReason.UNKNOWN
+            ) to localEntities
         } finally {
             passphrase.fill('\u0000')
         }
@@ -150,35 +184,64 @@ class SyncEngine(
     private fun decryptAndDecode(
         remoteEncrypted: ByteArray,
         passphrase: CharArray,
+        serializer: (SyncSnapshot) -> ByteArray,
         deserializer: (ByteArray) -> SyncSnapshot
-    ): SyncSnapshot? {
+    ): DecodedSnapshot {
         val passphraseCopy = passphrase.copyOf()
         val plaintext = try {
             PharosVaultStream.decryptBytes(remoteEncrypted, passphraseCopy)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: DecryptionAuthException) {
-            return null
         } finally {
             passphraseCopy.fill('\u0000')
         }
 
-        return try {
+        val snapshot = try {
             deserializer(plaintext)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
+            throw CorruptSnapshotException()
         } finally {
             plaintext.fill(0)
         }
+
+        if (snapshot.schemaVersion < 1 || snapshot.schemaVersion > SyncSnapshot.CURRENT_SCHEMA_VERSION) {
+            throw CorruptSnapshotException()
+        }
+
+        val verifiedSha256 = verifySnapshotSha256(snapshot, serializer)
+        return DecodedSnapshot(snapshot = snapshot, verifiedSha256 = verifiedSha256)
+    }
+
+    private fun verifySnapshotSha256(
+        snapshot: SyncSnapshot,
+        serializer: (SyncSnapshot) -> ByteArray
+    ): String? {
+        if (snapshot.sha256.isBlank()) {
+            return null
+        }
+        val unsignedBytes = serializer(snapshot.copy(sha256 = ""))
+        val expectedHex = try {
+            SyncSnapshot.computeSha256Hex(unsignedBytes)
+        } finally {
+            unsignedBytes.fill(0)
+        }
+        val normalizedActual = snapshot.sha256.lowercase(Locale.US)
+        val normalizedExpected = expectedHex.lowercase(Locale.US)
+        val matches = MessageDigest.isEqual(
+            normalizedActual.toByteArray(StandardCharsets.UTF_8),
+            normalizedExpected.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!matches) {
+            throw CorruptSnapshotException()
+        }
+        return normalizedExpected
     }
 
     private fun encodeAndEncrypt(
         entities: List<SyncEntity>,
         passphrase: CharArray,
         serializer: (SyncSnapshot) -> ByteArray
-    ): ByteArray {
+    ): EncryptedSnapshot {
         val nextHlc = clock.tick().toString()
         val unsignedSnapshot = SyncSnapshot(
             appId = appId,
@@ -198,12 +261,13 @@ class SyncEngine(
         val finalSnapshot = unsignedSnapshot.copy(sha256 = digestHex)
         val mergedPlainBytes = serializer(finalSnapshot)
         val passphraseCopy = passphrase.copyOf()
-        return try {
+        val encryptedBytes = try {
             PharosVaultStream.encryptBytes(mergedPlainBytes, passphraseCopy)
         } finally {
             mergedPlainBytes.fill(0)
             passphraseCopy.fill('\u0000')
         }
+        return EncryptedSnapshot(bytes = encryptedBytes, sha256 = digestHex)
     }
 
     private fun entitiesDiffer(

@@ -1,5 +1,6 @@
 package team.pharos.design.chrome
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -27,8 +28,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import team.pharos.common.R as CommonR
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosSpacing
 
@@ -47,8 +50,9 @@ fun PharosTopBar(
     actions: @Composable RowScope.() -> Unit = {},
     containerColor: Color = MaterialTheme.colorScheme.background,
     modifier: Modifier = Modifier,
-    backContentDescription: String = "Back",
-    showBottomHairline: Boolean = false
+    backContentDescription: String = stringResource(CommonR.string.action_back),
+    showBottomHairline: Boolean = false,
+    titleContent: (@Composable () -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -90,37 +94,51 @@ fun PharosTopBar(
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(
-                            start = if (onBack != null) PharosSpacing.xxs else 0.dp,
-                            end = PharosSpacing.xs,
-                            top = PharosSpacing.xs,
-                            bottom = PharosSpacing.xs
-                        )
-                ) {
-                    Text(
-                        text = title,
-                        style = if (onBack == null) {
-                            MaterialTheme.typography.headlineMedium
-                        } else {
-                            MaterialTheme.typography.titleLarge
-                        },
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFeatureSettings = TABULAR_NUMBERS
+                if (titleContent != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(
+                                start = if (onBack != null) PharosSpacing.xxs else 0.dp,
+                                end = PharosSpacing.xs
                             ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        titleContent()
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(
+                                start = if (onBack != null) PharosSpacing.xxs else 0.dp,
+                                end = PharosSpacing.xs,
+                                top = PharosSpacing.xs,
+                                bottom = PharosSpacing.xs
+                            )
+                    ) {
+                        Text(
+                            text = title,
+                            style = if (onBack == null) {
+                                MaterialTheme.typography.headlineMedium
+                            } else {
+                                MaterialTheme.typography.titleLarge
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = TABULAR_NUMBERS
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

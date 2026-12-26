@@ -133,10 +133,10 @@ class WebDavSyncProvider(
     }
 
     override suspend fun downloadLatest(remoteKey: String): ByteArray? = withContext(ioDispatcher) {
-        val safeKey = validateRemoteKey(remoteKey)
+        val segments = validateNestedRemoteKey(remoteKey)
         val response = executeDavRequest(
             method = "GET",
-            url = buildFileUrl(safeKey)
+            url = buildFileUrl(segments)
         )
         when (response.statusCode) {
             in 200..299 -> response.body
@@ -147,8 +147,8 @@ class WebDavSyncProvider(
 
     override suspend fun upload(remoteKey: String, encryptedBytes: ByteArray): Boolean =
         withContext(ioDispatcher) {
-            val safeKey = validateRemoteKey(remoteKey)
-            val targetUrl = buildFileUrl(safeKey)
+            val segments = validateNestedRemoteKey(remoteKey)
+            val targetUrl = buildFileUrl(segments)
             val firstAttempt = executeDavRequest(
                 method = "PUT",
                 url = targetUrl,
@@ -159,7 +159,7 @@ class WebDavSyncProvider(
                 return@withContext true
             }
             if (firstAttempt.statusCode == HTTP_CONFLICT || firstAttempt.statusCode == HTTP_NOT_FOUND) {
-                if (!ensureCollectionInternal()) {
+                if (!ensureCollectionInternal(segments.dropLast(1))) {
                     return@withContext false
                 }
                 val retry = executeDavRequest(
@@ -221,18 +221,19 @@ class WebDavSyncProvider(
     }
 
     suspend fun deleteFile(remoteKey: String): Boolean = withContext(ioDispatcher) {
-        val safeKey = validateRemoteKey(remoteKey)
+        val segments = validateNestedRemoteKey(remoteKey)
         val response = executeDavRequest(
             method = "DELETE",
-            url = buildFileUrl(safeKey)
+            url = buildFileUrl(segments)
         )
         response.statusCode in 200..299
     }
 
-    private fun ensureCollectionInternal(): Boolean {
-        if (folderSegments.isEmpty()) return true
+    private fun ensureCollectionInternal(extraSegments: List<String> = emptyList()): Boolean {
+        val allSegments = if (extraSegments.isEmpty()) folderSegments else folderSegments + extraSegments
+        if (allSegments.isEmpty()) return true
         val prefix = StringBuilder(normalizeBaseUrl(baseUri))
-        for (segment in folderSegments) {
+        for (segment in allSegments) {
             prefix.append('/').append(encodePathSegment(segment))
             val response = executeDavRequest(
                 method = "MKCOL",
@@ -274,8 +275,8 @@ class WebDavSyncProvider(
         )
     }
 
-    private fun buildFileUrl(safeRemoteKey: String): String {
-        return collectionUrl + encodePathSegment(safeRemoteKey)
+    private fun buildFileUrl(segments: List<String>): String {
+        return collectionUrl + segments.joinToString(separator = "/") { encodePathSegment(it) }
     }
 
     private fun registerHostIfPermitted(uri: URI, configAllowsLocalLan: Boolean) {
@@ -310,6 +311,7 @@ class WebDavSyncProvider(
 
         private const val MAX_PROPFIND_XML_CHARS = 4 * 1024 * 1024
         private const val MAX_REMOTE_KEY_LENGTH = 255
+        private const val MAX_NESTED_REMOTE_KEY_LENGTH = 512
 
         private val PROPFIND_REQUEST_XML: ByteArray = (
             """<?xml version="1.0" encoding="utf-8"?>""" +
@@ -370,6 +372,40 @@ class WebDavSyncProvider(
                 "Remote key must not contain control characters"
             }
             return remoteKey
+        }
+
+        internal fun validateNestedRemoteKey(remoteKey: String): List<String> {
+            require(remoteKey.isNotEmpty() && remoteKey.length <= MAX_NESTED_REMOTE_KEY_LENGTH) {
+                "Remote key must be non-empty and at most $MAX_NESTED_REMOTE_KEY_LENGTH characters"
+            }
+            require(!remoteKey.startsWith('/') && !remoteKey.endsWith('/')) {
+                "Remote key must not start or end with '/'"
+            }
+            require('\\' !in remoteKey) {
+                "Remote key must not contain backslashes"
+            }
+            require('?' !in remoteKey && '#' !in remoteKey && ':' !in remoteKey) {
+                "Remote key must not contain query, fragment, or ':' delimiters"
+            }
+            require(!ENCODED_TRAVERSAL_REGEX.containsMatchIn(remoteKey)) {
+                "Remote key must not contain encoded path separators or traversal"
+            }
+            require(remoteKey.none { it.code < 0x20 || it.code == 0x7F }) {
+                "Remote key must not contain control characters"
+            }
+            require(remoteKey.none { it.isWhitespace() }) {
+                "Remote key must not contain whitespace"
+            }
+            val segments = remoteKey.split('/')
+            require(segments.isNotEmpty()) {
+                "Remote key must contain at least one path segment"
+            }
+            return segments.map { segment ->
+                require(segment.isNotEmpty()) {
+                    "Remote key must not contain empty path segments"
+                }
+                validateRemoteKey(segment)
+            }
         }
 
         internal fun parseMultiStatusXml(

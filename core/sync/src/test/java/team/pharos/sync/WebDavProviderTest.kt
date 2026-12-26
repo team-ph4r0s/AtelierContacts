@@ -244,13 +244,20 @@ class WebDavProviderTest {
             "..",
             "../secret.phvault",
             "a..b.phvault",
-            "sub/file.phvault",
+            "/leading/file.phvault",
+            "trailing/",
+            "a//b.phvault",
+            "a/./b.phvault",
+            "a/../b.phvault",
             "sub\\file.phvault",
             "file\nname.phvault",
             "file\rname.phvault",
             "file\u0000.phvault",
+            "file name.phvault",
+            "sub/file name.phvault",
             "file.phvault?token=1",
             "file.phvault#frag",
+            "file:name.phvault",
             "sub%2ffile.phvault",
             "sub%5Cfile.phvault",
             "%2e%2e"
@@ -277,6 +284,60 @@ class WebDavProviderTest {
             }
         }
         assertFalse(transportCalled)
+
+        try {
+            WebDavSyncProvider.validateRemoteKey("sub/file.phvault")
+            fail("Expected IllegalArgumentException for single-segment validateRemoteKey on nested path")
+        } catch (_: IllegalArgumentException) {
+            // Expected.
+        }
+    }
+
+    @Test
+    fun nestedRemoteKeyUsesSegmentUrlsAndNestedMkcolOn409() = runTest {
+        val requests = mutableListOf<HttpRequest>()
+        var putCount = 0
+        val provider = createProvider(
+            transport = { req ->
+                requests.add(req)
+                when (req.method) {
+                    "PUT" -> {
+                        putCount++
+                        if (putCount == 1) {
+                            HttpResponse(409, emptyMap(), ByteArray(0))
+                        } else {
+                            HttpResponse(201, emptyMap(), ByteArray(0))
+                        }
+                    }
+                    "MKCOL" -> HttpResponse(201, emptyMap(), ByteArray(0))
+                    "GET" -> HttpResponse(200, emptyMap(), byteArrayOf(9, 8, 7))
+                    "DELETE" -> HttpResponse(204, emptyMap(), ByteArray(0))
+                    else -> HttpResponse(405, emptyMap(), ByteArray(0))
+                }
+            }
+        )
+
+        val nestedKey = "pharos-sync/pharos-contacts/snapshot.phvault"
+        val expectedUrl =
+            "https://cloud.example.org/remote.php/dav/files/alice/PharosSuite/pharos-sync/pharos-contacts/snapshot.phvault"
+
+        assertTrue(provider.upload(nestedKey, byteArrayOf(1, 2, 3)))
+        assertArrayEquals(byteArrayOf(9, 8, 7), provider.downloadLatest(nestedKey))
+        assertTrue(provider.deleteFile(nestedKey))
+
+        val mkcolUrls = requests.filter { it.method == "MKCOL" }.map { it.url }
+        assertEquals(
+            listOf(
+                "https://cloud.example.org/remote.php/dav/files/alice/PharosSuite/",
+                "https://cloud.example.org/remote.php/dav/files/alice/PharosSuite/pharos-sync/",
+                "https://cloud.example.org/remote.php/dav/files/alice/PharosSuite/pharos-sync/pharos-contacts/"
+            ),
+            mkcolUrls
+        )
+        assertEquals(expectedUrl, requests.first { it.method == "PUT" }.url)
+        assertEquals(expectedUrl, requests.first { it.method == "GET" }.url)
+        assertEquals(expectedUrl, requests.first { it.method == "DELETE" }.url)
+        assertTrue(requests.none { it.url.contains("%2F", ignoreCase = true) })
     }
 
     @Test

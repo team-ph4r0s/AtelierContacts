@@ -41,11 +41,11 @@ class ProtonDriveSafBridge(
 ) : SyncRemoteStorage {
 
     override suspend fun downloadLatest(remoteKey: String): ByteArray? = withContext(ioDispatcher) {
-        val safeKey = WebDavSyncProvider.validateRemoteKey(remoteKey)
+        val safeFileName = mapRemoteKeyToSafFileName(remoteKey)
         requirePersistedPermission()
 
         val resolver = context.contentResolver
-        val existing = findChildByName(resolver, safeKey) ?: return@withContext null
+        val existing = findChildByName(resolver, safeFileName) ?: return@withContext null
         if (existing.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
             throw IOException("Expected encrypted vault file but found a directory")
         }
@@ -59,14 +59,14 @@ class ProtonDriveSafBridge(
 
     override suspend fun upload(remoteKey: String, encryptedBytes: ByteArray): Boolean =
         withContext(ioDispatcher) {
-            val safeKey = WebDavSyncProvider.validateRemoteKey(remoteKey)
+            val safeFileName = mapRemoteKeyToSafFileName(remoteKey)
             requirePersistedPermission()
             if (encryptedBytes.size.toLong() > MAX_SNAPSHOT_BYTES) {
                 throw IOException("Encrypted snapshot exceeds maximum allowed size")
             }
 
             val resolver = context.contentResolver
-            val existing = findChildByName(resolver, safeKey)
+            val existing = findChildByName(resolver, safeFileName)
             if (existing != null && existing.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
                 return@withContext false
             }
@@ -77,11 +77,16 @@ class ProtonDriveSafBridge(
                     resolver,
                     parentDocUri,
                     VAULT_MIME_TYPE,
-                    safeKey
+                    safeFileName
                 ) ?: return@withContext false
             }
 
-            writeBytesSafely(resolver, targetUri, encryptedBytes)
+            writeBytesSafely(
+                resolver = resolver,
+                targetUri = targetUri,
+                bytes = encryptedBytes,
+                isOverwrite = existing != null
+            )
         }
 
     suspend fun listVaultFiles(): List<SafDocumentEntry> = withContext(ioDispatcher) {
@@ -91,10 +96,10 @@ class ProtonDriveSafBridge(
     }
 
     suspend fun delete(remoteKey: String): Boolean = withContext(ioDispatcher) {
-        val safeKey = WebDavSyncProvider.validateRemoteKey(remoteKey)
+        val safeFileName = mapRemoteKeyToSafFileName(remoteKey)
         requirePersistedPermission()
         val resolver = context.contentResolver
-        val existing = findChildByName(resolver, safeKey) ?: return@withContext false
+        val existing = findChildByName(resolver, safeFileName) ?: return@withContext false
         if (existing.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
             return@withContext false
         }
@@ -113,7 +118,12 @@ class ProtonDriveSafBridge(
     }
 
     private fun findChildByName(resolver: ContentResolver, displayName: String): SafDocumentEntry? {
-        return queryChildren(resolver).firstOrNull { entry -> entry.displayName == displayName }
+        return selectNewestMatching(
+            entries = queryChildren(resolver),
+            displayName = displayName,
+            nameOf = SafDocumentEntry::displayName,
+            lastModifiedOf = SafDocumentEntry::lastModifiedMillis
+        )
     }
 
     private fun queryChildren(resolver: ContentResolver): List<SafDocumentEntry> {
@@ -167,13 +177,28 @@ class ProtonDriveSafBridge(
     private fun writeBytesSafely(
         resolver: ContentResolver,
         targetUri: Uri,
-        bytes: ByteArray
+        bytes: ByteArray,
+        isOverwrite: Boolean
     ): Boolean {
         val outputStream = try {
             resolver.openOutputStream(targetUri, "wt")
-        } catch (_: IllegalArgumentException) {
+        } catch (e: IllegalArgumentException) {
+            if (isOverwrite) {
+                throw IOException(
+                    "SAF provider does not support truncating write mode ('wt'); " +
+                        "refusing non-truncating overwrite",
+                    e
+                )
+            }
             resolver.openOutputStream(targetUri, "w")
-        } catch (_: UnsupportedOperationException) {
+        } catch (e: UnsupportedOperationException) {
+            if (isOverwrite) {
+                throw IOException(
+                    "SAF provider does not support truncating write mode ('wt'); " +
+                        "refusing non-truncating overwrite",
+                    e
+                )
+            }
             resolver.openOutputStream(targetUri, "w")
         } ?: return false
 
@@ -205,6 +230,34 @@ class ProtonDriveSafBridge(
         const val MAX_SNAPSHOT_BYTES = 64L * 1024L * 1024L
 
         private const val READ_BUFFER_BYTES = 8 * 1024
+        private const val SAF_SEGMENT_SEPARATOR = "__"
+        private const val MAX_SAF_FILENAME_LENGTH = 255
+
+        internal fun mapRemoteKeyToSafFileName(remoteKey: String): String {
+            val segments = WebDavSyncProvider.validateNestedRemoteKey(remoteKey)
+            for (segment in segments) {
+                require(SAF_SEGMENT_SEPARATOR !in segment) {
+                    "Remote key segment must not contain '$SAF_SEGMENT_SEPARATOR'"
+                }
+            }
+            val mapped = segments.joinToString(separator = SAF_SEGMENT_SEPARATOR)
+            require(mapped.length <= MAX_SAF_FILENAME_LENGTH) {
+                "Mapped SAF filename must be at most $MAX_SAF_FILENAME_LENGTH characters"
+            }
+            return mapped
+        }
+
+        internal fun <T> selectNewestMatching(
+            entries: List<T>,
+            displayName: String,
+            nameOf: (T) -> String,
+            lastModifiedOf: (T) -> Long
+        ): T? {
+            return entries
+                .asSequence()
+                .filter { nameOf(it) == displayName }
+                .maxByOrNull(lastModifiedOf)
+        }
 
         private val CHILD_PROJECTION = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,

@@ -1,5 +1,6 @@
 package team.pharos.sync.network
 
+import android.content.Context
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -377,5 +378,25 @@ class PharosHttpClient(
         )
 
         private val METHOD_TOKEN_REGEX = Regex("^[A-Z]+$")
+
+        fun create(
+            context: Context,
+            hostAllowlist: HostAllowlist = HostAllowlist(),
+            consentProvider: () -> Boolean = { false },
+            maxAuditEntries: Int = NetworkAuditLogger.DEFAULT_MAX_ENTRIES,
+            transport: ((HttpRequest) -> HttpResponse)? = null,
+            clockMillis: () -> Long = System::currentTimeMillis
+        ): PharosHttpClient {
+            return PharosHttpClient(
+                allowlist = hostAllowlist,
+                auditLogger = PersistentNetworkAudit.getOrCreate(
+                    context = context,
+                    maxEntries = maxAuditEntries
+                ),
+                consentProvider = consentProvider,
+                transport = transport,
+                clockMillis = clockMillis
+            )
+        }
     }
 }

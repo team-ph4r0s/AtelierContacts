@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pharos_guide_search_placeholder">Search guide</string>
+    <string name="pharos_guide_no_results_title">No matching topics</string>
+    <string name="pharos_guide_no_results_desc">Try another keyword or clear your search.</string>
+    <string name="pharos_guide_copy_action">Copy</string>
+    <string name="pharos_guide_copied_feedback">Copied</string>
+
+    <string name="pharos_lock_title">Locked</string>
+    <string name="pharos_lock_subtitle">Unlock to continue</string>
+    <string name="pharos_lock_unlock_action">Unlock</string>
+
+    <string name="pharos_edition_label">Edition</string>
+    <string name="pharos_about_license_label">About &amp; license</string>
+    <string name="pharos_support_section_label">Support &amp; about</string>
+    <string name="pharos_help_guide_label">Help &amp; guide</string>
+    <string name="pharos_passphrase_label">Passphrase</string>
+    <string name="pharos_irreversible_delete_warning">This cannot be undone.</string>
+</resources>

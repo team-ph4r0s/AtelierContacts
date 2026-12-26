@@ -8,6 +8,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 
 private const val TICK_DURATION_MS = 10L
@@ -110,13 +111,25 @@ private fun resolveVibrator(context: Context): Vibrator? {
 }
 
 /**
- * Remembers a [PharosHaptics] instance bound to the application context.
+ * Composition local providing a theme-scoped [PharosHaptics] instance.
+ * When non-null, bare [rememberPharosHaptics] calls reuse this instance.
+ */
+val LocalPharosHaptics = staticCompositionLocalOf<PharosHaptics?> { null }
+
+/**
+ * Returns the current [LocalPharosHaptics] instance when [enabled] is null and one is provided,
+ * or remembers a [PharosHaptics] instance bound to the application context.
  */
 @Composable
-fun rememberPharosHaptics(enabled: Boolean = true): PharosHaptics {
+fun rememberPharosHaptics(enabled: Boolean? = null): PharosHaptics {
+    val provided = LocalPharosHaptics.current
+    if (enabled == null && provided != null) {
+        return provided
+    }
+    val effectiveEnabled = enabled ?: true
     val context = LocalContext.current
     val appContext = context.applicationContext ?: context
-    return remember(appContext, enabled) {
-        PharosHaptics(context = appContext, enabled = enabled)
+    return remember(appContext, effectiveEnabled) {
+        PharosHaptics(context = appContext, enabled = effectiveEnabled)
     }
 }

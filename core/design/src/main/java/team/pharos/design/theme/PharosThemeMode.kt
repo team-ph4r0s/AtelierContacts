@@ -49,13 +49,47 @@ class PharosDesignPreferences(context: Context) {
             prefs.edit { putLong(KEY_LAST_SUPPORT_PROMPT_EPOCH_MILLIS, value) }
         }
 
+    var firstLaunchEpochMillis: Long
+        get() = prefs.getLong(KEY_FIRST_LAUNCH_EPOCH_MILLIS, 0L)
+        set(value) {
+            prefs.edit { putLong(KEY_FIRST_LAUNCH_EPOCH_MILLIS, value) }
+        }
+
+    var launchCount: Int
+        get() = prefs.getInt(KEY_LAUNCH_COUNT, 0)
+        set(value) {
+            prefs.edit { putInt(KEY_LAUNCH_COUNT, value) }
+        }
+
+    fun recordLaunch(nowMillis: Long = System.currentTimeMillis()) {
+        val currentFirst = firstLaunchEpochMillis
+        val nextCount = launchCount + 1
+        prefs.edit {
+            if (currentFirst <= 0L) {
+                putLong(KEY_FIRST_LAUNCH_EPOCH_MILLIS, nowMillis)
+            }
+            putInt(KEY_LAUNCH_COUNT, nextCount)
+        }
+    }
+
     fun shouldShowSupportBanner(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (supportBannerDismissedForever) return false
-        return nowMillis - lastSupportPromptEpochMillis >= SUPPORT_BANNER_INTERVAL_MILLIS
+        val recordedFirstLaunch = firstLaunchEpochMillis
+        if (recordedFirstLaunch <= 0L) {
+            firstLaunchEpochMillis = nowMillis
+            return false
+        }
+        return shouldShowSupportBannerFor(
+            launchCount = launchCount,
+            firstLaunchEpochMillis = recordedFirstLaunch,
+            lastPromptEpochMillis = lastSupportPromptEpochMillis,
+            dismissedForever = supportBannerDismissedForever,
+            nowMillis = nowMillis
+        )
     }
 
     companion object {
         const val PREFS_NAME = "pharos_design_prefs"
+        const val SUPPORT_BANNER_MIN_LAUNCHES = 5
         const val SUPPORT_BANNER_INTERVAL_MILLIS = 30L * 86_400_000L
 
         private const val KEY_THEME_MODE = "theme_mode"
@@ -63,5 +97,23 @@ class PharosDesignPreferences(context: Context) {
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_SUPPORT_BANNER_DISMISSED_FOREVER = "support_banner_dismissed_forever"
         private const val KEY_LAST_SUPPORT_PROMPT_EPOCH_MILLIS = "last_support_prompt_epoch_millis"
+        private const val KEY_FIRST_LAUNCH_EPOCH_MILLIS = "first_launch_epoch_millis"
+        private const val KEY_LAUNCH_COUNT = "launch_count"
     }
+}
+
+internal fun shouldShowSupportBannerFor(
+    launchCount: Int,
+    firstLaunchEpochMillis: Long,
+    lastPromptEpochMillis: Long,
+    dismissedForever: Boolean,
+    nowMillis: Long,
+    minLaunches: Int = PharosDesignPreferences.SUPPORT_BANNER_MIN_LAUNCHES,
+    minIntervalMillis: Long = PharosDesignPreferences.SUPPORT_BANNER_INTERVAL_MILLIS
+): Boolean {
+    if (dismissedForever) return false
+    if (launchCount < minLaunches) return false
+    if (firstLaunchEpochMillis <= 0L) return false
+    val referenceMillis = maxOf(firstLaunchEpochMillis, lastPromptEpochMillis)
+    return (nowMillis - referenceMillis) >= minIntervalMillis
 }
