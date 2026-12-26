@@ -15,6 +15,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -251,6 +252,68 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 postSnackbar(
                     ru = "Не удалось удалить событие",
                     en = "Failed to delete event"
+                )
+            }
+        }
+    }
+
+    fun rescheduleEvent(event: CalendarEvent, newStartEpochMillis: Long, newEndEpochMillis: Long) {
+        if (event.source != CalendarSource.LOCAL) {
+            postSnackbar(
+                ru = "Это событие доступно только для чтения",
+                en = "This event is read-only"
+            )
+            return
+        }
+        val safeEnd = newEndEpochMillis.coerceAtLeast(newStartEpochMillis)
+        viewModelScope.launch {
+            try {
+                repository.saveLocalEvent(
+                    event.copy(
+                        startEpochMillis = newStartEpochMillis,
+                        endEpochMillis = safeEnd
+                    )
+                )
+                refreshAll()
+                postSnackbar(
+                    ru = "Событие перенесено",
+                    en = "Event rescheduled"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось перенести событие",
+                    en = "Failed to reschedule event"
+                )
+            }
+        }
+    }
+
+    fun duplicateEvent(event: CalendarEvent) {
+        if (event.source != CalendarSource.LOCAL) {
+            postSnackbar(
+                ru = "Это событие доступно только для чтения",
+                en = "This event is read-only"
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.saveLocalEvent(
+                    event.copy(
+                        id = "",
+                        uid = "${UUID.randomUUID()}@pharos.local",
+                        isCompleted = false
+                    )
+                )
+                refreshAll()
+                postSnackbar(
+                    ru = "Событие продублировано",
+                    en = "Event duplicated"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось продублировать событие",
+                    en = "Failed to duplicate event"
                 )
             }
         }

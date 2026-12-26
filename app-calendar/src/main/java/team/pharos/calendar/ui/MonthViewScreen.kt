@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EventAvailable
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Repeat
@@ -173,8 +172,7 @@ fun MonthViewScreen(
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onNavigateMonth(1)
             },
-            onOpenDatePicker = onOpenDatePicker,
-            onOpenYearHeatmap = onOpenYearHeatmap
+            onOpenDatePicker = onOpenDatePicker
         )
 
         WeekdayHeaderRow(
@@ -242,8 +240,7 @@ private fun MonthHeaderRow(
     locale: Locale,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
-    onOpenDatePicker: () -> Unit,
-    onOpenYearHeatmap: () -> Unit
+    onOpenDatePicker: () -> Unit
 ) {
     val monthTitle = remember(displayedMonth, locale) {
         formatMonthYearTitle(displayedMonth, locale)
@@ -294,18 +291,6 @@ private fun MonthHeaderRow(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
-            )
-        }
-
-        IconButton(
-            onClick = onOpenYearHeatmap,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GridView,
-                contentDescription = stringResource(R.string.calendar_month_year_heatmap),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
             )
         }
 
@@ -1068,7 +1053,7 @@ private fun AgendaOccurrenceRow(
 private fun AgendaEmptyState(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .padding(horizontal = PharosSpacing.xl, vertical = PharosSpacing.md),
+            .padding(start = PharosSpacing.xl, end = PharosSpacing.xl, top = PharosSpacing.sm, bottom = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

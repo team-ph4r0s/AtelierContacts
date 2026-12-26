@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,15 +14,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -33,24 +28,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewWeek
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -69,35 +58,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import java.time.LocalDate
 import kotlinx.coroutines.launch
 import team.pharos.calendar.BuildConfig
 import team.pharos.calendar.R
+import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
-import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
@@ -108,8 +90,6 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 
-private val EventAccentDotSize = 10.dp
-private val DetailIconSize = 18.dp
 private val SettingsChevronSize = 20.dp
 private val ExternalIconSize = 18.dp
 private val ThemeSegmentMinHeight = 40.dp
@@ -136,7 +116,18 @@ fun PharosCalendarApp(
     var showDatePickerSheet by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var selectedOccurrence by remember { mutableStateOf<ExpandedOccurrence?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
+    var editorInitialDate by remember { mutableStateOf(uiState.selectedDate) }
+    var editorInitialStartMinutes by remember { mutableStateOf<Int?>(null) }
     var didRequestPermissions by rememberSaveable { mutableStateOf(false) }
+
+    val openEditor: (CalendarEvent?, LocalDate, Int?) -> Unit = { event, date, startMinutes ->
+        editingEvent = event
+        editorInitialDate = date
+        editorInitialStartMinutes = startMinutes
+        showEditor = true
+    }
 
     val requiredPermissions = remember {
         buildList {
@@ -190,7 +181,6 @@ fun PharosCalendarApp(
         viewModel.clearSnackbar()
     }
 
-    val editorComingMessage = stringResource(R.string.editor_coming_next_wave)
     val linkCopiedMessage = stringResource(R.string.snackbar_link_copied)
     val copiedMessage = stringResource(R.string.snackbar_copied)
     val appName = stringResource(R.string.app_name)
@@ -231,10 +221,6 @@ fun PharosCalendarApp(
     val showScheduleChrome = uiState.activeTab != PharosCalendarTab.SETTINGS
     val showHeatmapAction = uiState.activeTab == PharosCalendarTab.MONTH ||
         uiState.activeTab == PharosCalendarTab.AGENDA
-    val showEditorComingSoon: () -> Unit = {
-        haptics.tick()
-        scope.launch { snackbarHostState.showSnackbar(editorComingMessage) }
-    }
 
     val topBarTitle = when (uiState.activeTab) {
         PharosCalendarTab.AGENDA -> agendaLabel
@@ -286,7 +272,10 @@ fun PharosCalendarApp(
             floatingActionButton = {
                 if (showScheduleChrome) {
                     FloatingActionButton(
-                        onClick = showEditorComingSoon,
+                        onClick = {
+                            haptics.tick()
+                            openEditor(null, uiState.selectedDate, null)
+                        },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
@@ -321,7 +310,10 @@ fun PharosCalendarApp(
                             onEventClick = { occurrence -> selectedOccurrence = occurrence },
                             onToggleTask = viewModel::toggleTaskCompleted,
                             onJumpToToday = viewModel::goToToday,
-                            onAddEventForDate = { showEditorComingSoon() }
+                            onAddEventForDate = { date ->
+                                haptics.tick()
+                                openEditor(null, date, null)
+                            }
                         )
                     }
 
@@ -334,21 +326,24 @@ fun PharosCalendarApp(
                             onOpenYearHeatmap = { showYearHeatmap = true },
                             onEventClick = { occurrence -> selectedOccurrence = occurrence },
                             onToggleTask = viewModel::toggleTaskCompleted,
-                            onAddEventForDate = { showEditorComingSoon() }
+                            onAddEventForDate = { date ->
+                                haptics.tick()
+                                openEditor(null, date, null)
+                            }
                         )
                     }
 
                     PharosCalendarTab.GRID -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            PharosEmptyState(
-                                icon = Icons.Rounded.ViewWeek,
-                                title = stringResource(R.string.grid_placeholder_title),
-                                description = stringResource(R.string.grid_placeholder_desc)
-                            )
-                        }
+                        TimeGridScreen(
+                            uiState = uiState,
+                            onSelectDate = viewModel::selectDate,
+                            onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                            onCreateEventAt = { date, startMinutes ->
+                                haptics.tick()
+                                openEditor(null, date, startMinutes)
+                            },
+                            onRescheduleEvent = viewModel::rescheduleEvent
+                        )
                     }
 
                     PharosCalendarTab.SETTINGS -> {
@@ -400,6 +395,32 @@ fun PharosCalendarApp(
                 onBack = { showYearHeatmap = false }
             )
         }
+
+        if (showEditor) {
+            EventEditorScreen(
+                initialEvent = editingEvent,
+                initialDate = editorInitialDate,
+                initialStartMinutes = editorInitialStartMinutes,
+                calendars = uiState.calendars,
+                defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
+                onSave = { event ->
+                    haptics.tick()
+                    viewModel.saveEvent(event)
+                    showEditor = false
+                    editingEvent = null
+                },
+                onDelete = { event ->
+                    haptics.tick()
+                    viewModel.deleteEvent(event)
+                    showEditor = false
+                    editingEvent = null
+                },
+                onDismiss = {
+                    showEditor = false
+                    editingEvent = null
+                }
+            )
+        }
     }
 
     if (showDatePickerSheet) {
@@ -427,18 +448,33 @@ fun PharosCalendarApp(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
-            EventSummarySheetContent(
+            EventDetailSheetContent(
                 occurrence = currentOccurrence,
-                onToggleTask = {
+                calendarName = uiState.calendars.firstOrNull {
+                    it.id == currentOccurrence.event.calendarId
+                }?.name,
+                onToggleTask = { event ->
                     haptics.tick()
-                    viewModel.toggleTaskCompleted(currentOccurrence.event)
-                    selectedOccurrence = currentOccurrence.copy(
-                        event = currentOccurrence.event.copy(
-                            isCompleted = !currentOccurrence.event.isCompleted
-                        )
-                    )
+                    viewModel.toggleTaskCompleted(event)
+                    selectedOccurrence = null
                 },
-                onClose = { selectedOccurrence = null }
+                onEdit = { event ->
+                    haptics.tick()
+                    selectedOccurrence = null
+                    openEditor(event, currentOccurrence.displayDate, null)
+                },
+                onDuplicate = { event ->
+                    haptics.tick()
+                    selectedOccurrence = null
+                    viewModel.duplicateEvent(event)
+                },
+                onDelete = { event ->
+                    haptics.tick()
+                    selectedOccurrence = null
+                    viewModel.deleteEvent(event)
+                },
+                onDismiss = { selectedOccurrence = null },
+                onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
             )
         }
     }
@@ -666,183 +702,6 @@ private fun ThemeModeSelectorRow(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun EventSummarySheetContent(
-    occurrence: ExpandedOccurrence,
-    onToggleTask: () -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val locale = remember(configuration) {
-        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
-    }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
-    val zone = remember { ZoneId.systemDefault() }
-    val event = occurrence.event
-    val fallbackColor = MaterialTheme.colorScheme.primary
-    val accentColor = remember(event.colorArgb, fallbackColor) {
-        if ((event.colorArgb ushr 24) == 0) fallbackColor else Color(event.colorArgb)
-    }
-
-    val titleText = event.title.trim().ifEmpty { stringResource(R.string.agenda_event_untitled) }
-    val allDayLabel = stringResource(R.string.agenda_all_day)
-    val whenText = remember(occurrence, locale, use24Hour, zone, allDayLabel) {
-        formatSummaryTime(occurrence, zone, locale, use24Hour, allDayLabel)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(EventAccentDotSize)
-                    .clip(RoundedCornerShape(PharosCornerRadius.pill))
-                    .background(accentColor)
-            )
-            Text(
-                text = titleText,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() }
-            )
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Schedule,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(DetailIconSize)
-            )
-            Text(
-                text = whenText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-
-        if (event.location.isNotBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LocationOn,
-                    contentDescription = stringResource(R.string.event_detail_location),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(DetailIconSize)
-                )
-                Text(
-                    text = event.location.trim(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
-
-        if (event.description.isNotBlank()) {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
-                Text(
-                    text = stringResource(R.string.event_detail_notes),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = event.description.trim(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(PharosSpacing.xxs))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (event.isTask) {
-                OutlinedButton(
-                    onClick = onToggleTask,
-                    shape = RoundedCornerShape(PharosCornerRadius.control)
-                ) {
-                    Icon(
-                        imageVector = if (event.isCompleted) {
-                            Icons.Rounded.CheckCircle
-                        } else {
-                            Icons.Rounded.RadioButtonUnchecked
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(DetailIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = stringResource(
-                            if (event.isCompleted) R.string.event_detail_task_done else R.string.event_detail_task_open
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            Button(
-                onClick = onClose,
-                shape = RoundedCornerShape(PharosCornerRadius.control)
-            ) {
-                Text(
-                    text = stringResource(R.string.action_close),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(PharosSpacing.xs))
-    }
-}
-
-private fun formatSummaryTime(
-    occurrence: ExpandedOccurrence,
-    zone: ZoneId,
-    locale: Locale,
-    use24Hour: Boolean,
-    allDayLabel: String
-): String {
-    val dateFormatter = DateTimeFormatter.ofPattern("EEE, d MMMM yyyy", locale)
-    val dateText = occurrence.displayDate.format(dateFormatter).replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-    }
-    if (occurrence.isAllDay) return "$dateText · $allDayLabel"
-
-    val timePattern = if (use24Hour) "HH:mm" else "h:mm a"
-    val timeFormatter = DateTimeFormatter.ofPattern(timePattern, locale)
-    val start = Instant.ofEpochMilli(occurrence.startEpochMillis).atZone(zone).format(timeFormatter)
-    return if (occurrence.endEpochMillis > occurrence.startEpochMillis) {
-        val end = Instant.ofEpochMilli(occurrence.endEpochMillis).atZone(zone).format(timeFormatter)
-        "$dateText · $start – $end"
-    } else {
-        "$dateText · $start"
     }
 }
 
