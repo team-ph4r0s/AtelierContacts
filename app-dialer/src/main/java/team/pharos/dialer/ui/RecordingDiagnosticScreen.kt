@@ -541,14 +541,14 @@ private fun CapabilitiesSection(
             subtitle = when {
                 tier2Ready -> stringResource(R.string.rec_diag_tier2_authorized)
                 tier2InstalledNoBridge -> if (isRu) {
-                    "Установлен (опциональный помощник), мост не включён в стандартную сборку"
+                    "Установлен, но служба ещё не запущена. Обычная запись без root работает."
                 } else {
-                    "Installed (optional helper), bridge not bundled in standard build"
+                    "Installed, but its service is not running yet. Standard non-root recording still works."
                 }
                 else -> if (isRu) {
-                    "Не установлен (опциональный помощник; мост не включён в стандартную сборку)"
+                    "Не установлен (необязательный помощник). Обычная запись без root работает."
                 } else {
-                    "Not installed (optional helper; bridge not bundled in standard build)"
+                    "Not installed (optional helper). Standard non-root recording still works."
                 }
             },
             statusLabel = when {
@@ -1170,9 +1170,9 @@ private fun EngineAndFormatSection(
         stringResource(R.string.rec_diag_tier_fallback_note, tierShortLabel(effectiveTier))
     } else if (!tier2Supported || !tier3Supported) {
         if (isRu) {
-            "Мост Shizuku не включён в стандартную сборку; запись линии требует системного разрешения CAPTURE_AUDIO_OUTPUT."
+            "Служба Shizuku сейчас недоступна; обычная запись без root продолжает работать через микрофон."
         } else {
-            "Shizuku bridge is not bundled in the standard build; call-line capture requires system CAPTURE_AUDIO_OUTPUT permission."
+            "Shizuku service is currently unavailable; standard non-root recording continues to work via microphone."
         }
     } else {
         null

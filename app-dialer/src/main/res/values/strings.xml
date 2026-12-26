@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosDialer</string>
-    <string name="app_tagline">Fast, quiet calling with T9 lookup.</string>
-    <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -69,10 +67,7 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Dynamic colors</string>
     <string name="settings_haptics">Haptic feedback</string>
-    <string name="settings_dialer_section">Calling</string>
     <string name="settings_default_dialer">Default phone app</string>
-    <string name="settings_about_section">About</string>
-    <string name="settings_about_support">About and support</string>
     <string name="settings_support_link">Support Pharos Team</string>
     <string name="settings_support_desc">Help keep private, ad-free apps maintained.</string>
     <string name="settings_version_row">Version</string>
@@ -80,8 +75,6 @@
 
     <!-- Feedback -->
     <string name="number_blocked_message">Number added to blocklist</string>
-    <string name="speed_dial_empty_hint">No speed dial assigned to this key</string>
-    <string name="call_log_deleted">Call removed from history</string>
     <string name="settings_blocklist_desc">Manage blocked numbers, masks, and hidden callers</string>
     <string name="blocklist_exported">Blocklist rules exported</string>
     <string name="blocklist_imported">Blocklist rules imported</string>
@@ -225,8 +218,8 @@
     <string name="rec_diag_tier1_permission_needed">Tap to grant microphone permission</string>
     <string name="rec_diag_tier2_title">Shizuku bridge</string>
     <string name="rec_diag_tier2_authorized">Authorized and ready</string>
-    <string name="rec_diag_tier2_installed_no_bridge">Installed, awaiting permission</string>
-    <string name="rec_diag_tier2_not_installed">Not installed</string>
+    <string name="rec_diag_tier2_installed_no_bridge">Shizuku is installed, but its bridge service is not running yet. Standard non-root recording still works.</string>
+    <string name="rec_diag_tier2_not_installed">Not installed (optional helper). Standard non-root recording still works.</string>
     <string name="rec_diag_tier3_title">Root voice call capture</string>
     <string name="rec_diag_tier3_granted">Capture permission granted</string>
     <string name="rec_diag_tier3_su_present_no_grant">Root detected without capture permission</string>
@@ -260,7 +253,7 @@
     <string name="rec_diag_source_mic">Microphone</string>
     <string name="rec_diag_section_engine">Engine &amp; format</string>
     <string name="rec_diag_preferred_tier_label">Preferred engine</string>
-    <string name="rec_diag_tier_short_1">Native</string>
+    <string name="rec_diag_tier_short_1">Standard</string>
     <string name="rec_diag_tier_short_2">Shizuku</string>
     <string name="rec_diag_tier_short_3">Root</string>
     <string name="rec_diag_tier_fallback_note">Selected engine is unavailable on this device. Using %1$s instead.</string>
@@ -274,8 +267,8 @@
     <string name="rec_diag_format_hint_wav">Uncompressed PCM audio for maximum fidelity and larger files.</string>
     <string name="rec_diag_format_opus_fallback_note">This Android version uses M4A when Opus encoding is unavailable.</string>
     <string name="rec_diag_section_capture">Capture options</string>
-    <string name="rec_diag_speakerphone_title">Speakerphone assist</string>
-    <string name="rec_diag_speakerphone_desc">Switch to speaker during native recording to improve far-end pickup.</string>
+    <string name="rec_diag_speakerphone_title">Auto-speakerphone</string>
+    <string name="rec_diag_speakerphone_desc">Turn on speaker during standard recording so the other person is heard more clearly.</string>
     <string name="rec_diag_compliance_tone_title">Recording notice tone</string>
     <string name="rec_diag_compliance_tone_desc">Play a short beep when recording starts.</string>
     <string name="rec_diag_section_auto_record">Automatic recording</string>
@@ -302,7 +295,7 @@
     <string name="recording_mode_allowlist">Allowlist only</string>
     <string name="recording_mode_except_denylist">Except denylist</string>
 
-    <!-- Dialer settings Stage III -->
+    <!-- Additional dialer settings -->
     <string name="settings_phone_sim_section">Phone &amp; SIM</string>
     <string name="settings_default_dialer_prompt">Set PharosDialer as your default phone app</string>
     <string name="settings_default_sim">Default SIM</string>
@@ -327,7 +320,7 @@
     <string name="support_banner_dismiss_forever">Don\'t show again</string>
 
     <!-- Integration feedback -->
-    <string name="oauth_not_configured">Cloud sign-in is not configured in this build. Use a local encrypted folder instead.</string>
+    <string name="oauth_not_configured">Cloud sign-in is not connected. Use local encrypted backup or folder sync instead.</string>
     <string name="saf_folder_saved">Encrypted sync folder saved</string>
     <string name="sync_completed">Encrypted sync completed</string>
     <string name="sync_failed">Encrypted sync failed</string>

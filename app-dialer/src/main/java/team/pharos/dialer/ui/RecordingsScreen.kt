@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,7 @@ private const val BYTES_PER_KB = 1024L
 private const val BYTES_PER_MB = 1024L * 1024L
 private const val PHONE_CANONICAL_SUFFIX_LENGTH = 10
 private const val TABULAR_NUMBERS = "tnum"
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private val RowAvatarSize = 42.dp
 private val RowSlotSpacing = 12.dp
@@ -139,10 +141,7 @@ fun RecordingsScreen(
                 title = stringResource(R.string.recordings_empty_title),
                 description = stringResource(R.string.recordings_empty_desc),
                 actionLabel = stringResource(R.string.recordings_open_diagnostic),
-                onAction = {
-                    haptics.tick()
-                    onOpenDiagnostic()
-                }
+                onAction = onOpenDiagnostic
             )
         }
         return
@@ -203,10 +202,7 @@ fun RecordingsScreen(
         RecordingsStorageSummaryRow(
             count = recordings.size,
             totalSizeBytes = totalSizeBytes,
-            onOpenDiagnostic = {
-                haptics.tick()
-                onOpenDiagnostic()
-            },
+            onOpenDiagnostic = onOpenDiagnostic,
             modifier = Modifier.padding(
                 start = PharosSpacing.screenHorizontal,
                 end = PharosSpacing.xs,
@@ -265,10 +261,7 @@ fun RecordingsScreen(
                                 key(recording.id) {
                                     RecordingRow(
                                         recording = recording,
-                                        onOpen = {
-                                            haptics.tick()
-                                            onOpenRecording(recording)
-                                        },
+                                        onOpen = { onOpenRecording(recording) },
                                         onToggleStar = {
                                             haptics.tick()
                                             onToggleStar(recording)
@@ -317,6 +310,7 @@ private fun RecordingsControlsRow(
     onSelectFilter: (RecordingsFilter) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val filters = remember {
         listOf(
             RecordingsFilter.ALL to R.string.filter_all,
@@ -327,99 +321,145 @@ private fun RecordingsControlsRow(
         )
     }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(modifier = Modifier.padding(start = PharosSpacing.screenHorizontal)) {
+    if (isLargeFontScale) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = PharosSpacing.screenHorizontal),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
             SortDropdownChip(
                 selectedSort = selectedSort,
                 onSelectSort = onSelectSort
             )
+            Box(
+                modifier = Modifier
+                    .width(ChipDividerWidth)
+                    .height(ChipDividerHeight)
+                    .background(PharosTheme.colors.hairline)
+            )
+            RecordingsFilterChipsContent(
+                filters = filters,
+                selectedFilter = selectedFilter,
+                activeFilterPhone = activeFilterPhone,
+                onClearFilterPhone = onClearFilterPhone,
+                onSelectFilter = onSelectFilter
+            )
         }
-
-        Spacer(modifier = Modifier.width(PharosSpacing.xs))
-        Box(
-            modifier = Modifier
-                .width(ChipDividerWidth)
-                .height(ChipDividerHeight)
-                .background(PharosTheme.colors.hairline)
-        )
-
+    } else {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(start = PharosSpacing.xs, end = PharosSpacing.screenHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (activeFilterPhone != null) {
-                val formattedPhone = remember(activeFilterPhone) {
-                    PhoneNormalizer.format(activeFilterPhone)
-                }
-                FilterChip(
-                    selected = true,
-                    onClick = onClearFilterPhone,
-                    label = {
-                        Text(
-                            text = formattedPhone,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFeatureSettings = TABULAR_NUMBERS
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.action_clear),
-                            modifier = Modifier.size(SortIconSize)
-                        )
-                    },
-                    shape = ChipShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = PharosTheme.colors.accentSoft,
-                        selectedLabelColor = PharosTheme.colors.accentInk,
-                        selectedTrailingIconColor = PharosTheme.colors.accentInk
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = true,
-                        borderColor = Color.Transparent,
-                        selectedBorderColor = Color.Transparent
-                    )
+            Box(modifier = Modifier.padding(start = PharosSpacing.screenHorizontal)) {
+                SortDropdownChip(
+                    selectedSort = selectedSort,
+                    onSelectSort = onSelectSort
                 )
             }
-            filters.forEach { (filter, labelRes) ->
-                val selected = filter == selectedFilter
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSelectFilter(filter) },
-                    label = {
-                        Text(
-                            text = stringResource(labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    shape = ChipShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = PharosTheme.colors.accentSoft,
-                        selectedLabelColor = PharosTheme.colors.accentInk,
-                        selectedLeadingIconColor = PharosTheme.colors.accentInk
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = PharosTheme.colors.hairline,
-                        selectedBorderColor = Color.Transparent
-                    )
+
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Box(
+                modifier = Modifier
+                    .width(ChipDividerWidth)
+                    .height(ChipDividerHeight)
+                    .background(PharosTheme.colors.hairline)
+            )
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = PharosSpacing.xs, end = PharosSpacing.screenHorizontal),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                RecordingsFilterChipsContent(
+                    filters = filters,
+                    selectedFilter = selectedFilter,
+                    activeFilterPhone = activeFilterPhone,
+                    onClearFilterPhone = onClearFilterPhone,
+                    onSelectFilter = onSelectFilter
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RecordingsFilterChipsContent(
+    filters: List<Pair<RecordingsFilter, Int>>,
+    selectedFilter: RecordingsFilter,
+    activeFilterPhone: String?,
+    onClearFilterPhone: () -> Unit,
+    onSelectFilter: (RecordingsFilter) -> Unit
+) {
+    if (activeFilterPhone != null) {
+        val formattedPhone = remember(activeFilterPhone) {
+            PhoneNormalizer.format(activeFilterPhone)
+        }
+        FilterChip(
+            selected = true,
+            onClick = onClearFilterPhone,
+            label = {
+                Text(
+                    text = formattedPhone,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.action_clear),
+                    modifier = Modifier.size(SortIconSize)
+                )
+            },
+            shape = ChipShape,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = PharosTheme.colors.accentSoft,
+                selectedLabelColor = PharosTheme.colors.accentInk,
+                selectedTrailingIconColor = PharosTheme.colors.accentInk
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = true,
+                borderColor = Color.Transparent,
+                selectedBorderColor = Color.Transparent
+            )
+        )
+    }
+    filters.forEach { (filter, labelRes) ->
+        val selected = filter == selectedFilter
+        FilterChip(
+            selected = selected,
+            onClick = { onSelectFilter(filter) },
+            label = {
+                Text(
+                    text = stringResource(labelRes),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            },
+            shape = ChipShape,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = PharosTheme.colors.accentSoft,
+                selectedLabelColor = PharosTheme.colors.accentInk,
+                selectedLeadingIconColor = PharosTheme.colors.accentInk
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected,
+                borderColor = PharosTheme.colors.hairline,
+                selectedBorderColor = Color.Transparent
+            )
+        )
     }
 }
 
@@ -429,12 +469,13 @@ private fun SortDropdownChip(
     onSelectSort: (RecordingsSort) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
     val isNonDefault = selectedSort != RecordingsSort.NEWEST
     val sortOptions = remember {
         listOf(
-            RecordingsSort.NEWEST to R.string.recordings_sort_newest,
-            RecordingsSort.LONGEST to R.string.recordings_sort_longest,
-            RecordingsSort.LARGEST to R.string.recordings_sort_largest
+            RecordingsSort.NEWEST,
+            RecordingsSort.LONGEST,
+            RecordingsSort.LARGEST
         )
     }
 
@@ -451,7 +492,7 @@ private fun SortDropdownChip(
             },
             label = {
                 Text(
-                    text = stringResource(sortLabelRes(selectedSort)),
+                    text = sortLabel(selectedSort, isRu),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     softWrap = false
@@ -484,12 +525,12 @@ private fun SortDropdownChip(
             onDismissRequest = { expanded = false },
             containerColor = MaterialTheme.colorScheme.surface
         ) {
-            sortOptions.forEach { (sort, labelRes) ->
+            sortOptions.forEach { sort ->
                 val isCurrent = sort == selectedSort
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = stringResource(labelRes),
+                            text = sortLabel(sort, isRu),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (isCurrent) {
                                 PharosTheme.colors.accentInk
@@ -529,44 +570,88 @@ private fun RecordingsStorageSummaryRow(
     onOpenDiagnostic: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val formattedSize = remember(totalSizeBytes) { formatStorageSize(totalSizeBytes) }
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val locale = Locale.getDefault()
+    val formattedSize = remember(totalSizeBytes, locale) {
+        formatStorageSize(totalSizeBytes, locale)
+    }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
-            modifier = Modifier.weight(1f)
+    if (isLargeFontScale) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = stringResource(R.string.recordings_encrypted_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(SummaryLockIconSize)
-            )
-            Text(
-                text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
-                style = PharosTextStyles.tabularNumberCaption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = stringResource(R.string.recordings_encrypted_cd),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(SummaryLockIconSize)
+                )
+                Text(
+                    text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onOpenDiagnostic,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.recordings_open_diagnostic),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-
-        TextButton(
-            onClick = onOpenDiagnostic,
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = stringResource(R.string.recordings_open_diagnostic),
-                style = MaterialTheme.typography.labelLarge,
-                color = PharosTheme.colors.accentInk,
-                maxLines = 1,
-                softWrap = false
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = stringResource(R.string.recordings_encrypted_cd),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(SummaryLockIconSize)
+                )
+                Text(
+                    text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            TextButton(
+                onClick = onOpenDiagnostic,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.recordings_open_diagnostic),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -578,11 +663,13 @@ private fun RecordingRow(
     onToggleStar: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
     val displayTitle = remember(recording.contactName, recording.phoneNumber, unknownLabel) {
         recordingDisplayTitle(recording, unknownLabel)
     }
     val (directionIcon, directionTint) = recordingDirectionVisuals(recording.direction)
+    val directionDescription = stringResource(recordingDirectionLabelRes(recording.direction))
     val metaText = remember(recording.startedAtMillis, recording.durationMs) {
         buildRecordingMeta(recording.startedAtMillis, recording.durationMs)
     }
@@ -620,7 +707,7 @@ private fun RecordingRow(
                 text = displayTitle,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -630,7 +717,7 @@ private fun RecordingRow(
             ) {
                 Icon(
                     imageVector = directionIcon,
-                    contentDescription = null,
+                    contentDescription = directionDescription,
                     tint = directionTint,
                     modifier = Modifier.size(DirectionIconSize)
                 )
@@ -638,7 +725,7 @@ private fun RecordingRow(
                     text = metaText,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -664,7 +751,7 @@ private fun RecordingRow(
                     text = trimmedNote,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -731,7 +818,10 @@ private fun DeleteRecordingConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(
                     text = stringResource(R.string.recordings_delete_confirm),
                     color = PharosTheme.colors.danger
@@ -739,7 +829,10 @@ private fun DeleteRecordingConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(text = stringResource(R.string.action_cancel))
             }
         }
@@ -756,10 +849,19 @@ private fun recordingDirectionVisuals(direction: String): Pair<ImageVector, Colo
         Icons.Rounded.Call to MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-private fun sortLabelRes(sort: RecordingsSort): Int = when (sort) {
-    RecordingsSort.NEWEST -> R.string.recordings_sort_newest
-    RecordingsSort.LONGEST -> R.string.recordings_sort_longest
-    RecordingsSort.LARGEST -> R.string.recordings_sort_largest
+private fun recordingDirectionLabelRes(direction: String): Int = when {
+    direction.equals(DIRECTION_INCOMING, ignoreCase = true) ->
+        R.string.recording_player_direction_incoming
+    direction.equals(DIRECTION_OUTGOING, ignoreCase = true) ->
+        R.string.recording_player_direction_outgoing
+    else ->
+        R.string.recording_player_direction_call
+}
+
+private fun sortLabel(sort: RecordingsSort, isRu: Boolean): String = when (sort) {
+    RecordingsSort.NEWEST -> if (isRu) "По дате" else "By date"
+    RecordingsSort.LONGEST -> if (isRu) "По длительности" else "By duration"
+    RecordingsSort.LARGEST -> if (isRu) "По размеру" else "By size"
 }
 
 private fun filterAndSortRecordings(
@@ -904,19 +1006,24 @@ private fun formatRecordingTimestamp(timestampMillis: Long): String {
     }
 }
 
-private fun formatStorageSize(bytes: Long): String {
+private fun formatStorageSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
     val safeBytes = bytes.coerceAtLeast(0L)
+    val isRu = locale.language.equals("ru", ignoreCase = true)
+    val mbUnit = if (isRu) "МБ" else "MB"
+    val kbUnit = if (isRu) "КБ" else "KB"
     return when {
         safeBytes >= BYTES_PER_MB -> String.format(
-            Locale.getDefault(),
-            "%.1f MB",
-            safeBytes.toDouble() / BYTES_PER_MB
+            locale,
+            "%.1f %s",
+            safeBytes.toDouble() / BYTES_PER_MB,
+            mbUnit
         )
         safeBytes >= BYTES_PER_KB -> String.format(
-            Locale.getDefault(),
-            "%.1f KB",
-            safeBytes.toDouble() / BYTES_PER_KB
+            locale,
+            "%.1f %s",
+            safeBytes.toDouble() / BYTES_PER_KB,
+            kbUnit
         )
-        else -> String.format(Locale.getDefault(), "%d KB", if (safeBytes == 0L) 0L else 1L)
+        else -> String.format(locale, "%d %s", if (safeBytes == 0L) 0L else 1L, kbUnit)
     }
 }

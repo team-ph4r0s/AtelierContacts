@@ -302,9 +302,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun placeCall(rawNumber: String, simOverride: SimAccountInfo? = null) {
         val number = rawNumber.trim()
         if (number.isEmpty()) {
-            postSnackbar(
-                if (isRussianLocale()) "Введите номер телефона" else "Enter a phone number"
-            )
+            postSnackbar(localized("Введите номер телефона", "Enter a phone number"))
             return
         }
         placeCallGuard.runOrSkip {
@@ -323,9 +321,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             if (launched) {
                 lastCallLaunchedAtNs.set(nowNs)
             } else {
-                postSnackbar(
-                    if (isRussianLocale()) "Не удалось совершить вызов" else "Unable to place call"
-                )
+                postSnackbar(localized("Не удалось совершить вызов", "Unable to place call"))
             }
         }
     }
@@ -343,11 +339,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 placeCall(stored.phoneNumber)
             } else {
                 postSnackbar(
-                    if (isRussianLocale()) {
-                        "Быстрый набор $slot не назначен"
-                    } else {
+                    localized(
+                        "Быстрый набор $slot не назначен",
                         "Speed dial $slot is not assigned"
-                    }
+                    )
                 )
             }
         }
@@ -357,9 +352,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (slot !in MIN_SPEED_DIAL_SLOT..MAX_SPEED_DIAL_SLOT) return
         val trimmedNumber = phoneNumber.trim()
         if (trimmedNumber.isEmpty() || trimmedNumber.length > MAX_PHONE_LENGTH) {
-            postSnackbar(
-                if (isRussianLocale()) "Некорректный номер телефона" else "Invalid phone number"
-            )
+            postSnackbar(localized("Некорректный номер телефона", "Invalid phone number"))
             return
         }
         val trimmedName = displayName.trim().take(MAX_LABEL_LENGTH)
@@ -374,11 +367,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             postSnackbar(
-                if (isRussianLocale()) {
-                    "Быстрый набор $slot сохранён"
-                } else {
+                localized(
+                    "Быстрый набор $slot сохранён",
                     "Speed dial $slot saved"
-                }
+                )
             )
         }
     }
@@ -396,7 +388,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val trimmed = rawNumber.trim()
         if (!BlocklistMatcher.isValidPattern(trimmed)) {
             postSnackbar(
-                if (isRussianLocale()) "Некорректный номер для блокировки" else "Invalid number to block"
+                localized("Некорректный номер для блокировки", "Invalid number to block")
             )
             return
         }
@@ -428,11 +420,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 postSnackbar(
-                    when {
-                        added && isRussianLocale() -> "Номер заблокирован"
-                        added -> "Number blocked"
-                        isRussianLocale() -> "Номер уже в чёрном списке"
-                        else -> "Number is already blocked"
+                    if (added) {
+                        appContext.getString(R.string.number_blocked_message)
+                    } else {
+                        localized("Номер уже в чёрном списке", "Number is already blocked")
                     }
                 )
             }
@@ -452,9 +443,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val trimmed = pattern.trim()
         if (!BlocklistMatcher.isValidPattern(trimmed)) {
-            postSnackbar(
-                if (isRussianLocale()) "Некорректный шаблон правила" else "Invalid rule pattern"
-            )
+            postSnackbar(localized("Некорректный шаблон правила", "Invalid rule pattern"))
             return
         }
         val storedPattern = if (matchType == BlockMatchType.EXACT) {
@@ -496,7 +485,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (!added) {
                     postSnackbar(
-                        if (isRussianLocale()) "Такое правило уже существует" else "Rule already exists"
+                        localized("Такое правило уже существует", "Rule already exists")
                     )
                 }
             }
@@ -538,10 +527,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             postSnackbar(
                 if (succeeded) {
                     appContext.getString(R.string.blocklist_exported)
-                } else if (isRussianLocale()) {
-                    "Не удалось экспортировать правила"
                 } else {
-                    "Could not export blocklist rules"
+                    localized(
+                        "Не удалось экспортировать правила",
+                        "Could not export blocklist rules"
+                    )
                 }
             )
         }
@@ -590,21 +580,18 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             postSnackbar(
                 when (result) {
                     ImportResult.SUCCESS -> appContext.getString(R.string.blocklist_imported)
-                    ImportResult.TOO_LARGE -> if (isRussianLocale()) {
-                        "Файл слишком большой (макс. 1 МБ)"
-                    } else {
+                    ImportResult.TOO_LARGE -> localized(
+                        "Файл слишком большой (макс. 1 МБ)",
                         "File is too large (max 1 MiB)"
-                    }
-                    ImportResult.EMPTY -> if (isRussianLocale()) {
-                        "Не найдено корректных правил"
-                    } else {
+                    )
+                    ImportResult.EMPTY -> localized(
+                        "Не найдено корректных правил",
                         "No valid rules found"
-                    }
-                    ImportResult.ERROR -> if (isRussianLocale()) {
-                        "Не удалось импортировать правила"
-                    } else {
+                    )
+                    ImportResult.ERROR -> localized(
+                        "Не удалось импортировать правила",
                         "Could not import blocklist rules"
-                    }
+                    )
                 }
             )
         }
@@ -636,11 +623,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else {
                     postSnackbar(
-                        if (isRussianLocale()) {
-                            "Не удалось удалить запись из журнала"
-                        } else {
+                        localized(
+                            "Не удалось удалить запись из журнала",
                             "Could not delete call log entry"
-                        }
+                        )
                     )
                 }
             }
@@ -709,16 +695,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val trimmed = targetNumber.trim()
         if (trimmed.isEmpty() || trimmed.length > MAX_PHONE_LENGTH) {
-            postSnackbar(
-                if (isRussianLocale()) "Некорректный номер телефона" else "Invalid phone number"
-            )
+            postSnackbar(localized("Некорректный номер телефона", "Invalid phone number"))
             return
         }
         val normalizedAction = DialerRepository.normalizeRecordingRuleAction(action)
         if (normalizedAction == null) {
-            postSnackbar(
-                if (isRussianLocale()) "Некорректное действие правила" else "Invalid rule action"
-            )
+            postSnackbar(localized("Некорректное действие правила", "Invalid rule action"))
             return
         }
         val canonicalKey = CallLogGrouper.phoneGroupKey(trimmed).ifEmpty { trimmed }
@@ -733,11 +715,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 if (savedId == null) {
                     postSnackbar(
-                        if (isRussianLocale()) {
-                            "Не удалось сохранить правило записи"
-                        } else {
+                        localized(
+                            "Не удалось сохранить правило записи",
                             "Could not save recording rule"
-                        }
+                        )
                     )
                 }
             }
@@ -883,7 +864,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     when (result) {
                         is SyncResult.Success -> {
                             applyMergedBackupPayload(mergedPayload)
-                            postSnackbar(appContext.getString(R.string.sync_completed))
+                            val message = if (result.conflicts.isNotEmpty()) {
+                                localized(
+                                    "Синхронизация завершена (конфликтов: ${result.conflicts.size})",
+                                    "Sync completed (${result.conflicts.size} conflicts to review)"
+                                )
+                            } else {
+                                appContext.getString(R.string.sync_completed)
+                            }
+                            postSnackbar(message)
                             _syncSetupState.value = syncController.buildSyncSetupUiState(
                                 passphraseConfigured = sessionPassphraseConfigured,
                                 isBusy = false,
@@ -1190,6 +1179,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun isRussianLocale(): Boolean =
         Locale.getDefault().language == "ru"
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     companion object {
         const val MAX_DIAL_INPUT_LENGTH = 32

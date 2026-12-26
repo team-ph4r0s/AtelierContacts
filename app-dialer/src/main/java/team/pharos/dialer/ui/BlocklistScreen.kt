@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosGroupedSection
@@ -92,13 +94,13 @@ private const val REASON_HIDDEN = "hidden"
 private const val REASON_ALLOWLIST = "allowlist"
 private const val ACTION_DEBOUNCE_MS = 600L
 private const val NANOS_PER_MS = 1_000_000L
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val FabBottomClearance = 88.dp
 private val StatusIconSize = 18.dp
 private val DeleteIconSize = 20.dp
-private val SegmentMinHeight = 40.dp
 private val RuleRowMinHeight = 60.dp
 
 @Composable
@@ -371,7 +373,10 @@ private fun RuleTesterSection(
                 shape = ControlShape,
                 trailingIcon = if (testInput.isNotEmpty()) {
                     {
-                        IconButton(onClick = onClearInput) {
+                        IconButton(
+                            onClick = onClearInput,
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.action_clear),
@@ -394,6 +399,7 @@ private fun RuleTesterSection(
 
 @Composable
 private fun RuleTestResultRow(decision: BlockDecision) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val (icon, tint, text) = when {
         decision.blocked && decision.reason == REASON_HIDDEN -> Triple(
             Icons.Rounded.Block,
@@ -440,7 +446,7 @@ private fun RuleTestResultRow(decision: BlockDecision) {
             text = text,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             color = tint,
-            maxLines = 2,
+            maxLines = if (isLargeFontScale) 4 else 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -472,12 +478,14 @@ private fun BlocklistRuleRow(
     rule: BlocklistRuleEntity,
     onDelete: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val parsedMatchType = remember(rule.matchType) { parseMatchType(rule.matchType) }
     val matchTypeLabel = when (parsedMatchType) {
         BlockMatchType.EXACT -> stringResource(R.string.blocklist_match_exact)
         BlockMatchType.PREFIX -> stringResource(R.string.blocklist_match_prefix)
         BlockMatchType.MASK -> stringResource(R.string.blocklist_match_mask)
-        null -> rule.matchType.lowercase().replaceFirstChar { it.uppercase() }
+        null -> rule.matchType.lowercase(Locale.getDefault())
+            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
     }
     val badgeTint = if (rule.isAllowlist) {
         PharosTheme.colors.success
@@ -501,29 +509,43 @@ private fun BlocklistRuleRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
+            if (isLargeFontScale) {
                 Text(
                     text = rule.pattern,
                     style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 MatchTypeBadge(
                     label = matchTypeLabel,
                     tint = badgeTint
                 )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    Text(
+                        text = rule.pattern,
+                        style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    MatchTypeBadge(
+                        label = matchTypeLabel,
+                        tint = badgeTint
+                    )
+                }
             }
             if (rule.label.isNotBlank()) {
                 Text(
                     text = rule.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -562,7 +584,8 @@ private fun MatchTypeBadge(
             style = MaterialTheme.typography.labelSmall,
             color = tint,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -713,13 +736,17 @@ private fun AddBlocklistRuleDialog(
                     }
                 },
                 enabled = isPatternValid && !submitted,
-                shape = ControlShape
+                shape = ControlShape,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(stringResource(R.string.action_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }
@@ -731,57 +758,108 @@ private fun MatchTypeSelectorRow(
     selected: BlockMatchType,
     onSelect: (BlockMatchType) -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val options = listOf(
         BlockMatchType.EXACT to stringResource(R.string.blocklist_match_exact),
         BlockMatchType.PREFIX to stringResource(R.string.blocklist_match_prefix),
         BlockMatchType.MASK to stringResource(R.string.blocklist_match_mask)
     )
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup()
-            .clip(ControlShape)
-            .background(PharosTheme.colors.surfaceSubtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.forEach { (matchType, label) ->
-            val isSelected = matchType == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = SegmentMinHeight)
-                    .clip(ChipShape)
-                    .background(
-                        if (isSelected) {
-                            PharosTheme.colors.accentSoft
+    if (isLargeFontScale) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .clip(ControlShape)
+                .background(PharosTheme.colors.surfaceSubtle)
+                .padding(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            options.forEach { (matchType, label) ->
+                val isSelected = matchType == selected
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = PharosSpacing.minTouchTarget)
+                        .clip(ChipShape)
+                        .background(
+                            if (isSelected) {
+                                PharosTheme.colors.accentSoft
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(matchType) }
+                        )
+                        .padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (isSelected) {
+                            PharosTheme.colors.accentInk
                         } else {
-                            Color.Transparent
-                        }
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(matchType) }
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .clip(ControlShape)
+                .background(PharosTheme.colors.surfaceSubtle)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            options.forEach { (matchType, label) ->
+                val isSelected = matchType == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = PharosSpacing.minTouchTarget)
+                        .clip(ChipShape)
+                        .background(
+                            if (isSelected) {
+                                PharosTheme.colors.accentSoft
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(matchType) }
+                        )
+                        .padding(horizontal = PharosSpacing.xxs, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (isSelected) {
+                            PharosTheme.colors.accentInk
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    .padding(horizontal = PharosSpacing.xxs, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                }
             }
         }
     }

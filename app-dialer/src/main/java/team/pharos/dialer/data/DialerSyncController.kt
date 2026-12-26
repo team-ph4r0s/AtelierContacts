@@ -7,6 +7,7 @@ import androidx.core.content.edit
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.dialer.BuildConfig
@@ -21,15 +23,21 @@ import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.db.NetworkAuditLogEntity
+import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.db.SyncProviderConfigEntity
 import team.pharos.sync.engine.SyncEngine
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.hlc.SharedPrefsHlcStore
+import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.providers.ProtonDriveSafBridge
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -51,7 +59,8 @@ class DialerSyncController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val databaseProvider: () -> SyncDatabase = {
         SyncDatabase.getInstance(context.applicationContext)
-    }
+    },
+    private val hlcStore: HlcStore = SharedPrefsHlcStore(context.applicationContext)
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -74,11 +83,16 @@ class DialerSyncController(
         var plainBytes = ByteArray(0)
         val passphraseCopy = passphrase.copyOf()
         return try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) {
+                localized("Введите парольную фразу", "Passphrase must not be empty")
+            }
             val json = encodeRulesSnapshot(speedDials, blocklist, recordingRules)
             plainBytes = json.toByteArray(Charsets.UTF_8)
             require(plainBytes.size.toLong() <= MAX_VAULT_BYTES) {
-                "Backup payload exceeds maximum allowed size"
+                localized(
+                    "Размер резервной копии превышает допустимый предел",
+                    "Backup payload exceeds maximum allowed size"
+                )
             }
             PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
         } finally {
@@ -92,13 +106,25 @@ class DialerSyncController(
         var plainBytes = ByteArray(0)
         val passphraseCopy = passphrase.copyOf()
         return try {
-            require(bytes.isNotEmpty()) { "Encrypted backup is empty" }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                "Encrypted backup exceeds maximum allowed size"
+            require(bytes.isNotEmpty()) {
+                localized("Файл резервной копии пуст", "Encrypted backup is empty")
             }
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
+                localized(
+                    "Размер резервной копии превышает допустимый предел",
+                    "Encrypted backup exceeds maximum allowed size"
+                )
+            }
+            require(passphraseCopy.isNotEmpty()) {
+                localized("Введите парольную фразу", "Passphrase must not be empty")
+            }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException("Unsupported backup format")
+                throw DecryptionAuthException(
+                    localized(
+                        "Неподдерживаемый формат резервной копии",
+                        "Unsupported backup format"
+                    )
+                )
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             val json = String(plainBytes, Charsets.UTF_8)
@@ -133,7 +159,14 @@ class DialerSyncController(
                 resolver.openOutputStream(uri, "w")
             } catch (_: UnsupportedOperationException) {
                 resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
+            } ?: return@withContext Result.failure(
+                IOException(
+                    localized(
+                        "Не удалось открыть выбранный файл для записи",
+                        "Unable to open destination file"
+                    )
+                )
+            )
 
             outputStream.use { stream ->
                 stream.write(encryptedBytes)
@@ -160,7 +193,14 @@ class DialerSyncController(
         try {
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IOException("Unable to open selected file"))
+                ?: return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл",
+                            "Unable to open selected file"
+                        )
+                    )
+                )
 
             rawBytes = inputStream.use(::readBoundedBytes)
             val payload = importEncryptedBackup(rawBytes, passphraseCopy)
@@ -190,6 +230,7 @@ class DialerSyncController(
         }
 
     suspend fun clearAuditLog(): Int = withContext(ioDispatcher) {
+        PersistentNetworkAudit.getOrCreate(appContext).clear()
         syncDao().clearAuditLog()
     }
 
@@ -290,8 +331,8 @@ class DialerSyncController(
         inlineError: String? = null
     ): SyncSetupUiState = withContext(ioDispatcher) {
         val dao = syncDao()
-        val storedConfig = runCatching { dao.getProviderConfig(APP_ID) }.getOrNull()
-        val conflicts = runCatching { dao.countConflicts(APP_ID) }.getOrDefault(0)
+        val storedConfig = runCatchingCancellable { dao.getProviderConfig(APP_ID) }.getOrNull()
+        val conflicts = runCatchingCancellable { dao.countConflicts(APP_ID) }.getOrDefault(0)
 
         val configuredProvider = getSavedProvider()
             ?: storedConfig
@@ -314,8 +355,8 @@ class DialerSyncController(
         val remoteEndpoint = when (configuredProvider) {
             SyncProviderType.PROTON_DRIVE_BRIDGE -> safUri?.lastPathSegment
             SyncProviderType.WEBDAV -> storedConfig?.remoteEndpoint
-            SyncProviderType.GOOGLE_DRIVE -> if (isGoogleDriveOAuthConfigured) null else OAUTH_MISSING_LABEL
-            SyncProviderType.YANDEX_DISK -> if (isYandexDiskOAuthConfigured) null else OAUTH_MISSING_LABEL
+            SyncProviderType.GOOGLE_DRIVE -> null
+            SyncProviderType.YANDEX_DISK -> null
             SyncProviderType.SYSTEM_LOCAL, null -> null
         }
 
@@ -354,20 +395,29 @@ class DialerSyncController(
         val passphraseCopy = passphrase.copyOf()
         try {
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to localPayload
+                return@withContext SyncResult.Skipped(
+                    localizedPassphraseRequired()
+                ) to localPayload
             }
 
             val folderUri = getSavedSafFolderUri()
-                ?: return@withContext SyncResult.Skipped("Sync folder is not selected") to localPayload
+                ?: return@withContext SyncResult.Skipped(
+                    localizedFolderNotSelected()
+                ) to localPayload
 
             if (!ProtonDriveSafBridge.hasPersistedPermission(appContext, folderUri)) {
                 return@withContext SyncResult.Failure(
-                    message = "Folder access permission is missing. Choose the sync folder again."
+                    message = localizedStorageError(),
+                    requiresReauth = true,
+                    reason = SyncFailureReason.STORAGE_ERROR
                 ) to localPayload
             }
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
+            runCatching { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+                clock.seed(persisted)
+            }
             val localEntities = toSyncEntities(localPayload, clock)
 
             val bridge = ProtonDriveSafBridge(
@@ -378,54 +428,156 @@ class DialerSyncController(
             val engine = SyncEngine(
                 appId = APP_ID,
                 deviceId = deviceId,
-                clock = clock
+                clock = clock,
+                hlcStore = hlcStore
             )
 
-            val (result, mergedEntities) = engine.synchronize(
+            val (rawResult, mergedEntities) = engine.synchronize(
                 localEntities = localEntities,
                 remoteStorage = bridge,
                 passphraseProvider = { passphraseCopy.copyOf() }
             )
 
-            val mergedPayload = fromSyncEntities(mergedEntities)
+            when (rawResult) {
+                is SyncResult.Success -> {
+                    val mergedPayload = fromSyncEntities(mergedEntities)
+                    val now = System.currentTimeMillis()
+                    saveLastSyncEpochMillis(now)
+                    if (!rawResult.snapshotHash.isNullOrBlank()) {
+                        saveLastSnapshotHash(rawResult.snapshotHash)
+                    }
+                    if (rawResult.conflicts.isNotEmpty()) {
+                        runCatchingCancellable {
+                            syncDao().upsertConflicts(
+                                rawResult.conflicts.map { it.toEntity(APP_ID) }
+                            )
+                        }
+                    }
+                    persistSafConfigCheckpoint(
+                        folderUri = folderUri,
+                        lastSyncMillis = now,
+                        snapshotHash = rawResult.snapshotHash
+                    )
+                    rawResult to mergedPayload
+                }
 
-            if (result is SyncResult.Success) {
-                val now = System.currentTimeMillis()
-                saveLastSyncEpochMillis(now)
-                persistSafConfigCheckpoint(folderUri = folderUri, lastSyncMillis = now)
+                is SyncResult.Failure -> mapSyncFailure(rawResult) to localPayload
+                is SyncResult.Skipped -> mapSyncSkipped(rawResult) to localPayload
             }
-
-            result to mergedPayload
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Folder access permission was revoked") to localPayload
+            SyncResult.Failure(
+                message = localized(
+                    "Доступ к папке отозван. Выберите папку синхронизации снова.",
+                    "Folder access was removed. Choose the sync folder again."
+                ),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to localPayload
         } catch (_: Exception) {
-            SyncResult.Failure("Folder sync failed") to localPayload
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to localPayload
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }
     }
 
-    private suspend fun persistSafConfigCheckpoint(folderUri: Uri, lastSyncMillis: Long) {
-        runCatching {
+    private fun mapSyncFailure(failure: SyncResult.Failure): SyncResult.Failure {
+        val message = when (failure.reason) {
+            SyncFailureReason.AUTH_FAILED -> localized(
+                "Неверная парольная фраза. Попробуйте снова.",
+                "Incorrect sync passphrase. Please try again."
+            )
+            SyncFailureReason.CORRUPT_SNAPSHOT -> localized(
+                "Файл резервной копии повреждён или нечитаем.",
+                "The backup file could not be read or appears damaged."
+            )
+            SyncFailureReason.APP_MISMATCH -> localized(
+                "Эта резервная копия создана другим приложением.",
+                "This backup belongs to a different app."
+            )
+            SyncFailureReason.UPLOAD_FAILED -> localized(
+                "Не удалось сохранить резервную копию в папку синхронизации.",
+                "Couldn't save your encrypted backup to the sync folder."
+            )
+            SyncFailureReason.REAUTH_REQUIRED -> localized(
+                "Войдите снова, чтобы продолжить синхронизацию.",
+                "Sign in again to continue syncing."
+            )
+            SyncFailureReason.NETWORK_ERROR -> localized(
+                "Не удалось связаться с сервисом синхронизации. Проверьте подключение и попробуйте снова.",
+                "Couldn't reach the sync service. Check your connection and try again."
+            )
+            SyncFailureReason.STORAGE_ERROR -> localizedStorageError()
+            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
+        }
+        return failure.copy(message = message)
+    }
+
+    private fun mapSyncSkipped(skipped: SyncResult.Skipped): SyncResult.Skipped {
+        val raw = skipped.reason.trim()
+        val lower = raw.lowercase(Locale.ROOT)
+        val message = when {
+            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+                "Синхронизация пропущена",
+                "Sync skipped"
+            )
+            "passphrase" in lower -> localizedPassphraseRequired()
+            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
+            else -> raw
+        }
+        return if (message == skipped.reason) skipped else skipped.copy(reason = message)
+    }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return localizedDefaultSyncFailure()
+        }
+        return trimmed
+    }
+
+    private suspend fun persistSafConfigCheckpoint(
+        folderUri: Uri,
+        lastSyncMillis: Long,
+        snapshotHash: String?
+    ) {
+        runCatchingCancellable {
             val dao = syncDao()
             val existing = dao.getProviderConfig(APP_ID)
-            dao.upsertProviderConfig(
-                SyncProviderConfigEntity(
+            val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }
+                ?: getLastSnapshotHash()
+                ?: existing?.lastSnapshotHash
+            if (existing != null &&
+                existing.providerType == SyncProviderType.PROTON_DRIVE_BRIDGE.name &&
+                existing.safTreeUri == folderUri.toString() &&
+                existing.enabled
+            ) {
+                dao.updateSyncCheckpoint(
                     appId = APP_ID,
-                    providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
-                    enabled = true,
-                    remoteEndpoint = folderUri.lastPathSegment,
-                    safTreeUri = folderUri.toString(),
-                    autoSyncWifiOnly = isWifiOnly(),
-                    autoSyncChargingOnly = isChargingOnly(),
-                    intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
                     lastSyncMillis = lastSyncMillis,
-                    lastSnapshotHash = getLastSnapshotHash() ?: existing?.lastSnapshotHash
+                    lastSnapshotHash = resolvedHash
                 )
-            )
+            } else {
+                dao.upsertProviderConfig(
+                    SyncProviderConfigEntity(
+                        appId = APP_ID,
+                        providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
+                        enabled = true,
+                        remoteEndpoint = folderUri.lastPathSegment,
+                        safTreeUri = folderUri.toString(),
+                        autoSyncWifiOnly = isWifiOnly(),
+                        autoSyncChargingOnly = isChargingOnly(),
+                        intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
+                        lastSyncMillis = lastSyncMillis,
+                        lastSnapshotHash = resolvedHash
+                    )
+                )
+            }
         }
     }
 
@@ -447,12 +599,43 @@ class DialerSyncController(
             if (read < 0) break
             total += read
             if (total > MAX_VAULT_BYTES) {
-                throw IOException("Encrypted backup exceeds maximum allowed size")
+                throw IOException(
+                    localized(
+                        "Размер резервной копии превышает допустимый предел",
+                        "Encrypted backup exceeds maximum allowed size"
+                    )
+                )
             }
             output.write(buffer, 0, read)
         }
         return output.toByteArray()
     }
+
+    private fun localizedPassphraseRequired(): String = localized(
+        "Для синхронизации нужна парольная фраза",
+        "Sync passphrase is required"
+    )
+
+    private fun localizedFolderNotSelected(): String = localized(
+        "Папка синхронизации не выбрана",
+        "Sync folder is not selected"
+    )
+
+    private fun localizedStorageError(): String = localized(
+        "Нет доступа к папке. Выберите папку синхронизации снова.",
+        "Folder access is missing. Choose the sync folder again."
+    )
+
+    private fun localizedDefaultSyncFailure(): String = localized(
+        "Не удалось завершить синхронизацию. Попробуйте снова.",
+        "Sync didn't finish. Please try again."
+    )
+
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     companion object {
         const val APP_ID = "dialer"
@@ -465,7 +648,10 @@ class DialerSyncController(
         private const val FLAVOR_OFFLINE = "offline"
         private const val IO_BUFFER_BYTES = 8 * 1024
         private const val DEFAULT_INTERVAL_MINUTES = 60
-        private const val OAUTH_MISSING_LABEL = "OAuth client ID not configured"
+        private val TECHNICAL_JARGON_REGEX = Regex(
+            "\\b(SAF|OAuth|E2EE|HLC|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private const val MAX_SNAPSHOT_CHARS = 16 * 1024 * 1024
         private const val MAX_DEPTH = 16
         private const val MAX_RULES_PER_SECTION = 10_000
@@ -1070,4 +1256,17 @@ private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAud
     providerType = providerType,
     blocked = blocked,
     errorNote = errorNote
+)
+
+private fun SyncConflict.toEntity(appId: String): SyncConflictEntity = SyncConflictEntity(
+    id = id,
+    appId = appId,
+    entityId = entityId,
+    entityType = entityType,
+    fieldName = fieldName,
+    localValue = localValue.value,
+    localHlc = localValue.hlc,
+    remoteValue = remoteValue.value,
+    remoteHlc = remoteValue.hlc,
+    detectedAtMillis = detectedAtMillis
 )

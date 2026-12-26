@@ -1,6 +1,8 @@
 package team.pharos.dialer
 
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -304,6 +306,113 @@ class DialerCoreLogicTest {
         assertTrue(state.calls.isEmpty())
         assertNull(state.primaryCall)
         assertNull(state.activeCallId)
+    }
+
+    @Test
+    fun callLogGrouper_groupsByLocalDayAcrossTimezoneBoundary() {
+        val beforeMoscowMidnight = Instant.parse("2026-12-25T20:55:00Z").toEpochMilli()
+        val afterMoscowMidnight = Instant.parse("2026-12-25T21:05:00Z").toEpochMilli()
+        val moscow = ZoneId.of("Europe/Moscow")
+        val utc = ZoneId.of("UTC")
+
+        assertEquals(
+            CallLogGrouper.localDayKey(beforeMoscowMidnight, utc),
+            CallLogGrouper.localDayKey(afterMoscowMidnight, utc)
+        )
+        assertTrue(
+            CallLogGrouper.localDayKey(beforeMoscowMidnight, moscow) !=
+                CallLogGrouper.localDayKey(afterMoscowMidnight, moscow)
+        )
+
+        val entries = listOf(
+            callEntry(id = 2L, number = "+79991234567", direction = CallDirection.INCOMING, ts = afterMoscowMidnight),
+            callEntry(id = 1L, number = "8 (999) 123-45-67", direction = CallDirection.INCOMING, ts = beforeMoscowMidnight)
+        )
+
+        assertEquals(
+            1,
+            CallLogGrouper.group(entries, dayKey = { CallLogGrouper.localDayKey(it, utc) }).size
+        )
+        assertEquals(
+            2,
+            CallLogGrouper.group(entries, dayKey = { CallLogGrouper.localDayKey(it, moscow) }).size
+        )
+    }
+
+    @Test
+    fun callLogGrouper_normalizesRuPlusSevenAndEightAndMatchesPrefixes() {
+        assertEquals("+79991234567", CallLogGrouper.phoneGroupKey("+7 (999) 123-45-67"))
+        assertEquals("+79991234567", CallLogGrouper.phoneGroupKey("8 (999) 123-45-67"))
+        assertEquals("+79991234567", CallLogGrouper.phoneGroupKey("9991234567"))
+        assertEquals("+79991234567", CallLogGrouper.phoneGroupKey("+79991234567 ext. 104"))
+
+        assertEquals("7999", CallLogGrouper.canonicalRuPrefixDigits("8999"))
+        assertEquals("7495", CallLogGrouper.canonicalRuPrefixDigits("+7 (495)"))
+        assertNull(CallLogGrouper.canonicalRuPrefixDigits("+8999"))
+        assertNull(CallLogGrouper.canonicalRuPrefixDigits("*100#"))
+
+        assertTrue(CallLogGrouper.matchesRuPhonePrefix("+79991234567", "8999", "8999"))
+        assertTrue(CallLogGrouper.matchesRuPhonePrefix("8 (495) 000-11-22", "+7495", "7495"))
+        assertFalse(CallLogGrouper.matchesRuPhonePrefix("+79991234567", "+8999", "8999"))
+
+        val dayStart = 1_700_000_000_000L - (1_700_000_000_000L % DAY_MS)
+        val entries = listOf(
+            callEntry(id = 1L, number = "+7 (999) 123-45-67", direction = CallDirection.INCOMING, ts = dayStart + 20_000L),
+            callEntry(id = 2L, number = "8 (495) 765-43-21", direction = CallDirection.OUTGOING, ts = dayStart + 10_000L)
+        )
+        assertEquals(
+            listOf(1L),
+            CallLogGrouper.group(entries, query = "8999").map { it.primary.id }
+        )
+        assertEquals(
+            listOf(2L),
+            CallLogGrouper.group(entries, query = "+7495").map { it.primary.id }
+        )
+    }
+
+    @Test
+    fun callLogGrouper_missedFilterIncludesRejectedAndExcludesBlocked() {
+        val dayStart = 1_700_000_000_000L - (1_700_000_000_000L % DAY_MS)
+        val entries = listOf(
+            callEntry(id = 1L, number = "+79990000001", direction = CallDirection.MISSED, ts = dayStart + 40_000L).copy(isRead = false),
+            callEntry(id = 2L, number = "+79990000002", direction = CallDirection.REJECTED, ts = dayStart + 30_000L).copy(isRead = false),
+            callEntry(id = 3L, number = "+79990000003", direction = CallDirection.REJECTED, ts = dayStart + 20_000L).copy(isRead = true),
+            callEntry(id = 4L, number = "+79990000004", direction = CallDirection.BLOCKED, ts = dayStart + 10_000L).copy(isRead = false)
+        )
+
+        val missed = CallLogGrouper.group(entries, filter = CallLogFilter.MISSED)
+        assertEquals(listOf(1L, 2L, 3L), missed.map { it.primary.id })
+        assertEquals(1, entries.count { it.direction == CallDirection.MISSED && !it.isRead })
+        assertEquals(1, entries.count { it.direction == CallDirection.REJECTED && !it.isRead })
+    }
+
+    @Test
+    fun blocklistMatcher_ruTrunkMaskAndInternationalPrefixSafety() {
+        val ruMask = BlockRule(id = 1L, pattern = "8999*42", matchType = BlockMatchType.MASK)
+        assertTrue(BlocklistMatcher.evaluate("+79991230042", listOf(ruMask)).blocked)
+        assertFalse(BlocklistMatcher.evaluate("+79991230043", listOf(ruMask)).blocked)
+
+        val intlPrefix = BlockRule(id = 2L, pattern = "81049", matchType = BlockMatchType.PREFIX)
+        assertFalse(BlocklistMatcher.evaluate("+71049123456", listOf(intlPrefix)).blocked)
+        assertTrue(BlocklistMatcher.evaluate("810491234567", listOf(intlPrefix)).blocked)
+    }
+
+    @Test
+    fun callStateReducer_waitingSecondaryAndAudioRouteImmutability() {
+        val active = activeCall(id = "c-act", status = CallStatus.ACTIVE)
+        val waiting = activeCall(id = "c-wait", status = CallStatus.RINGING)
+        val mutableRoutes = mutableSetOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+
+        var state = CallStateReducer.upsertCall(CallUiState(), active)
+        state = CallStateReducer.upsertCall(state, waiting)
+        state = CallStateReducer.updateAudio(state, AudioRoute.SPEAKER, mutableRoutes, muted = true)
+        mutableRoutes.add(AudioRoute.BLUETOOTH)
+
+        assertEquals("c-act", state.primaryCall?.callId)
+        assertEquals("c-wait", state.waitingCall?.callId)
+        assertEquals("c-wait", state.secondaryCall?.callId)
+        assertEquals(setOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), state.availableRoutes)
+        assertTrue(state.isMuted)
     }
 
     // ---- Manifest FOSS & Zero-Network Compliance ----

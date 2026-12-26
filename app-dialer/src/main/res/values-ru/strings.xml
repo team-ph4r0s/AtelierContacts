@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosDialer</string>
-    <string name="app_tagline">Быстрые звонки и поиск T9.</string>
-    <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
 
@@ -69,10 +67,7 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Динамические цвета</string>
     <string name="settings_haptics">Тактильный отклик</string>
-    <string name="settings_dialer_section">Вызовы</string>
     <string name="settings_default_dialer">Телефон по умолчанию</string>
-    <string name="settings_about_section">О приложении</string>
-    <string name="settings_about_support">О проекте и поддержка</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
     <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
     <string name="settings_version_row">Версия</string>
@@ -80,8 +75,6 @@
 
     <!-- Уведомления -->
     <string name="number_blocked_message">Номер добавлен в чёрный список</string>
-    <string name="speed_dial_empty_hint">Для этой клавиши номер не назначен</string>
-    <string name="call_log_deleted">Запись удалена из журнала</string>
     <string name="settings_blocklist_desc">Заблокированные номера, маски и скрытые вызовы</string>
     <string name="blocklist_exported">Правила фильтрации экспортированы</string>
     <string name="blocklist_imported">Правила фильтрации импортированы</string>
@@ -109,7 +102,7 @@
     <string name="call_action_answer">Ответить</string>
     <string name="call_action_decline">Отклонить</string>
     <string name="call_action_hangup">Сбросить</string>
-    <string name="call_action_mute">Без звука</string>
+    <string name="call_action_mute">Откл. микрофон</string>
     <string name="call_action_unmute">Включить микрофон</string>
     <string name="call_notif_channel_incoming_desc">Оповещения о входящих вызовах</string>
     <string name="call_notif_channel_incoming_name">Входящие вызовы</string>
@@ -147,7 +140,7 @@
     <string name="blocklist_test_allowed_rule">Разрешён правилом: %1$s</string>
     <string name="blocklist_test_not_blocked">Не блокируется ни одним правилом</string>
     <string name="blocklist_section_blocked">Заблокированные</string>
-    <string name="blocklist_section_allowed">Исключения (разрешённые)</string>
+    <string name="blocklist_section_allowed">Разрешённые исключения</string>
     <string name="blocklist_match_exact">Точный</string>
     <string name="blocklist_match_prefix">Префикс</string>
     <string name="blocklist_match_mask">Маска</string>
@@ -162,7 +155,7 @@
     <string name="blocklist_dialog_hint_mask">Используйте * для любых цифр и ? для одной цифры</string>
     <string name="blocklist_dialog_label_field">Метка (необязательно)</string>
     <string name="blocklist_dialog_allowlist">Разрешить как исключение</string>
-    <string name="blocklist_dialog_allowlist_desc">Всегда пропускать совпадающие вызовы поверх правил блокировки</string>
+    <string name="blocklist_dialog_allowlist_desc">Всегда пропускать такие вызовы в обход правил блокировки</string>
 
     <!-- Записи -->
     <string name="recordings_empty_title">Записей пока нет</string>
@@ -175,9 +168,9 @@
     <string name="recordings_filter_starred">Избранные</string>
     <string name="recordings_filter_with_notes">С заметками</string>
     <string name="recordings_sort_cd">Сортировка записей</string>
-    <string name="recordings_sort_newest">Новые</string>
-    <string name="recordings_sort_longest">Длинные</string>
-    <string name="recordings_sort_largest">Крупные</string>
+    <string name="recordings_sort_newest">Сначала новые</string>
+    <string name="recordings_sort_longest">По длительности</string>
+    <string name="recordings_sort_largest">По размеру</string>
     <string name="recordings_encrypted_cd">Зашифровано локально</string>
     <string name="recordings_storage_summary">Записей: %1$d · %2$s</string>
     <string name="recordings_star">В избранное</string>
@@ -225,8 +218,8 @@
     <string name="rec_diag_tier1_permission_needed">Нажмите, чтобы разрешить доступ к микрофону</string>
     <string name="rec_diag_tier2_title">Мост Shizuku</string>
     <string name="rec_diag_tier2_authorized">Авторизован и готов</string>
-    <string name="rec_diag_tier2_installed_no_bridge">Установлен, требуется разрешение</string>
-    <string name="rec_diag_tier2_not_installed">Не установлен</string>
+    <string name="rec_diag_tier2_installed_no_bridge">Приложение Shizuku установлено, но его служба ещё не запущена. Обычная запись без root работает.</string>
+    <string name="rec_diag_tier2_not_installed">Не установлен (необязательный помощник). Обычная запись без root работает.</string>
     <string name="rec_diag_tier3_title">Запись линии через root</string>
     <string name="rec_diag_tier3_granted">Разрешение на захват выдано</string>
     <string name="rec_diag_tier3_su_present_no_grant">Root найден, разрешение на захват отсутствует</string>
@@ -271,11 +264,11 @@
     <string name="rec_diag_format_wav">WAV</string>
     <string name="rec_diag_format_hint_m4a">Компактный AAC с широкой совместимостью плееров.</string>
     <string name="rec_diag_format_hint_opus">Небольшие файлы для речи на Android 10 и выше.</string>
-    <string name="rec_diag_format_hint_wav">PCM без сжатия для максимального качества и большего размера.</string>
+    <string name="rec_diag_format_hint_wav">Несжатый звук PCM: максимальное качество, больший размер.</string>
     <string name="rec_diag_format_opus_fallback_note">На этой версии Android используется M4A, если кодирование Opus недоступно.</string>
     <string name="rec_diag_section_capture">Параметры захвата</string>
-    <string name="rec_diag_speakerphone_title">Помощь громкой связи</string>
-    <string name="rec_diag_speakerphone_desc">Включать громкую связь при обычной записи для лучшей слышимости собеседника.</string>
+    <string name="rec_diag_speakerphone_title">Автогромкая связь</string>
+    <string name="rec_diag_speakerphone_desc">Включать громкую связь во время обычной записи, чтобы лучше было слышно собеседника.</string>
     <string name="rec_diag_compliance_tone_title">Сигнал начала записи</string>
     <string name="rec_diag_compliance_tone_desc">Воспроизводить короткий звуковой сигнал при старте записи.</string>
     <string name="rec_diag_section_auto_record">Автоматическая запись</string>
@@ -286,7 +279,7 @@
     <string name="rec_diag_auto_unknown">Только неизвестные номера</string>
     <string name="rec_diag_auto_unknown_desc">Записывать звонки от номеров, которых нет в контактах.</string>
     <string name="rec_diag_auto_allowlist">Только разрешённые</string>
-    <string name="rec_diag_auto_allowlist_desc">Записывать только номера из белого списка записи.</string>
+    <string name="rec_diag_auto_allowlist_desc">Записывать только номера из списка разрешённых.</string>
     <string name="rec_diag_auto_except_denylist">Кроме исключений</string>
     <string name="rec_diag_auto_except_denylist_desc">Записывать все вызовы, кроме исключённых номеров.</string>
     <string name="rec_diag_section_retention">Хранение записей</string>
@@ -302,7 +295,7 @@
     <string name="recording_mode_allowlist">По списку</string>
     <string name="recording_mode_except_denylist">Кроме исключений</string>
 
-    <!-- Настройки этапа III -->
+    <!-- Дополнительные настройки -->
     <string name="settings_phone_sim_section">Телефон и SIM</string>
     <string name="settings_default_dialer_prompt">Назначьте PharosDialer телефоном по умолчанию</string>
     <string name="settings_default_sim">SIM по умолчанию</string>
@@ -327,7 +320,7 @@
     <string name="support_banner_dismiss_forever">Больше не показывать</string>
 
     <!-- Уведомления интеграции -->
-    <string name="oauth_not_configured">Вход в облако не настроен в этой сборке. Используйте локальную зашифрованную папку.</string>
+    <string name="oauth_not_configured">Вход в облако не подключён. Используйте локальную зашифрованную копию или синхронизацию через папку.</string>
     <string name="saf_folder_saved">Папка для шифрованной синхронизации сохранена</string>
     <string name="sync_completed">Шифрованная синхронизация завершена</string>
     <string name="sync_failed">Не удалось выполнить синхронизацию</string>

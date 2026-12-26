@@ -36,17 +36,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import java.util.Locale
 import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
-import team.pharos.design.components.PharosSupportBanner
+import team.pharos.design.components.PharosUpdatesSettingsSection
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -65,6 +68,23 @@ private const val SPEED_DIAL_SLOT_COUNT = 9
 private const val SUPPORT_DOMAIN_PREFIX = "app."
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 
+@Composable
+private fun rememberIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
+}
+
+private fun settingsText(isRu: Boolean, ru: String, en: String): String =
+    if (isRu) ru else en
+
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun DialerSettingsScreen(
     editionLabel: String,
@@ -90,11 +110,25 @@ fun DialerSettingsScreen(
     onOpenAuditLog: () -> Unit,
     onOpenSupportUrl: () -> Unit,
     onOpenAbout: () -> Unit,
-    showSupportBanner: Boolean,
-    onSupportBannerLater: () -> Unit,
-    onSupportBannerDismissForever: () -> Unit,
-    modifier: Modifier = Modifier
+    showSupportBanner: Boolean = false,
+    onSupportBannerLater: () -> Unit = {},
+    onSupportBannerDismissForever: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    recordingRulesCount: Int = 0,
+    onOpenRecordingRules: () -> Unit = {},
+    onOpenHelpGuide: () -> Unit = {},
+    isOfflineEdition: Boolean = false,
+    updateIntervalDays: Int = 7,
+    updateLastCheckedMillis: Long = 0L,
+    isCheckingUpdate: Boolean = false,
+    updateStatusMessage: String? = null,
+    onUpdateIntervalChange: (Int) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
 ) {
+    val haptics = rememberPharosHaptics()
+    val isRu = rememberIsRussian()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -105,54 +139,105 @@ fun DialerSettingsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
-        if (showSupportBanner) {
-            PharosSupportBanner(
-                title = stringResource(R.string.support_banner_title),
-                body = stringResource(R.string.support_banner_body),
-                ctaLabel = stringResource(R.string.support_banner_cta),
-                dismissLabel = stringResource(R.string.support_banner_dismiss_forever),
-                onSupport = onOpenSupportUrl,
-                onDismissForever = onSupportBannerDismissForever,
-                onLater = onSupportBannerLater
-            )
-        }
+        // (1) Appearance
+        AppearanceSection(
+            themeMode = themeMode,
+            onThemeModeChange = { mode ->
+                haptics.tick()
+                onThemeModeChange(mode)
+            },
+            dynamicColor = dynamicColor,
+            onDynamicColorChange = { enabled ->
+                haptics.tick()
+                onDynamicColorChange(enabled)
+            },
+            hapticsEnabled = hapticsEnabled,
+            onHapticsEnabledChange = { enabled ->
+                haptics.tick()
+                onHapticsEnabledChange(enabled)
+            }
+        )
 
+        // (2) Phone & SIM + Call Recording
         PhoneAndSimSection(
             isDefaultDialer = isDefaultDialer,
             simAccounts = simAccounts,
             selectedSimIndex = selectedSimIndex,
-            onSelectSimIndex = onSelectSimIndex,
+            onSelectSimIndex = { index ->
+                haptics.tick()
+                onSelectSimIndex(index)
+            },
             speedDialCount = speedDialCount,
             blocklistCount = blocklistCount,
-            onRequestDefaultDialer = onRequestDefaultDialer,
-            onOpenSpeedDial = onOpenSpeedDial,
-            onOpenBlocklist = onOpenBlocklist
+            onRequestDefaultDialer = {
+                haptics.tick()
+                onRequestDefaultDialer()
+            },
+            onOpenSpeedDial = {
+                haptics.tick()
+                onOpenSpeedDial()
+            },
+            onOpenBlocklist = {
+                haptics.tick()
+                onOpenBlocklist()
+            }
         )
 
         CallRecordingSection(
+            isRu = isRu,
             recordingConfig = recordingConfig,
-            onOpenDiagnostic = onOpenDiagnostic
+            recordingRulesCount = recordingRulesCount,
+            onOpenDiagnostic = {
+                haptics.tick()
+                onOpenDiagnostic()
+            },
+            onOpenRecordingRules = {
+                haptics.tick()
+                onOpenRecordingRules()
+            }
         )
 
-        AppearanceSection(
-            themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
-            dynamicColor = dynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
-            hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = onHapticsEnabledChange
-        )
-
+        // (3) Privacy & Data + Updates
         SyncAndPrivacySection(
-            onOpenCloudSync = onOpenCloudSync,
-            onOpenAuditLog = onOpenAuditLog
+            isRu = isRu,
+            onOpenCloudSync = {
+                haptics.tick()
+                onOpenCloudSync()
+            },
+            onOpenAuditLog = {
+                haptics.tick()
+                onOpenAuditLog()
+            }
         )
 
+        PharosUpdatesSettingsSection(
+            isOfflineEdition = isOfflineEdition,
+            intervalDays = updateIntervalDays,
+            lastCheckedMillis = updateLastCheckedMillis,
+            isChecking = isCheckingUpdate,
+            statusMessage = updateStatusMessage,
+            onIntervalChange = onUpdateIntervalChange,
+            onCheckNow = onCheckUpdateNow,
+            onOpenReleasesPage = onOpenReleasesPage
+        )
+
+        // (4) Support & About
         ProjectAndSupportSection(
+            isRu = isRu,
             editionLabel = editionLabel,
             versionName = versionName,
-            onOpenSupportUrl = onOpenSupportUrl,
-            onOpenAbout = onOpenAbout
+            onOpenHelpGuide = {
+                haptics.tick()
+                onOpenHelpGuide()
+            },
+            onOpenSupportUrl = {
+                haptics.tick()
+                onOpenSupportUrl()
+            },
+            onOpenAbout = {
+                haptics.tick()
+                onOpenAbout()
+            }
         )
     }
 }
@@ -302,8 +387,11 @@ private fun DefaultSimRow(
 
 @Composable
 private fun CallRecordingSection(
+    isRu: Boolean,
     recordingConfig: RecordingConfig,
-    onOpenDiagnostic: () -> Unit
+    recordingRulesCount: Int,
+    onOpenDiagnostic: () -> Unit,
+    onOpenRecordingRules: () -> Unit
 ) {
     val modeLabel = when (recordingConfig.autoRecordMode) {
         AutoRecordMode.OFF -> stringResource(R.string.recording_mode_off)
@@ -323,6 +411,18 @@ private fun CallRecordingSection(
             ),
             trailing = { RowChevronIcon() },
             onClick = onOpenDiagnostic
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Правила записи", "Recording rules"),
+            subtitle = settingsText(
+                isRu,
+                "Белый и чёрный списки автозаписи",
+                "Allowlist and denylist rules for auto-recording"
+            ),
+            meta = if (recordingRulesCount > 0) recordingRulesCount.toString() else null,
+            trailing = { RowChevronIcon() },
+            onClick = onOpenRecordingRules
         )
     }
 }
@@ -384,10 +484,13 @@ private fun AppearanceSection(
 
 @Composable
 private fun SyncAndPrivacySection(
+    isRu: Boolean,
     onOpenCloudSync: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
-    PharosGroupedSection(title = stringResource(R.string.settings_sync_privacy_section)) {
+    PharosGroupedSection(
+        title = settingsText(isRu, "Приватность и данные", "Privacy & data")
+    ) {
         PharosListRow(
             title = stringResource(R.string.settings_cloud_sync),
             subtitle = stringResource(R.string.settings_cloud_sync_desc),
@@ -406,8 +509,10 @@ private fun SyncAndPrivacySection(
 
 @Composable
 private fun ProjectAndSupportSection(
+    isRu: Boolean,
     editionLabel: String,
     versionName: String,
+    onOpenHelpGuide: () -> Unit,
     onOpenSupportUrl: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
@@ -420,7 +525,20 @@ private fun ProjectAndSupportSection(
             ?: SUPPORT_DOMAIN_FALLBACK
     }
 
-    PharosGroupedSection(title = stringResource(R.string.settings_project_support_section)) {
+    PharosGroupedSection(
+        title = settingsText(isRu, "Поддержка и о приложении", "Support & about")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "Справка и руководство", "Help & guide"),
+            subtitle = settingsText(
+                isRu,
+                "Настройка, запись звонков, правила и приватность",
+                "Setup, call recording, rules, and privacy"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenHelpGuide
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.settings_support_desc),
@@ -444,13 +562,8 @@ private fun ProjectAndSupportSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = stringResource(R.string.settings_edition_row),
-            meta = editionLabel
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.settings_version_row),
-            meta = versionName
+            title = settingsText(isRu, "Сборка", "Build"),
+            meta = "$versionName · $editionLabel"
         )
     }
 }

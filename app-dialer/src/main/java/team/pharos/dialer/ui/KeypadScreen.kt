@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import team.pharos.common.PhoneNormalizer
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosInsetDivider
@@ -83,13 +85,13 @@ import team.pharos.dialer.telecom.SimAccountInfo
 private const val DTMF_TONE_VOLUME = 60
 private const val DTMF_TONE_DURATION_MS = 65
 private const val TABULAR_NUMBERS = "tnum"
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private val KeyHeight = 62.dp
 private val KeySpacingHorizontal = 10.dp
 private val KeySpacingVertical = 8.dp
 private val KeyShape = RoundedCornerShape(PharosCornerRadius.surface)
 private val CallButtonSize = 64.dp
-private val ActionSlotWidth = 84.dp
 private val DisplayWellHeight = 60.dp
 
 @Immutable
@@ -246,7 +248,6 @@ fun KeypadScreen(
             } else {
                 IdleKeypadHeader(
                     speedDials = uiState.speedDials,
-                    haptics = haptics,
                     onCallClick = onCallClick,
                     onLongPressSpeedDial = onLongPressSpeedDial,
                     onOpenSpeedDial = onOpenSpeedDial
@@ -258,7 +259,6 @@ fun KeypadScreen(
 
         NumberDisplayWell(
             dialInput = uiState.dialInput,
-            haptics = haptics,
             onBackspace = onBackspace,
             onClearInput = onClearInput
         )
@@ -267,7 +267,6 @@ fun KeypadScreen(
 
         DialpadGrid(
             assignedSpeedDialSlots = assignedSpeedDialSlots,
-            haptics = haptics,
             toneGenerator = toneGenerator,
             onAppendDigit = onAppendDigit,
             onLongPressSpeedDial = onLongPressSpeedDial,
@@ -280,7 +279,6 @@ fun KeypadScreen(
             dialInput = uiState.dialInput,
             simAccounts = uiState.simAccounts,
             selectedSimIndex = uiState.selectedSimIndex,
-            haptics = haptics,
             onCallClick = onCallClick,
             onSelectSimIndex = onSelectSimIndex,
             modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
@@ -291,11 +289,11 @@ fun KeypadScreen(
 @Composable
 private fun IdleKeypadHeader(
     speedDials: List<SpeedDialEntity>,
-    haptics: PharosHaptics,
     onCallClick: (String) -> Unit,
     onLongPressSpeedDial: (Int) -> Unit,
     onOpenSpeedDial: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val assigned = remember(speedDials) {
         speedDials
             .filter { it.slot in 1..9 && it.phoneNumber.isNotBlank() }
@@ -321,14 +319,8 @@ private fun IdleKeypadHeader(
                 ) { entry ->
                     SpeedDialChip(
                         entry = entry,
-                        onClick = {
-                            haptics.tick()
-                            onCallClick(entry.phoneNumber)
-                        },
-                        onLongClick = {
-                            haptics.confirm()
-                            onLongPressSpeedDial(entry.slot)
-                        }
+                        onClick = { onCallClick(entry.phoneNumber) },
+                        onLongClick = { onLongPressSpeedDial(entry.slot) }
                     )
                 }
             }
@@ -336,10 +328,7 @@ private fun IdleKeypadHeader(
         }
 
         TextButton(
-            onClick = {
-                haptics.tick()
-                onOpenSpeedDial()
-            },
+            onClick = onOpenSpeedDial,
             modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
         ) {
             Icon(
@@ -353,7 +342,8 @@ private fun IdleKeypadHeader(
                 text = stringResource(R.string.keypad_speed_dial),
                 style = MaterialTheme.typography.labelLarge,
                 color = PharosTheme.colors.accentInk,
-                maxLines = 1
+                maxLines = if (isLargeFontScale) 2 else 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -363,7 +353,7 @@ private fun IdleKeypadHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = if (isLargeFontScale) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = PharosSpacing.xl,
@@ -382,18 +372,24 @@ private fun SpeedDialChip(
     onLongClick: () -> Unit
 ) {
     val label = entry.displayName.trim().ifEmpty { PhoneNormalizer.format(entry.phoneNumber) }
+    val slotLabel = stringResource(R.string.speed_dial_slot_label, entry.slot)
+    val callLabel = stringResource(R.string.action_call)
+    val speedDialLabel = stringResource(R.string.keypad_speed_dial)
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .widthIn(max = 168.dp)
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .widthIn(max = 180.dp)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
             .background(PharosTheme.colors.surfaceSubtle)
             .combinedClickable(
                 role = Role.Button,
+                onClickLabel = callLabel,
+                onLongClickLabel = speedDialLabel,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            .semantics { contentDescription = "$slotLabel: $label" }
+            .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -441,10 +437,7 @@ private fun T9ResultsArea(
         ) { index, result ->
             T9MatchRow(
                 result = result,
-                onClick = {
-                    haptics.tick()
-                    onCallClick(result.matchedPhone)
-                }
+                onClick = { onCallClick(result.matchedPhone) }
             )
             if (index < results.lastIndex) {
                 PharosInsetDivider()
@@ -482,6 +475,7 @@ private fun T9MatchRow(
     onClick: () -> Unit
 ) {
     val colors = PharosTheme.colors
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val displayName = result.contact.displayName
     val highlightedName = remember(displayName, result.highlightRanges, colors.accentSoft, colors.accentInk) {
         buildHighlightedName(
@@ -519,14 +513,14 @@ private fun T9MatchRow(
                 text = highlightedName,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = formattedPhone,
                 style = PharosTextStyles.tabularNumberBody,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -547,30 +541,59 @@ private fun QuickDialActionsRow(
     onAddContactClick: (String) -> Unit,
     onSmsClick: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-    ) {
-        QuickActionPill(
-            icon = Icons.Rounded.PersonAdd,
-            label = stringResource(R.string.action_add_contact),
-            onClick = {
-                haptics.tick()
-                onAddContactClick(dialInput)
-            },
-            modifier = Modifier.weight(1f)
-        )
-        QuickActionPill(
-            icon = Icons.Rounded.Sms,
-            label = stringResource(R.string.action_message),
-            onClick = {
-                haptics.tick()
-                onSmsClick(dialInput)
-            },
-            modifier = Modifier.weight(1f)
-        )
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    if (isLargeFontScale) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            QuickActionPill(
+                icon = Icons.Rounded.PersonAdd,
+                label = stringResource(R.string.action_add_contact),
+                onClick = {
+                    haptics.tick()
+                    onAddContactClick(dialInput)
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            QuickActionPill(
+                icon = Icons.Rounded.Sms,
+                label = stringResource(R.string.action_message),
+                onClick = {
+                    haptics.tick()
+                    onSmsClick(dialInput)
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            QuickActionPill(
+                icon = Icons.Rounded.PersonAdd,
+                label = stringResource(R.string.action_add_contact),
+                onClick = {
+                    haptics.tick()
+                    onAddContactClick(dialInput)
+                },
+                modifier = Modifier.weight(1f)
+            )
+            QuickActionPill(
+                icon = Icons.Rounded.Sms,
+                label = stringResource(R.string.action_message),
+                onClick = {
+                    haptics.tick()
+                    onSmsClick(dialInput)
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -581,6 +604,7 @@ private fun QuickActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -602,8 +626,8 @@ private fun QuickActionPill(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = if (isLargeFontScale) 2 else 1,
+            softWrap = isLargeFontScale,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -613,7 +637,6 @@ private fun QuickActionPill(
 @Composable
 private fun NumberDisplayWell(
     dialInput: String,
-    haptics: PharosHaptics,
     onBackspace: () -> Unit,
     onClearInput: () -> Unit
 ) {
@@ -662,14 +685,8 @@ private fun NumberDisplayWell(
                         role = Role.Button,
                         onClickLabel = backspaceLabel,
                         onLongClickLabel = clearLabel,
-                        onClick = {
-                            haptics.tick()
-                            onBackspace()
-                        },
-                        onLongClick = {
-                            haptics.warning()
-                            onClearInput()
-                        }
+                        onClick = onBackspace,
+                        onLongClick = onClearInput
                     )
                     .semantics { contentDescription = backspaceLabel },
                 contentAlignment = Alignment.Center
@@ -690,7 +707,6 @@ private fun NumberDisplayWell(
 @Composable
 private fun DialpadGrid(
     assignedSpeedDialSlots: Set<Int>,
-    haptics: PharosHaptics,
     toneGenerator: ToneGenerator?,
     onAppendDigit: (Char) -> Unit,
     onLongPressSpeedDial: (Int) -> Unit,
@@ -711,22 +727,15 @@ private fun DialpadGrid(
                         key = key,
                         hasSpeedDial = hasSpeedDial,
                         onClick = {
-                            haptics.tick()
                             runCatching { toneGenerator?.startTone(key.toneType, DTMF_TONE_DURATION_MS) }
                             onAppendDigit(key.primary)
                         },
                         onLongClick = when {
                             key.longPressAppend != null -> {
-                                {
-                                    haptics.confirm()
-                                    onAppendDigit(key.longPressAppend)
-                                }
+                                { onAppendDigit(key.longPressAppend) }
                             }
                             key.speedDialSlot != null -> {
-                                {
-                                    haptics.confirm()
-                                    onLongPressSpeedDial(key.speedDialSlot)
-                                }
+                                { onLongPressSpeedDial(key.speedDialSlot) }
                             }
                             else -> null
                         },
@@ -747,14 +756,20 @@ private fun DialpadKeyButton(
     onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val labelDescription = remember(key) {
-        buildString {
-            append(key.primary)
-            if (key.latinLetters.isNotEmpty()) {
-                append(' ')
-                append(key.latinLetters)
-            }
-        }
+    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
+    val speedDialLabel = stringResource(R.string.keypad_speed_dial)
+    val labelDescription = remember(key, hasSpeedDial, isRu, speedDialLabel) {
+        buildKeypadKeyContentDescription(
+            key = key,
+            hasSpeedDial = hasSpeedDial,
+            isRu = isRu,
+            speedDialLabel = speedDialLabel
+        )
+    }
+    val longClickLabel = when {
+        key.longPressAppend == '+' -> if (isRu) "Плюс" else "Plus"
+        key.speedDialSlot != null -> speedDialLabel
+        else -> null
     }
 
     Box(
@@ -764,6 +779,7 @@ private fun DialpadKeyButton(
             .background(PharosTheme.colors.surfaceSubtle)
             .combinedClickable(
                 role = Role.Button,
+                onLongClickLabel = longClickLabel,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -787,7 +803,7 @@ private fun DialpadKeyButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            val density = androidx.compose.ui.platform.LocalDensity.current
+            val density = LocalDensity.current
             val primaryScale = (density.fontScale.coerceAtMost(1.3f) / density.fontScale)
             val subScale = (density.fontScale.coerceAtMost(1.25f) / density.fontScale)
             Text(
@@ -863,7 +879,6 @@ private fun BottomCallBar(
     dialInput: String,
     simAccounts: List<SimAccountInfo>,
     selectedSimIndex: Int,
-    haptics: PharosHaptics,
     onCallClick: (String) -> Unit,
     onSelectSimIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -873,29 +888,23 @@ private fun BottomCallBar(
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         Box(
-            modifier = Modifier.width(ActionSlotWidth),
+            modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart
         ) {
             if (simAccounts.size > 1) {
                 SimSelectorChip(
                     simAccounts = simAccounts,
                     selectedSimIndex = selectedSimIndex,
-                    onSelectSimIndex = { idx ->
-                        haptics.tick()
-                        onSelectSimIndex(idx)
-                    }
+                    onSelectSimIndex = onSelectSimIndex
                 )
             }
         }
 
         Surface(
-            onClick = {
-                haptics.confirm()
-                onCallClick(dialInput)
-            },
+            onClick = { onCallClick(dialInput) },
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -912,7 +921,7 @@ private fun BottomCallBar(
             }
         }
 
-        Spacer(modifier = Modifier.width(ActionSlotWidth))
+        Spacer(modifier = Modifier.weight(1f))
     }
 }
 
@@ -923,22 +932,32 @@ private fun SimSelectorChip(
     onSelectSimIndex: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
     val safeIndex = selectedSimIndex.coerceIn(0, simAccounts.lastIndex)
     val activeSim = simAccounts[safeIndex]
     val displaySimName = activeSim.label.removePrefix("SIM").trim().ifEmpty { (safeIndex + 1).toString() }
     val chipText = stringResource(R.string.keypad_sim_label, displaySimName)
+    val simChipContentDescription = if (isRu) {
+        "Выбор SIM: $chipText"
+    } else {
+        "Select SIM: $chipText"
+    }
 
     Box {
         Row(
             modifier = Modifier
-                .defaultMinSize(minHeight = 40.dp)
+                .defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
                 .clip(RoundedCornerShape(PharosCornerRadius.pill))
                 .background(PharosTheme.colors.accentSoft)
                 .clickable(
                     role = Role.Button,
                     onClick = { expanded = true }
                 )
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .semantics { contentDescription = simChipContentDescription }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -986,6 +1005,34 @@ private fun SimSelectorChip(
                 )
             }
         }
+    }
+}
+
+private fun buildKeypadKeyContentDescription(
+    key: KeypadKey,
+    hasSpeedDial: Boolean,
+    isRu: Boolean,
+    speedDialLabel: String
+): String = buildString {
+    append(key.primary)
+    when {
+        key.isVoicemailKey -> append(if (isRu) ", голосовая почта" else ", voicemail")
+        key.primary == '*' -> append(if (isRu) ", звёздочка" else ", star")
+        key.primary == '#' -> append(if (isRu) ", решётка" else ", hash")
+        else -> {
+            if (key.latinLetters.isNotEmpty()) {
+                append(", ")
+                append(key.latinLetters)
+            }
+            if (key.cyrillicLetters.isNotEmpty()) {
+                append(", ")
+                append(key.cyrillicLetters)
+            }
+        }
+    }
+    if (hasSpeedDial) {
+        append(", ")
+        append(speedDialLabel)
     }
 }
 

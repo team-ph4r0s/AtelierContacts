@@ -216,4 +216,95 @@ class BlocklistCodecTest {
         val decoded = BlocklistCodec.decodePlainLines(manyLines)
         assertEquals(BlocklistCodec.MAX_RULES, decoded.size)
     }
+
+    @Test
+    fun decodeJson_normalizesExactRussianAndShortServiceNumbers() {
+        val json = """
+            [
+              {"pattern": "8 (999) 123-45-67", "matchType": "EXACT", "label": "RU trunk"},
+              {"pattern": "+7 999 123-45-67", "matchType": "EXACT", "label": "RU e164"},
+              {"pattern": "999-123-45-67", "matchType": "EXACT", "label": "RU national"},
+              {"pattern": "112", "matchType": "EXACT", "label": "Service"}
+            ]
+        """.trimIndent()
+
+        val decoded = BlocklistCodec.decodeJson(json)
+        assertEquals(4, decoded.size)
+        assertEquals("+79991234567", decoded[0].pattern)
+        assertEquals("+79991234567", decoded[1].pattern)
+        assertEquals("+79991234567", decoded[2].pattern)
+        assertEquals("112", decoded[3].pattern)
+    }
+
+    @Test
+    fun decodeJson_rejectsGarbageAndFormulaLikePatterns() {
+        val json = """
+            [
+              {"pattern": "hello", "matchType": "EXACT", "label": "Word"},
+              {"pattern": "=SUM(A1:A2)", "matchType": "EXACT", "label": "Formula"},
+              {"pattern": "+cmd|' /C calc'!A0", "matchType": "EXACT", "label": "DDE"},
+              {"pattern": "@12345", "matchType": "EXACT", "label": "At formula"},
+              {"pattern": "+7999abc4567", "matchType": "EXACT", "label": "Mixed"},
+              {"pattern": "8495=1", "matchType": "PREFIX", "label": "Bad prefix"},
+              {"pattern": "7+999", "matchType": "PREFIX", "label": "Mid plus"},
+              {"pattern": "+7999*abc", "matchType": "MASK", "label": "Bad mask"},
+              {"pattern": "+79991112233", "matchType": "EXACT", "label": "Safe"}
+            ]
+        """.trimIndent()
+
+        val decoded = BlocklistCodec.decodeJson(json)
+        assertEquals(1, decoded.size)
+        assertEquals("+79991112233", decoded[0].pattern)
+        assertEquals("Safe", decoded[0].label)
+    }
+
+    @Test
+    fun decodeJson_stripsUtf8BomCapsLabelAndStaysIdempotent() {
+        val longLabel = "A".repeat(BlocklistCodec.MAX_LABEL_LENGTH + 40)
+        val jsonWithBom = "\uFEFF" + """
+            [
+              {"pattern": "8 (495) 000-11-22", "matchType": "EXACT", "label": "$longLabel", "isAllowlist": true},
+              {"pattern": "+7812", "matchType": "PREFIX", "label": "=cmd|' /C calc'!A0", "isAllowlist": false},
+              {"pattern": "+7999*42", "matchType": "MASK", "label": "Mask", "isAllowlist": false}
+            ]
+        """.trimIndent()
+
+        val firstPass = BlocklistCodec.decodeJson(jsonWithBom)
+        assertEquals(3, firstPass.size)
+        assertEquals("+74950001122", firstPass[0].pattern)
+        assertEquals(BlocklistCodec.MAX_LABEL_LENGTH, firstPass[0].label.length)
+        assertEquals("=cmd|' /C calc'!A0", firstPass[1].label)
+
+        val firstEncoded = BlocklistCodec.encodeJson(firstPass)
+        val secondPass = BlocklistCodec.decodeJson(firstEncoded)
+        val secondEncoded = BlocklistCodec.encodeJson(secondPass)
+
+        assertEquals(firstPass, secondPass)
+        assertEquals(firstEncoded, secondEncoded)
+    }
+
+    @Test
+    fun decodePlainLines_stripsUtf8BomAndRejectsFormulaAndGarbageLines() {
+        val raw = "\uFEFF" + """
+            # header
+            =1+1
+            =SUM(A1:A2)
+            +cmd|' /C calc'!A0
+            @pharos
+            not-a-phone-number
+            DROP TABLE blocklist;
+            8-916-555-01-99
+            +7999*00??
+            112
+        """.trimIndent()
+
+        val decoded = BlocklistCodec.decodePlainLines(raw)
+        assertEquals(3, decoded.size)
+        assertEquals("+79165550199", decoded[0].pattern)
+        assertEquals(BlockMatchType.EXACT, decoded[0].matchType)
+        assertEquals("+7999*00??", decoded[1].pattern)
+        assertEquals(BlockMatchType.MASK, decoded[1].matchType)
+        assertEquals("112", decoded[2].pattern)
+        assertEquals(BlockMatchType.EXACT, decoded[2].matchType)
+    }
 }

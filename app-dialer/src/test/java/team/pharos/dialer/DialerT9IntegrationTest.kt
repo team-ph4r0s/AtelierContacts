@@ -123,4 +123,98 @@ class DialerT9IntegrationTest {
         assertEquals(2, limited.size)
         assertTrue(DialerT9Engine.matchContacts("4225", manyIvans, limit = 0).isEmpty())
     }
+
+    @Test
+    fun ruPrefixQuery_matchesNormalizedPlusSevenAndEightNumbers() {
+        val byTrunkPrefix = DialerT9Engine.matchContacts(
+            query = "8900",
+            contacts = sampleContacts
+        )
+        assertEquals(listOf(1L), byTrunkPrefix.map { it.contact.contactId })
+        assertEquals("+7 (900) 111-22-33", byTrunkPrefix.first().matchedPhone)
+
+        val byCountryPrefix = DialerT9Engine.matchContacts(
+            query = "7999",
+            contacts = sampleContacts
+        )
+        assertEquals(listOf(3L), byCountryPrefix.map { it.contact.contactId })
+        assertEquals("8 (999) 123-45-67", byCountryPrefix.first().matchedPhone)
+
+        val byPlusPrefix = DialerT9Engine.matchContacts(
+            query = "+7999",
+            contacts = sampleContacts
+        )
+        assertEquals(listOf(3L), byPlusPrefix.map { it.contact.contactId })
+
+        val byExactRuEquivalent = DialerT9Engine.matchContacts(
+            query = "89001112233",
+            contacts = sampleContacts
+        )
+        assertEquals(listOf(1L), byExactRuEquivalent.map { it.contact.contactId })
+
+        // Leading +8 must not rewrite to +7 for a +7 contact.
+        val invalidPlusEight = DialerT9Engine.matchContacts(
+            query = "+8900",
+            contacts = listOf(sampleContacts[0])
+        )
+        assertTrue(invalidPlusEight.isEmpty())
+    }
+
+    @Test
+    fun cyrillicT9Query_matchesSecondWordInitialsAndYoLetter() {
+        assertEquals("73356", T9Matcher.toDigits("Фёдор"))
+        assertEquals("536652", T9Matcher.toDigits("Петров"))
+        assertEquals("6545452", T9Matcher.toDigits("Соколов"))
+
+        val bySurname = DialerT9Engine.matchContacts(
+            query = "6545",
+            contacts = sampleContacts
+        )
+        assertEquals(listOf(3L), bySurname.map { it.contact.contactId })
+
+        val byInitials = DialerT9Engine.matchContacts(
+            query = "45",
+            contacts = listOf(sampleContacts[0])
+        )
+        assertEquals(listOf(1L), byInitials.map { it.contact.contactId })
+        assertEquals(listOf(0..0, 5..5), byInitials.first().highlightRanges)
+    }
+
+    @Test
+    fun latinT9Query_matchesSecondWordAndOrganizationFallback() {
+        val withOrg = sampleContacts + DialerContactInfo(
+            contactId = 6L,
+            displayName = "Alex Kim",
+            phones = listOf("+7 (901) 222-33-44"),
+            organization = "Pharos Labs"
+        )
+
+        val bySecondWord = DialerT9Engine.matchContacts(
+            query = "675682",
+            contacts = withOrg
+        )
+        assertEquals(listOf(2L), bySecondWord.map { it.contact.contactId })
+
+        val byOrg = DialerT9Engine.matchContacts(
+            query = "pharos",
+            contacts = withOrg
+        )
+        assertEquals(listOf(6L), byOrg.map { it.contact.contactId })
+    }
+
+    @Test
+    fun multiPhoneContact_selectsMatchingPhoneForRuPrefix() {
+        val multiPhone = DialerContactInfo(
+            contactId = 10L,
+            displayName = "Олег Тест",
+            phones = listOf("+7 (495) 111-22-33", "+7 (903) 777-88-99")
+        )
+
+        val results = DialerT9Engine.matchContacts(
+            query = "8903",
+            contacts = listOf(multiPhone)
+        )
+        assertEquals(1, results.size)
+        assertEquals("+7 (903) 777-88-99", results.first().matchedPhone)
+    }
 }

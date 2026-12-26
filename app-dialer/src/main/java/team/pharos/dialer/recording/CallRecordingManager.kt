@@ -59,7 +59,7 @@ class CallRecordingManager(context: Context) {
             _recordingState.value = RecordingState(
                 status = RecordingStatus.ERROR,
                 activeCallId = callId,
-                errorMessage = "Microphone permission is required to record calls."
+                errorMessage = localizedMicPermissionRequired()
             )
             return
         }
@@ -76,7 +76,10 @@ class CallRecordingManager(context: Context) {
                 status = RecordingStatus.ERROR,
                 activeCallId = callId,
                 tierUsed = effectiveTier,
-                errorMessage = "Unable to allocate temporary recording file."
+                errorMessage = localized(
+                    "Не удалось создать временный файл для записи.",
+                    "Unable to create a temporary recording file."
+                )
             )
             return
         }
@@ -106,7 +109,7 @@ class CallRecordingManager(context: Context) {
                 return@launch
             }
 
-            val startResult = runCatching {
+            val startResult = try {
                 recorder.start(
                     outputFile = tempFile,
                     format = format,
@@ -116,7 +119,17 @@ class CallRecordingManager(context: Context) {
                     onLevelUpdate = { level -> updateAudioLevel(callId, level) },
                     onSilenceWarning = { isSilent -> updateSilenceWarning(callId, isSilent) }
                 )
-            }.getOrElse { error -> Result.failure(error) }
+            } catch (ce: CancellationException) {
+                recorder.secureWipeAndDelete(tempFile)
+                synchronized(sessionLock) {
+                    if (activeSession === session) activeSession = null
+                    if (startJob === currentJob) startJob = null
+                }
+                stopFgsIfIdle()
+                throw ce
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
 
             if (startResult.isFailure) {
                 val shouldReportError = synchronized(sessionLock) {
@@ -132,12 +145,19 @@ class CallRecordingManager(context: Context) {
                 recorder.secureWipeAndDelete(tempFile)
                 if (shouldReportError) {
                     CallRecordingForegroundService.stop(appContext)
+                    val failureMessage = if (startResult.exceptionOrNull() is SecurityException) {
+                        localizedMicPermissionRequired()
+                    } else {
+                        localized(
+                            "Не удалось начать запись разговора.",
+                            "Failed to start call recording."
+                        )
+                    }
                     _recordingState.value = RecordingState(
                         status = RecordingStatus.ERROR,
                         activeCallId = callId,
                         tierUsed = effectiveTier,
-                        errorMessage = startResult.exceptionOrNull()?.message
-                            ?: "Failed to start call recording."
+                        errorMessage = failureMessage
                     )
                 }
                 return@launch
@@ -325,7 +345,7 @@ class CallRecordingManager(context: Context) {
                     }
                     when (val validation = RecordingFileValidator.validate(targetFile, completed.format, durationMs)) {
                         is RecordingValidationResult.Invalid -> {
-                            failureMessage = validation.reason
+                            failureMessage = localizedValidationError(validation.reason)
                         }
                         is RecordingValidationResult.Valid -> {
                             val sealResult = encryptedStore.sealAndSave(
@@ -340,16 +360,21 @@ class CallRecordingManager(context: Context) {
                                 waveformPeaks = completed.waveformPeaks
                             )
                             if (sealResult.isFailure) {
-                                failureMessage = sealResult.exceptionOrNull()?.message
-                                    ?: "Failed to encrypt and save recording."
+                                failureMessage = localized(
+                                    "Не удалось зашифровать и сохранить запись.",
+                                    "Failed to encrypt and save recording."
+                                )
                             }
                         }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (error: Exception) {
-                failureMessage = error.message ?: "Failed to finalize recording."
+            } catch (_: Exception) {
+                failureMessage = localized(
+                    "Не удалось завершить сохранение записи.",
+                    "Failed to finalize recording."
+                )
             } finally {
                 if (completedTempFile != null) {
                     recorder.secureWipeAndDelete(completedTempFile)
@@ -491,19 +516,50 @@ class CallRecordingManager(context: Context) {
         }
     }
 
-    private fun localizedSilenceWarningMessage(): String {
+    private fun localizedSilenceWarningMessage(): String = localized(
+        "Обнаружена тишина — проверьте микрофон или громкую связь.",
+        "Silence detected — audio source may be muted by the device."
+    )
+
+    private fun localizedMicPermissionRequired(): String = localized(
+        "Для записи разговоров требуется разрешение на микрофон.",
+        "Microphone permission is required to record calls."
+    )
+
+    private fun localizedValidationError(reason: String): String {
+        val lower = reason.lowercase(Locale.ROOT)
+        return when {
+            "too short" in lower -> localized(
+                "Запись слишком короткая, чтобы сохранить её.",
+                "Recording is too short to save."
+            )
+            "empty" in lower || "insufficient" in lower || "too small" in lower -> localized(
+                "Не удалось записать достаточно звука.",
+                "Not enough audio was captured to save the recording."
+            )
+            "missing" in lower || "unreadable" in lower -> localized(
+                "Файл записи недоступен.",
+                "Recording file could not be read."
+            )
+            else -> localized(
+                "Файл записи повреждён или записан не полностью.",
+                "Recording file appears incomplete or damaged."
+            )
+        }
+    }
+
+    private fun isRussianLocale(): Boolean {
         val locale: Locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             appContext.resources.configuration.locales.get(0) ?: Locale.getDefault()
         } else {
             @Suppress("DEPRECATION")
             appContext.resources.configuration.locale ?: Locale.getDefault()
         }
-        return if (locale.language.equals("ru", ignoreCase = true)) {
-            "Обнаружена тишина — проверьте микрофон или громкую связь."
-        } else {
-            "Silence detected — audio source may be muted by the device."
-        }
+        return locale.language.equals("ru", ignoreCase = true)
     }
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     private fun createTempRecordingFile(format: RecordingFormat): File? =
         runCatching {

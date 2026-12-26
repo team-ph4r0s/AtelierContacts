@@ -52,6 +52,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,12 +81,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -109,13 +113,25 @@ import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
 import team.pharos.sync.ui.WebDavDialog
 import team.pharos.sync.ui.WebDavTestState
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val PERMISSION_PREFS_NAME = "pharos_dialer_permissions"
 private const val KEY_RUNTIME_PERMISSIONS_REQUESTED = "runtime_permissions_requested"
 private const val RECORDING_RULE_ACTION_ALLOW = "ALLOW"
 private const val RECORDING_RULE_ACTION_DENY = "DENY"
 private const val MAX_RECORDING_RULE_LABEL_LENGTH = 80
+private const val PHAROS_DIALER_REPO_NAME = "PharosDialer"
+private const val PHAROS_DIALER_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosDialer/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosDialer/"
 private val SetDefaultChipMaxWidth = 180.dp
+
+private fun navLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language.equals("ru", ignoreCase = true)) ru else en
 
 private val DIALER_RUNTIME_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -141,6 +157,8 @@ fun PharosDialerApp(
     onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
+    val isOfflineFlavor = BuildConfig.FLAVOR == "offline"
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -149,8 +167,8 @@ fun PharosDialerApp(
     val blocklistRules by viewModel.blocklistRules.collectAsStateWithLifecycle()
     val blockHiddenNumbers by viewModel.blockHiddenNumbers.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
-    val dialerDao = remember(context) {
-        PharosDialerDatabase.getInstance(context.applicationContext ?: context).dialerDao()
+    val dialerDao = remember(appContext) {
+        PharosDialerDatabase.getInstance(appContext).dialerDao()
     }
     val recordingRules by remember(dialerDao) {
         dialerDao.observeRecordingRules()
@@ -161,6 +179,25 @@ fun PharosDialerApp(
     val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
     val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
 
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_DIALER_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = team.pharos.sync.network.PersistentNetworkAudit.getOrCreate(appContext)
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+
     var showSpeedDialSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
@@ -168,6 +205,7 @@ fun PharosDialerApp(
     var showDiagnostic by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showConflictsSheet by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
     var webDavTestState by remember { mutableStateOf<WebDavTestState>(WebDavTestState.Idle) }
@@ -187,11 +225,13 @@ fun PharosDialerApp(
         showDiagnostic = false
         showCloudSync = false
         showAuditLog = false
+        showHelpGuide = false
         showConflictsSheet = false
         showWebDavDialog = false
         webDavTestState = WebDavTestState.Idle
         showPassphraseDialog = false
         syncAfterPassphrase = false
+        pendingUpdateRelease = null
         activePlayerRecordingId = null
     }
 
@@ -356,6 +396,86 @@ fun PharosDialerApp(
             permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
             runCatching { permissionLauncher.launch(DIALER_RUNTIME_PERMISSIONS) }
                 .onFailure { permissionLaunchInFlight = false }
+        }
+    }
+
+    val showNotice: (String) -> Unit = { message ->
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+    val updateUpToDateMsg = navLocalized(
+        "Установлена актуальная версия",
+        "You're up to date"
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        "Проверка обновлений отключена в офлайн-версии",
+        "Update checks are disabled in the offline edition"
+    )
+    val updateCheckFailedMsg = navLocalized(
+        "Не удалось проверить обновления. Попробуйте позже.",
+        "Could not check for updates. Please try again later."
+    )
+    val updateSkippedMsg = navLocalized(
+        "Проверка обновлений пропущена по расписанию",
+        "Update check skipped by schedule"
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        "Недопустимая ссылка на релиз",
+        "Invalid release link"
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    "Доступно обновление: $versionLabel",
+                    "Update available: $versionLabel"
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showNotice(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showNotice(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    updateChecker.checkIfScheduled(updatePreferences)
+                }
+                latestHandleUpdateOutcome(outcome, false)
+            } finally {
+                isCheckingUpdate = false
+            }
         }
     }
 
@@ -647,6 +767,13 @@ fun PharosDialerApp(
             }
         }
 
+        showHelpGuide -> {
+            BackHandler { showHelpGuide = false }
+            DialerHelpGuideScreen(
+                onBack = { showHelpGuide = false }
+            )
+        }
+
         else -> {
             PharosScaffold(
                 topBar = {
@@ -803,11 +930,9 @@ fun PharosDialerApp(
                                 isDefaultDialer = uiState.isDefaultDialer,
                                 simAccounts = uiState.simAccounts,
                                 selectedSimIndex = uiState.selectedSimIndex,
-                                onSelectSimIndex = { index ->
-                                    haptics.tick()
-                                    viewModel.selectSimIndex(index)
-                                },
+                                onSelectSimIndex = viewModel::selectSimIndex,
                                 recordingConfig = recordingConfig,
+                                recordingRulesCount = recordingRules.size,
                                 blocklistCount = blocklistRules.size,
                                 speedDialCount = uiState.speedDials.size,
                                 themeMode = themeMode,
@@ -816,42 +941,55 @@ fun PharosDialerApp(
                                 onDynamicColorChange = onDynamicColorChange,
                                 hapticsEnabled = hapticsEnabled,
                                 onHapticsEnabledChange = onHapticsEnabledChange,
-                                onRequestDefaultDialer = {
-                                    haptics.tick()
-                                    requestDefaultDialer()
-                                },
-                                onOpenDiagnostic = {
-                                    haptics.tick()
-                                    showDiagnostic = true
-                                },
-                                onOpenBlocklist = {
-                                    haptics.tick()
-                                    showBlocklist = true
-                                },
-                                onOpenSpeedDial = {
-                                    haptics.tick()
-                                    showSpeedDialSheet = true
-                                },
+                                onRequestDefaultDialer = requestDefaultDialer,
+                                onOpenDiagnostic = { showDiagnostic = true },
+                                onOpenRecordingRules = { showRecordingRules = true },
+                                onOpenBlocklist = { showBlocklist = true },
+                                onOpenSpeedDial = { showSpeedDialSheet = true },
                                 onOpenCloudSync = {
-                                    haptics.tick()
                                     viewModel.refreshSyncSetupState()
                                     showCloudSync = true
                                 },
-                                onOpenAuditLog = {
-                                    haptics.tick()
-                                    showAuditLog = true
+                                onOpenAuditLog = { showAuditLog = true },
+                                onOpenHelpGuide = { showHelpGuide = true },
+                                isOfflineEdition = isOfflineFlavor,
+                                updateIntervalDays = updateIntervalDays,
+                                updateLastCheckedMillis = updateLastCheckedMillis,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusMessage = updateStatusMessage,
+                                onUpdateIntervalChange = { days ->
+                                    updatePreferences.setIntervalDays(days)
+                                    updateIntervalDays = updatePreferences.getIntervalDays()
+                                },
+                                onCheckUpdateNow = {
+                                    if (isOfflineFlavor) {
+                                        updateStatusMessage = updateOfflineDisabledMsg
+                                    } else if (!isCheckingUpdate) {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            try {
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    val result = updateChecker.checkForUpdate()
+                                                    if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                        updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                    }
+                                                    result
+                                                }
+                                                latestHandleUpdateOutcome(outcome, true)
+                                            } finally {
+                                                isCheckingUpdate = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenReleasesPage = {
+                                    openLinkWithFallback(PHAROS_DIALER_RELEASES_URL)
                                 },
                                 onOpenSupportUrl = { openLinkWithFallback(SupportLinks.DONATION_URL) },
                                 onOpenAbout = { showAboutSheet = true },
                                 showSupportBanner = showSupportBanner,
-                                onSupportBannerLater = {
-                                    haptics.tick()
-                                    viewModel.onSupportBannerLater()
-                                },
-                                onSupportBannerDismissForever = {
-                                    haptics.tick()
-                                    viewModel.onSupportBannerDismissForever()
-                                }
+                                onSupportBannerLater = viewModel::onSupportBannerLater,
+                                onSupportBannerDismissForever = viewModel::onSupportBannerDismissForever
                             )
                         }
                     }
@@ -893,9 +1031,9 @@ fun PharosDialerApp(
 
     if (showWebDavDialog) {
         val unavailableMessage = if (isRu) {
-            "Транспорт WebDAV не настроен в этой сборке."
+            "Подключение WebDAV пока недоступно. Используйте локальную копию или синхронизацию через папку."
         } else {
-            "WebDAV transport is not configured in this build."
+            "WebDAV connection is not available yet. Use a local backup or folder sync instead."
         }
         WebDavDialog(
             testState = webDavTestState,
@@ -976,6 +1114,33 @@ fun PharosDialerApp(
                 onCopyText = copyTextWithFeedback
             )
         }
+    }
+
+    val activeUpdateRelease = pendingUpdateRelease
+    if (activeUpdateRelease != null) {
+        PharosUpdateChangelogDialog(
+            currentVersion = BuildConfig.VERSION_NAME,
+            releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+            releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+            publishedAt = activeUpdateRelease.publishedAtIso,
+            changelogText = activeUpdateRelease.sanitizedChangelog,
+            onOpenRelease = {
+                val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                pendingUpdateRelease = null
+                if (safeUrl == null) {
+                    showNotice(updateInvalidUrlMsg)
+                } else {
+                    openLinkWithFallback(safeUrl)
+                }
+            },
+            onSkipVersion = {
+                updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                pendingUpdateRelease = null
+            },
+            onDismiss = {
+                pendingUpdateRelease = null
+            }
+        )
     }
 }
 
@@ -1254,6 +1419,30 @@ private fun hasUnreadMissedOrRejected(state: DialerUiState): Boolean =
         (entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED) &&
             !entry.isRead
     }
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = Uri.parse(trimmed)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
+}
 
 private fun Context.hasPermission(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED

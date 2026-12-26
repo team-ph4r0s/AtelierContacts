@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.common.PhoneNormalizer
 import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.components.PharosAvatar
@@ -72,6 +74,7 @@ private val SlotIconSize = 20.dp
 private val PickerAvatarSize = 38.dp
 private val PickerMaxHeight = 320.dp
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 @Composable
 fun SpeedDialSheetContent(
@@ -84,6 +87,7 @@ fun SpeedDialSheetContent(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val slotsByNumber = remember(speedDials) { speedDials.associateBy { it.slot } }
     var editingSlot by remember { mutableStateOf<Int?>(null) }
 
@@ -105,7 +109,7 @@ fun SpeedDialSheetContent(
                 text = stringResource(R.string.speed_dial_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -133,7 +137,6 @@ fun SpeedDialSheetContent(
                     },
                     onCallClick = {
                         if (assigned != null && assigned.phoneNumber.isNotBlank()) {
-                            haptics.confirm()
                             onCallSlot(assigned.phoneNumber)
                         }
                     }
@@ -153,12 +156,10 @@ fun SpeedDialSheetContent(
                 existing = slotsByNumber[activeSlot],
                 contacts = contacts,
                 onSave = { phoneNumber, displayName ->
-                    haptics.confirm()
                     onSaveSlot(activeSlot, phoneNumber, displayName)
                     editingSlot = null
                 },
                 onClear = {
-                    haptics.warning()
                     onClearSlot(activeSlot)
                     editingSlot = null
                 },
@@ -175,6 +176,7 @@ private fun SpeedDialSlotRow(
     onClick: () -> Unit,
     onCallClick: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val assignedNumber = entry?.phoneNumber?.takeIf { it.isNotBlank() }
     val isAssigned = assignedNumber != null
     val slotDescription = stringResource(R.string.speed_dial_slot_label, slot)
@@ -243,7 +245,7 @@ private fun SpeedDialSlotRow(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (!displaySubtitle.isNullOrBlank()) {
@@ -251,7 +253,7 @@ private fun SpeedDialSlotRow(
                     text = displaySubtitle,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -308,7 +310,9 @@ private fun SpeedDialSlotEditorDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
                 OutlinedTextField(
@@ -377,13 +381,17 @@ private fun SpeedDialSlotEditorDialog(
                     }
                 },
                 enabled = canSave,
-                shape = ControlShape
+                shape = ControlShape,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(stringResource(R.string.action_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }
@@ -415,6 +423,7 @@ private fun SpeedDialContactPickerDialog(
     onSelect: (phoneNumber: String, displayName: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     var query by remember { mutableStateOf("") }
     val allEntries = remember(contacts) {
         contacts.flatMap { contact ->
@@ -434,11 +443,11 @@ private fun SpeedDialContactPickerDialog(
         if (trimmed.isEmpty()) {
             allEntries
         } else {
-            val lower = trimmed.lowercase()
+            val lower = trimmed.lowercase(Locale.getDefault())
             val digits = PhoneNormalizer.searchableDigits(trimmed)
             allEntries.filter { item ->
-                item.displayName.lowercase().contains(lower) ||
-                    item.formattedPhone.lowercase().contains(lower) ||
+                item.displayName.lowercase(Locale.getDefault()).contains(lower) ||
+                    item.formattedPhone.lowercase(Locale.getDefault()).contains(lower) ||
                     (digits.isNotEmpty() && PhoneNormalizer.searchableDigits(item.phoneNumber).contains(digits))
             }
         }
@@ -456,7 +465,9 @@ private fun SpeedDialContactPickerDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
                 PharosSearchBar(
@@ -499,14 +510,14 @@ private fun SpeedDialContactPickerDialog(
                                     text = item.displayName,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                                    maxLines = if (isLargeFontScale) 2 else 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = item.formattedPhone,
                                     style = PharosTextStyles.tabularNumberCaption,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    maxLines = if (isLargeFontScale) 2 else 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -520,7 +531,10 @@ private fun SpeedDialContactPickerDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         }

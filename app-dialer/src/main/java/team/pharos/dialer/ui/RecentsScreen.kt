@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallMissed
@@ -53,8 +54,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +100,7 @@ private val SheetIconSize = 22.dp
 private val CallRowMinHeight = 64.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val MILLIS_PER_SECOND = 1000L
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private data class GroupRecordingRef(
     val recordingId: Long,
@@ -205,10 +210,7 @@ fun RecentsScreen(
 
             CallLogFilterChipRow(
                 selectedFilter = uiState.callLogFilter,
-                onSelectFilter = { filter ->
-                    haptics.tick()
-                    onSelectFilter(filter)
-                },
+                onSelectFilter = onSelectFilter,
                 modifier = Modifier.padding(top = PharosSpacing.xs, bottom = PharosSpacing.xxs)
             )
         }
@@ -255,7 +257,6 @@ fun RecentsScreen(
                             },
                             onAction = if (hasActiveFilter) {
                                 {
-                                    haptics.tick()
                                     onQueryChange("")
                                     onSelectFilter(CallLogFilter.ALL)
                                 }
@@ -286,13 +287,9 @@ fun RecentsScreen(
                                     selectedGroup = item
                                 },
                                 onCallClick = {
-                                    haptics.confirm()
                                     onCallClick(item.primary.number, null)
                                 },
-                                onOpenRecording = { recordingId ->
-                                    haptics.tick()
-                                    onOpenRecording(recordingId)
-                                }
+                                onOpenRecording = onOpenRecording
                             )
                             if (index < items.lastIndex) {
                                 PharosInsetDivider()
@@ -325,7 +322,6 @@ fun RecentsScreen(
                 onCallClick = { sim ->
                     val number = activeGroup.primary.number
                     selectedGroup = null
-                    haptics.confirm()
                     onCallClick(number, sim)
                 },
                 onSmsClick = {
@@ -342,20 +338,17 @@ fun RecentsScreen(
                 },
                 onOpenRecording = { recordingId ->
                     selectedGroup = null
-                    haptics.tick()
                     onOpenRecording(recordingId)
                 },
                 onBlockNumberClick = {
                     val number = activeGroup.primary.number
                     val label = activeGroup.primary.contactName
                     selectedGroup = null
-                    haptics.warning()
                     onBlockNumberClick(number, label)
                 },
                 onDeleteGroup = {
                     val ids = activeGroup.entryIds
                     selectedGroup = null
-                    haptics.warning()
                     onDeleteGroup(ids)
                 }
             )
@@ -426,6 +419,8 @@ private fun RecentCallRow(
     onOpenRecording: (Long) -> Unit
 ) {
     val entry = item.primary
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
     val unknownLabel = stringResource(R.string.recents_unknown)
     val formattedPhone = remember(entry.number) {
         if (entry.number.isBlank()) "" else PhoneNormalizer.format(entry.number)
@@ -489,17 +484,19 @@ private fun RecentCallRow(
                         fontWeight = if (isUnreadMissed) FontWeight.SemiBold else FontWeight.Normal
                     ),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (item.count > 1) {
+                    val countCd = if (isRu) "Количество: ${item.count}" else "Count: ${item.count}"
                     Text(
                         text = "(${item.count})",
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        modifier = Modifier.semantics { contentDescription = countCd }
                     )
                 }
             }
@@ -510,7 +507,7 @@ private fun RecentCallRow(
             ) {
                 Icon(
                     imageVector = directionIcon,
-                    contentDescription = null,
+                    contentDescription = directionContentDescription(entry.direction, isRu),
                     tint = directionTint,
                     modifier = Modifier.size(DirectionIconSize)
                 )
@@ -518,7 +515,7 @@ private fun RecentCallRow(
                     text = metaLine,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -568,6 +565,7 @@ private fun CallLogActionsSheet(
     onDeleteGroup: () -> Unit
 ) {
     val entry = item.primary
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
     val formattedPhone = remember(entry.number) {
         if (entry.number.isBlank()) "" else PhoneNormalizer.format(entry.number)
@@ -585,6 +583,7 @@ private fun CallLogActionsSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(bottom = PharosSpacing.xl)
     ) {
         Row(
@@ -606,7 +605,7 @@ private fun CallLogActionsSheet(
                     text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = when {
@@ -618,7 +617,7 @@ private fun CallLogActionsSheet(
                     text = subtitle,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -760,6 +759,16 @@ private fun directionVisuals(direction: CallDirection): Pair<ImageVector, Color>
     CallDirection.BLOCKED -> Icons.Rounded.Block to PharosTheme.colors.danger
     CallDirection.VOICEMAIL -> Icons.Rounded.Voicemail to PharosTheme.colors.warning
     CallDirection.UNKNOWN -> Icons.Rounded.Call to MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private fun directionContentDescription(direction: CallDirection, isRu: Boolean): String = when (direction) {
+    CallDirection.INCOMING -> if (isRu) "Входящий вызов" else "Incoming call"
+    CallDirection.OUTGOING -> if (isRu) "Исходящий вызов" else "Outgoing call"
+    CallDirection.MISSED -> if (isRu) "Пропущенный вызов" else "Missed call"
+    CallDirection.REJECTED -> if (isRu) "Отклонённый вызов" else "Rejected call"
+    CallDirection.BLOCKED -> if (isRu) "Заблокированный вызов" else "Blocked call"
+    CallDirection.VOICEMAIL -> if (isRu) "Голосовая почта" else "Voicemail"
+    CallDirection.UNKNOWN -> if (isRu) "Вызов" else "Call"
 }
 
 private fun buildMetaSummary(
