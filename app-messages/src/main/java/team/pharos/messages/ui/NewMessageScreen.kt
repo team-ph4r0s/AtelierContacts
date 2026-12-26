@@ -1,5 +1,6 @@
 package team.pharos.messages.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -10,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,15 +56,21 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -90,6 +99,9 @@ import team.pharos.messages.core.SmsSegmentInfo
 private const val MAX_RECIPIENT_LENGTH = 128
 private const val MAX_MESSAGE_BODY_LENGTH = 4_000
 private const val DRAFT_LOAD_DEBOUNCE_MS = 280L
+private const val DRAFT_SAVE_DEBOUNCE_MS = 320L
+private const val ACTION_COOLDOWN_MS = 600L
+private const val SEND_PENDING_TIMEOUT_MS = 800L
 private const val NOTICE_BG_ALPHA = 0.10f
 private const val NOTICE_BORDER_ALPHA = 0.24f
 private const val HAIRLINE_BORDER_WIDTH = 0.5f
@@ -125,58 +137,131 @@ fun NewMessageScreen(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
-    val isRu = remember { isRussianLocale() }
+    val configuration = LocalConfiguration.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isRu = remember(configuration) { isRussianLocale() }
 
     var recipient by rememberSaveable(initialPhone) { mutableStateOf(initialPhone) }
     var body by rememberSaveable(initialBody) { mutableStateOf(initialBody) }
     var hasPreservedInitialBody by rememberSaveable(initialBody) {
         mutableStateOf(initialBody.isNotBlank())
     }
+    var hasUserEditedBody by rememberSaveable(initialBody) { mutableStateOf(false) }
     var lastDraftLoadedRecipient by rememberSaveable { mutableStateOf("") }
     var suppressSuggestions by rememberSaveable { mutableStateOf(false) }
+    var sendPending by remember { mutableStateOf(false) }
+    var lastSendClickAt by remember { mutableLongStateOf(0L) }
+    var lastBackClickAt by remember { mutableLongStateOf(0L) }
+    var lastSelectSuggestionAt by remember { mutableLongStateOf(0L) }
+    var lastPersistedDraftKey by remember { mutableStateOf("") }
 
     val segmentInfo = remember(body) { SmsSegmentCalculator.calculate(body) }
-    val trimmedRecipient = recipient.trim()
+    val trimmedRecipient = remember(recipient) { recipient.trim() }
+    val isBusyOrSending = uiState.isBusy || sendPending
     val canSend = trimmedRecipient.isNotEmpty() &&
         body.isNotBlank() &&
         uiState.hasSendSmsPermission &&
-        !uiState.isBusy
+        !isBusyOrSending
+
+    val latestRecipient by rememberUpdatedState(trimmedRecipient)
+    val latestBody by rememberUpdatedState(body)
+    val latestHasPreservedInitial by rememberUpdatedState(hasPreservedInitialBody)
+    val latestHasUserEditedBody by rememberUpdatedState(hasUserEditedBody)
+    val latestSimSlots by rememberUpdatedState(uiState.simSlots)
+    val latestIsBusyOrSending by rememberUpdatedState(isBusyOrSending)
+    val latestOnSaveDraft by rememberUpdatedState(onSaveDraft)
+    val latestOnSelectSim by rememberUpdatedState(onSelectSim)
+
+    val persistDraftIfSafe: (String, String) -> Unit = { target, content ->
+        val cleanTarget = target.trim()
+        if (cleanTarget.isNotEmpty() &&
+            !latestIsBusyOrSending &&
+            (content.isNotBlank() || latestHasUserEditedBody)
+        ) {
+            val draftKey = "$cleanTarget\u0000$content"
+            if (draftKey != lastPersistedDraftKey) {
+                lastPersistedDraftKey = draftKey
+                latestOnSaveDraft(cleanTarget, content)
+            }
+        }
+    }
 
     val handleBack: () -> Unit = {
-        haptics.tick()
-        if (trimmedRecipient.isNotEmpty()) {
-            onSaveDraft(trimmedRecipient, body)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackClickAt >= ACTION_COOLDOWN_MS) {
+            lastBackClickAt = now
+            haptics.tick()
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            persistDraftIfSafe(trimmedRecipient, body)
+            onBack()
         }
-        onBack()
     }
 
     val handleSend: () -> Unit = {
-        if (canSend) {
+        val now = SystemClock.elapsedRealtime()
+        if (canSend && now - lastSendClickAt >= ACTION_COOLDOWN_MS) {
+            lastSendClickAt = now
+            sendPending = true
             haptics.confirm()
+            focusManager.clearFocus()
+            keyboardController?.hide()
             onSend(trimmedRecipient, body)
         }
     }
 
     BackHandler(onBack = handleBack)
 
-    // Restore saved draft when a valid recipient is present, never clobbering initialBody.
+    LaunchedEffect(sendPending, uiState.isBusy) {
+        if (sendPending && !uiState.isBusy) {
+            delay(SEND_PENDING_TIMEOUT_MS)
+            sendPending = false
+        }
+    }
+
+    // Debounced auto-save so typing does not spam Room writes on every keystroke.
+    LaunchedEffect(trimmedRecipient, body, hasUserEditedBody, isBusyOrSending) {
+        if (trimmedRecipient.isEmpty() || isBusyOrSending) return@LaunchedEffect
+        if (body.isBlank() && !hasUserEditedBody) return@LaunchedEffect
+        delay(DRAFT_SAVE_DEBOUNCE_MS)
+        persistDraftIfSafe(trimmedRecipient, body)
+    }
+
+    // Flush unsaved draft when leaving the screen without sending.
+    DisposableEffect(Unit) {
+        onDispose {
+            persistDraftIfSafe(latestRecipient, latestBody)
+        }
+    }
+
+    // Restore saved draft when a valid recipient is present, never clobbering initialBody or a newer recipient.
     LaunchedEffect(trimmedRecipient) {
-        if (!isLikelyValidRecipient(trimmedRecipient)) return@LaunchedEffect
-        if (trimmedRecipient.equals(lastDraftLoadedRecipient, ignoreCase = true)) {
+        val targetRecipient = trimmedRecipient
+        if (!isLikelyValidRecipient(targetRecipient)) return@LaunchedEffect
+        if (targetRecipient.equals(lastDraftLoadedRecipient, ignoreCase = true)) {
             return@LaunchedEffect
         }
-        if (hasPreservedInitialBody && body.isNotBlank()) {
-            lastDraftLoadedRecipient = trimmedRecipient
+        if (latestHasPreservedInitial && latestBody.isNotBlank()) {
+            lastDraftLoadedRecipient = targetRecipient
             return@LaunchedEffect
         }
         delay(DRAFT_LOAD_DEBOUNCE_MS)
-        lastDraftLoadedRecipient = trimmedRecipient
-        onLoadDraft(trimmedRecipient) { draftBody, draftSimId ->
-            if (!hasPreservedInitialBody && body.isBlank() && draftBody.isNotBlank()) {
+        if (!latestRecipient.equals(targetRecipient, ignoreCase = true)) return@LaunchedEffect
+        lastDraftLoadedRecipient = targetRecipient
+        onLoadDraft(targetRecipient) { draftBody, draftSimId ->
+            if (!latestRecipient.equals(targetRecipient, ignoreCase = true)) return@onLoadDraft
+            if (latestIsBusyOrSending) return@onLoadDraft
+            if (!latestHasPreservedInitial &&
+                !latestHasUserEditedBody &&
+                latestBody.isBlank() &&
+                draftBody.isNotBlank()
+            ) {
+                lastPersistedDraftKey = "$targetRecipient\u0000$draftBody"
                 body = draftBody
             }
-            if (draftSimId >= 0 && uiState.simSlots.any { it.subscriptionId == draftSimId }) {
-                onSelectSim(draftSimId)
+            if (draftSimId >= 0 && latestSimSlots.any { it.subscriptionId == draftSimId }) {
+                latestOnSelectSim(draftSimId)
             }
         }
     }
@@ -248,15 +333,23 @@ fun NewMessageScreen(
                 ) {
                     ContactSuggestionsCard(
                         suggestions = uiState.contactSuggestions,
+                        onScrollStart = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        },
                         onSelect = { suggestion ->
-                            haptics.tick()
-                            val chosen = suggestion.phoneNumber.trim().take(MAX_RECIPIENT_LENGTH)
-                            recipient = chosen
-                            suppressSuggestions = true
-                            lastDraftLoadedRecipient = ""
-                            onQueryContacts("")
-                            if (body.isNotBlank()) {
-                                onSaveDraft(chosen, body)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastSelectSuggestionAt >= ACTION_COOLDOWN_MS) {
+                                lastSelectSuggestionAt = now
+                                haptics.tick()
+                                val chosen = suggestion.phoneNumber.trim().take(MAX_RECIPIENT_LENGTH)
+                                recipient = chosen
+                                suppressSuggestions = true
+                                lastDraftLoadedRecipient = ""
+                                onQueryContacts("")
+                                if (body.isNotBlank()) {
+                                    persistDraftIfSafe(chosen, body)
+                                }
                             }
                         }
                     )
@@ -333,11 +426,9 @@ fun NewMessageScreen(
                             onValueChange = { raw ->
                                 val next = raw.take(MAX_MESSAGE_BODY_LENGTH)
                                 body = next
+                                hasUserEditedBody = true
                                 if (next.isBlank()) {
                                     hasPreservedInitialBody = false
-                                }
-                                if (trimmedRecipient.isNotEmpty()) {
-                                    onSaveDraft(trimmedRecipient, next)
                                 }
                             },
                             placeholder = {
@@ -378,7 +469,7 @@ fun NewMessageScreen(
                             ),
                             modifier = Modifier.size(SendButtonSize)
                         ) {
-                            if (uiState.isBusy) {
+                            if (isBusyOrSending) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(SendSpinnerSize),
                                     strokeWidth = 2.dp,
@@ -455,8 +546,30 @@ private fun RecipientField(
 @Composable
 private fun ContactSuggestionsCard(
     suggestions: List<MessageContactSuggestion>,
+    onScrollStart: () -> Unit,
     onSelect: (MessageContactSuggestion) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val latestOnScrollStart by rememberUpdatedState(onScrollStart)
+    val keyedSuggestions = remember(suggestions) {
+        val seenKeys = HashMap<String, Int>(suggestions.size)
+        suggestions.map { item ->
+            val baseKey = "${item.displayName}_${item.phoneNumber}"
+            val seen = seenKeys[baseKey] ?: 0
+            seenKeys[baseKey] = seen + 1
+            val stableKey = if (seen == 0) baseKey else "${baseKey}_$seen"
+            stableKey to item
+        }
+    }
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                latestOnScrollStart()
+            }
+        }
+    }
+
     val border = if (!PharosTheme.colors.isDark) {
         BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
     } else {
@@ -472,11 +585,15 @@ private fun ContactSuggestionsCard(
         shadowElevation = 0.dp,
         border = border
     ) {
-        LazyColumn(modifier = Modifier.fillMaxWidth()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             itemsIndexed(
-                items = suggestions,
-                key = { index, item -> "${item.phoneNumber}_$index" }
-            ) { index, suggestion ->
+                items = keyedSuggestions,
+                key = { _, pair -> pair.first },
+                contentType = { _, _ -> "contact_suggestion" }
+            ) { index, (_, suggestion) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -549,7 +666,7 @@ private fun SimSelectorRow(
             } else {
                 BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
             }
-            val simLabel = buildSimChipLabel(slot)
+            val simLabel = remember(slot) { buildSimChipLabel(slot) }
 
             Surface(
                 modifier = Modifier
@@ -591,26 +708,31 @@ private fun SmsSegmentIndicator(
     segmentInfo: SmsSegmentInfo,
     isRu: Boolean
 ) {
-    val encodingLabel = when (segmentInfo.encoding) {
-        SmsEncoding.GSM_7 -> "GSM-7"
-        SmsEncoding.UCS_2 -> "UCS-2"
+    val metrics = remember(segmentInfo, isRu) {
+        val encodingLabel = when (segmentInfo.encoding) {
+            SmsEncoding.GSM_7 -> "GSM-7"
+            SmsEncoding.UCS_2 -> "UCS-2"
+        }
+        val remainingText = if (isRu) {
+            "ост. ${segmentInfo.remainingInSegment}"
+        } else {
+            "${segmentInfo.remainingInSegment} left"
+        }
+        val segmentText = if (segmentInfo.segments == 0) {
+            if (isRu) "0 частей" else "0 segments"
+        } else if (isRu) {
+            "${segmentInfo.segments} ${russianSegmentWord(segmentInfo.segments)}"
+        } else {
+            if (segmentInfo.segments == 1) "1 segment" else "${segmentInfo.segments} segments"
+        }
+        encodingLabel to "$remainingText · $segmentText"
     }
+    val encodingLabel = metrics.first
+    val summaryText = metrics.second
     val tint = when {
         segmentInfo.segments > 1 -> PharosTheme.colors.warning
         segmentInfo.encoding == SmsEncoding.UCS_2 -> PharosTheme.colors.warning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val remainingText = if (isRu) {
-        "ост. ${segmentInfo.remainingInSegment}"
-    } else {
-        "${segmentInfo.remainingInSegment} left"
-    }
-    val segmentText = if (segmentInfo.segments == 0) {
-        if (isRu) "0 частей" else "0 segments"
-    } else if (isRu) {
-        "${segmentInfo.segments} ${russianSegmentWord(segmentInfo.segments)}"
-    } else {
-        if (segmentInfo.segments == 1) "1 segment" else "${segmentInfo.segments} segments"
     }
 
     Row(
@@ -642,7 +764,7 @@ private fun SmsSegmentIndicator(
         }
 
         Text(
-            text = "$remainingText · $segmentText",
+            text = summaryText,
             style = PharosTextStyles.tabularNumberCaption,
             color = tint,
             maxLines = 1,

@@ -103,6 +103,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -121,6 +122,8 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -219,6 +222,11 @@ private data class SavedEditorSnapshot(
 private enum class LockDialogMode {
     LOCK,
     UNLOCK_REMOVE,
+}
+
+private class PreviewBlockCache {
+    var source: String? = null
+    var blocks: List<MarkdownBlock> = emptyList()
 }
 
 private val InlineHexColorRegex = Regex("""^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$""")
@@ -467,6 +475,10 @@ fun NoteEditorScreen(
 
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val editScrollState = rememberScrollState()
+    val previewScrollState = rememberScrollState()
     val isRussian = remember(configuration) {
         val locale = configuration.locales.get(0) ?: Locale.getDefault()
         locale.language.equals("ru", ignoreCase = true)
@@ -574,7 +586,7 @@ fun NoteEditorScreen(
 
     fun handleManualSave() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastManualSaveElapsedMs < SAVE_DEBOUNCE_MS) return
+        if (lastManualSaveElapsedMs > 0L && now - lastManualSaveElapsedMs < SAVE_DEBOUNCE_MS) return
         saveActionGuard.runOrSkip {
             lastManualSaveElapsedMs = now
             val saved = persistNote(createRevision = true)
@@ -588,7 +600,7 @@ fun NoteEditorScreen(
 
     fun handleTogglePin() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPinToggleElapsedMs < PIN_DEBOUNCE_MS) return
+        if (lastPinToggleElapsedMs > 0L && now - lastPinToggleElapsedMs < PIN_DEBOUNCE_MS) return
         pinActionGuard.runOrSkip {
             lastPinToggleElapsedMs = now
             haptics.tick()
@@ -658,8 +670,18 @@ fun NoteEditorScreen(
     val wordCount = remember(bodyText) { WikilinkParser.countWords(bodyText) }
     val readingMinutes = remember(bodyText) { WikilinkParser.estimateReadingMinutes(bodyText) }
     val checklistStats = remember(bodyText) { WikilinkParser.countChecklist(bodyText) }
+    val previewBlockCache = remember(sessionKey) { PreviewBlockCache() }
     val parsedBlocks = remember(bodyText, isPreviewMode) {
-        if (isPreviewMode) MarkdownBlockParser.parseBlocks(bodyText) else emptyList()
+        if (!isPreviewMode) {
+            previewBlockCache.blocks
+        } else if (previewBlockCache.source == bodyText) {
+            previewBlockCache.blocks
+        } else {
+            MarkdownBlockParser.parseBlocks(bodyText).also {
+                previewBlockCache.source = bodyText
+                previewBlockCache.blocks = it
+            }
+        }
     }
 
     fun updateBodyField(next: TextFieldValue, recordUndo: Boolean = true) {
@@ -852,6 +874,10 @@ fun NoteEditorScreen(
                 onToggleMode = { preview ->
                     if (isPreviewMode != preview) {
                         haptics.tick()
+                        if (preview) {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
                         isPreviewMode = preview
                     }
                 },
@@ -910,11 +936,12 @@ fun NoteEditorScreen(
                 color = PharosTheme.colors.hairline
             )
 
+            val activeScrollState = if (isPreviewMode) previewScrollState else editScrollState
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(activeScrollState)
                     .padding(horizontal = PharosSpacing.screenHorizontal)
             ) {
                 Spacer(modifier = Modifier.height(PharosSpacing.sm))
@@ -968,13 +995,16 @@ fun NoteEditorScreen(
                         resolveWikilinkColor = wikilinkColorResolver,
                         resolveTagColor = tagColorResolver,
                         onToggleChecklist = { lineIndex ->
-                            val updated = MarkdownBlockParser.toggleChecklistAtLine(bodyText, lineIndex)
-                            if (updated != bodyText) {
+                            val currentField = bodyField
+                            val updated = MarkdownBlockParser.toggleChecklistAtLine(currentField.text, lineIndex)
+                            if (updated != currentField.text) {
                                 haptics.tick()
+                                val safeStart = currentField.selection.start.coerceIn(0, updated.length)
+                                val safeEnd = currentField.selection.end.coerceIn(0, updated.length)
                                 updateBodyField(
                                     TextFieldValue(
                                         text = updated,
-                                        selection = TextRange(updated.length)
+                                        selection = TextRange(safeStart, safeEnd)
                                     )
                                 )
                             }
@@ -2303,108 +2333,128 @@ private fun MarkdownPreviewContent(
     val codeBg = PharosTheme.colors.surfaceSubtle
     val codeInk = MaterialTheme.colorScheme.onSurface
     val tagColor = PharosTheme.colors.accentInk
+    val currentOnWikilinkClick by rememberUpdatedState(onWikilinkClick)
+    val stableWikilinkClick = remember {
+        { targetTitle: String -> currentOnWikilinkClick(targetTitle) }
+    }
+    val currentOnToggleChecklist by rememberUpdatedState(onToggleChecklist)
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
         blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Heading -> HeadingBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.Paragraph -> Text(
-                    text = rememberInlineAnnotatedString(
-                        raw = block.text,
+            key(block.blockKey()) {
+                when (block) {
+                    is MarkdownBlock.Heading -> HeadingBlockView(
+                        block = block,
                         linkColor = linkColor,
                         codeBg = codeBg,
                         codeInk = codeInk,
                         tagColor = tagColor,
                         resolveWikilinkColor = resolveWikilinkColor,
                         resolveTagColor = resolveTagColor,
-                        onWikilinkClick = onWikilinkClick
-                    ),
-                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = BodyEditorialLineHeight),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                is MarkdownBlock.ChecklistItem -> ChecklistBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onToggle = { onToggleChecklist(block.lineIndex) },
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.BulletItem -> BulletBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.NumberedItem -> NumberedBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.Quote -> QuoteBlockView(
-                    text = block.text,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.Callout -> CalloutBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.CodeBlock -> CodeBlockView(block = block)
-                is MarkdownBlock.Table -> TableBlockView(
-                    block = block,
-                    linkColor = linkColor,
-                    codeBg = codeBg,
-                    codeInk = codeInk,
-                    tagColor = tagColor,
-                    resolveWikilinkColor = resolveWikilinkColor,
-                    resolveTagColor = resolveTagColor,
-                    onWikilinkClick = onWikilinkClick
-                )
-                is MarkdownBlock.Divider -> HorizontalDivider(
-                    modifier = Modifier.padding(vertical = PharosSpacing.xs),
-                    thickness = HairlineWidth,
-                    color = PharosTheme.colors.hairline
-                )
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.Paragraph -> Text(
+                        text = rememberInlineAnnotatedString(
+                            raw = block.text,
+                            linkColor = linkColor,
+                            codeBg = codeBg,
+                            codeInk = codeInk,
+                            tagColor = tagColor,
+                            resolveWikilinkColor = resolveWikilinkColor,
+                            resolveTagColor = resolveTagColor,
+                            onWikilinkClick = stableWikilinkClick
+                        ),
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = BodyEditorialLineHeight),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    is MarkdownBlock.ChecklistItem -> ChecklistBlockView(
+                        block = block,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onToggle = { currentOnToggleChecklist(block.lineIndex) },
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.BulletItem -> BulletBlockView(
+                        block = block,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.NumberedItem -> NumberedBlockView(
+                        block = block,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.Quote -> QuoteBlockView(
+                        text = block.text,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.Callout -> CalloutBlockView(
+                        block = block,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.CodeBlock -> CodeBlockView(block = block)
+                    is MarkdownBlock.Table -> TableBlockView(
+                        block = block,
+                        linkColor = linkColor,
+                        codeBg = codeBg,
+                        codeInk = codeInk,
+                        tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
+                        onWikilinkClick = stableWikilinkClick
+                    )
+                    is MarkdownBlock.Divider -> HorizontalDivider(
+                        modifier = Modifier.padding(vertical = PharosSpacing.xs),
+                        thickness = HairlineWidth,
+                        color = PharosTheme.colors.hairline
+                    )
+                }
             }
         }
     }
+}
+
+private fun MarkdownBlock.blockKey(): Int = when (this) {
+    is MarkdownBlock.Heading -> lineIndex
+    is MarkdownBlock.Paragraph -> lineIndex
+    is MarkdownBlock.ChecklistItem -> lineIndex
+    is MarkdownBlock.BulletItem -> lineIndex
+    is MarkdownBlock.NumberedItem -> lineIndex
+    is MarkdownBlock.Quote -> lineIndex
+    is MarkdownBlock.Callout -> lineIndex
+    is MarkdownBlock.CodeBlock -> lineIndex
+    is MarkdownBlock.Table -> lineIndex
+    is MarkdownBlock.Divider -> lineIndex
 }
 
 @Composable

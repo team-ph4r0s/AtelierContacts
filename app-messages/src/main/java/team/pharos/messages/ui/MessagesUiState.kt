@@ -1,5 +1,6 @@
 package team.pharos.messages.ui
 
+import androidx.compose.runtime.Immutable
 import team.pharos.messages.core.SimSlotInfo
 import team.pharos.messages.core.SmsCategory
 import team.pharos.messages.core.SmsMessageItem
@@ -17,11 +18,13 @@ enum class MessagesTab {
     SETTINGS,
 }
 
+@Immutable
 data class MessageContactSuggestion(
     val displayName: String,
     val phoneNumber: String,
 )
 
+@Immutable
 data class MessagesUiState(
     val isLoading: Boolean = false,
     val isDefaultSmsApp: Boolean = false,

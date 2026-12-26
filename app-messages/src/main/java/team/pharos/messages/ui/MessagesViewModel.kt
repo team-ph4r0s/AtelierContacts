@@ -12,11 +12,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,8 +73,16 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     private val sendGuard = IdempotentActionGuard()
     private val transferGuard = IdempotentActionGuard()
 
+    private val contactCacheLock = Any()
     private val contactNameCache = LinkedHashMap<String, String>()
+    @Volatile
     private var metadataByAddressKey: Map<String, ThreadMetadataEntity> = emptyMap()
+
+    private var refreshJob: Job? = null
+    private var filterJob: Job? = null
+    private var contactSuggestionsJob: Job? = null
+    private val filterGeneration = AtomicLong(0L)
+    private val contactSuggestionsGeneration = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(
         MessagesUiState(
@@ -85,53 +99,92 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshEnvironmentAndThreads() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
 
-            val isDefaultSms = repository.isDefaultSmsApp()
-            val hasReadSms = repository.hasReadSmsPermission()
-            val hasSendSms = repository.hasSendSmsPermission()
-            val hasReadContacts = repository.hasReadContactsPermission()
+            val envSnapshot = withContext(Dispatchers.IO) {
+                val isDefaultSms = repository.isDefaultSmsApp()
+                val hasReadSms = repository.hasReadSmsPermission()
+                val hasSendSms = repository.hasSendSmsPermission()
+                val hasReadContacts = repository.hasReadContactsPermission()
 
-            if (!hasReadContacts) {
-                contactNameCache.clear()
+                if (!hasReadContacts) {
+                    synchronized(contactCacheLock) {
+                        contactNameCache.clear()
+                    }
+                }
+
+                val simSlots = loadSimSlots()
+                val metadataList = repository.getAllThreadMetadata()
+                val metadataMap = metadataList.associateBy { it.addressKey }
+
+                EnvironmentRefreshSnapshot(
+                    isDefaultSms = isDefaultSms,
+                    hasReadSms = hasReadSms,
+                    hasSendSms = hasSendSms,
+                    hasReadContacts = hasReadContacts,
+                    simSlots = simSlots,
+                    metadataMap = metadataMap,
+                )
             }
 
-            val simSlots = loadSimSlots()
-            val currentSubId = _uiState.value.selectedSubscriptionId
-            val resolvedSubId = resolveSelectedSubscriptionId(simSlots, currentSubId)
+            metadataByAddressKey = envSnapshot.metadataMap
 
-            val metadataList = repository.getAllThreadMetadata()
-            metadataByAddressKey = metadataList.associateBy { it.addressKey }
-
-            val enrichedThreads = if (hasReadSms) {
-                loadEnrichedThreads(metadataByAddressKey, hasReadContacts)
+            val enrichedThreads = if (envSnapshot.hasReadSms) {
+                loadEnrichedThreads(envSnapshot.metadataMap, envSnapshot.hasReadContacts)
             } else {
                 emptyList()
             }
 
+            val querySnapshot = _uiState.value
+            val targetCategory = querySnapshot.selectedCategory
+            val targetQuery = querySnapshot.searchQuery
+            val computedFiltered = withContext(Dispatchers.Default) {
+                val activeIds = enrichedThreads.mapTo(HashSet(enrichedThreads.size)) { it.threadId }
+                val filtered = filterAndSortThreads(
+                    threads = enrichedThreads,
+                    category = targetCategory,
+                    query = targetQuery,
+                )
+                activeIds to filtered
+            }
+            val activeIds = computedFiltered.first
+            val filteredThreads = computedFiltered.second
+
+            val resolvedSubId = resolveSelectedSubscriptionId(
+                envSnapshot.simSlots,
+                _uiState.value.selectedSubscriptionId
+            )
+
+            var needsRefilter = false
             _uiState.update { state ->
-                val activeIds = enrichedThreads.map { it.threadId }.toSet()
+                val filtersUnchanged = state.selectedCategory == targetCategory &&
+                    state.searchQuery == targetQuery
+                if (!filtersUnchanged) {
+                    needsRefilter = true
+                }
                 state.copy(
                     isLoading = false,
-                    isDefaultSmsApp = isDefaultSms,
-                    hasReadSmsPermission = hasReadSms,
-                    hasSendSmsPermission = hasSendSms,
-                    hasReadContactsPermission = hasReadContacts,
-                    simSlots = simSlots,
+                    isDefaultSmsApp = envSnapshot.isDefaultSms,
+                    hasReadSmsPermission = envSnapshot.hasReadSms,
+                    hasSendSmsPermission = envSnapshot.hasSendSms,
+                    hasReadContactsPermission = envSnapshot.hasReadContacts,
+                    simSlots = envSnapshot.simSlots,
                     selectedSubscriptionId = resolvedSubId,
                     threads = enrichedThreads,
-                    filteredThreads = filterAndSortThreads(
-                        threads = enrichedThreads,
-                        category = state.selectedCategory,
-                        query = state.searchQuery,
-                    ),
+                    filteredThreads = if (filtersUnchanged) filteredThreads else state.filteredThreads,
                     selectedThreadIds = state.selectedThreadIds.intersect(activeIds),
                 )
             }
+            if (needsRefilter) {
+                scheduleFilterAndSort(debounced = false)
+            } else {
+                cancelPendingFilterAndAdvanceGeneration()
+            }
 
             val activeThreadId = _uiState.value.activeThreadId
-            if (activeThreadId != null && hasReadSms) {
+            if (activeThreadId != null && envSnapshot.hasReadSms) {
                 refreshActiveThreadMessages(activeThreadId)
             }
         }
@@ -139,28 +192,24 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     fun selectCategory(category: SmsCategory) {
         _uiState.update { state ->
-            state.copy(
-                selectedCategory = category,
-                filteredThreads = filterAndSortThreads(
-                    threads = state.threads,
-                    category = category,
-                    query = state.searchQuery,
-                ),
-            )
+            if (state.selectedCategory == category) {
+                state
+            } else {
+                state.copy(selectedCategory = category)
+            }
         }
+        scheduleFilterAndSort(debounced = false)
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
-            state.copy(
-                searchQuery = query,
-                filteredThreads = filterAndSortThreads(
-                    threads = state.threads,
-                    category = state.selectedCategory,
-                    query = query,
-                ),
-            )
+            if (state.searchQuery == query) {
+                state
+            } else {
+                state.copy(searchQuery = query)
+            }
         }
+        scheduleFilterAndSort(debounced = query.isNotBlank())
     }
 
     fun toggleThreadSelection(threadId: Long) {
@@ -488,23 +537,42 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     } else {
                         _uiState.value.threads
                     }
-                    val targetKey = SmsRepository.canonicalAddressKey(cleanRecipient)
-                    val matchedThreadId = refreshedThreads
-                        .firstOrNull { SmsRepository.canonicalAddressKey(it.address) == targetKey }
-                        ?.threadId
-                        ?: resolveOrFindThreadId(null, cleanRecipient)
+                    val matchedThreadId = withContext(Dispatchers.Default) {
+                        val targetKey = SmsRepository.canonicalAddressKey(cleanRecipient)
+                        refreshedThreads
+                            .firstOrNull { SmsRepository.canonicalAddressKey(it.address) == targetKey }
+                            ?.threadId
+                    } ?: resolveOrFindThreadId(null, cleanRecipient)
 
+                    val querySnapshot = _uiState.value
+                    val targetCategory = querySnapshot.selectedCategory
+                    val targetQuery = querySnapshot.searchQuery
+                    val computedFiltered = withContext(Dispatchers.Default) {
+                        filterAndSortThreads(
+                            threads = refreshedThreads,
+                            category = targetCategory,
+                            query = targetQuery,
+                        )
+                    }
+
+                    var needsRefilter = false
                     _uiState.update { state ->
+                        val filtersUnchanged = state.selectedCategory == targetCategory &&
+                            state.searchQuery == targetQuery
+                        if (!filtersUnchanged) {
+                            needsRefilter = true
+                        }
                         state.copy(
                             isBusy = false,
                             threads = refreshedThreads,
-                            filteredThreads = filterAndSortThreads(
-                                threads = refreshedThreads,
-                                category = state.selectedCategory,
-                                query = state.searchQuery,
-                            ),
+                            filteredThreads = if (filtersUnchanged) computedFiltered else state.filteredThreads,
                             pendingSendResultThreadId = matchedThreadId,
                         )
+                    }
+                    if (needsRefilter) {
+                        scheduleFilterAndSort(debounced = false)
+                    } else {
+                        cancelPendingFilterAndAdvanceGeneration()
                     }
                     onSuccess(matchedThreadId, cleanRecipient)
                 }.onFailure { error ->
@@ -543,16 +611,23 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadContactSuggestions(query: String) {
+        contactSuggestionsJob?.cancel()
+        val generation = contactSuggestionsGeneration.incrementAndGet()
         if (!repository.hasReadContactsPermission()) {
             _uiState.update { it.copy(contactSuggestions = emptyList()) }
             return
         }
         val cleanQuery = query.trim()
-        viewModelScope.launch {
+        contactSuggestionsJob = viewModelScope.launch {
+            if (cleanQuery.isNotEmpty()) {
+                delay(SEARCH_DEBOUNCE_MS)
+            }
             val suggestions = withContext(Dispatchers.IO) {
                 queryContactSuggestions(cleanQuery)
             }
-            _uiState.update { it.copy(contactSuggestions = suggestions) }
+            if (contactSuggestionsGeneration.get() == generation) {
+                _uiState.update { it.copy(contactSuggestions = suggestions) }
+            }
         }
     }
 
@@ -1019,26 +1094,12 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.observeAllThreadMetadata()
                 .catch { emit(emptyList()) }
-                .collect { metadataList ->
-                    metadataByAddressKey = metadataList.associateBy { it.addressKey }
-                    _uiState.update { state ->
-                        val updatedThreads = state.threads.map { thread ->
-                            val meta = metadataByAddressKey[SmsRepository.canonicalAddressKey(thread.address)]
-                            thread.copy(
-                                isPinned = meta?.isPinned ?: false,
-                                isArchived = meta?.isArchived ?: false,
-                                isMuted = meta?.isMuted ?: false,
-                            )
-                        }
-                        state.copy(
-                            threads = updatedThreads,
-                            filteredThreads = filterAndSortThreads(
-                                threads = updatedThreads,
-                                category = state.selectedCategory,
-                                query = state.searchQuery,
-                            ),
-                        )
+                .collectLatest { metadataList ->
+                    val newMetadataMap = withContext(Dispatchers.Default) {
+                        metadataList.associateBy { it.addressKey }
                     }
+                    metadataByAddressKey = newMetadataMap
+                    applyMetadataUpdate(newMetadataMap)
                 }
         }
 
@@ -1065,24 +1126,108 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun cancelPendingFilterAndAdvanceGeneration() {
+        filterJob?.cancel()
+        filterGeneration.incrementAndGet()
+    }
+
+    private fun scheduleFilterAndSort(debounced: Boolean) {
+        filterJob?.cancel()
+        val generation = filterGeneration.incrementAndGet()
+        filterJob = viewModelScope.launch {
+            if (debounced) {
+                delay(SEARCH_DEBOUNCE_MS)
+            }
+            val snapshot = _uiState.value
+            val computed = withContext(Dispatchers.Default) {
+                filterAndSortThreads(
+                    threads = snapshot.threads,
+                    category = snapshot.selectedCategory,
+                    query = snapshot.searchQuery,
+                )
+            }
+            if (filterGeneration.get() != generation) return@launch
+            _uiState.update { state ->
+                if (filterGeneration.get() == generation &&
+                    state.threads === snapshot.threads &&
+                    state.selectedCategory == snapshot.selectedCategory &&
+                    state.searchQuery == snapshot.searchQuery
+                ) {
+                    state.copy(filteredThreads = computed)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private suspend fun applyMetadataUpdate(metadataMap: Map<String, ThreadMetadataEntity>) {
+        while (true) {
+            val snapshotThreads = _uiState.value.threads
+            if (snapshotThreads.isEmpty()) return
+            val updatedThreads = withContext(Dispatchers.Default) {
+                snapshotThreads.map { thread ->
+                    val meta = metadataMap[SmsRepository.canonicalAddressKey(thread.address)]
+                    thread.copy(
+                        isPinned = meta?.isPinned ?: false,
+                        isArchived = meta?.isArchived ?: false,
+                        isMuted = meta?.isMuted ?: false,
+                    )
+                }
+            }
+            var applied = false
+            _uiState.update { state ->
+                if (state.threads === snapshotThreads) {
+                    applied = true
+                    state.copy(threads = updatedThreads)
+                } else {
+                    state
+                }
+            }
+            if (applied) {
+                scheduleFilterAndSort(debounced = false)
+                return
+            }
+        }
+    }
+
     private suspend fun refreshThreadsOnly() {
         if (!repository.hasReadSmsPermission()) return
         val enriched = loadEnrichedThreads(metadataByAddressKey, repository.hasReadContactsPermission())
+        val querySnapshot = _uiState.value
+        val targetCategory = querySnapshot.selectedCategory
+        val targetQuery = querySnapshot.searchQuery
+        val computedFiltered = withContext(Dispatchers.Default) {
+            filterAndSortThreads(
+                threads = enriched,
+                category = targetCategory,
+                query = targetQuery,
+            )
+        }
+        var needsRefilter = false
         _uiState.update { state ->
+            val filtersUnchanged = state.selectedCategory == targetCategory &&
+                state.searchQuery == targetQuery
+            if (!filtersUnchanged) {
+                needsRefilter = true
+            }
             state.copy(
                 threads = enriched,
-                filteredThreads = filterAndSortThreads(
-                    threads = enriched,
-                    category = state.selectedCategory,
-                    query = state.searchQuery,
-                ),
+                filteredThreads = if (filtersUnchanged) computedFiltered else state.filteredThreads,
             )
+        }
+        if (needsRefilter) {
+            scheduleFilterAndSort(debounced = false)
+        } else {
+            cancelPendingFilterAndAdvanceGeneration()
         }
     }
 
     private suspend fun refreshActiveThreadMessages(threadId: Long) {
         val rawMessages = repository.loadMessagesForThread(threadId)
-        val mapped = rawMessages.map { it.toUiItem() }
+        val mapped = withContext(Dispatchers.Default) {
+            rawMessages.map { it.toUiItem() }
+        }
         if (_uiState.value.activeThreadId == threadId) {
             _uiState.update { it.copy(activeMessages = mapped) }
         }
@@ -1093,42 +1238,49 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         canReadContacts: Boolean,
     ): List<SmsThreadSummary> {
         val rawThreads = repository.loadThreads()
-        return rawThreads.map { raw ->
-            val meta = metadataMap[raw.addressKey]
-            val displayName = if (canReadContacts && raw.address.isNotEmpty()) {
-                resolveCachedContactName(raw.address)
-            } else {
-                null
+        return withContext(Dispatchers.Default) {
+            rawThreads.map { raw ->
+                currentCoroutineContext().ensureActive()
+                val meta = metadataMap[raw.addressKey]
+                val displayName = if (canReadContacts && raw.address.isNotEmpty()) {
+                    resolveCachedContactName(raw.address)
+                } else {
+                    null
+                }
+                SmsThreadSummary(
+                    threadId = raw.threadId,
+                    address = raw.address,
+                    displayName = displayName,
+                    snippet = raw.snippet,
+                    timestampMillis = raw.timestampMillis,
+                    unreadCount = raw.unreadCount,
+                    messageCount = raw.messageCount,
+                    isPinned = meta?.isPinned ?: false,
+                    isArchived = meta?.isArchived ?: false,
+                    isMuted = meta?.isMuted ?: false,
+                    lastOtpCode = OtpExtractor.extractCode(raw.snippet),
+                    subscriptionId = raw.simSubscriptionId.takeIf { it >= 0 },
+                )
             }
-            SmsThreadSummary(
-                threadId = raw.threadId,
-                address = raw.address,
-                displayName = displayName,
-                snippet = raw.snippet,
-                timestampMillis = raw.timestampMillis,
-                unreadCount = raw.unreadCount,
-                messageCount = raw.messageCount,
-                isPinned = meta?.isPinned ?: false,
-                isArchived = meta?.isArchived ?: false,
-                isMuted = meta?.isMuted ?: false,
-                lastOtpCode = OtpExtractor.extractCode(raw.snippet),
-                subscriptionId = raw.simSubscriptionId.takeIf { it >= 0 },
-            )
         }
     }
 
     private suspend fun resolveCachedContactName(address: String): String? {
         val key = SmsRepository.canonicalAddressKey(address)
         if (key.isEmpty()) return null
-        contactNameCache[key]?.let { cached ->
+        synchronized(contactCacheLock) {
+            contactNameCache[key]
+        }?.let { cached ->
             return cached.takeIf { it.isNotEmpty() }
         }
         val resolved = repository.resolveContactName(address).orEmpty()
-        if (contactNameCache.size >= MAX_CONTACT_CACHE_SIZE) {
-            val oldestKey = contactNameCache.entries.firstOrNull()?.key
-            if (oldestKey != null) contactNameCache.remove(oldestKey)
+        synchronized(contactCacheLock) {
+            if (contactNameCache.size >= MAX_CONTACT_CACHE_SIZE) {
+                val oldestKey = contactNameCache.entries.firstOrNull()?.key
+                if (oldestKey != null) contactNameCache.remove(oldestKey)
+            }
+            contactNameCache[key] = resolved
         }
-        contactNameCache[key] = resolved
         return resolved.takeIf { it.isNotEmpty() }
     }
 
@@ -1153,16 +1305,20 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         action: suspend (String) -> Result<Unit>,
         notice: String,
     ) {
-        val selectedIds = _uiState.value.selectedThreadIds
+        val snapshot = _uiState.value
+        val selectedIds = snapshot.selectedThreadIds
         if (selectedIds.isEmpty()) return
-        val addresses = _uiState.value.threads
-            .filter { it.threadId in selectedIds && it.address.isNotBlank() }
-            .map { it.address }
-        if (addresses.isEmpty()) {
-            clearSelection()
-            return
-        }
+        val threads = snapshot.threads
         viewModelScope.launch {
+            val addresses = withContext(Dispatchers.Default) {
+                threads
+                    .filter { it.threadId in selectedIds && it.address.isNotBlank() }
+                    .map { it.address }
+            }
+            if (addresses.isEmpty()) {
+                clearSelection()
+                return@launch
+            }
             var failures = 0
             for (address in addresses) {
                 if (action(address).isFailure) failures++
@@ -1191,14 +1347,17 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             }
             if (created != null && created > 0L) return created
         }
-        val key = SmsRepository.canonicalAddressKey(recipient)
-        if (key.isEmpty()) return null
-        return _uiState.value.threads
-            .firstOrNull { SmsRepository.canonicalAddressKey(it.address) == key }
-            ?.threadId
+        val threads = _uiState.value.threads
+        return withContext(Dispatchers.Default) {
+            val key = SmsRepository.canonicalAddressKey(recipient)
+            if (key.isEmpty()) return@withContext null
+            threads
+                .firstOrNull { SmsRepository.canonicalAddressKey(it.address) == key }
+                ?.threadId
+        }
     }
 
-    private fun queryContactSuggestions(query: String): List<MessageContactSuggestion> {
+    private suspend fun queryContactSuggestions(query: String): List<MessageContactSuggestion> {
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
@@ -1232,6 +1391,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 if (numberIdx < 0) return@use
 
                 while (cursor.moveToNext() && results.size < MAX_CONTACT_SUGGESTIONS) {
+                    currentCoroutineContext().ensureActive()
                     val number = cursor.getString(numberIdx)?.trim().orEmpty()
                     if (number.isEmpty()) continue
                     val dedupeKey = SmsRepository.canonicalAddressKey(number)
@@ -1496,10 +1656,20 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     private fun localized(ru: String, en: String): String =
         if (isRussianLocale()) ru else en
 
+    private data class EnvironmentRefreshSnapshot(
+        val isDefaultSms: Boolean,
+        val hasReadSms: Boolean,
+        val hasSendSms: Boolean,
+        val hasReadContacts: Boolean,
+        val simSlots: List<SimSlotInfo>,
+        val metadataMap: Map<String, ThreadMetadataEntity>,
+    )
+
     companion object {
         private const val PREFS_NAME = "pharos_messages_prefs"
         private const val KEY_FLAG_SECURE = "pref_flag_secure"
         private const val FLAVOR_OFFLINE = "offline"
+        private const val SEARCH_DEBOUNCE_MS = 200L
         private const val MAX_CONTACT_SUGGESTIONS = 20
         private const val MAX_CONTACT_CACHE_SIZE = 500
         private const val MAX_BACKUP_MESSAGES = 5_000

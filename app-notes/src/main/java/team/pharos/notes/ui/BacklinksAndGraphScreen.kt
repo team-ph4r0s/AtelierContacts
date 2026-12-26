@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +102,7 @@ import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
 import team.pharos.notes.core.MAX_EDGE_RELATION_LABEL_LENGTH
 import team.pharos.notes.core.NoteBacklink
+import team.pharos.notes.core.NoteEdgeStyle
 import team.pharos.notes.core.NoteGraph
 import team.pharos.notes.core.NoteGraphEdge
 import team.pharos.notes.core.NoteGraphNode
@@ -183,6 +185,43 @@ private data class GraphNodeMetrics(
     val baseRadiusPx: Float,
     val linkRadiusStepPx: Float,
     val focusBonusPx: Float,
+)
+
+private data class PreparedGraphEdge(
+    val edge: NoteGraphEdge,
+    val from: PositionedGraphNode,
+    val to: PositionedGraphNode,
+    val baseDist: Float,
+    val ux: Float,
+    val uy: Float,
+    val arrowBackDx: Float,
+    val arrowBackDy: Float,
+    val arrowPerpX: Float,
+    val arrowPerpY: Float,
+    val filteredOutColor: Color,
+    val filterMatchColor: Color,
+    val activeColor: Color,
+    val dimmedColor: Color,
+    val defaultColor: Color,
+    val pillAccentColor: Color,
+    val pillBorderColor: Color,
+    val edgeLabelLayout: TextLayoutResult?,
+    val edgeLabelPillSize: Size,
+    val edgeLabelCornerRadius: CornerRadius,
+)
+
+private data class PreparedGraphNode(
+    val positioned: PositionedGraphNode,
+    val isSelected: Boolean,
+    val isFocus: Boolean,
+    val isNeighbor: Boolean,
+    val labelLayout: TextLayoutResult?,
+)
+
+private data class PreparedGraphGeometry(
+    val positionedNodes: List<PositionedGraphNode>,
+    val nodeById: Map<Long, PositionedGraphNode>,
+    val preparedEdges: List<PreparedGraphEdge>,
 )
 
 @Composable
@@ -332,8 +371,12 @@ fun BacklinksAndGraphScreen(
 
     var scale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-    val isTransformed = kotlin.math.abs(scale - 1f) > GRAPH_EPSILON ||
-        hypot(panOffset.x, panOffset.y) > 2f
+    val isTransformed by remember {
+        derivedStateOf {
+            kotlin.math.abs(scale - 1f) > GRAPH_EPSILON ||
+                hypot(panOffset.x, panOffset.y) > 2f
+        }
+    }
 
     Column(
         modifier = modifier
@@ -404,8 +447,10 @@ fun BacklinksAndGraphScreen(
             focusNoteId = resolvedFocusId,
             selectedNoteId = activeNoteId,
             highlightedPresetColor = highlightedPresetColor,
-            scale = scale,
-            panOffset = panOffset,
+            mode = linkColorState.mode,
+            edgeStyles = linkColorState.edgeStyles,
+            scaleProvider = { scale },
+            panOffsetProvider = { panOffset },
             showResetButton = isTransformed,
             showNoLinksHint = graph.edges.isEmpty(),
             onTransform = { newScale, newPan ->
@@ -440,7 +485,7 @@ fun BacklinksAndGraphScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
             ) {
-                item(key = "selected_preview") {
+                item(key = "selected_preview", contentType = "selected_preview") {
                     SelectedNodePreviewCard(
                         note = activeNote,
                         incomingCount = incomingBacklinks.size,
@@ -452,7 +497,7 @@ fun BacklinksAndGraphScreen(
                     )
                 }
 
-                item(key = "incoming_backlinks") {
+                item(key = "incoming_backlinks", contentType = "incoming_backlinks") {
                     IncomingBacklinksSection(
                         backlinks = incomingBacklinks,
                         targetNoteId = activeNote.id,
@@ -470,7 +515,7 @@ fun BacklinksAndGraphScreen(
                     )
                 }
 
-                item(key = "outgoing_links") {
+                item(key = "outgoing_links", contentType = "outgoing_links") {
                     OutgoingLinksSection(
                         outgoingLinks = outgoingLinks,
                         sourceNoteId = activeNote.id,
@@ -486,7 +531,7 @@ fun BacklinksAndGraphScreen(
                     )
                 }
 
-                item(key = "bottom_spacer") {
+                item(key = "bottom_spacer", contentType = "spacer") {
                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
                 }
             }
@@ -846,8 +891,10 @@ private fun InteractiveNoteGraphViewport(
     focusNoteId: Long?,
     selectedNoteId: Long?,
     highlightedPresetColor: Int?,
-    scale: Float,
-    panOffset: Offset,
+    mode: NoteLinkColorMode,
+    edgeStyles: Map<String, NoteEdgeStyle>,
+    scaleProvider: () -> Float,
+    panOffsetProvider: () -> Offset,
     showResetButton: Boolean,
     showNoLinksHint: Boolean,
     onTransform: (newScale: Float, newPan: Offset) -> Unit,
@@ -877,42 +924,60 @@ private fun InteractiveNoteGraphViewport(
         }
     }
 
-    val positionedNodes = remember(graph, focusNoteId, viewportSize, nodeMetrics) {
-        if (viewportSize.width <= 0 || viewportSize.height <= 0) {
-            emptyList()
-        } else {
-            computeGraphLayout(
-                graph = graph,
-                focusNoteId = focusNoteId,
-                width = viewportSize.width.toFloat(),
-                height = viewportSize.height.toFloat(),
-                metrics = nodeMetrics,
-            )
-        }
+    val hitPaddingPx = remember(density) { with(density) { HitPadding.toPx() } }
+    val minTouchRadiusPx = remember(density) { with(density) { MinScreenTouchRadius.toPx() } }
+    val edgeHitTolerancePx = remember(density) { with(density) { EdgeHitTolerance.toPx() } }
+    val dotGridSpacingPx = remember(density) { with(density) { DotGridSpacing.toPx() } }
+    val dotRadiusPx = remember(density) { with(density) { 1.dp.toPx() } }
+    val labelGapPx = remember(density) { with(density) { NodeLabelVerticalGap.toPx() } }
+    val arrowLengthPx = remember(density) { with(density) { ArrowHeadLength.toPx() } }
+    val arrowHalfWidthPx = remember(density) { with(density) { ArrowHeadHalfWidth.toPx() } }
+    val edgeWidthPx = remember(density) { with(density) { 1.2.dp.toPx() } }
+    val activeEdgeWidthPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val nodeStrokeWidthPx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val focusStrokeWidthPx = remember(density) { with(density) { 2.2.dp.toPx() } }
+    val edgeLabelPadHPx = remember(density) { with(density) { 5.dp.toPx() } }
+    val edgeLabelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val edgeLabelBorderWidthPx = remember(density) { with(density) { 0.75.dp.toPx() } }
+    val nodeLabelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val nodeLabelPadVPx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val nodeLabelCornerRadiusPx = remember(density) { with(density) { 4.dp.toPx() } }
+
+    // Hoisted DrawScope allocations — zero object creation inside 120Hz draw frames.
+    val reusableArrowPath = remember { Path() }
+    val nodeBorderStroke = remember(nodeStrokeWidthPx) { Stroke(width = nodeStrokeWidthPx) }
+    val focusBorderStroke = remember(focusStrokeWidthPx) { Stroke(width = focusStrokeWidthPx) }
+    val edgeLabelBorderStroke = remember(edgeLabelBorderWidthPx) { Stroke(width = edgeLabelBorderWidthPx) }
+    val nodeLabelCornerRadius = remember(nodeLabelCornerRadiusPx) {
+        CornerRadius(nodeLabelCornerRadiusPx, nodeLabelCornerRadiusPx)
     }
 
-    val nodeById = remember(positionedNodes) {
-        positionedNodes.associateBy { it.node.noteId }
-    }
+    val rawSurfaceSubtle = PharosTheme.colors.surfaceSubtle
+    val rawBackground = MaterialTheme.colorScheme.background
+    val rawHairline = PharosTheme.colors.hairline
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val accentSoftColor = PharosTheme.colors.accentSoft
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val neighborIds = remember(graph.edges, selectedNoteId) {
-        if (selectedNoteId == null) {
-            emptySet()
-        } else {
-            buildSet {
-                for (edge in graph.edges) {
-                    if (edge.fromNoteId == selectedNoteId) add(edge.toNoteId)
-                    if (edge.toNoteId == selectedNoteId) add(edge.fromNoteId)
-                }
-            }
-        }
-    }
+    val bgColor = remember(rawSurfaceSubtle) { rawSurfaceSubtle.copy(alpha = 0.45f) }
+    val backdropColor = remember(rawBackground) { rawBackground.copy(alpha = LABEL_BACKDROP_ALPHA) }
+    val dotColor = remember(rawHairline) { rawHairline.copy(alpha = DOT_GRID_ALPHA) }
+    val edgeLabelBackdropColor = remember(surfaceColor) { surfaceColor.copy(alpha = 0.92f) }
+    val haloColor = remember(primaryColor) { primaryColor.copy(alpha = HALO_ALPHA) }
 
     val labelStyle = MaterialTheme.typography.labelSmall
     val selectedLabelStyle = remember(labelStyle) {
         labelStyle.copy(fontWeight = FontWeight.SemiBold)
     }
-    val labelMaxWidthPx = with(density) { NodeLabelMaxWidth.roundToPx() }
+    val edgeLabelStyle = remember(labelStyle) {
+        labelStyle.copy(fontWeight = FontWeight.Medium)
+    }
+    val labelMaxWidthPx = remember(density) { with(density) { NodeLabelMaxWidth.roundToPx() } }
+    val edgeLabelMaxWidthPx = remember(density) { with(density) { EdgeLabelMaxWidth.roundToPx() } }
+
     val measuredLabels = remember(graph.nodes, untitledLabel, labelStyle, labelMaxWidthPx, textMeasurer) {
         val constraints = Constraints(maxWidth = labelMaxWidthPx)
         graph.nodes.associate { node ->
@@ -940,10 +1005,6 @@ private fun InteractiveNoteGraphViewport(
         }
     }
 
-    val edgeLabelStyle = remember(labelStyle) {
-        labelStyle.copy(fontWeight = FontWeight.Medium)
-    }
-    val edgeLabelMaxWidthPx = with(density) { EdgeLabelMaxWidth.roundToPx() }
     val measuredEdgeLabels = remember(graph.edges, edgeLabelStyle, edgeLabelMaxWidthPx, textMeasurer) {
         val constraints = Constraints(maxWidth = edgeLabelMaxWidthPx)
         buildMap {
@@ -964,8 +1025,148 @@ private fun InteractiveNoteGraphViewport(
         }
     }
 
-    val currentScale by rememberUpdatedState(scale)
-    val currentPan by rememberUpdatedState(panOffset)
+    val graphGeometry = remember(
+        graph,
+        viewportSize,
+        mode,
+        edgeStyles,
+        focusNoteId,
+        nodeMetrics,
+        arrowLengthPx,
+        arrowHalfWidthPx,
+        primaryColor,
+        outlineColor,
+        measuredEdgeLabels,
+        edgeLabelPadHPx,
+        edgeLabelPadVPx,
+    ) {
+        if (viewportSize.width <= 0 || viewportSize.height <= 0) {
+            PreparedGraphGeometry(emptyList(), emptyMap(), emptyList())
+        } else {
+            val positionedNodes = computeGraphLayout(
+                graph = graph,
+                focusNoteId = focusNoteId,
+                width = viewportSize.width.toFloat(),
+                height = viewportSize.height.toFloat(),
+                metrics = nodeMetrics,
+            )
+            val nodeById = HashMap<Long, PositionedGraphNode>(positionedNodes.size)
+            for (i in positionedNodes.indices) {
+                val p = positionedNodes[i]
+                nodeById[p.node.noteId] = p
+            }
+            val preparedEdges = ArrayList<PreparedGraphEdge>(graph.edges.size)
+            for (i in graph.edges.indices) {
+                val edge = graph.edges[i]
+                val from = nodeById[edge.fromNoteId] ?: continue
+                val to = nodeById[edge.toNoteId] ?: continue
+                val dx = to.center.x - from.center.x
+                val dy = to.center.y - from.center.y
+                val baseDist = hypot(dx, dy)
+                val ux = if (baseDist > 0.0001f) dx / baseDist else 0f
+                val uy = if (baseDist > 0.0001f) dy / baseDist else 0f
+                val angle = atan2(uy, ux)
+                val cosA = cos(angle).toFloat()
+                val sinA = sin(angle).toFloat()
+                val hasCustomColor = edge.colorArgb != 0
+                val baseEdgeColor = if (hasCustomColor) Color(edge.colorArgb) else null
+                val pillAccent = baseEdgeColor ?: primaryColor
+                val layout = if (edge.relationLabel.isNotBlank()) {
+                    measuredEdgeLabels[edge.fromNoteId to edge.toNoteId]
+                } else {
+                    null
+                }
+                val pillSize = if (layout != null) {
+                    Size(
+                        width = layout.size.width.toFloat() + edgeLabelPadHPx * 2f,
+                        height = layout.size.height.toFloat() + edgeLabelPadVPx * 2f,
+                    )
+                } else {
+                    Size.Zero
+                }
+                val cornerRadius = if (layout != null) {
+                    CornerRadius(pillSize.height / 2f, pillSize.height / 2f)
+                } else {
+                    CornerRadius.Zero
+                }
+                preparedEdges.add(
+                    PreparedGraphEdge(
+                        edge = edge,
+                        from = from,
+                        to = to,
+                        baseDist = baseDist,
+                        ux = ux,
+                        uy = uy,
+                        arrowBackDx = cosA * arrowLengthPx,
+                        arrowBackDy = sinA * arrowLengthPx,
+                        arrowPerpX = -sinA * arrowHalfWidthPx,
+                        arrowPerpY = cosA * arrowHalfWidthPx,
+                        filteredOutColor = (baseEdgeColor ?: outlineColor).copy(alpha = FILTERED_OUT_EDGE_ALPHA),
+                        filterMatchColor = (baseEdgeColor ?: primaryColor).copy(alpha = 0.95f),
+                        activeColor = (baseEdgeColor ?: primaryColor).copy(alpha = ACTIVE_EDGE_ALPHA),
+                        dimmedColor = (baseEdgeColor ?: outlineColor).copy(
+                            alpha = if (hasCustomColor) 0.52f else INACTIVE_EDGE_ALPHA,
+                        ),
+                        defaultColor = (baseEdgeColor ?: outlineColor).copy(
+                            alpha = if (hasCustomColor) 0.84f else 0.72f,
+                        ),
+                        pillAccentColor = pillAccent,
+                        pillBorderColor = pillAccent.copy(alpha = 0.45f),
+                        edgeLabelLayout = layout,
+                        edgeLabelPillSize = pillSize,
+                        edgeLabelCornerRadius = cornerRadius,
+                    ),
+                )
+            }
+            PreparedGraphGeometry(positionedNodes, nodeById, preparedEdges)
+        }
+    }
+
+    val positionedNodes = graphGeometry.positionedNodes
+    val nodeById = graphGeometry.nodeById
+    val preparedEdges = graphGeometry.preparedEdges
+
+    val neighborIds = remember(graph.edges, selectedNoteId) {
+        if (selectedNoteId == null) {
+            emptySet()
+        } else {
+            buildSet {
+                for (edge in graph.edges) {
+                    if (edge.fromNoteId == selectedNoteId) add(edge.toNoteId)
+                    if (edge.toNoteId == selectedNoteId) add(edge.fromNoteId)
+                }
+            }
+        }
+    }
+
+    val preparedNodes = remember(
+        positionedNodes,
+        selectedNoteId,
+        focusNoteId,
+        neighborIds,
+        measuredLabels,
+        measuredSelectedLabels,
+    ) {
+        ArrayList<PreparedGraphNode>(positionedNodes.size).also { out ->
+            for (i in positionedNodes.indices) {
+                val p = positionedNodes[i]
+                val nodeId = p.node.noteId
+                val isSelected = nodeId == selectedNoteId
+                out.add(
+                    PreparedGraphNode(
+                        positioned = p,
+                        isSelected = isSelected,
+                        isFocus = nodeId == focusNoteId,
+                        isNeighbor = nodeId in neighborIds,
+                        labelLayout = if (isSelected) measuredSelectedLabels[nodeId] else measuredLabels[nodeId],
+                    ),
+                )
+            }
+        }
+    }
+
+    val currentScaleProvider by rememberUpdatedState(scaleProvider)
+    val currentPanProvider by rememberUpdatedState(panOffsetProvider)
     val currentViewport by rememberUpdatedState(viewportSize)
     val currentNodes by rememberUpdatedState(positionedNodes)
     val currentNodeById by rememberUpdatedState(nodeById)
@@ -973,28 +1174,6 @@ private fun InteractiveNoteGraphViewport(
     val currentOnTransform by rememberUpdatedState(onTransform)
     val currentOnNodeSelected by rememberUpdatedState(onNodeSelected)
     val currentOnEdgeTapped by rememberUpdatedState(onEdgeTapped)
-
-    val hitPaddingPx = with(density) { HitPadding.toPx() }
-    val minTouchRadiusPx = with(density) { MinScreenTouchRadius.toPx() }
-    val edgeHitTolerancePx = with(density) { EdgeHitTolerance.toPx() }
-    val dotGridSpacingPx = with(density) { DotGridSpacing.toPx() }
-    val labelGapPx = with(density) { NodeLabelVerticalGap.toPx() }
-    val arrowLengthPx = with(density) { ArrowHeadLength.toPx() }
-    val arrowHalfWidthPx = with(density) { ArrowHeadHalfWidth.toPx() }
-    val edgeWidthPx = with(density) { 1.2.dp.toPx() }
-    val activeEdgeWidthPx = with(density) { 2.dp.toPx() }
-    val nodeStrokeWidthPx = with(density) { 1.5.dp.toPx() }
-    val focusStrokeWidthPx = with(density) { 2.2.dp.toPx() }
-
-    val bgColor = PharosTheme.colors.surfaceSubtle.copy(alpha = 0.45f)
-    val backdropColor = MaterialTheme.colorScheme.background.copy(alpha = LABEL_BACKDROP_ALPHA)
-    val dotColor = PharosTheme.colors.hairline.copy(alpha = DOT_GRID_ALPHA)
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val accentSoftColor = PharosTheme.colors.accentSoft
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val outlineColor = MaterialTheme.colorScheme.outline
-    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
@@ -1010,12 +1189,12 @@ private fun InteractiveNoteGraphViewport(
                     detectTransformGestures { centroid, pan, zoom, _ ->
                         val size = currentViewport
                         if (size.width <= 0 || size.height <= 0) return@detectTransformGestures
-                        val prevScale = currentScale
+                        val prevScale = currentScaleProvider()
                         val newScale = (prevScale * zoom).coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val effectiveZoom = if (prevScale > 0f) newScale / prevScale else 1f
                         val centroidRel = centroid - center
-                        val rawPan = (currentPan - centroidRel) * effectiveZoom + centroidRel + pan
+                        val rawPan = (currentPanProvider() - centroidRel) * effectiveZoom + centroidRel + pan
                         val maxPanX = size.width * newScale * 0.75f
                         val maxPanY = size.height * newScale * 0.75f
                         val clampedPan = Offset(
@@ -1030,8 +1209,8 @@ private fun InteractiveNoteGraphViewport(
                         val size = currentViewport
                         if (size.width <= 0 || size.height <= 0) return@detectTapGestures
                         val center = Offset(size.width / 2f, size.height / 2f)
-                        val activeScale = currentScale
-                        val activePan = currentPan
+                        val activeScale = currentScaleProvider()
+                        val activePan = currentPanProvider()
                         val graphPoint = center + (tapOffset - center - activePan) / activeScale
                         val hitNode = findHitNode(
                             nodes = currentNodes,
@@ -1061,106 +1240,120 @@ private fun InteractiveNoteGraphViewport(
                     }
                 },
         ) {
-            if (positionedNodes.isEmpty()) return@Canvas
+            if (preparedNodes.isEmpty()) return@Canvas
 
-            val center = Offset(size.width / 2f, size.height / 2f)
-            fun toScreen(point: Offset): Offset = center + (point - center) * scale + panOffset
+            val activeScale = scaleProvider()
+            val activePan = panOffsetProvider()
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
 
             drawDotGrid(
                 spacingPx = dotGridSpacingPx,
+                dotRadiusPx = dotRadiusPx,
                 dotColor = dotColor,
             )
 
             // Draw edges behind nodes.
-            for (edge in graph.edges) {
-                val from = nodeById[edge.fromNoteId] ?: continue
-                val to = nodeById[edge.toNoteId] ?: continue
-                val isHighlighted = selectedNoteId != null &&
+            val hasPresetFilter = highlightedPresetColor != null
+            val hasSelection = selectedNoteId != null
+            for (i in preparedEdges.indices) {
+                val prepared = preparedEdges[i]
+                val edge = prepared.edge
+                val isHighlighted = hasSelection &&
                     (edge.fromNoteId == selectedNoteId || edge.toNoteId == selectedNoteId)
-                val matchesFilter = highlightedPresetColor == null ||
-                    edge.colorArgb == highlightedPresetColor
-                val baseEdgeColor = if (edge.colorArgb != 0) Color(edge.colorArgb) else null
+                val matchesFilter = !hasPresetFilter || edge.colorArgb == highlightedPresetColor
                 val edgeColor = when {
-                    !matchesFilter -> (baseEdgeColor ?: outlineColor).copy(alpha = FILTERED_OUT_EDGE_ALPHA)
-                    highlightedPresetColor != null -> (baseEdgeColor ?: primaryColor).copy(alpha = 0.95f)
-                    isHighlighted -> (baseEdgeColor ?: primaryColor).copy(alpha = ACTIVE_EDGE_ALPHA)
-                    selectedNoteId != null -> (baseEdgeColor ?: outlineColor).copy(
-                        alpha = if (baseEdgeColor != null) 0.52f else INACTIVE_EDGE_ALPHA,
-                    )
-                    else -> (baseEdgeColor ?: outlineColor).copy(
-                        alpha = if (baseEdgeColor != null) 0.84f else 0.72f,
-                    )
+                    !matchesFilter -> prepared.filteredOutColor
+                    hasPresetFilter -> prepared.filterMatchColor
+                    isHighlighted -> prepared.activeColor
+                    hasSelection -> prepared.dimmedColor
+                    else -> prepared.defaultColor
                 }
-                val fromScreen = toScreen(from.center)
-                val toScreenPt = toScreen(to.center)
+                val fromCenter = prepared.from.center
+                val toCenter = prepared.to.center
+                val fromScreenX = centerX + (fromCenter.x - centerX) * activeScale + activePan.x
+                val fromScreenY = centerY + (fromCenter.y - centerY) * activeScale + activePan.y
+                val toScreenX = centerX + (toCenter.x - centerX) * activeScale + activePan.x
+                val toScreenY = centerY + (toCenter.y - centerY) * activeScale + activePan.y
                 val strokeWidth = when {
-                    highlightedPresetColor != null && matchesFilter -> activeEdgeWidthPx * 1.15f
+                    hasPresetFilter && matchesFilter -> activeEdgeWidthPx * 1.15f
                     isHighlighted -> activeEdgeWidthPx
                     else -> edgeWidthPx
                 }
-                drawDirectedEdge(
-                    start = fromScreen,
-                    end = toScreenPt,
-                    startRadiusPx = from.radiusPx * scale,
-                    endRadiusPx = to.radiusPx * scale,
+                drawPreparedDirectedEdge(
+                    prepared = prepared,
+                    fromScreenX = fromScreenX,
+                    fromScreenY = fromScreenY,
+                    toScreenX = toScreenX,
+                    toScreenY = toScreenY,
+                    scale = activeScale,
                     color = edgeColor,
                     strokeWidthPx = strokeWidth,
-                    drawArrow = isHighlighted || (highlightedPresetColor != null && matchesFilter),
-                    arrowLengthPx = arrowLengthPx,
-                    arrowHalfWidthPx = arrowHalfWidthPx,
+                    drawArrow = isHighlighted || (hasPresetFilter && matchesFilter),
+                    reusableArrowPath = reusableArrowPath,
                 )
             }
 
             // Draw relation labels on selected/active edges (subtle pill at midpoint).
-            for (edge in graph.edges) {
-                if (edge.relationLabel.isBlank()) continue
-                val isActiveEdge = selectedNoteId != null &&
+            for (i in preparedEdges.indices) {
+                val prepared = preparedEdges[i]
+                val layout = prepared.edgeLabelLayout ?: continue
+                val edge = prepared.edge
+                val isActiveEdge = hasSelection &&
                     (edge.fromNoteId == selectedNoteId || edge.toNoteId == selectedNoteId)
-                val matchesFilter = highlightedPresetColor != null &&
-                    edge.colorArgb == highlightedPresetColor
+                val matchesFilter = hasPresetFilter && edge.colorArgb == highlightedPresetColor
                 if (!isActiveEdge && !matchesFilter) continue
-                val from = nodeById[edge.fromNoteId] ?: continue
-                val to = nodeById[edge.toNoteId] ?: continue
-                val layout = measuredEdgeLabels[edge.fromNoteId to edge.toNoteId] ?: continue
-                val mid = (toScreen(from.center) + toScreen(to.center)) / 2f
-                val pillAccent = if (edge.colorArgb != 0) Color(edge.colorArgb) else primaryColor
+                val fromCenter = prepared.from.center
+                val toCenter = prepared.to.center
+                val midX = centerX + (((fromCenter.x + toCenter.x) * 0.5f) - centerX) * activeScale + activePan.x
+                val midY = centerY + (((fromCenter.y + toCenter.y) * 0.5f) - centerY) * activeScale + activePan.y
                 drawEdgeRelationLabel(
                     layoutResult = layout,
-                    midpoint = mid,
-                    textColor = pillAccent,
-                    backdropColor = surfaceColor.copy(alpha = 0.92f),
-                    borderColor = pillAccent.copy(alpha = 0.45f),
+                    midX = midX,
+                    midY = midY,
+                    padHPx = edgeLabelPadHPx,
+                    padVPx = edgeLabelPadVPx,
+                    pillSize = prepared.edgeLabelPillSize,
+                    cornerRadius = prepared.edgeLabelCornerRadius,
+                    borderStroke = edgeLabelBorderStroke,
+                    textColor = prepared.pillAccentColor,
+                    backdropColor = edgeLabelBackdropColor,
+                    borderColor = prepared.pillBorderColor,
                 )
             }
 
             // Draw nodes.
-            for (positioned in positionedNodes) {
-                val nodeId = positioned.node.noteId
-                val isSelected = nodeId == selectedNoteId
-                val isFocus = nodeId == focusNoteId
-                val isNeighbor = nodeId in neighborIds
-                val screenPos = toScreen(positioned.center)
-                val screenRadius = (positioned.radiusPx * scale).coerceAtLeast(8f)
+            for (i in preparedNodes.indices) {
+                val prepared = preparedNodes[i]
+                val pos = prepared.positioned.center
+                val screenPos = Offset(
+                    x = centerX + (pos.x - centerX) * activeScale + activePan.x,
+                    y = centerY + (pos.y - centerY) * activeScale + activePan.y,
+                )
+                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(8f)
 
-                if (isSelected) {
+                if (prepared.isSelected) {
                     drawCircle(
-                        color = primaryColor.copy(alpha = HALO_ALPHA),
+                        color = haloColor,
                         radius = screenRadius * 1.55f,
                         center = screenPos,
                     )
                 }
 
                 val fillColor = when {
-                    isSelected -> primaryColor
-                    isNeighbor -> accentSoftColor
+                    prepared.isSelected -> primaryColor
+                    prepared.isNeighbor -> accentSoftColor
                     else -> surfaceColor
                 }
                 val borderColor = when {
-                    isSelected -> primaryColor
-                    isFocus || isNeighbor -> primaryColor
+                    prepared.isSelected || prepared.isFocus || prepared.isNeighbor -> primaryColor
                     else -> outlineColor
                 }
-                val borderWidth = if (isSelected || isFocus) focusStrokeWidthPx else nodeStrokeWidthPx
+                val borderStroke = if (prepared.isSelected || prepared.isFocus) {
+                    focusBorderStroke
+                } else {
+                    nodeBorderStroke
+                }
 
                 drawCircle(
                     color = fillColor,
@@ -1171,31 +1364,31 @@ private fun InteractiveNoteGraphViewport(
                     color = borderColor,
                     radius = screenRadius,
                     center = screenPos,
-                    style = Stroke(width = borderWidth),
+                    style = borderStroke,
                 )
             }
 
             // Draw node labels on top with subtle translucent pill backdrop.
-            for (positioned in positionedNodes) {
-                val nodeId = positioned.node.noteId
-                val isSelected = nodeId == selectedNoteId
-                val isNeighbor = nodeId in neighborIds
-                val layoutResult = if (isSelected) {
-                    measuredSelectedLabels[nodeId]
-                } else {
-                    measuredLabels[nodeId]
-                } ?: continue
-                val screenPos = toScreen(positioned.center)
-                val screenRadius = (positioned.radiusPx * scale).coerceAtLeast(8f)
+            for (i in preparedNodes.indices) {
+                val prepared = preparedNodes[i]
+                val layoutResult = prepared.labelLayout ?: continue
+                val pos = prepared.positioned.center
+                val screenX = centerX + (pos.x - centerX) * activeScale + activePan.x
+                val screenY = centerY + (pos.y - centerY) * activeScale + activePan.y
+                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(8f)
                 val textColor = when {
-                    isSelected || isNeighbor -> onSurfaceColor
+                    prepared.isSelected || prepared.isNeighbor -> onSurfaceColor
                     else -> onSurfaceVariantColor
                 }
                 drawNodeLabel(
                     layoutResult = layoutResult,
-                    nodeCenter = screenPos,
+                    nodeCenterX = screenX,
+                    nodeCenterY = screenY,
                     nodeRadiusPx = screenRadius,
                     gapPx = labelGapPx,
+                    padHPx = nodeLabelPadHPx,
+                    padVPx = nodeLabelPadVPx,
+                    cornerRadius = nodeLabelCornerRadius,
                     textColor = textColor,
                     backdropColor = backdropColor,
                 )
@@ -1768,17 +1961,19 @@ private fun EmptyLinkSectionRow(message: String) {
 
 private fun DrawScope.drawDotGrid(
     spacingPx: Float,
+    dotRadiusPx: Float,
     dotColor: Color,
 ) {
     if (spacingPx <= 0f) return
-    val dotRadius = 1.dp.toPx()
-    var x = spacingPx / 2f
-    while (x < size.width) {
-        var y = spacingPx / 2f
-        while (y < size.height) {
+    val width = size.width
+    val height = size.height
+    var x = spacingPx * 0.5f
+    while (x < width) {
+        var y = spacingPx * 0.5f
+        while (y < height) {
             drawCircle(
                 color = dotColor,
-                radius = dotRadius,
+                radius = dotRadiusPx,
                 center = Offset(x, y),
             )
             y += spacingPx
@@ -1787,114 +1982,113 @@ private fun DrawScope.drawDotGrid(
     }
 }
 
-private fun DrawScope.drawDirectedEdge(
-    start: Offset,
-    end: Offset,
-    startRadiusPx: Float,
-    endRadiusPx: Float,
+private fun DrawScope.drawPreparedDirectedEdge(
+    prepared: PreparedGraphEdge,
+    fromScreenX: Float,
+    fromScreenY: Float,
+    toScreenX: Float,
+    toScreenY: Float,
+    scale: Float,
     color: Color,
     strokeWidthPx: Float,
     drawArrow: Boolean,
-    arrowLengthPx: Float,
-    arrowHalfWidthPx: Float,
+    reusableArrowPath: Path,
 ) {
-    val dx = end.x - start.x
-    val dy = end.y - start.y
-    val dist = hypot(dx, dy)
-    if (dist <= startRadiusPx + endRadiusPx + 2f) return
+    val startRadiusPx = prepared.from.radiusPx * scale
+    val endRadiusPx = prepared.to.radiusPx * scale
+    val screenDist = prepared.baseDist * scale
+    if (screenDist <= startRadiusPx + endRadiusPx + 2f) return
 
-    val ux = dx / dist
-    val uy = dy / dist
-    val trimmedStart = Offset(start.x + ux * startRadiusPx, start.y + uy * startRadiusPx)
-    val trimmedEnd = Offset(end.x - ux * (endRadiusPx + if (drawArrow) 2f else 0f), end.y - uy * (endRadiusPx + if (drawArrow) 2f else 0f))
+    val ux = prepared.ux
+    val uy = prepared.uy
+    val endInset = endRadiusPx + if (drawArrow) 2f else 0f
+    val trimmedStartX = fromScreenX + ux * startRadiusPx
+    val trimmedStartY = fromScreenY + uy * startRadiusPx
+    val trimmedEndX = toScreenX - ux * endInset
+    val trimmedEndY = toScreenY - uy * endInset
 
     drawLine(
         color = color,
-        start = trimmedStart,
-        end = trimmedEnd,
+        start = Offset(trimmedStartX, trimmedStartY),
+        end = Offset(trimmedEndX, trimmedEndY),
         strokeWidth = strokeWidthPx,
         cap = StrokeCap.Round,
     )
 
     if (drawArrow) {
-        val angle = atan2(uy, ux)
-        val backX = trimmedEnd.x - cos(angle) * arrowLengthPx
-        val backY = trimmedEnd.y - sin(angle) * arrowLengthPx
-        val perpX = -sin(angle) * arrowHalfWidthPx
-        val perpY = cos(angle) * arrowHalfWidthPx
-        val arrowPath = Path().apply {
-            moveTo(trimmedEnd.x, trimmedEnd.y)
-            lineTo(backX + perpX, backY + perpY)
-            lineTo(backX - perpX, backY - perpY)
-            close()
-        }
-        drawPath(path = arrowPath, color = color)
+        val backX = trimmedEndX - prepared.arrowBackDx
+        val backY = trimmedEndY - prepared.arrowBackDy
+        reusableArrowPath.reset()
+        reusableArrowPath.moveTo(trimmedEndX, trimmedEndY)
+        reusableArrowPath.lineTo(backX + prepared.arrowPerpX, backY + prepared.arrowPerpY)
+        reusableArrowPath.lineTo(backX - prepared.arrowPerpX, backY - prepared.arrowPerpY)
+        reusableArrowPath.close()
+        drawPath(path = reusableArrowPath, color = color)
     }
 }
 
 private fun DrawScope.drawEdgeRelationLabel(
     layoutResult: TextLayoutResult,
-    midpoint: Offset,
+    midX: Float,
+    midY: Float,
+    padHPx: Float,
+    padVPx: Float,
+    pillSize: Size,
+    cornerRadius: CornerRadius,
+    borderStroke: Stroke,
     textColor: Color,
     backdropColor: Color,
     borderColor: Color,
 ) {
-    val textWidth = layoutResult.size.width.toFloat()
-    val textHeight = layoutResult.size.height.toFloat()
-    val padH = 5.dp.toPx()
-    val padV = 2.dp.toPx()
-    val pillTopLeft = Offset(
-        x = midpoint.x - textWidth / 2f - padH,
-        y = midpoint.y - textHeight / 2f - padV,
-    )
-    val pillSize = Size(textWidth + padH * 2f, textHeight + padV * 2f)
-    val radius = CornerRadius(pillSize.height / 2f, pillSize.height / 2f)
+    val pillTopLeftX = midX - pillSize.width * 0.5f
+    val pillTopLeftY = midY - pillSize.height * 0.5f
+    val pillTopLeft = Offset(pillTopLeftX, pillTopLeftY)
     drawRoundRect(
         color = backdropColor,
         topLeft = pillTopLeft,
         size = pillSize,
-        cornerRadius = radius,
+        cornerRadius = cornerRadius,
     )
     drawRoundRect(
         color = borderColor,
         topLeft = pillTopLeft,
         size = pillSize,
-        cornerRadius = radius,
-        style = Stroke(width = 0.75.dp.toPx()),
+        cornerRadius = cornerRadius,
+        style = borderStroke,
     )
     drawText(
         textLayoutResult = layoutResult,
         color = textColor,
-        topLeft = Offset(pillTopLeft.x + padH, pillTopLeft.y + padV),
+        topLeft = Offset(pillTopLeftX + padHPx, pillTopLeftY + padVPx),
     )
 }
 
 private fun DrawScope.drawNodeLabel(
     layoutResult: TextLayoutResult,
-    nodeCenter: Offset,
+    nodeCenterX: Float,
+    nodeCenterY: Float,
     nodeRadiusPx: Float,
     gapPx: Float,
+    padHPx: Float,
+    padVPx: Float,
+    cornerRadius: CornerRadius,
     textColor: Color,
     backdropColor: Color,
 ) {
     val textWidth = layoutResult.size.width.toFloat()
     val textHeight = layoutResult.size.height.toFloat()
-    val topLeft = Offset(
-        x = nodeCenter.x - textWidth / 2f,
-        y = nodeCenter.y + nodeRadiusPx + gapPx,
-    )
-    val padH = 4.dp.toPx()
-    val padV = 1.5.dp.toPx()
+    val topLeftX = nodeCenterX - textWidth * 0.5f
+    val topLeftY = nodeCenterY + nodeRadiusPx + gapPx
     drawRoundRect(
         color = backdropColor,
-        topLeft = Offset(topLeft.x - padH, topLeft.y - padV),
-        size = Size(textWidth + padH * 2f, textHeight + padV * 2f),
-        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+        topLeft = Offset(topLeftX - padHPx, topLeftY - padVPx),
+        size = Size(textWidth + padHPx * 2f, textHeight + padVPx * 2f),
+        cornerRadius = cornerRadius,
     )
     drawText(
         textLayoutResult = layoutResult,
         color = textColor,
-        topLeft = topLeft,
+        topLeft = Offset(topLeftX, topLeftY),
     )
 }
 

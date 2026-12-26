@@ -77,6 +77,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -120,7 +121,9 @@ import team.pharos.common.SupportLinks
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosOverlayHost
 import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosStateOverlayHost
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosEmptyState
@@ -135,6 +138,7 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.notes.BuildConfig
@@ -180,6 +184,18 @@ private enum class NotesPassphraseDialogMode {
     IMPORT_VAULT,
     SYNC,
 }
+
+@Immutable
+private data class NoteEditorOverlayState(
+    val sessionKey: String,
+    val note: NoteItem,
+    val plaintext: String,
+)
+
+@Immutable
+private data class GraphOverlayState(
+    val focusNoteId: Long?,
+)
 
 private enum class CleartextExportKind(val label: String) {
     ZIP(".zip"),
@@ -423,11 +439,12 @@ private fun PharosNotesAppImpl(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val displayedNotes by viewModel.displayedNotes.collectAsStateWithLifecycle()
+    val noteCountsByNotebook by viewModel.noteCountsByNotebook.collectAsStateWithLifecycle()
     val linkColorState by viewModel.linkColorState.collectAsStateWithLifecycle()
     val useMasonryGrid by viewModel.useMasonryGrid.collectAsStateWithLifecycle()
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
-    val displayedNotes = remember(uiState) { computeDisplayedNotes(uiState) }
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
     val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
@@ -490,8 +507,21 @@ private fun PharosNotesAppImpl(
     } else {
         activeEditingNote?.contentMarkdown.orEmpty()
     }
-    val graphFocusNote = graphFocusNoteId?.let { targetId ->
-        uiState.allNonTrashedNotes.firstOrNull { it.id == targetId }
+    val editorOverlayState = if (showEditor && activeEditingNote != null) {
+        val sessionKey = activeEditingNote.uid.trim().ifBlank {
+            uiState.editorSessionKey.orEmpty()
+        }
+        NoteEditorOverlayState(
+            sessionKey = sessionKey,
+            note = activeEditingNote,
+            plaintext = activeEditorPlaintext,
+        )
+    } else {
+        null
+    }
+    val graphOverlayState = if (showGraph) GraphOverlayState(graphFocusNoteId) else null
+    LaunchedEffect(showGraph, graphFocusNoteId) {
+        viewModel.setGraphFocusNoteId(if (showGraph) graphFocusNoteId else null)
     }
     val passphraseDialogMode = passphraseDialogModeName?.let { name ->
         NotesPassphraseDialogMode.entries.firstOrNull { it.name == name }
@@ -1031,503 +1061,491 @@ private fun PharosNotesAppImpl(
         latestOnDeepLinkConsumed(event.id)
     }
 
-    when {
-        showAuditLog -> {
-            BackHandler { showAuditLog = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                NetworkAuditLogScreen(
-                    entries = auditEntries,
-                    onBack = { showAuditLog = false },
-                    onClearLog = viewModel::clearAuditLog,
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                )
-            }
-        }
-
-        showCloudSync -> {
-            BackHandler { showCloudSync = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                SyncSetupScreen(
-                    state = syncSetupState,
-                    onBack = { showCloudSync = false },
-                    onConnectGoogleDrive = {
-                        haptics.tick()
-                        scope.launch {
-                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
-                        }
-                    },
-                    onConnectYandexDisk = {
-                        haptics.tick()
-                        scope.launch {
-                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
-                        }
-                    },
-                    onOpenWebDavSetup = {
-                        haptics.tick()
-                        scope.launch {
-                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
-                        }
-                    },
-                    onPickSafFolder = {
-                        haptics.tick()
-                        safFolderLauncher.launch(null)
-                    },
-                    onDisconnect = {
-                        haptics.warning()
-                        syncPassphrase?.let(LockedNoteCrypto::wipeChars)
-                        syncPassphrase = null
-                        viewModel.disconnectSync()
-                    },
-                    onSyncNow = {
-                        haptics.tick()
-                        if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
-                            safFolderLauncher.launch(null)
-                        } else {
-                            val currentPassphrase = syncPassphrase
-                            if (currentPassphrase == null || currentPassphrase.isEmpty()) {
-                                syncAfterPassphrase = true
-                                passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
-                            } else {
-                                viewModel.syncNowWithSaf(currentPassphrase.copyOf())
+    val hasOverlayWithSnackbar = showEditor || showGraph || showCloudSync || showAuditLog
+    Box(modifier = Modifier.fillMaxSize()) {
+        PharosScaffold(
+            topBar = {
+                PharosTopBar(
+                    title = topBarTitle,
+                    showBottomHairline = true,
+                    actions = {
+                        if (uiState.activeTab == PharosNotesTab.NOTES) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    showTemplatesSheet = true
+                                },
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PostAdd,
+                                    contentDescription = stringResource(R.string.notes_templates_title),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    graphFocusNoteId = null
+                                    showGraph = true
+                                },
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Hub,
+                                    contentDescription = stringResource(R.string.notes_graph_title),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     },
-                    onSetupPassphrase = {
-                        haptics.tick()
-                        syncAfterPassphrase = false
-                        passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
-                    },
-                    onToggleWifiOnly = viewModel::toggleWifiOnly,
-                    onToggleChargingOnly = viewModel::toggleChargingOnly,
-                    onOpenConflicts = {
-                        haptics.tick()
-                        viewModel.refreshSyncState(
-                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
+                )
+            },
+            floatingActionButton = {
+                if (showFab) {
+                    FloatingActionButton(
+                        onClick = {
+                            haptics.tick()
+                            openNewNoteEditor("", "", emptyList())
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.notes_list_create_note),
                         )
-                    },
-                    onOpenAuditLog = {
-                        haptics.tick()
-                        showAuditLog = true
-                    },
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                )
+                    }
+                }
+            },
+            snackbarHost = {
+                if (!hasOverlayWithSnackbar) {
+                    SnackbarHost(hostState = snackbarHostState)
+                }
+            },
+            navItems = navItems,
+            selectedNavId = uiState.activeTab.name,
+            onNavSelect = { id ->
+                val target = PharosNotesTab.entries.firstOrNull { it.name == id }
+                    ?: return@PharosScaffold
+                if (target != uiState.activeTab) {
+                    val previousTab = uiState.activeTab
+                    haptics.tick()
+                    when (target) {
+                        PharosNotesTab.ARCHIVE -> viewModel.selectFilterMode(NoteFilterMode.ARCHIVED)
+                        PharosNotesTab.NOTES -> {
+                            if (previousTab == PharosNotesTab.ARCHIVE) {
+                                viewModel.selectFilterMode(NoteFilterMode.ALL)
+                            }
+                        }
+                        PharosNotesTab.NOTEBOOKS, PharosNotesTab.SETTINGS -> Unit
+                    }
+                    viewModel.selectTab(target)
+                }
+            },
+        ) { innerPadding ->
+            PharosTabContainer(
+                selectedTab = uiState.activeTab,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) { tab ->
+                when (tab) {
+                    PharosNotesTab.NOTES, PharosNotesTab.ARCHIVE -> {
+                        NotesListScreen(
+                            uiState = uiState,
+                            displayedNotes = displayedNotes,
+                            onSearchQueryChange = viewModel::onSearchQueryChange,
+                            onSelectFilterMode = viewModel::selectFilterMode,
+                            onSelectNotebook = viewModel::selectNotebook,
+                            onSelectTag = viewModel::selectTag,
+                            onSelectSortOrder = viewModel::selectSortOrder,
+                            onNoteClick = openNoteForEditing,
+                            onTogglePin = viewModel::togglePin,
+                            onArchiveNote = { note ->
+                                if (note.isArchived) {
+                                    viewModel.unarchiveNote(note.id)
+                                } else {
+                                    viewModel.archiveNote(note.id)
+                                }
+                            },
+                            onTrashNote = { note -> viewModel.trashNote(note.id) },
+                            onRestoreNote = { note -> viewModel.restoreNote(note.id) },
+                            onDeletePermanently = { note -> viewModel.deleteNotePermanently(note.id) },
+                            onToggleSelection = viewModel::toggleSelection,
+                            onClearSelection = viewModel::clearSelection,
+                            onBulkTrash = viewModel::bulkTrashSelected,
+                            onCreateNote = { openNewNoteEditor("", "", emptyList()) },
+                            useMasonryGrid = useMasonryGrid,
+                            onToggleMasonryGrid = { viewModel.setUseMasonryGrid(!useMasonryGrid) },
+                        )
+                    }
+
+                    PharosNotesTab.NOTEBOOKS -> {
+                        NotebooksTabContent(
+                            notebooks = uiState.notebooks,
+                            noteCounts = noteCountsByNotebook,
+                            onSelectNotebook = { notebook ->
+                                haptics.tick()
+                                viewModel.selectNotebook(notebook.id)
+                                viewModel.selectFilterMode(NoteFilterMode.ALL)
+                                viewModel.selectTab(PharosNotesTab.NOTES)
+                            },
+                            onCreateNotebook = {
+                                haptics.tick()
+                                editingNotebookId = null
+                                showNotebookDialog = true
+                            },
+                            onEditNotebook = { notebook ->
+                                haptics.tick()
+                                editingNotebookId = notebook.id
+                                showNotebookDialog = true
+                            },
+                            onRequestDeleteNotebook = { notebook ->
+                                haptics.warning()
+                                pendingDeleteNotebookId = notebook.id
+                            },
+                        )
+                    }
+
+                    PharosNotesTab.SETTINGS -> {
+                        NotesSettingsScreen(
+                            editionLabel = editionLabel,
+                            versionName = BuildConfig.VERSION_NAME,
+                            isOfflineFlavor = isOfflineFlavor,
+                            notesCount = uiState.activeNotes.size,
+                            archivedCount = uiState.archivedNotes.size,
+                            trashedCount = uiState.trashedNotes.size,
+                            lockedCount = uiState.lockedNotes.size,
+                            useMasonryGrid = useMasonryGrid,
+                            onUseMasonryGridChange = { enabled ->
+                                haptics.tick()
+                                viewModel.setUseMasonryGrid(enabled)
+                            },
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
+                            hapticsEnabled = hapticsEnabled,
+                            onHapticsEnabledChange = onHapticsEnabledChange,
+                            onOpenGraph = {
+                                haptics.tick()
+                                graphFocusNoteId = null
+                                showGraph = true
+                            },
+                            onExportAllZip = {
+                                haptics.tick()
+                                pendingCleartextExportKindName = CleartextExportKind.ZIP.name
+                            },
+                            onEmptyTrash = {
+                                haptics.warning()
+                                viewModel.emptyTrash()
+                            },
+                            onOpenCloudSync = {
+                                haptics.tick()
+                                viewModel.refreshSyncState(
+                                    passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
+                                )
+                                showCloudSync = true
+                            },
+                            onOpenVaultBackup = {
+                                haptics.tick()
+                                showVaultBackupDialog = true
+                            },
+                            onOpenAuditLog = {
+                                haptics.tick()
+                                showAuditLog = true
+                            },
+                            onOpenDonation = {
+                                openLinkWithFallback(SupportLinks.DONATION_URL)
+                            },
+                            onOpenAbout = { showAboutSheet = true },
+                            onOpenHelpGuide = { showHelpGuide = true },
+                            onOpenMarkdownCheatSheet = { showMarkdownCheatSheet = true },
+                            updateIntervalDays = updateIntervalDays,
+                            updateLastCheckedMillis = updateLastCheckedMillis,
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateStatusMessage = updateStatusMessage,
+                            onUpdateIntervalChange = { days ->
+                                updatePreferences.setIntervalDays(days)
+                                updateIntervalDays = updatePreferences.getIntervalDays()
+                            },
+                            onCheckUpdateNow = {
+                                if (isOfflineFlavor) {
+                                    updateStatusMessage = updateOfflineDisabledMsg
+                                } else if (!isCheckingUpdate) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        try {
+                                            val outcome = withContext(Dispatchers.IO) {
+                                                val result = updateChecker.checkForUpdate()
+                                                if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                    updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                }
+                                                result
+                                            }
+                                            latestHandleUpdateOutcome(outcome, true)
+                                        } finally {
+                                            isCheckingUpdate = false
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenReleasesPage = {
+                                openLinkWithFallback(PHAROS_NOTES_RELEASES_URL)
+                            },
+                        )
+                    }
+                }
             }
         }
 
-        showHelpGuide -> {
-            BackHandler { showHelpGuide = false }
+        PharosStateOverlayHost(
+            targetState = editorOverlayState,
+            contentKey = { it?.sessionKey },
+        ) { editorState ->
+            NoteEditorScreen(
+                initialNote = editorState.note,
+                initialPlaintext = editorState.plaintext,
+                unlockedPassphrase = null,
+                notebooks = uiState.notebooks,
+                allNotes = uiState.allNonTrashedNotes,
+                onSave = { note, plaintext, createRevision ->
+                    latestEditorNote = note
+                    latestEditorPlaintext = plaintext
+                    viewModel.saveNote(note, plaintext, createRevision)
+                },
+                onLockNote = { noteId, passphrase ->
+                    viewModel.lockNote(noteId, passphrase)
+                    closeEditor()
+                },
+                onUnlockRemoveLock = { noteId, passphrase ->
+                    viewModel.removeLock(noteId, passphrase) { result ->
+                        result.onSuccess { decryptedPlaintext ->
+                            if (!showEditor) return@onSuccess
+                            val currentNote = latestEditorNote?.takeIf { it.id == noteId }
+                                ?: return@onSuccess
+                            val unlocked = currentNote.copy(
+                                isLocked = false,
+                                hasEncryptedPayload = false,
+                                contentMarkdown = decryptedPlaintext,
+                            )
+                            editingNote = unlocked
+                            editorPlaintext = decryptedPlaintext
+                            latestEditorNote = unlocked
+                            latestEditorPlaintext = decryptedPlaintext
+                        }
+                    }
+                },
+                onTogglePin = viewModel::togglePin,
+                onArchive = { note ->
+                    if (note.isArchived) {
+                        viewModel.unarchiveNote(note.id)
+                    } else {
+                        viewModel.archiveNote(note.id)
+                    }
+                    closeEditor()
+                },
+                onTrash = { note ->
+                    viewModel.trashNote(note.id)
+                    closeEditor()
+                },
+                onNavigateToWikilink = { targetTitle ->
+                    val normalizedTarget = targetTitle.trim()
+                    if (normalizedTarget.isEmpty()) return@NoteEditorScreen
+                    val existing = uiState.allNonTrashedNotes.firstOrNull { candidate ->
+                        !candidate.isTrashed &&
+                            candidate.title.trim().equals(normalizedTarget, ignoreCase = true)
+                    }
+                    if (existing != null) {
+                        openNoteForEditing(existing)
+                    } else {
+                        openNewNoteEditor(normalizedTarget, "", emptyList())
+                    }
+                },
+                onDismiss = closeEditor,
+                allTags = uiState.allTags,
+                revisions = editorRevisions,
+                attachments = editorAttachments,
+                hasAudioPermission = hasAudioPermission,
+                onRequestAudioPermission = {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onPickPhoto = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSaveSketch = { relativePath, sizeBytes ->
+                    val noteId = currentEditingNoteId
+                    if (noteId > 0L) {
+                        viewModel.addSketchAttachment(noteId, relativePath, sizeBytes)
+                    }
+                },
+                onSaveVoiceMemo = { relativePath, sizeBytes, durationMillis ->
+                    val noteId = currentEditingNoteId
+                    if (noteId > 0L) {
+                        viewModel.addVoiceMemoAttachment(noteId, relativePath, sizeBytes, durationMillis)
+                    }
+                },
+                onDeleteAttachment = viewModel::deleteAttachment,
+                onExportNote = { format ->
+                    val targetNote = latestEditorNote ?: activeEditingNote
+                    if (targetNote != null) {
+                        pendingExportNote = targetNote
+                        pendingExportPlaintext = latestEditorPlaintext
+                        pendingCleartextExportKindName = format.toCleartextExportKind().name
+                    }
+                },
+                onOpenBacklinks = {
+                    graphFocusNoteId = (latestEditorNote ?: activeEditingNote)?.id?.takeIf { it > 0L }
+                    showGraph = true
+                },
+                onOpenMarkdownCheatSheet = {
+                    haptics.tick()
+                    showMarkdownCheatSheet = true
+                },
+                onPreviewAttachment = { attachment ->
+                    previewAttachment = attachment
+                },
+                linkColorState = linkColorState,
+                onError = { message ->
+                    scope.launch { snackbarHostState.showSnackbar(message) }
+                },
+            )
+        }
+
+        PharosStateOverlayHost(
+            targetState = graphOverlayState,
+            contentKey = { it?.focusNoteId },
+        ) { graphState ->
+            val focusNote = graphState.focusNoteId?.let { targetId ->
+                uiState.allNonTrashedNotes.firstOrNull { it.id == targetId }
+            }
+            BackHandler(enabled = showGraph) {
+                showGraph = false
+                graphFocusNoteId = null
+            }
+            BacklinksAndGraphScreen(
+                notes = uiState.allNonTrashedNotes,
+                focusNote = focusNote,
+                notebooks = uiState.notebooks,
+                linkColorState = linkColorState,
+                onLinkColorModeChange = viewModel::setLinkColorMode,
+                onSaveEdgeStyle = viewModel::setEdgeStyle,
+                onResetEdgeStyle = viewModel::resetEdgeStyle,
+                onSaveTagColor = viewModel::setTagLinkColor,
+                onResetTagColor = viewModel::resetTagLinkColor,
+                onOpenNote = { note ->
+                    showGraph = false
+                    graphFocusNoteId = null
+                    openNoteForEditing(note)
+                },
+                onClose = {
+                    showGraph = false
+                    graphFocusNoteId = null
+                },
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.background)
+                    .statusBarsPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Horizontal)
+                    ),
+            )
+        }
+
+        PharosOverlayHost(visible = showHelpGuide) {
+            BackHandler(enabled = showHelpGuide) { showHelpGuide = false }
             NotesHelpGuideScreen(
                 onBack = { showHelpGuide = false },
             )
         }
 
-        else -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                PharosScaffold(
-                    topBar = {
-                        PharosTopBar(
-                            title = topBarTitle,
-                            showBottomHairline = true,
-                            actions = {
-                                if (uiState.activeTab == PharosNotesTab.NOTES) {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            showTemplatesSheet = true
-                                        },
-                                        modifier = Modifier.size(PharosSpacing.minTouchTarget),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PostAdd,
-                                            contentDescription = stringResource(R.string.notes_templates_title),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            graphFocusNoteId = null
-                                            showGraph = true
-                                        },
-                                        modifier = Modifier.size(PharosSpacing.minTouchTarget),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Hub,
-                                            contentDescription = stringResource(R.string.notes_graph_title),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-                            },
-                        )
-                    },
-                    floatingActionButton = {
-                        if (showFab) {
-                            FloatingActionButton(
-                                onClick = {
-                                    haptics.tick()
-                                    openNewNoteEditor("", "", emptyList())
-                                },
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = stringResource(R.string.notes_list_create_note),
-                                )
-                            }
-                        }
-                    },
-                    snackbarHost = {
-                        if (!showEditor && !showGraph) {
-                            SnackbarHost(hostState = snackbarHostState)
-                        }
-                    },
-                    navItems = navItems,
-                    selectedNavId = uiState.activeTab.name,
-                    onNavSelect = { id ->
-                        val target = PharosNotesTab.entries.firstOrNull { it.name == id }
-                            ?: return@PharosScaffold
-                        if (target != uiState.activeTab) {
-                            val previousTab = uiState.activeTab
-                            haptics.tick()
-                            when (target) {
-                                PharosNotesTab.ARCHIVE -> viewModel.selectFilterMode(NoteFilterMode.ARCHIVED)
-                                PharosNotesTab.NOTES -> {
-                                    if (previousTab == PharosNotesTab.ARCHIVE) {
-                                        viewModel.selectFilterMode(NoteFilterMode.ALL)
-                                    }
-                                }
-                                PharosNotesTab.NOTEBOOKS, PharosNotesTab.SETTINGS -> Unit
-                            }
-                            viewModel.selectTab(target)
-                        }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        when (uiState.activeTab) {
-                            PharosNotesTab.NOTES, PharosNotesTab.ARCHIVE -> {
-                                NotesListScreen(
-                                    uiState = uiState,
-                                    displayedNotes = displayedNotes,
-                                    onSearchQueryChange = viewModel::onSearchQueryChange,
-                                    onSelectFilterMode = viewModel::selectFilterMode,
-                                    onSelectNotebook = viewModel::selectNotebook,
-                                    onSelectTag = viewModel::selectTag,
-                                    onSelectSortOrder = viewModel::selectSortOrder,
-                                    onNoteClick = openNoteForEditing,
-                                    onTogglePin = viewModel::togglePin,
-                                    onArchiveNote = { note ->
-                                        if (note.isArchived) {
-                                            viewModel.unarchiveNote(note.id)
-                                        } else {
-                                            viewModel.archiveNote(note.id)
-                                        }
-                                    },
-                                    onTrashNote = { note -> viewModel.trashNote(note.id) },
-                                    onRestoreNote = { note -> viewModel.restoreNote(note.id) },
-                                    onDeletePermanently = { note -> viewModel.deleteNotePermanently(note.id) },
-                                    onToggleSelection = viewModel::toggleSelection,
-                                    onClearSelection = viewModel::clearSelection,
-                                    onBulkTrash = viewModel::bulkTrashSelected,
-                                    onCreateNote = { openNewNoteEditor("", "", emptyList()) },
-                                    useMasonryGrid = useMasonryGrid,
-                                    onToggleMasonryGrid = { viewModel.setUseMasonryGrid(!useMasonryGrid) },
-                                )
-                            }
-
-                            PharosNotesTab.NOTEBOOKS -> {
-                                val noteCountsByNotebook = remember(uiState.allNonTrashedNotes) {
-                                    uiState.allNonTrashedNotes.groupingBy { it.notebookId }.eachCount()
-                                }
-                                NotebooksTabContent(
-                                    notebooks = uiState.notebooks,
-                                    noteCounts = noteCountsByNotebook,
-                                    onSelectNotebook = { notebook ->
-                                        haptics.tick()
-                                        viewModel.selectNotebook(notebook.id)
-                                        viewModel.selectFilterMode(NoteFilterMode.ALL)
-                                        viewModel.selectTab(PharosNotesTab.NOTES)
-                                    },
-                                    onCreateNotebook = {
-                                        haptics.tick()
-                                        editingNotebookId = null
-                                        showNotebookDialog = true
-                                    },
-                                    onEditNotebook = { notebook ->
-                                        haptics.tick()
-                                        editingNotebookId = notebook.id
-                                        showNotebookDialog = true
-                                    },
-                                    onRequestDeleteNotebook = { notebook ->
-                                        haptics.warning()
-                                        pendingDeleteNotebookId = notebook.id
-                                    },
-                                )
-                            }
-
-                            PharosNotesTab.SETTINGS -> {
-                                NotesSettingsScreen(
-                                    editionLabel = editionLabel,
-                                    versionName = BuildConfig.VERSION_NAME,
-                                    isOfflineFlavor = isOfflineFlavor,
-                                    notesCount = uiState.activeNotes.size,
-                                    archivedCount = uiState.archivedNotes.size,
-                                    trashedCount = uiState.trashedNotes.size,
-                                    lockedCount = uiState.lockedNotes.size,
-                                    useMasonryGrid = useMasonryGrid,
-                                    onUseMasonryGridChange = { enabled ->
-                                        haptics.tick()
-                                        viewModel.setUseMasonryGrid(enabled)
-                                    },
-                                    themeMode = themeMode,
-                                    onThemeModeChange = onThemeModeChange,
-                                    dynamicColor = dynamicColor,
-                                    onDynamicColorChange = onDynamicColorChange,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onHapticsEnabledChange = onHapticsEnabledChange,
-                                    onOpenGraph = {
-                                        haptics.tick()
-                                        graphFocusNoteId = null
-                                        showGraph = true
-                                    },
-                                    onExportAllZip = {
-                                        haptics.tick()
-                                        pendingCleartextExportKindName = CleartextExportKind.ZIP.name
-                                    },
-                                    onEmptyTrash = {
-                                        haptics.warning()
-                                        viewModel.emptyTrash()
-                                    },
-                                    onOpenCloudSync = {
-                                        haptics.tick()
-                                        viewModel.refreshSyncState(
-                                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
-                                        )
-                                        showCloudSync = true
-                                    },
-                                    onOpenVaultBackup = {
-                                        haptics.tick()
-                                        showVaultBackupDialog = true
-                                    },
-                                    onOpenAuditLog = {
-                                        haptics.tick()
-                                        showAuditLog = true
-                                    },
-                                    onOpenDonation = {
-                                        openLinkWithFallback(SupportLinks.DONATION_URL)
-                                    },
-                                    onOpenAbout = { showAboutSheet = true },
-                                    onOpenHelpGuide = { showHelpGuide = true },
-                                    onOpenMarkdownCheatSheet = { showMarkdownCheatSheet = true },
-                                    updateIntervalDays = updateIntervalDays,
-                                    updateLastCheckedMillis = updateLastCheckedMillis,
-                                    isCheckingUpdate = isCheckingUpdate,
-                                    updateStatusMessage = updateStatusMessage,
-                                    onUpdateIntervalChange = { days ->
-                                        updatePreferences.setIntervalDays(days)
-                                        updateIntervalDays = updatePreferences.getIntervalDays()
-                                    },
-                                    onCheckUpdateNow = {
-                                        if (isOfflineFlavor) {
-                                            updateStatusMessage = updateOfflineDisabledMsg
-                                        } else if (!isCheckingUpdate) {
-                                            scope.launch {
-                                                isCheckingUpdate = true
-                                                try {
-                                                    val outcome = withContext(Dispatchers.IO) {
-                                                        val result = updateChecker.checkForUpdate()
-                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
-                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
-                                                        }
-                                                        result
-                                                    }
-                                                    latestHandleUpdateOutcome(outcome, true)
-                                                } finally {
-                                                    isCheckingUpdate = false
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onOpenReleasesPage = {
-                                        openLinkWithFallback(PHAROS_NOTES_RELEASES_URL)
-                                    },
-                                )
-                            }
+        PharosOverlayHost(visible = showCloudSync) {
+            BackHandler(enabled = showCloudSync) { showCloudSync = false }
+            SyncSetupScreen(
+                state = syncSetupState,
+                onBack = { showCloudSync = false },
+                onConnectGoogleDrive = {
+                    haptics.tick()
+                    scope.launch {
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                    }
+                },
+                onConnectYandexDisk = {
+                    haptics.tick()
+                    scope.launch {
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                    }
+                },
+                onOpenWebDavSetup = {
+                    haptics.tick()
+                    scope.launch {
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                    }
+                },
+                onPickSafFolder = {
+                    haptics.tick()
+                    safFolderLauncher.launch(null)
+                },
+                onDisconnect = {
+                    haptics.warning()
+                    syncPassphrase?.let(LockedNoteCrypto::wipeChars)
+                    syncPassphrase = null
+                    viewModel.disconnectSync()
+                },
+                onSyncNow = {
+                    haptics.tick()
+                    if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
+                        safFolderLauncher.launch(null)
+                    } else {
+                        val currentPassphrase = syncPassphrase
+                        if (currentPassphrase == null || currentPassphrase.isEmpty()) {
+                            syncAfterPassphrase = true
+                            passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
+                        } else {
+                            viewModel.syncNowWithSaf(currentPassphrase.copyOf())
                         }
                     }
-                }
-
-                if (showEditor) {
-                    NoteEditorScreen(
-                        initialNote = activeEditingNote,
-                        initialPlaintext = activeEditorPlaintext,
-                        unlockedPassphrase = null,
-                        notebooks = uiState.notebooks,
-                        allNotes = uiState.allNonTrashedNotes,
-                        onSave = { note, plaintext, createRevision ->
-                            latestEditorNote = note
-                            latestEditorPlaintext = plaintext
-                            viewModel.saveNote(note, plaintext, createRevision)
-                        },
-                        onLockNote = { noteId, passphrase ->
-                            viewModel.lockNote(noteId, passphrase)
-                            closeEditor()
-                        },
-                        onUnlockRemoveLock = { noteId, passphrase ->
-                            viewModel.removeLock(noteId, passphrase) { result ->
-                                result.onSuccess { decryptedPlaintext ->
-                                    if (!showEditor) return@onSuccess
-                                    val currentNote = latestEditorNote?.takeIf { it.id == noteId }
-                                        ?: return@onSuccess
-                                    val unlocked = currentNote.copy(
-                                        isLocked = false,
-                                        hasEncryptedPayload = false,
-                                        contentMarkdown = decryptedPlaintext,
-                                    )
-                                    editingNote = unlocked
-                                    editorPlaintext = decryptedPlaintext
-                                    latestEditorNote = unlocked
-                                    latestEditorPlaintext = decryptedPlaintext
-                                }
-                            }
-                        },
-                        onTogglePin = viewModel::togglePin,
-                        onArchive = { note ->
-                            if (note.isArchived) {
-                                viewModel.unarchiveNote(note.id)
-                            } else {
-                                viewModel.archiveNote(note.id)
-                            }
-                            closeEditor()
-                        },
-                        onTrash = { note ->
-                            viewModel.trashNote(note.id)
-                            closeEditor()
-                        },
-                        onNavigateToWikilink = { targetTitle ->
-                            val normalizedTarget = targetTitle.trim()
-                            if (normalizedTarget.isEmpty()) return@NoteEditorScreen
-                            val existing = uiState.allNonTrashedNotes.firstOrNull { candidate ->
-                                !candidate.isTrashed &&
-                                    candidate.title.trim().equals(normalizedTarget, ignoreCase = true)
-                            }
-                            if (existing != null) {
-                                openNoteForEditing(existing)
-                            } else {
-                                openNewNoteEditor(normalizedTarget, "", emptyList())
-                            }
-                        },
-                        onDismiss = closeEditor,
-                        allTags = uiState.allTags,
-                        revisions = editorRevisions,
-                        attachments = editorAttachments,
-                        hasAudioPermission = hasAudioPermission,
-                        onRequestAudioPermission = {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        onSaveSketch = { relativePath, sizeBytes ->
-                            val noteId = currentEditingNoteId
-                            if (noteId > 0L) {
-                                viewModel.addSketchAttachment(noteId, relativePath, sizeBytes)
-                            }
-                        },
-                        onSaveVoiceMemo = { relativePath, sizeBytes, durationMillis ->
-                            val noteId = currentEditingNoteId
-                            if (noteId > 0L) {
-                                viewModel.addVoiceMemoAttachment(noteId, relativePath, sizeBytes, durationMillis)
-                            }
-                        },
-                        onDeleteAttachment = viewModel::deleteAttachment,
-                        onExportNote = { format ->
-                            val targetNote = latestEditorNote ?: activeEditingNote
-                            if (targetNote != null) {
-                                pendingExportNote = targetNote
-                                pendingExportPlaintext = latestEditorPlaintext
-                                pendingCleartextExportKindName = format.toCleartextExportKind().name
-                            }
-                        },
-                        onOpenBacklinks = {
-                            graphFocusNoteId = (latestEditorNote ?: activeEditingNote)?.id?.takeIf { it > 0L }
-                            showGraph = true
-                        },
-                        onOpenMarkdownCheatSheet = {
-                            haptics.tick()
-                            showMarkdownCheatSheet = true
-                        },
-                        onPreviewAttachment = { attachment ->
-                            previewAttachment = attachment
-                        },
-                        linkColorState = linkColorState,
-                        onError = { message ->
-                            scope.launch { snackbarHostState.showSnackbar(message) }
-                        },
+                },
+                onSetupPassphrase = {
+                    haptics.tick()
+                    syncAfterPassphrase = false
+                    passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
+                },
+                onToggleWifiOnly = viewModel::toggleWifiOnly,
+                onToggleChargingOnly = viewModel::toggleChargingOnly,
+                onOpenConflicts = {
+                    haptics.tick()
+                    viewModel.refreshSyncState(
+                        passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
                     )
-                }
+                },
+                onOpenAuditLog = {
+                    haptics.tick()
+                    showAuditLog = true
+                },
+            )
+        }
 
-                if (showGraph) {
-                    BackHandler {
-                        showGraph = false
-                        graphFocusNoteId = null
-                    }
-                    BacklinksAndGraphScreen(
-                        notes = uiState.allNonTrashedNotes,
-                        focusNote = graphFocusNote,
-                        notebooks = uiState.notebooks,
-                        linkColorState = linkColorState,
-                        onLinkColorModeChange = viewModel::setLinkColorMode,
-                        onSaveEdgeStyle = viewModel::setEdgeStyle,
-                        onResetEdgeStyle = viewModel::resetEdgeStyle,
-                        onSaveTagColor = viewModel::setTagLinkColor,
-                        onResetTagColor = viewModel::resetTagLinkColor,
-                        onOpenNote = { note ->
-                            showGraph = false
-                            graphFocusNoteId = null
-                            openNoteForEditing(note)
-                        },
-                        onClose = {
-                            showGraph = false
-                            graphFocusNoteId = null
-                        },
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.background)
-                            .statusBarsPadding()
-                            .windowInsetsPadding(
-                                WindowInsets.systemBars
-                                    .union(WindowInsets.displayCutout)
-                                    .only(WindowInsetsSides.Horizontal)
-                            ),
-                    )
-                }
+        PharosOverlayHost(visible = showAuditLog) {
+            BackHandler(enabled = showAuditLog) { showAuditLog = false }
+            NetworkAuditLogScreen(
+                entries = auditEntries,
+                onBack = { showAuditLog = false },
+                onClearLog = viewModel::clearAuditLog,
+            )
+        }
 
-                if (showEditor || showGraph) {
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding(),
-                    )
-                }
-            }
+        if (hasOverlayWithSnackbar) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding(),
+            )
         }
     }
 

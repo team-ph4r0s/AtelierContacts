@@ -83,7 +83,9 @@ import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.common.runCatchingCancellable
 import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosOverlayHost
 import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosStateOverlayHost
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosUpdateChangelogDialog
@@ -92,6 +94,7 @@ import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.PharosDeepLink
 import team.pharos.messages.BuildConfig
 import team.pharos.messages.R
@@ -120,6 +123,20 @@ private enum class BackupPassphraseMode {
 private data class PendingBackupRequest(
     val uri: Uri,
     val mode: BackupPassphraseMode
+)
+
+private enum class MessagesOverlay {
+    NEW_MESSAGE,
+    CONVERSATION_DETAIL,
+    HELP_GUIDE,
+    AUDIT_LOG
+}
+
+private data class ActiveThreadOverlayTarget(
+    val key: String,
+    val threadId: Long?,
+    val address: String,
+    val displayName: String?
 )
 
 private fun navLocalized(ru: String, en: String): String =
@@ -459,6 +476,37 @@ fun PharosMessagesApp(
     }
 
     val hasActiveThread = uiState.activeThreadId != null || uiState.activeThreadAddress.isNotBlank()
+    val activeThreadTarget = remember(
+        hasActiveThread,
+        uiState.activeThreadId,
+        uiState.activeThreadAddress,
+        uiState.activeThreadDisplayName
+    ) {
+        if (!hasActiveThread) {
+            null
+        } else {
+            val address = uiState.activeThreadAddress
+            val key = if (address.isNotBlank()) {
+                "addr:${address.lowercase(Locale.ROOT)}"
+            } else {
+                "id:${uiState.activeThreadId}"
+            }
+            ActiveThreadOverlayTarget(
+                key = key,
+                threadId = uiState.activeThreadId,
+                address = address,
+                displayName = uiState.activeThreadDisplayName
+            )
+        }
+    }
+    val topOverlay = when {
+        showAuditLog -> MessagesOverlay.AUDIT_LOG
+        showHelpGuide -> MessagesOverlay.HELP_GUIDE
+        hasActiveThread -> MessagesOverlay.CONVERSATION_DETAIL
+        showNewMessage -> MessagesOverlay.NEW_MESSAGE
+        else -> null
+    }
+    val hasOverlay = topOverlay != null
     val activeThreadSummary = remember(uiState.threads, uiState.activeThreadId, uiState.activeThreadAddress) {
         val activeId = uiState.activeThreadId
         val activeAddress = uiState.activeThreadAddress
@@ -468,316 +516,343 @@ fun PharosMessagesApp(
         }
     }
 
+    val closeNewMessage: () -> Unit = {
+        showNewMessage = false
+        newMessageInitialPhone = ""
+        newMessageInitialBody = ""
+    }
+
     CompositionLocalProvider(LocalPharosHaptics provides haptics) {
-        when {
-            showAuditLog -> {
-                BackHandler { showAuditLog = false }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    NetworkAuditLogScreen(
-                        entries = uiState.auditEntries,
-                        onBack = { showAuditLog = false },
-                        onClearLog = viewModel::clearAuditLog
-                    )
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                    )
+        Box(modifier = Modifier.fillMaxSize()) {
+            PharosScaffold(
+                topBar = {
+                    if (activeTab == MessagesTab.SETTINGS) {
+                        PharosTopBar(
+                            title = settingsLabel,
+                            showBottomHairline = true
+                        )
+                    }
+                },
+                snackbarHost = {
+                    if (!hasOverlay) {
+                        SnackbarHost(hostState = snackbarHostState)
+                    }
+                },
+                navItems = navItems,
+                selectedNavId = activeTab.name,
+                onNavSelect = { id ->
+                    val nextTab = MessagesTab.entries.firstOrNull { it.name == id }
+                        ?: return@PharosScaffold
+                    if (nextTab != activeTab) {
+                        haptics.tick()
+                        activeTab = nextTab
+                    }
                 }
-            }
-
-            showHelpGuide -> {
-                BackHandler { showHelpGuide = false }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    MessagesHelpGuideScreen(
-                        onBack = { showHelpGuide = false }
-                    )
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                    )
-                }
-            }
-
-            hasActiveThread -> {
-                BackHandler { viewModel.closeActiveThread() }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    ConversationDetailScreen(
-                        uiState = uiState,
-                        onBack = viewModel::closeActiveThread,
-                        onComposerChange = viewModel::updateComposerText,
-                        onSend = viewModel::sendActiveMessage,
-                        onRetryMessage = viewModel::retryMessage,
-                        onSelectSim = viewModel::selectSim,
-                        onTogglePin = {
-                            if (uiState.activeThreadAddress.isNotBlank()) {
-                                viewModel.setThreadPinned(
-                                    address = uiState.activeThreadAddress,
-                                    pinned = !(activeThreadSummary?.isPinned ?: false)
-                                )
-                            }
-                        },
-                        onToggleMute = {
-                            if (uiState.activeThreadAddress.isNotBlank()) {
-                                viewModel.setThreadMuted(
-                                    address = uiState.activeThreadAddress,
-                                    muted = !(activeThreadSummary?.isMuted ?: false)
-                                )
-                            }
-                        },
-                        onToggleArchive = {
-                            if (uiState.activeThreadAddress.isNotBlank()) {
-                                viewModel.setThreadArchived(
-                                    address = uiState.activeThreadAddress,
-                                    archived = !(activeThreadSummary?.isArchived ?: false)
-                                )
-                            }
-                        },
-                        onBlockSender = {
-                            if (uiState.activeThreadAddress.isNotBlank()) {
-                                viewModel.blockSender(
-                                    address = uiState.activeThreadAddress,
-                                    label = uiState.activeThreadDisplayName.orEmpty()
-                                )
-                            }
-                        },
-                        onDeleteThread = {
-                            uiState.activeThreadId?.let(viewModel::deleteThread)
-                        },
-                        onCopyOtp = onCopyOtp
-                    )
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                    )
-                }
-            }
-
-            showNewMessage -> {
-                BackHandler {
-                    showNewMessage = false
-                    newMessageInitialPhone = ""
-                    newMessageInitialBody = ""
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    NewMessageScreen(
-                        uiState = uiState,
-                        initialPhone = newMessageInitialPhone,
-                        initialBody = newMessageInitialBody,
-                        onBack = {
-                            showNewMessage = false
-                            newMessageInitialPhone = ""
-                            newMessageInitialBody = ""
-                        },
-                        onQueryContacts = viewModel::loadContactSuggestions,
-                        onSaveDraft = viewModel::saveDraft,
-                        onLoadDraft = viewModel::loadDraft,
-                        onSelectSim = viewModel::selectSim,
-                        onSend = { address, body ->
-                            viewModel.sendNewMessage(
-                                recipient = address,
-                                body = body,
-                                onSuccess = { threadId, cleanAddress ->
-                                    showNewMessage = false
+            ) { innerPadding ->
+                PharosTabContainer(
+                    selectedTab = activeTab,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) { tab ->
+                    when (tab) {
+                        MessagesTab.CONVERSATIONS -> {
+                            ConversationsScreen(
+                                uiState = uiState,
+                                onCategorySelect = viewModel::selectCategory,
+                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                onThreadClick = { thread ->
+                                    haptics.tick()
+                                    viewModel.openThread(
+                                        threadId = thread.threadId,
+                                        address = thread.address,
+                                        displayName = thread.displayName
+                                    )
+                                },
+                                onThreadLongClick = { thread ->
+                                    haptics.tick()
+                                    viewModel.toggleThreadSelection(thread.threadId)
+                                },
+                                onNewMessageClick = {
+                                    haptics.tick()
                                     newMessageInitialPhone = ""
                                     newMessageInitialBody = ""
-                                    if (threadId != null) {
-                                        viewModel.openThread(
-                                            threadId = threadId,
-                                            address = cleanAddress
-                                        )
-                                    }
+                                    showNewMessage = true
+                                },
+                                onRequestPermissions = onRequestPermissions,
+                                onRequestDefaultSms = onRequestDefaultSms,
+                                onToggleSelection = viewModel::toggleThreadSelection,
+                                onClearSelection = viewModel::clearSelection,
+                                onPinSelected = viewModel::pinSelectedThreads,
+                                onArchiveSelected = viewModel::archiveSelectedThreads,
+                                onMuteSelected = viewModel::muteSelectedThreads,
+                                onMarkSelectedRead = viewModel::markSelectedRead,
+                                onDeleteSelected = viewModel::deleteSelectedThreads,
+                                onCopyOtp = onCopyOtp,
+                                onHelpClick = {
+                                    haptics.tick()
+                                    showHelpGuide = true
                                 }
                             )
                         }
-                    )
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                    )
+
+                        MessagesTab.BLOCKED -> {
+                            BlockedMessagesScreen(
+                                uiState = uiState,
+                                onSaveRule = { id, uid, pattern, matchType, action, label ->
+                                    viewModel.saveSpamRule(
+                                        id = id,
+                                        uid = uid,
+                                        pattern = pattern,
+                                        matchType = matchType,
+                                        action = action,
+                                        label = label
+                                    )
+                                },
+                                onDeleteRule = viewModel::deleteSpamRule,
+                                onRestoreQuarantined = viewModel::restoreQuarantinedMessage,
+                                onDeleteQuarantined = viewModel::deleteQuarantinedMessage,
+                                onClearQuarantined = viewModel::clearQuarantinedMessages,
+                                onRequestDefaultSms = onRequestDefaultSms
+                            )
+                        }
+
+                        MessagesTab.SETTINGS -> {
+                            MessagesSettingsScreen(
+                                editionLabel = editionLabel,
+                                versionName = BuildConfig.VERSION_NAME,
+                                isDefaultSmsApp = uiState.isDefaultSmsApp,
+                                hasAllCorePermissions = uiState.hasReadSmsPermission &&
+                                    uiState.hasSendSmsPermission,
+                                flagSecureEnabled = uiState.flagSecureEnabled,
+                                quarantinedCount = uiState.quarantinedMessages.size,
+                                auditEntriesCount = uiState.auditEntries.size,
+                                themeMode = themeMode,
+                                onThemeModeChange = onThemeModeChange,
+                                dynamicColor = dynamicColor,
+                                onDynamicColorChange = onDynamicColorChange,
+                                hapticsEnabled = hapticsEnabled,
+                                onHapticsEnabledChange = onHapticsEnabledChange,
+                                onRequestDefaultSms = onRequestDefaultSms,
+                                onRequestPermissions = onRequestPermissions,
+                                onFlagSecureChange = viewModel::setFlagSecureEnabled,
+                                onOpenBlocked = { activeTab = MessagesTab.BLOCKED },
+                                onExportBackup = {
+                                    exportBackupLauncher.launch(DEFAULT_BACKUP_FILENAME)
+                                },
+                                onImportBackup = {
+                                    importBackupLauncher.launch(OPEN_BACKUP_MIME_TYPES)
+                                },
+                                onOpenAuditLog = { showAuditLog = true },
+                                onClearAuditLog = viewModel::clearAuditLog,
+                                onOpenHelpGuide = { showHelpGuide = true },
+                                onOpenSupport = {
+                                    openLinkWithFallback(SupportLinks.DONATION_URL)
+                                },
+                                onOpenAbout = { showAboutSheet = true },
+                                isOfflineFlavor = isOfflineFlavor,
+                                updateIntervalDays = updateIntervalDays,
+                                updateLastCheckedMillis = updateLastCheckedMillis,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusMessage = updateStatusMessage,
+                                onUpdateIntervalChange = { days ->
+                                    updatePreferences.setIntervalDays(days)
+                                    updateIntervalDays = updatePreferences.getIntervalDays()
+                                },
+                                onCheckUpdateNow = {
+                                    if (isOfflineFlavor) {
+                                        updateStatusMessage = updateOfflineDisabledMsg
+                                    } else if (!isCheckingUpdate) {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            try {
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    runCatchingCancellable {
+                                                        val result = updateChecker.checkForUpdate()
+                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                        }
+                                                        result
+                                                    }.getOrNull()
+                                                }
+                                                if (outcome != null) {
+                                                    latestHandleUpdateOutcome(outcome, true)
+                                                } else {
+                                                    updateStatusMessage = updateCheckFailedMsg
+                                                    showSnackbar(updateCheckFailedMsg)
+                                                }
+                                            } finally {
+                                                isCheckingUpdate = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenReleasesPage = {
+                                    openLinkWithFallback(PHAROS_MESSAGES_RELEASES_URL)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
-            else -> {
-                val topBarTitle = when (activeTab) {
-                    MessagesTab.CONVERSATIONS -> conversationsLabel
-                    MessagesTab.BLOCKED -> blockedLabel
-                    MessagesTab.SETTINGS -> settingsLabel
+            PharosOverlayHost(
+                visible = showNewMessage,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BackHandler(enabled = topOverlay == MessagesOverlay.NEW_MESSAGE) {
+                    closeNewMessage()
                 }
+                NewMessageScreen(
+                    uiState = uiState,
+                    initialPhone = newMessageInitialPhone,
+                    initialBody = newMessageInitialBody,
+                    onBack = closeNewMessage,
+                    onQueryContacts = viewModel::loadContactSuggestions,
+                    onSaveDraft = viewModel::saveDraft,
+                    onLoadDraft = viewModel::loadDraft,
+                    onSelectSim = viewModel::selectSim,
+                    onSend = { address, body ->
+                        viewModel.sendNewMessage(
+                            recipient = address,
+                            body = body,
+                            onSuccess = { threadId, cleanAddress ->
+                                closeNewMessage()
+                                if (threadId != null) {
+                                    viewModel.openThread(
+                                        threadId = threadId,
+                                        address = cleanAddress
+                                    )
+                                }
+                            }
+                        )
+                    }
+                )
+            }
 
-                PharosScaffold(
-                    topBar = {
-                        if (activeTab == MessagesTab.SETTINGS) {
-                            PharosTopBar(
-                                title = topBarTitle,
-                                showBottomHairline = true
+            PharosStateOverlayHost(
+                targetState = activeThreadTarget,
+                modifier = Modifier.fillMaxSize(),
+                contentKey = { it?.key }
+            ) { target ->
+                val detailSnapshot = remember(target.key) { arrayOf(uiState) }
+                val isMatchingLiveState =
+                    (uiState.activeThreadId != null || uiState.activeThreadAddress.isNotBlank()) &&
+                        if (target.address.isNotBlank()) {
+                            uiState.activeThreadAddress.equals(target.address, ignoreCase = true)
+                        } else {
+                            uiState.activeThreadId == target.threadId
+                        }
+                val detailUiState = if (isMatchingLiveState) {
+                    detailSnapshot[0] = uiState
+                    uiState
+                } else {
+                    detailSnapshot[0]
+                }
+                BackHandler(enabled = topOverlay == MessagesOverlay.CONVERSATION_DETAIL) {
+                    viewModel.closeActiveThread()
+                }
+                ConversationDetailScreen(
+                    uiState = detailUiState,
+                    onBack = {
+                        if (isMatchingLiveState) {
+                            viewModel.closeActiveThread()
+                        }
+                    },
+                    onComposerChange = { text ->
+                        if (isMatchingLiveState) {
+                            viewModel.updateComposerText(text)
+                        }
+                    },
+                    onSend = {
+                        if (isMatchingLiveState) {
+                            viewModel.sendActiveMessage()
+                        }
+                    },
+                    onRetryMessage = { message ->
+                        if (isMatchingLiveState) {
+                            viewModel.retryMessage(message)
+                        }
+                    },
+                    onSelectSim = { subId ->
+                        if (isMatchingLiveState) {
+                            viewModel.selectSim(subId)
+                        }
+                    },
+                    onTogglePin = {
+                        if (isMatchingLiveState && detailUiState.activeThreadAddress.isNotBlank()) {
+                            viewModel.setThreadPinned(
+                                address = detailUiState.activeThreadAddress,
+                                pinned = !(activeThreadSummary?.isPinned ?: false)
                             )
                         }
                     },
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    navItems = navItems,
-                    selectedNavId = activeTab.name,
-                    onNavSelect = { id ->
-                        val nextTab = MessagesTab.entries.firstOrNull { it.name == id }
-                            ?: return@PharosScaffold
-                        if (nextTab != activeTab) {
-                            haptics.tick()
-                            activeTab = nextTab
+                    onToggleMute = {
+                        if (isMatchingLiveState && detailUiState.activeThreadAddress.isNotBlank()) {
+                            viewModel.setThreadMuted(
+                                address = detailUiState.activeThreadAddress,
+                                muted = !(activeThreadSummary?.isMuted ?: false)
+                            )
                         }
-                    }
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        when (activeTab) {
-                            MessagesTab.CONVERSATIONS -> {
-                                ConversationsScreen(
-                                    uiState = uiState,
-                                    onCategorySelect = viewModel::selectCategory,
-                                    onSearchQueryChange = viewModel::updateSearchQuery,
-                                    onThreadClick = { thread ->
-                                        haptics.tick()
-                                        viewModel.openThread(
-                                            threadId = thread.threadId,
-                                            address = thread.address,
-                                            displayName = thread.displayName
-                                        )
-                                    },
-                                    onThreadLongClick = { thread ->
-                                        haptics.tick()
-                                        viewModel.toggleThreadSelection(thread.threadId)
-                                    },
-                                    onNewMessageClick = {
-                                        haptics.tick()
-                                        newMessageInitialPhone = ""
-                                        newMessageInitialBody = ""
-                                        showNewMessage = true
-                                    },
-                                    onRequestPermissions = onRequestPermissions,
-                                    onRequestDefaultSms = onRequestDefaultSms,
-                                    onToggleSelection = viewModel::toggleThreadSelection,
-                                    onClearSelection = viewModel::clearSelection,
-                                    onPinSelected = viewModel::pinSelectedThreads,
-                                    onArchiveSelected = viewModel::archiveSelectedThreads,
-                                    onMuteSelected = viewModel::muteSelectedThreads,
-                                    onMarkSelectedRead = viewModel::markSelectedRead,
-                                    onDeleteSelected = viewModel::deleteSelectedThreads,
-                                    onCopyOtp = onCopyOtp,
-                                    onHelpClick = {
-                                        haptics.tick()
-                                        showHelpGuide = true
-                                    }
-                                )
-                            }
-
-                            MessagesTab.BLOCKED -> {
-                                BlockedMessagesScreen(
-                                    uiState = uiState,
-                                    onSaveRule = { id, uid, pattern, matchType, action, label ->
-                                        viewModel.saveSpamRule(
-                                            id = id,
-                                            uid = uid,
-                                            pattern = pattern,
-                                            matchType = matchType,
-                                            action = action,
-                                            label = label
-                                        )
-                                    },
-                                    onDeleteRule = viewModel::deleteSpamRule,
-                                    onRestoreQuarantined = viewModel::restoreQuarantinedMessage,
-                                    onDeleteQuarantined = viewModel::deleteQuarantinedMessage,
-                                    onClearQuarantined = viewModel::clearQuarantinedMessages,
-                                    onRequestDefaultSms = onRequestDefaultSms
-                                )
-                            }
-
-                            MessagesTab.SETTINGS -> {
-                                MessagesSettingsScreen(
-                                    editionLabel = editionLabel,
-                                    versionName = BuildConfig.VERSION_NAME,
-                                    isDefaultSmsApp = uiState.isDefaultSmsApp,
-                                    hasAllCorePermissions = uiState.hasReadSmsPermission &&
-                                        uiState.hasSendSmsPermission,
-                                    flagSecureEnabled = uiState.flagSecureEnabled,
-                                    quarantinedCount = uiState.quarantinedMessages.size,
-                                    auditEntriesCount = uiState.auditEntries.size,
-                                    themeMode = themeMode,
-                                    onThemeModeChange = onThemeModeChange,
-                                    dynamicColor = dynamicColor,
-                                    onDynamicColorChange = onDynamicColorChange,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onHapticsEnabledChange = onHapticsEnabledChange,
-                                    onRequestDefaultSms = onRequestDefaultSms,
-                                    onRequestPermissions = onRequestPermissions,
-                                    onFlagSecureChange = viewModel::setFlagSecureEnabled,
-                                    onOpenBlocked = { activeTab = MessagesTab.BLOCKED },
-                                    onExportBackup = {
-                                        exportBackupLauncher.launch(DEFAULT_BACKUP_FILENAME)
-                                    },
-                                    onImportBackup = {
-                                        importBackupLauncher.launch(OPEN_BACKUP_MIME_TYPES)
-                                    },
-                                    onOpenAuditLog = { showAuditLog = true },
-                                    onClearAuditLog = viewModel::clearAuditLog,
-                                    onOpenHelpGuide = { showHelpGuide = true },
-                                    onOpenSupport = {
-                                        openLinkWithFallback(SupportLinks.DONATION_URL)
-                                    },
-                                    onOpenAbout = { showAboutSheet = true },
-                                    isOfflineFlavor = isOfflineFlavor,
-                                    updateIntervalDays = updateIntervalDays,
-                                    updateLastCheckedMillis = updateLastCheckedMillis,
-                                    isCheckingUpdate = isCheckingUpdate,
-                                    updateStatusMessage = updateStatusMessage,
-                                    onUpdateIntervalChange = { days ->
-                                        updatePreferences.setIntervalDays(days)
-                                        updateIntervalDays = updatePreferences.getIntervalDays()
-                                    },
-                                    onCheckUpdateNow = {
-                                        if (isOfflineFlavor) {
-                                            updateStatusMessage = updateOfflineDisabledMsg
-                                        } else if (!isCheckingUpdate) {
-                                            scope.launch {
-                                                isCheckingUpdate = true
-                                                try {
-                                                    val outcome = withContext(Dispatchers.IO) {
-                                                        runCatchingCancellable {
-                                                            val result = updateChecker.checkForUpdate()
-                                                            if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
-                                                                updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
-                                                            }
-                                                            result
-                                                        }.getOrNull()
-                                                    }
-                                                    if (outcome != null) {
-                                                        latestHandleUpdateOutcome(outcome, true)
-                                                    } else {
-                                                        updateStatusMessage = updateCheckFailedMsg
-                                                        showSnackbar(updateCheckFailedMsg)
-                                                    }
-                                                } finally {
-                                                    isCheckingUpdate = false
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onOpenReleasesPage = {
-                                        openLinkWithFallback(PHAROS_MESSAGES_RELEASES_URL)
-                                    }
-                                )
-                            }
+                    },
+                    onToggleArchive = {
+                        if (isMatchingLiveState && detailUiState.activeThreadAddress.isNotBlank()) {
+                            viewModel.setThreadArchived(
+                                address = detailUiState.activeThreadAddress,
+                                archived = !(activeThreadSummary?.isArchived ?: false)
+                            )
                         }
-                    }
+                    },
+                    onBlockSender = {
+                        if (isMatchingLiveState && detailUiState.activeThreadAddress.isNotBlank()) {
+                            viewModel.blockSender(
+                                address = detailUiState.activeThreadAddress,
+                                label = detailUiState.activeThreadDisplayName.orEmpty()
+                            )
+                        }
+                    },
+                    onDeleteThread = {
+                        if (isMatchingLiveState) {
+                            detailUiState.activeThreadId?.let(viewModel::deleteThread)
+                        }
+                    },
+                    onCopyOtp = onCopyOtp
+                )
+            }
+
+            PharosOverlayHost(
+                visible = showHelpGuide,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BackHandler(enabled = topOverlay == MessagesOverlay.HELP_GUIDE) {
+                    showHelpGuide = false
                 }
+                MessagesHelpGuideScreen(
+                    onBack = { showHelpGuide = false }
+                )
+            }
+
+            PharosOverlayHost(
+                visible = showAuditLog,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                BackHandler(enabled = topOverlay == MessagesOverlay.AUDIT_LOG) {
+                    showAuditLog = false
+                }
+                NetworkAuditLogScreen(
+                    entries = uiState.auditEntries,
+                    onBack = { showAuditLog = false },
+                    onClearLog = viewModel::clearAuditLog
+                )
+            }
+
+            if (hasOverlay) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
             }
         }
 

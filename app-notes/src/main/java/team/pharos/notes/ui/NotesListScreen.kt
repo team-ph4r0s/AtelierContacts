@@ -33,11 +33,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -81,6 +83,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +91,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -102,6 +107,10 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosLoadingListSkeleton
@@ -132,8 +141,14 @@ private val SelectionIconSize = 14.dp
 private val ListBottomPadding = 88.dp
 private val ActiveTagChipMaxWidth = 220.dp
 private val NoteTagPillMaxWidth = 160.dp
+private val NoteCardShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val ACTION_COOLDOWN_MS = 450L
+private const val EMPTY_STATE_SETTLE_DELAY_MS = 180L
+private const val MAX_DATE_FORMATTER_CACHE_ENTRIES = 16
 private const val MAX_VISIBLE_TAGS = 3
 private const val SNIPPET_MAX_CHARS = 240
 private const val SUCCESS_TINT_ALPHA = 0.12f
@@ -153,6 +168,39 @@ private val markdownLinkRegex = Regex("""\[([^\]]*)]\([^)]*\)""")
 private val wikilinkSyntaxRegex = Regex("""\[\[([^\]|]+)(?:\|([^\]]+))?]]""")
 private val inlineFormatRegex = Regex("""(\*\*|__|~~|\*|`)""")
 private val whitespaceRunRegex = Regex("""\s+""")
+
+private data class DateFormatterCacheKey(
+    val locale: Locale,
+    val use24Hour: Boolean
+)
+
+private data class CachedDateTimeFormatters(
+    val timeFormatter: DateTimeFormatter,
+    val sameYearFormatter: DateTimeFormatter,
+    val otherYearFormatter: DateTimeFormatter
+)
+
+private val dateFormatterCache = ConcurrentHashMap<DateFormatterCacheKey, CachedDateTimeFormatters>()
+
+private fun getCachedDateTimeFormatters(
+    locale: Locale,
+    use24Hour: Boolean
+): CachedDateTimeFormatters {
+    val key = DateFormatterCacheKey(locale, use24Hour)
+    return dateFormatterCache.getOrPut(key) {
+        if (dateFormatterCache.size >= MAX_DATE_FORMATTER_CACHE_ENTRIES) {
+            dateFormatterCache.clear()
+        }
+        CachedDateTimeFormatters(
+            timeFormatter = DateTimeFormatter.ofPattern(
+                if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
+                locale
+            ),
+            sameYearFormatter = DateTimeFormatter.ofPattern(SHORT_DATE_PATTERN, locale),
+            otherYearFormatter = DateTimeFormatter.ofPattern(FULL_DATE_PATTERN, locale)
+        )
+    }
+}
 
 private data class NoteDateFormatters(
     val zone: ZoneId,
@@ -208,22 +256,34 @@ fun NotesListScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyStaggeredGridState()
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = remember(context, configuration) { DateFormat.is24HourFormat(context) }
     val dateFormatters = remember(locale, use24Hour) {
         val zone = ZoneId.systemDefault()
+        val cached = getCachedDateTimeFormatters(locale = locale, use24Hour = use24Hour)
         NoteDateFormatters(
             zone = zone,
             today = LocalDate.now(zone),
-            timeFormatter = DateTimeFormatter.ofPattern(
-                if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
-                locale
-            ),
-            sameYearFormatter = DateTimeFormatter.ofPattern(SHORT_DATE_PATTERN, locale),
-            otherYearFormatter = DateTimeFormatter.ofPattern(FULL_DATE_PATTERN, locale)
+            timeFormatter = cached.timeFormatter,
+            sameYearFormatter = cached.sameYearFormatter,
+            otherYearFormatter = cached.otherYearFormatter
         )
+    }
+
+    LaunchedEffect(listState, gridState) {
+        snapshotFlow { listState.isScrollInProgress || gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
     }
     val haptics = rememberPharosHaptics()
     val tapGuard = remember { KeyedTapCooldownGuard() }
@@ -346,6 +406,17 @@ fun NotesListScreen(
         )
     }
 
+    var sawContentOrSettled by rememberSaveable { mutableStateOf(!uiState.isLoading) }
+    val hasActiveFilter = uiState.searchQuery.isNotBlank() || uiState.selectedTag != null
+    LaunchedEffect(uiState.isLoading, effectiveNotes.isNotEmpty(), hasActiveFilter) {
+        if (effectiveNotes.isNotEmpty() || hasActiveFilter) {
+            sawContentOrSettled = true
+        } else if (!uiState.isLoading && !sawContentOrSettled) {
+            delay(EMPTY_STATE_SETTLE_DELAY_MS)
+            sawContentOrSettled = true
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -419,7 +490,7 @@ fun NotesListScreen(
                 .fillMaxWidth()
         ) {
             when {
-                uiState.isLoading && effectiveNotes.isEmpty() -> {
+                (uiState.isLoading || !sawContentOrSettled) && effectiveNotes.isEmpty() -> {
                     PharosLoadingListSkeleton(
                         rowCount = 6,
                         modifier = Modifier.fillMaxSize()
@@ -450,6 +521,7 @@ fun NotesListScreen(
 
                 useMasonryGrid -> {
                     LazyVerticalStaggeredGrid(
+                        state = gridState,
                         columns = StaggeredGridCells.Fixed(2),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
@@ -464,6 +536,7 @@ fun NotesListScreen(
                         if (sections.showSectionHeaders) {
                             item(
                                 key = "section_pinned",
+                                contentType = "section_header",
                                 span = StaggeredGridItemSpan.FullLine
                             ) {
                                 NoteSectionLabel(
@@ -495,6 +568,7 @@ fun NotesListScreen(
                             if (sections.other.isNotEmpty()) {
                                 item(
                                     key = "section_notes",
+                                    contentType = "section_header",
                                     span = StaggeredGridItemSpan.FullLine
                                 ) {
                                     NoteSectionLabel(
@@ -552,6 +626,7 @@ fun NotesListScreen(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = PharosSpacing.screenHorizontal,
@@ -562,7 +637,7 @@ fun NotesListScreen(
                         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                     ) {
                         if (sections.showSectionHeaders) {
-                            item(key = "section_pinned") {
+                            item(key = "section_pinned", contentType = "section_header") {
                                 NoteSectionLabel(
                                     title = stringResource(R.string.notes_list_section_pinned)
                                 )
@@ -590,7 +665,7 @@ fun NotesListScreen(
                             )
 
                             if (sections.other.isNotEmpty()) {
-                                item(key = "section_notes") {
+                                item(key = "section_notes", contentType = "section_header") {
                                     NoteSectionLabel(
                                         title = stringResource(R.string.notes_list_section_notes),
                                         modifier = Modifier.padding(top = PharosSpacing.xs)
@@ -742,7 +817,8 @@ private fun LazyListScope.noteCardItems(
 ) {
     items(
         items = notes,
-        key = { "${keyPrefix}_${it.id}_${it.uid}" }
+        key = { "${keyPrefix}_${it.id}_${it.uid}" },
+        contentType = { if (it.isLocked || it.hasEncryptedPayload) "note_locked" else "note_card" }
     ) { note ->
         NoteListCard(
             note = note,
@@ -810,7 +886,8 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
 ) {
     staggeredItems(
         items = notes,
-        key = { "${keyPrefix}_${it.id}_${it.uid}" }
+        key = { "${keyPrefix}_${it.id}_${it.uid}" },
+        contentType = { if (it.isLocked || it.hasEncryptedPayload) "note_grid_locked" else "note_grid_card" }
     ) { note ->
         NoteListCard(
             note = note,
@@ -1005,7 +1082,7 @@ private fun MultiSelectBar(
             .fillMaxWidth()
             .padding(horizontal = PharosSpacing.screenHorizontal)
             .padding(top = PharosSpacing.sm, bottom = PharosSpacing.xs),
-        shape = RoundedCornerShape(PharosCornerRadius.control),
+        shape = ControlShape,
         color = PharosTheme.colors.accentSoft,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -1082,7 +1159,7 @@ private fun NotesFilterStrip(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectedTag != null) {
-            item(key = "active_tag_chip") {
+            item(key = "active_tag_chip", contentType = "active_tag_chip") {
                 ActiveTagClearChip(
                     tag = selectedTag,
                     onClear = onClearTag
@@ -1091,7 +1168,7 @@ private fun NotesFilterStrip(
         }
 
         if (isArchiveTab) {
-            item(key = "filter_archived") {
+            item(key = "filter_archived", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_archived),
                     selected = true,
@@ -1099,35 +1176,35 @@ private fun NotesFilterStrip(
                 )
             }
         } else {
-            item(key = "filter_all") {
+            item(key = "filter_all", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_all),
                     selected = filterMode == NoteFilterMode.ALL,
                     onClick = { onSelectFilterMode(NoteFilterMode.ALL) }
                 )
             }
-            item(key = "filter_pinned") {
+            item(key = "filter_pinned", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_pinned),
                     selected = filterMode == NoteFilterMode.PINNED,
                     onClick = { onSelectFilterMode(NoteFilterMode.PINNED) }
                 )
             }
-            item(key = "filter_archived") {
+            item(key = "filter_archived", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_archived),
                     selected = filterMode == NoteFilterMode.ARCHIVED,
                     onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
                 )
             }
-            item(key = "filter_locked") {
+            item(key = "filter_locked", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_locked),
                     selected = filterMode == NoteFilterMode.LOCKED,
                     onClick = { onSelectFilterMode(NoteFilterMode.LOCKED) }
                 )
             }
-            item(key = "filter_trash") {
+            item(key = "filter_trash", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_trash),
                     selected = filterMode == NoteFilterMode.TRASH,
@@ -1137,7 +1214,7 @@ private fun NotesFilterStrip(
         }
 
         if (showNotebooks) {
-            item(key = "notebook_divider") {
+            item(key = "notebook_divider", contentType = "divider") {
                 VerticalDivider(
                     modifier = Modifier.height(FilterDividerHeight),
                     thickness = HairlineBorderWidth,
@@ -1146,7 +1223,8 @@ private fun NotesFilterStrip(
             }
             items(
                 items = notebooks,
-                key = { "notebook_${it.id}" }
+                key = { "notebook_${it.id}" },
+                contentType = { "notebook_chip" }
             ) { notebook ->
                 val isSelected = notebook.id == selectedNotebookId
                 FilterPillChip(
@@ -1187,7 +1265,7 @@ private fun FilterPillChip(
     }
 
     Surface(
-        shape = RoundedCornerShape(PharosCornerRadius.pill),
+        shape = PillShape,
         color = backgroundColor,
         border = border,
         tonalElevation = 0.dp,
@@ -1195,7 +1273,7 @@ private fun FilterPillChip(
         modifier = Modifier
             .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
-            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .clip(PillShape)
             .semantics { this.selected = selected }
             .clickable(role = Role.Tab, onClick = onClick)
     ) {
@@ -1232,14 +1310,14 @@ private fun ActiveTagClearChip(
     onClear: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(PharosCornerRadius.pill),
+        shape = PillShape,
         color = MaterialTheme.colorScheme.primary,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
             .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
-            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .clip(PillShape)
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.notes_list_clear_tag),
@@ -1307,7 +1385,7 @@ private fun NoteListCard(
     }
 
     val isDark = PharosTheme.colors.isDark
-    val cardShape = RoundedCornerShape(PharosCornerRadius.surface)
+    val cardShape = NoteCardShape
     val containerColor = if (isSelected) {
         PharosTheme.colors.accentSoft
     } else {
@@ -1742,7 +1820,7 @@ private fun ChecklistBadge(stats: ChecklistStats) {
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .clip(ChipShape)
             .background(bgColor)
             .padding(horizontal = 7.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1776,7 +1854,7 @@ private fun NoteTagPill(
     Box(
         modifier = Modifier
             .widthIn(max = NoteTagPillMaxWidth)
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .clip(ChipShape)
             .background(bgColor)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 3.dp)
@@ -1796,7 +1874,7 @@ private fun NoteTagPill(
 private fun TagOverflowPill(remainingCount: Int) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .clip(ChipShape)
             .background(PharosTheme.colors.surfaceSubtle)
             .padding(horizontal = 6.dp, vertical = 3.dp)
     ) {

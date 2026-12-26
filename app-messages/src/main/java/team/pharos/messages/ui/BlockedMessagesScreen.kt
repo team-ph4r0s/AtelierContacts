@@ -1,5 +1,6 @@
 package team.pharos.messages.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -48,7 +49,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,17 +60,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
+import team.pharos.design.components.PharosLoadingListSkeleton
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -84,6 +92,15 @@ private const val NOTICE_BORDER_ALPHA = 0.24f
 private const val HAIRLINE_BORDER_WIDTH = 0.5f
 private const val TAB_ANIMATION_MS = 160
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val ACTION_COOLDOWN_MS = 600L
+private const val QUARANTINE_ACTION_TIMEOUT_MS = 2_000L
+
+private val QuarantineFormatterCache = ConcurrentHashMap<Locale, DateTimeFormatter>()
+
+private fun cachedQuarantineFormatter(locale: Locale): DateTimeFormatter =
+    QuarantineFormatterCache.getOrPut(locale) {
+        DateTimeFormatter.ofPattern("d MMM, HH:mm", locale)
+    }
 
 private val FloatingDockBottomPadding = 104.dp
 private val FabListClearance = 80.dp
@@ -122,12 +139,58 @@ fun BlockedMessagesScreen(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
-    val isRu = remember { isRussianLocale() }
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) { Locale.getDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
+    val quarantineFormatter = remember(locale) { cachedQuarantineFormatter(locale) }
+    val zone = remember(configuration) { ZoneId.systemDefault() }
 
     var selectedTab by rememberSaveable { mutableStateOf(BlockedTab.RULES) }
     var ruleDialogState by remember { mutableStateOf<RuleDialogState?>(null) }
     var pendingDeleteRule by remember { mutableStateOf<SpamRuleEntity?>(null) }
     var showClearQuarantineConfirm by rememberSaveable { mutableStateOf(false) }
+    var pendingRestoreIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var pendingDeleteQuarantineIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var lastActionAt by remember { mutableLongStateOf(0L) }
+
+    val activeQuarantineIds = remember(uiState.quarantinedMessages) {
+        uiState.quarantinedMessages.mapTo(HashSet(uiState.quarantinedMessages.size)) { it.id }
+    }
+
+    // Clear in-flight guards once items leave the list or after a short timeout on failure.
+    LaunchedEffect(activeQuarantineIds, pendingRestoreIds) {
+        if (pendingRestoreIds.isNotEmpty()) {
+            val stillPresent = pendingRestoreIds.intersect(activeQuarantineIds)
+            if (stillPresent.size != pendingRestoreIds.size) {
+                pendingRestoreIds = stillPresent
+            }
+            if (stillPresent.isNotEmpty()) {
+                delay(QUARANTINE_ACTION_TIMEOUT_MS)
+                pendingRestoreIds = emptySet()
+            }
+        }
+    }
+
+    LaunchedEffect(activeQuarantineIds, pendingDeleteQuarantineIds) {
+        if (pendingDeleteQuarantineIds.isNotEmpty()) {
+            val stillPresent = pendingDeleteQuarantineIds.intersect(activeQuarantineIds)
+            if (stillPresent.size != pendingDeleteQuarantineIds.size) {
+                pendingDeleteQuarantineIds = stillPresent
+            }
+            if (stillPresent.isNotEmpty()) {
+                delay(QUARANTINE_ACTION_TIMEOUT_MS)
+                pendingDeleteQuarantineIds = emptySet()
+            }
+        }
+    }
+
+    val runActionGuarded: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionAt >= ACTION_COOLDOWN_MS) {
+            lastActionAt = now
+            action()
+        }
+    }
 
     val showClearAction = selectedTab == BlockedTab.QUARANTINE &&
         uiState.quarantinedMessages.isNotEmpty()
@@ -172,8 +235,10 @@ fun BlockedMessagesScreen(
             if (showFab) {
                 FloatingActionButton(
                     onClick = {
-                        haptics.tick()
-                        ruleDialogState = RuleDialogState(editingRule = null)
+                        runActionGuarded {
+                            haptics.tick()
+                            ruleDialogState = RuleDialogState(editingRule = null)
+                        }
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -207,7 +272,7 @@ fun BlockedMessagesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
-            item(key = "segmented_tabs") {
+            item(key = "segmented_tabs", contentType = "segmented_tabs") {
                 BlockedSegmentedTabs(
                     selectedTab = selectedTab,
                     rulesCount = uiState.spamRules.size,
@@ -223,12 +288,14 @@ fun BlockedMessagesScreen(
             }
 
             if (!uiState.isDefaultSmsApp) {
-                item(key = "default_sms_notice") {
+                item(key = "default_sms_notice", contentType = "default_sms_notice") {
                     DefaultSmsFilterBanner(
                         isRu = isRu,
                         onRequestDefaultSms = {
-                            haptics.tick()
-                            onRequestDefaultSms()
+                            runActionGuarded {
+                                haptics.tick()
+                                onRequestDefaultSms()
+                            }
                         }
                     )
                 }
@@ -236,86 +303,129 @@ fun BlockedMessagesScreen(
 
             when (selectedTab) {
                 BlockedTab.RULES -> {
-                    if (uiState.spamRules.isEmpty()) {
-                        item(key = "rules_empty") {
-                            PharosEmptyState(
-                                icon = Icons.Rounded.Shield,
-                                title = blockedText(
-                                    isRu,
-                                    en = "No filter rules",
-                                    ru = "Нет правил фильтрации"
-                                ),
-                                description = blockedText(
-                                    isRu,
-                                    en = "Add sender, prefix, or keyword rules to block unwanted messages or keep trusted senders allowed.",
-                                    ru = "Добавьте правила по отправителю, префиксу или ключевому слову, чтобы блокировать нежелательные SMS или разрешать доверенных."
-                                ),
-                                actionLabel = blockedText(
-                                    isRu,
-                                    en = "Add rule",
-                                    ru = "Добавить правило"
-                                ),
-                                onAction = {
-                                    haptics.tick()
-                                    ruleDialogState = RuleDialogState(editingRule = null)
-                                }
-                            )
+                    when {
+                        uiState.isLoading && uiState.spamRules.isEmpty() -> {
+                            item(key = "rules_loading", contentType = "loading_skeleton") {
+                                PharosLoadingListSkeleton(
+                                    rowCount = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
-                    } else {
-                        items(
-                            items = uiState.spamRules,
-                            key = { rule -> "rule_${rule.id}_${rule.uid}" }
-                        ) { rule ->
-                            SpamRuleCard(
-                                rule = rule,
-                                isRu = isRu,
-                                onEdit = {
-                                    haptics.tick()
-                                    ruleDialogState = RuleDialogState(editingRule = rule)
-                                },
-                                onDelete = {
-                                    haptics.tick()
-                                    pendingDeleteRule = rule
-                                }
-                            )
+
+                        uiState.spamRules.isEmpty() -> {
+                            item(key = "rules_empty", contentType = "empty_state") {
+                                PharosEmptyState(
+                                    icon = Icons.Rounded.Shield,
+                                    title = blockedText(
+                                        isRu,
+                                        en = "No filter rules",
+                                        ru = "Нет правил фильтрации"
+                                    ),
+                                    description = blockedText(
+                                        isRu,
+                                        en = "Add sender, prefix, or keyword rules to block unwanted messages or keep trusted senders allowed.",
+                                        ru = "Добавьте правила по отправителю, префиксу или ключевому слову, чтобы блокировать нежелательные SMS или разрешать доверенных."
+                                    ),
+                                    actionLabel = blockedText(
+                                        isRu,
+                                        en = "Add rule",
+                                        ru = "Добавить правило"
+                                    ),
+                                    onAction = {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            ruleDialogState = RuleDialogState(editingRule = null)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        else -> {
+                            items(
+                                items = uiState.spamRules,
+                                key = { rule -> "rule_${rule.id}_${rule.uid}" },
+                                contentType = { "spam_rule" }
+                            ) { rule ->
+                                SpamRuleCard(
+                                    rule = rule,
+                                    isRu = isRu,
+                                    onEdit = {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            ruleDialogState = RuleDialogState(editingRule = rule)
+                                        }
+                                    },
+                                    onDelete = {
+                                        haptics.tick()
+                                        pendingDeleteRule = rule
+                                    }
+                                )
+                            }
                         }
                     }
                 }
 
                 BlockedTab.QUARANTINE -> {
-                    if (uiState.quarantinedMessages.isEmpty()) {
-                        item(key = "quarantine_empty") {
-                            PharosEmptyState(
-                                icon = Icons.Rounded.MarkEmailRead,
-                                title = blockedText(
-                                    isRu,
-                                    en = "Quarantine is empty",
-                                    ru = "Карантин пуст"
-                                ),
-                                description = blockedText(
-                                    isRu,
-                                    en = "Incoming messages caught by your filter rules will appear here so you can review, restore, or delete them.",
-                                    ru = "Входящие сообщения, задержанные фильтрами, появятся здесь для проверки, восстановления или удаления."
+                    when {
+                        uiState.isLoading && uiState.quarantinedMessages.isEmpty() -> {
+                            item(key = "quarantine_loading", contentType = "loading_skeleton") {
+                                PharosLoadingListSkeleton(
+                                    rowCount = 4,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                            )
+                            }
                         }
-                    } else {
-                        items(
-                            items = uiState.quarantinedMessages,
-                            key = { msg -> "quar_${msg.id}_${msg.uid}" }
-                        ) { message ->
-                            QuarantinedMessageCard(
-                                message = message,
-                                isRu = isRu,
-                                onRestore = {
-                                    haptics.confirm()
-                                    onRestoreQuarantined(message)
-                                },
-                                onDelete = {
-                                    haptics.warning()
-                                    onDeleteQuarantined(message.id)
-                                }
-                            )
+
+                        uiState.quarantinedMessages.isEmpty() -> {
+                            item(key = "quarantine_empty", contentType = "empty_state") {
+                                PharosEmptyState(
+                                    icon = Icons.Rounded.MarkEmailRead,
+                                    title = blockedText(
+                                        isRu,
+                                        en = "Quarantine is empty",
+                                        ru = "Карантин пуст"
+                                    ),
+                                    description = blockedText(
+                                        isRu,
+                                        en = "Incoming messages caught by your filter rules will appear here so you can review, restore, or delete them.",
+                                        ru = "Входящие сообщения, задержанные фильтрами, появятся здесь для проверки, восстановления или удаления."
+                                    )
+                                )
+                            }
+                        }
+
+                        else -> {
+                            items(
+                                items = uiState.quarantinedMessages,
+                                key = { msg -> "quar_${msg.id}_${msg.uid}" },
+                                contentType = { "quarantined_message" }
+                            ) { message ->
+                                val isActionPending = message.id in pendingRestoreIds ||
+                                    message.id in pendingDeleteQuarantineIds
+                                QuarantinedMessageCard(
+                                    message = message,
+                                    formatter = quarantineFormatter,
+                                    zone = zone,
+                                    isActionPending = isActionPending,
+                                    isRu = isRu,
+                                    onRestore = {
+                                        if (!isActionPending) {
+                                            pendingRestoreIds = pendingRestoreIds + message.id
+                                            haptics.confirm()
+                                            onRestoreQuarantined(message)
+                                        }
+                                    },
+                                    onDelete = {
+                                        if (!isActionPending) {
+                                            pendingDeleteQuarantineIds = pendingDeleteQuarantineIds + message.id
+                                            haptics.warning()
+                                            onDeleteQuarantined(message.id)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -345,6 +455,7 @@ fun BlockedMessagesScreen(
     }
 
     pendingDeleteRule?.let { rule ->
+        var deleteSubmitted by remember(rule.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { pendingDeleteRule = null },
             title = {
@@ -361,10 +472,14 @@ fun BlockedMessagesScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !deleteSubmitted,
                     onClick = {
-                        pendingDeleteRule = null
-                        haptics.warning()
-                        onDeleteRule(rule.id)
+                        if (!deleteSubmitted) {
+                            deleteSubmitted = true
+                            pendingDeleteRule = null
+                            haptics.warning()
+                            onDeleteRule(rule.id)
+                        }
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
@@ -374,14 +489,18 @@ fun BlockedMessagesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteRule = null }) {
+                TextButton(
+                    enabled = !deleteSubmitted,
+                    onClick = { pendingDeleteRule = null }
+                ) {
                     Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
                 }
             }
         )
     }
 
-    if (showClearQuarantineConfirm) {
+    if (showClearQuarantineConfirm && uiState.quarantinedMessages.isNotEmpty()) {
+        var clearSubmitted by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showClearQuarantineConfirm = false },
             title = {
@@ -404,10 +523,14 @@ fun BlockedMessagesScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !clearSubmitted,
                     onClick = {
-                        showClearQuarantineConfirm = false
-                        haptics.warning()
-                        onClearQuarantined()
+                        if (!clearSubmitted) {
+                            clearSubmitted = true
+                            showClearQuarantineConfirm = false
+                            haptics.warning()
+                            onClearQuarantined()
+                        }
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
@@ -417,7 +540,10 @@ fun BlockedMessagesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearQuarantineConfirm = false }) {
+                TextButton(
+                    enabled = !clearSubmitted,
+                    onClick = { showClearQuarantineConfirm = false }
+                ) {
                     Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
                 }
             }
@@ -598,7 +724,7 @@ private fun SpamRuleCard(
     } else {
         blockedText(isRu, en = "BLOCK", ru = "БЛОК")
     }
-    val matchLabel = formatMatchTypeLabel(rule.matchType, isRu)
+    val matchLabel = remember(rule.matchType, isRu) { formatMatchTypeLabel(rule.matchType, isRu) }
     val border = if (!PharosTheme.colors.isDark) {
         BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
     } else {
@@ -696,13 +822,16 @@ private fun SpamRuleCard(
 @Composable
 private fun QuarantinedMessageCard(
     message: QuarantinedMessageEntity,
+    formatter: DateTimeFormatter,
+    zone: ZoneId,
+    isActionPending: Boolean,
     isRu: Boolean,
     onRestore: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-    val formattedTime = remember(message.receivedAtMillis) {
-        formatQuarantineTimestamp(message.receivedAtMillis)
+    val formattedTime = remember(message.receivedAtMillis, formatter, zone) {
+        formatQuarantineTimestamp(message.receivedAtMillis, formatter, zone)
     }
     val border = if (!PharosTheme.colors.isDark) {
         BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
@@ -787,6 +916,7 @@ private fun QuarantinedMessageCard(
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(
+                    enabled = !isActionPending,
                     onClick = onRestore,
                     modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                 ) {
@@ -802,6 +932,7 @@ private fun QuarantinedMessageCard(
                     )
                 }
                 IconButton(
+                    enabled = !isActionPending,
                     onClick = onDelete,
                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
                 ) {
@@ -876,6 +1007,21 @@ private fun SpamRuleEditorDialog(
         mutableStateOf(editingRule?.label.orEmpty())
     }
     var showPatternError by rememberSaveable { mutableStateOf(false) }
+    var saveSubmitted by remember(editingRule?.id) { mutableStateOf(false) }
+
+    val actionOptions = remember(isRu) {
+        listOf(
+            SpamRuleEntity.ACTION_BLOCK to blockedText(isRu, en = "BLOCK", ru = "БЛОК"),
+            SpamRuleEntity.ACTION_ALLOW to blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
+        )
+    }
+    val matchTypeOptions = remember(isRu) {
+        listOf(
+            SpamRuleEntity.MATCH_TYPE_EXACT to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_EXACT, isRu),
+            SpamRuleEntity.MATCH_TYPE_PREFIX to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_PREFIX, isRu),
+            SpamRuleEntity.MATCH_TYPE_KEYWORD to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_KEYWORD, isRu)
+        )
+    }
 
     val isEditing = editingRule != null
     val title = if (isEditing) {
@@ -900,10 +1046,7 @@ private fun SpamRuleEditorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OptionChipRow(
-                    options = listOf(
-                        SpamRuleEntity.ACTION_BLOCK to blockedText(isRu, en = "BLOCK", ru = "БЛОК"),
-                        SpamRuleEntity.ACTION_ALLOW to blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
-                    ),
+                    options = actionOptions,
                     selectedKey = action,
                     accentForKey = { key ->
                         if (key == SpamRuleEntity.ACTION_ALLOW) {
@@ -921,11 +1064,7 @@ private fun SpamRuleEditorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OptionChipRow(
-                    options = listOf(
-                        SpamRuleEntity.MATCH_TYPE_EXACT to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_EXACT, isRu),
-                        SpamRuleEntity.MATCH_TYPE_PREFIX to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_PREFIX, isRu),
-                        SpamRuleEntity.MATCH_TYPE_KEYWORD to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_KEYWORD, isRu)
-                    ),
+                    options = matchTypeOptions,
                     selectedKey = matchType,
                     accentForKey = { MaterialTheme.colorScheme.primary },
                     onSelect = { matchType = it }
@@ -984,11 +1123,13 @@ private fun SpamRuleEditorDialog(
         },
         confirmButton = {
             Button(
+                enabled = !saveSubmitted,
                 onClick = {
                     val trimmedPattern = pattern.trim()
                     if (trimmedPattern.isEmpty()) {
                         showPatternError = true
-                    } else {
+                    } else if (!saveSubmitted) {
+                        saveSubmitted = true
                         onSave(trimmedPattern, matchType, action, label.trim())
                     }
                 },
@@ -998,7 +1139,10 @@ private fun SpamRuleEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !saveSubmitted,
+                onClick = onDismiss
+            ) {
                 Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
             }
         }
@@ -1068,14 +1212,14 @@ private fun formatMatchTypeLabel(matchType: String, isRu: Boolean): String =
         else -> blockedText(isRu, en = "EXACT", ru = "ТОЧНО")
     }
 
-private fun formatQuarantineTimestamp(timestampMillis: Long): String {
+private fun formatQuarantineTimestamp(
+    timestampMillis: Long,
+    formatter: DateTimeFormatter,
+    zone: ZoneId
+): String {
     if (timestampMillis <= 0L) return ""
-    val pattern = "d MMM, HH:mm"
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMillis))
+    return formatter.format(Instant.ofEpochMilli(timestampMillis).atZone(zone))
 }
-
-private fun isRussianLocale(): Boolean =
-    Locale.getDefault().language.equals("ru", ignoreCase = true)
 
 private fun blockedText(isRu: Boolean, en: String, ru: String): String =
     if (isRu) ru else en

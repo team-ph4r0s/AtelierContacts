@@ -1,5 +1,6 @@
 package team.pharos.notes.ui
 
+import androidx.compose.runtime.Immutable
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteSortOrder
@@ -13,6 +14,7 @@ enum class PharosNotesTab {
     SETTINGS,
 }
 
+@Immutable
 data class NotesUiState(
     val activeTab: PharosNotesTab = PharosNotesTab.NOTES,
     val filterMode: NoteFilterMode = NoteFilterMode.ALL,

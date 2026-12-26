@@ -3,6 +3,7 @@ package team.pharos.messages.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -11,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,23 +80,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
@@ -134,6 +146,35 @@ private val LinkChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val HairlineWidth = 0.75.dp
 private val BubbleMaxWidth = 308.dp
 private const val MULTIPART_WARNING_THRESHOLD = 3
+private const val ACTION_COOLDOWN_MS = 600L
+private const val RETRY_COOLDOWN_MS = 800L
+private const val EMPTY_STATE_GRACE_MS = 1_200L
+
+@Immutable
+private data class ConversationDateFormatters(
+    val timeFormatter: DateTimeFormatter,
+    val dateFormatter: DateTimeFormatter
+)
+
+@Immutable
+private data class PreparedMessageItem(
+    val stableKey: String,
+    val contentType: String,
+    val message: SmsMessageItem,
+    val showDateHeader: Boolean,
+    val dateLabel: String,
+    val formattedTime: String
+)
+
+private val ConversationFormatterCache = ConcurrentHashMap<Locale, ConversationDateFormatters>()
+
+private fun cachedConversationFormatters(locale: Locale): ConversationDateFormatters =
+    ConversationFormatterCache.getOrPut(locale) {
+        ConversationDateFormatters(
+            timeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale),
+            dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", locale)
+        )
+    }
 
 @Composable
 fun ConversationDetailScreen(
@@ -152,8 +193,14 @@ fun ConversationDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val haptics = rememberPharosHaptics()
-    val strings = rememberConversationStrings()
+    val locale = remember(configuration) { Locale.getDefault() }
+    val strings = rememberConversationStrings(locale)
+    val formatters = remember(locale) { cachedConversationFormatters(locale) }
+    val zone = remember(configuration) { ZoneId.systemDefault() }
     val listState = rememberLazyListState()
 
     val threadAddress = uiState.activeThreadAddress
@@ -174,23 +221,137 @@ fun ConversationDetailScreen(
             ?.otpMatch
     }
 
+    val threadKey = remember(uiState.activeThreadAddress, uiState.activeThreadId) {
+        uiState.activeThreadAddress.ifBlank { uiState.activeThreadId?.toString().orEmpty() }
+    }
+    val today = remember(zone, threadKey, uiState.activeMessages.size) {
+        LocalDate.now(zone)
+    }
+
+    val preparedMessages = remember(uiState.activeMessages, formatters, zone, today, strings) {
+        val messages = uiState.activeMessages
+        val seenKeys = HashMap<String, Int>(messages.size)
+        var previousDate: LocalDate? = null
+        messages.map { message ->
+            val ts = message.timestampMillis
+            val dateTime = if (ts > 0L) Instant.ofEpochMilli(ts).atZone(zone) else null
+            val currentDate = dateTime?.toLocalDate()
+            val showDateHeader = currentDate != null && currentDate != previousDate
+            if (currentDate != null) {
+                previousDate = currentDate
+            }
+            val dateLabel = if (showDateHeader && currentDate != null) {
+                formatDayLabel(currentDate, today, formatters.dateFormatter, strings)
+            } else {
+                ""
+            }
+            val formattedTime = if (dateTime != null) {
+                formatters.timeFormatter.format(dateTime)
+            } else {
+                ""
+            }
+            val baseKey = if (message.id > 0L) {
+                "msg_${message.direction.name}_${message.id}"
+            } else {
+                "tmp_${message.direction.name}_${message.timestampMillis}_${message.body.hashCode()}"
+            }
+            val seenCount = seenKeys[baseKey] ?: 0
+            seenKeys[baseKey] = seenCount + 1
+            val stableKey = if (seenCount == 0) baseKey else "${baseKey}_$seenCount"
+            val contentType = when {
+                message.direction == SmsDirection.OUTGOING && showDateHeader -> "out_header"
+                message.direction == SmsDirection.OUTGOING -> "out"
+                showDateHeader -> "in_header"
+                else -> "in"
+            }
+            PreparedMessageItem(
+                stableKey = stableKey,
+                contentType = contentType,
+                message = message,
+                showDateHeader = showDateHeader,
+                dateLabel = dateLabel,
+                formattedTime = formattedTime
+            )
+        }
+    }
+
     var overflowExpanded by remember { mutableStateOf(false) }
     var showBlockDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var linkToInspect by remember { mutableStateOf<InspectedLink?>(null) }
-    var hasScrolledInitially by remember(uiState.activeThreadId) { mutableStateOf(false) }
+    var hasScrolledInitially by remember(threadKey) { mutableStateOf(false) }
+    var lastAutoScrolledKey by remember(threadKey) { mutableStateOf<String?>(null) }
+    var lastSendClickAt by remember { mutableLongStateOf(0L) }
+    var lastCopyOtpAt by remember { mutableLongStateOf(0L) }
+    var lastRetryAt by remember { mutableLongStateOf(0L) }
+    var lastActionAt by remember { mutableLongStateOf(0L) }
+    var sendPending by remember(threadKey) { mutableStateOf(false) }
 
-    val messageCount = uiState.activeMessages.size
-    val lastMessageId = uiState.activeMessages.lastOrNull()?.id
-    LaunchedEffect(uiState.activeThreadId, messageCount, lastMessageId) {
-        if (messageCount > 0) {
-            val targetIndex = messageCount - 1
-            if (!hasScrolledInitially) {
-                listState.scrollToItem(targetIndex)
-                hasScrolledInitially = true
-            } else {
-                listState.animateScrollToItem(targetIndex)
+    val expectInitialMessages = activeThread != null && activeThread.messageCount > 0
+    var emptyGraceExpired by remember(threadKey) { mutableStateOf(false) }
+    LaunchedEffect(threadKey, uiState.activeMessages.isEmpty(), expectInitialMessages) {
+        if (uiState.activeMessages.isEmpty() && expectInitialMessages) {
+            emptyGraceExpired = false
+            delay(EMPTY_STATE_GRACE_MS)
+            emptyGraceExpired = true
+        } else {
+            emptyGraceExpired = false
+        }
+    }
+
+    LaunchedEffect(sendPending, uiState.isBusy) {
+        if (sendPending && !uiState.isBusy) {
+            delay(RETRY_COOLDOWN_MS)
+            sendPending = false
+        }
+    }
+
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
             }
+        }
+    }
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val total = layoutInfo.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf true
+            lastVisible >= (total - 2).coerceAtLeast(0)
+        }
+    }
+
+    val lastItem = preparedMessages.lastOrNull()
+    val lastMessageKey = lastItem?.stableKey
+    val lastMessageDirection = lastItem?.message?.direction
+    val messageCount = preparedMessages.size
+    LaunchedEffect(threadKey, messageCount, lastMessageKey) {
+        if (messageCount <= 0 || lastMessageKey == null) return@LaunchedEffect
+        val targetIndex = messageCount - 1
+        if (!hasScrolledInitially) {
+            if (listState.layoutInfo.totalItemsCount == 0) {
+                withFrameNanos { }
+            }
+            listState.scrollToItem(targetIndex)
+            hasScrolledInitially = true
+            lastAutoScrolledKey = lastMessageKey
+        } else if (lastMessageKey != lastAutoScrolledKey &&
+            (isNearBottom || lastMessageDirection == SmsDirection.OUTGOING)
+        ) {
+            listState.animateScrollToItem(targetIndex)
+            lastAutoScrolledKey = lastMessageKey
+        }
+    }
+
+    val runActionGuarded: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionAt >= ACTION_COOLDOWN_MS) {
+            lastActionAt = now
+            action()
         }
     }
 
@@ -241,8 +402,10 @@ fun ConversationDetailScreen(
                 IconButton(
                     onClick = {
                         if (threadAddress.isNotBlank()) {
-                            haptics.tick()
-                            openDialer(context, threadAddress)
+                            runActionGuarded {
+                                haptics.tick()
+                                openDialer(context, threadAddress)
+                            }
                         }
                     },
                     enabled = threadAddress.isNotBlank(),
@@ -262,11 +425,13 @@ fun ConversationDetailScreen(
                 if (displayName != null && threadAddress.isNotBlank()) {
                     IconButton(
                         onClick = {
-                            haptics.tick()
-                            PharosInteropRouter.open(
-                                context,
-                                PharosDeepLink.OpenContact(threadAddress)
-                            )
+                            runActionGuarded {
+                                haptics.tick()
+                                PharosInteropRouter.open(
+                                    context,
+                                    PharosDeepLink.OpenContact(threadAddress)
+                                )
+                            }
                         },
                         modifier = Modifier.size(PharosSpacing.minTouchTarget)
                     ) {
@@ -313,31 +478,33 @@ fun ConversationDetailScreen(
                         },
                         onSaveAsNote = {
                             overflowExpanded = false
-                            haptics.tick()
-                            val noteBody = uiState.activeMessages
-                                .asReversed()
-                                .asSequence()
-                                .map { it.body.trim() }
-                                .filter { it.isNotEmpty() }
-                                .take(5)
-                                .toList()
-                                .asReversed()
-                                .joinToString("\n")
-                                .take(1000)
-                            val opened = PharosInteropRouter.createNote(
-                                context,
-                                title = threadTitle,
-                                body = noteBody,
-                                tags = "sms",
-                                label = "Message",
-                                contactRef = threadAddress.takeIf { it.isNotBlank() }
-                            )
-                            if (!opened) {
-                                Toast.makeText(
+                            runActionGuarded {
+                                haptics.tick()
+                                val noteBody = uiState.activeMessages
+                                    .asReversed()
+                                    .asSequence()
+                                    .map { it.body.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .take(5)
+                                    .toList()
+                                    .asReversed()
+                                    .joinToString("\n")
+                                    .take(1000)
+                                val opened = PharosInteropRouter.createNote(
                                     context,
-                                    strings.notesNotInstalled,
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    title = threadTitle,
+                                    body = noteBody,
+                                    tags = "sms",
+                                    label = "Message",
+                                    contactRef = threadAddress.takeIf { it.isNotBlank() }
+                                )
+                                if (!opened) {
+                                    Toast.makeText(
+                                        context,
+                                        strings.notesNotInstalled,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         },
                         onRequestBlock = {
@@ -365,8 +532,12 @@ fun ConversationDetailScreen(
                     otpMatch = latestIncomingOtp,
                     strings = strings,
                     onCopy = {
-                        haptics.confirm()
-                        onCopyOtp(latestIncomingOtp.code)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastCopyOtpAt >= ACTION_COOLDOWN_MS) {
+                            lastCopyOtpAt = now
+                            haptics.confirm()
+                            onCopyOtp(latestIncomingOtp.code)
+                        }
                     }
                 )
             }
@@ -378,7 +549,11 @@ fun ConversationDetailScreen(
                 .fillMaxWidth()
         ) {
             when {
-                (uiState.isLoading || uiState.isBusy) && uiState.activeMessages.isEmpty() -> {
+                preparedMessages.isEmpty() && (
+                    uiState.isLoading ||
+                        uiState.isBusy ||
+                        (expectInitialMessages && !emptyGraceExpired)
+                    ) -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -391,7 +566,7 @@ fun ConversationDetailScreen(
                     }
                 }
 
-                uiState.activeMessages.isEmpty() -> {
+                preparedMessages.isEmpty() -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -405,13 +580,6 @@ fun ConversationDetailScreen(
                 }
 
                 else -> {
-                    val timeFormatter = remember {
-                        SimpleDateFormat("HH:mm", Locale.getDefault())
-                    }
-                    val dateFormatter = remember {
-                        SimpleDateFormat("d MMM yyyy", Locale.getDefault())
-                    }
-
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -422,36 +590,28 @@ fun ConversationDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                     ) {
                         itemsIndexed(
-                            items = uiState.activeMessages,
-                            key = { index, item -> "${item.id}_${item.timestampMillis}_$index" }
-                        ) { index, message ->
-                            val previous = uiState.activeMessages.getOrNull(index - 1)
-                            val showDateHeader = previous == null ||
-                                !isSameCalendarDay(previous.timestampMillis, message.timestampMillis)
-
+                            items = preparedMessages,
+                            key = { _, item -> item.stableKey },
+                            contentType = { _, item -> item.contentType }
+                        ) { _, prepared ->
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                if (showDateHeader && message.timestampMillis > 0L) {
-                                    DateSeparator(
-                                        label = formatDayLabel(
-                                            timestampMillis = message.timestampMillis,
-                                            formatter = dateFormatter,
-                                            strings = strings
-                                        )
-                                    )
+                                if (prepared.showDateHeader) {
+                                    DateSeparator(label = prepared.dateLabel)
                                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
                                 }
 
                                 MessageBubbleItem(
-                                    message = message,
-                                    formattedTime = if (message.timestampMillis > 0L) {
-                                        timeFormatter.format(Date(message.timestampMillis))
-                                    } else {
-                                        ""
-                                    },
+                                    message = prepared.message,
+                                    formattedTime = prepared.formattedTime,
+                                    canRetry = !uiState.isBusy,
                                     strings = strings,
                                     onRetry = {
-                                        haptics.tick()
-                                        onRetryMessage(message)
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (!uiState.isBusy && now - lastRetryAt >= RETRY_COOLDOWN_MS) {
+                                            lastRetryAt = now
+                                            haptics.tick()
+                                            onRetryMessage(prepared.message)
+                                        }
                                     },
                                     onInspectLink = { link ->
                                         haptics.tick()
@@ -469,7 +629,7 @@ fun ConversationDetailScreen(
             composerText = uiState.activeComposerText,
             simSlots = uiState.simSlots,
             selectedSim = selectedSim,
-            isBusy = uiState.isBusy,
+            isBusy = uiState.isBusy || sendPending,
             hasSendPermission = uiState.hasSendSmsPermission,
             strings = strings,
             onComposerChange = onComposerChange,
@@ -478,8 +638,13 @@ fun ConversationDetailScreen(
                 onSelectSim(subId)
             },
             onSend = {
-                haptics.confirm()
-                onSend()
+                val now = SystemClock.elapsedRealtime()
+                if (!uiState.isBusy && !sendPending && now - lastSendClickAt >= ACTION_COOLDOWN_MS) {
+                    lastSendClickAt = now
+                    sendPending = true
+                    haptics.confirm()
+                    onSend()
+                }
             }
         )
     }
@@ -686,7 +851,7 @@ private fun OtpPinnedBanner(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 36.dp)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(onClick = onCopy)
+                    .clickable(role = Role.Button, onClick = onCopy)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
@@ -738,6 +903,7 @@ private fun DateSeparator(label: String) {
 private fun MessageBubbleItem(
     message: SmsMessageItem,
     formattedTime: String,
+    canRetry: Boolean,
     strings: ConversationStrings,
     onRetry: () -> Unit,
     onInspectLink: (InspectedLink) -> Unit
@@ -814,7 +980,7 @@ private fun MessageBubbleItem(
                 modifier = Modifier
                     .padding(top = PharosSpacing.xxs)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(onClick = onRetry)
+                    .clickable(enabled = canRetry, role = Role.Button, onClick = onRetry)
                     .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
@@ -827,7 +993,11 @@ private fun MessageBubbleItem(
                 Text(
                     text = strings.retry,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (canRetry) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    }
                 )
             }
         }
@@ -1101,7 +1271,7 @@ private fun SimSelectorChip(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val activeSlot = selectedSim ?: simSlots.first()
-    val chipLabel = buildSimChipLabel(activeSlot)
+    val chipLabel = remember(activeSlot) { buildSimChipLabel(activeSlot) }
 
     Box {
         Surface(
@@ -1195,9 +1365,16 @@ private fun SegmentIndicator(
     segmentInfo: SmsSegmentInfo,
     strings: ConversationStrings
 ) {
-    val encodingLabel = when (segmentInfo.encoding) {
-        SmsEncoding.GSM_7 -> "GSM-7"
-        SmsEncoding.UCS_2 -> "UCS-2"
+    val label = remember(segmentInfo, strings) {
+        val encodingLabel = when (segmentInfo.encoding) {
+            SmsEncoding.GSM_7 -> "GSM-7"
+            SmsEncoding.UCS_2 -> "UCS-2"
+        }
+        strings.segmentCounter(
+            encoding = encodingLabel,
+            remaining = segmentInfo.remainingInSegment,
+            segments = segmentInfo.segments
+        )
     }
     val textColor = if (segmentInfo.segments >= MULTIPART_WARNING_THRESHOLD) {
         PharosTheme.colors.warning
@@ -1205,11 +1382,7 @@ private fun SegmentIndicator(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     Text(
-        text = strings.segmentCounter(
-            encoding = encodingLabel,
-            remaining = segmentInfo.remainingInSegment,
-            segments = segmentInfo.segments
-        ),
+        text = label,
         style = PharosTextStyles.tabularNumberCaption,
         color = textColor,
         maxLines = 1
@@ -1335,6 +1508,7 @@ private fun ConfirmActionDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmSubmitted by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1351,12 +1525,23 @@ private fun ConfirmActionDialog(
             )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !confirmSubmitted,
+                onClick = onDismiss
+            ) {
                 Text(text = cancelLabel)
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(
+                enabled = !confirmSubmitted,
+                onClick = {
+                    if (!confirmSubmitted) {
+                        confirmSubmitted = true
+                        onConfirm()
+                    }
+                }
+            ) {
                 Text(
                     text = confirmLabel,
                     color = if (isDestructive) PharosTheme.colors.danger else MaterialTheme.colorScheme.primary
@@ -1373,33 +1558,15 @@ private fun buildSimChipLabel(slot: SimSlotInfo): String {
     return if (label != null) "$slotPrefix · $label" else slotPrefix
 }
 
-private fun isSameCalendarDay(firstMillis: Long, secondMillis: Long): Boolean {
-    if (firstMillis <= 0L || secondMillis <= 0L) return false
-    val first = Calendar.getInstance().apply { timeInMillis = firstMillis }
-    val second = Calendar.getInstance().apply { timeInMillis = secondMillis }
-    return first.get(Calendar.YEAR) == second.get(Calendar.YEAR) &&
-        first.get(Calendar.DAY_OF_YEAR) == second.get(Calendar.DAY_OF_YEAR)
-}
-
 private fun formatDayLabel(
-    timestampMillis: Long,
-    formatter: SimpleDateFormat,
+    targetDate: LocalDate,
+    today: LocalDate,
+    formatter: DateTimeFormatter,
     strings: ConversationStrings
-): String {
-    val today = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { timeInMillis = timestampMillis }
-    if (today.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-        today.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
-    ) {
-        return strings.today
-    }
-    val yesterday = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    if (yesterday.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
-        yesterday.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
-    ) {
-        return strings.yesterday
-    }
-    return formatter.format(Date(timestampMillis))
+): String = when (targetDate) {
+    today -> strings.today
+    today.minusDays(1) -> strings.yesterday
+    else -> formatter.format(targetDate)
 }
 
 private fun openDialer(context: Context, phone: String) {
@@ -1540,7 +1707,7 @@ private class ConversationStrings(private val isRu: Boolean) {
 }
 
 @Composable
-private fun rememberConversationStrings(): ConversationStrings {
-    val isRu = Locale.getDefault().language == "ru"
+private fun rememberConversationStrings(locale: Locale): ConversationStrings {
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     return remember(isRu) { ConversationStrings(isRu) }
 }

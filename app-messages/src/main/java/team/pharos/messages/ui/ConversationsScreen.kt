@@ -1,5 +1,6 @@
 package team.pharos.messages.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -13,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,8 +74,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,6 +87,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -90,9 +97,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAvatar
@@ -127,6 +136,25 @@ private const val ROW_SELECTION_ANIM_MS = 140
 private const val UNREAD_OVERFLOW_THRESHOLD = 99
 private const val TABULAR_NUMBERS = "tnum"
 private const val WIDE_CAB_WIDTH_DP = 420
+private const val ACTION_COOLDOWN_MS = 600L
+
+@Immutable
+private data class ThreadDateFormatters(
+    val timeFormatter: DateTimeFormatter,
+    val sameYearFormatter: DateTimeFormatter,
+    val otherYearFormatter: DateTimeFormatter
+)
+
+private val ThreadDateFormatterCache = ConcurrentHashMap<Locale, ThreadDateFormatters>()
+
+private fun cachedThreadDateFormatters(locale: Locale): ThreadDateFormatters =
+    ThreadDateFormatterCache.getOrPut(locale) {
+        ThreadDateFormatters(
+            timeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale),
+            sameYearFormatter = DateTimeFormatter.ofPattern("d MMM", locale),
+            otherYearFormatter = DateTimeFormatter.ofPattern("dd.MM.yy", locale)
+        )
+    }
 
 @Composable
 fun ConversationsScreen(
@@ -150,8 +178,21 @@ fun ConversationsScreen(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
-    val locale = Locale.getDefault()
-    val isRu = locale.language.equals("ru", ignoreCase = true)
+    val configuration = LocalConfiguration.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val locale = remember(configuration) { Locale.getDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
+    val dateFormatters = remember(locale) { cachedThreadDateFormatters(locale) }
+    val zone = remember(configuration) { ZoneId.systemDefault() }
+    val today = remember(zone, uiState.filteredThreads.size, uiState.filteredThreads.firstOrNull()?.timestampMillis) {
+        LocalDate.now(zone)
+    }
+    val listState = rememberLazyListState()
+    var lastNavActionAt by remember { mutableLongStateOf(0L) }
+    var lastCopyOtpAt by remember { mutableLongStateOf(0L) }
+    var lastBulkActionAt by remember { mutableLongStateOf(0L) }
+
     val isSelectionMode = uiState.selectedThreadIds.isNotEmpty()
     val selectedThreads = remember(uiState.threads, uiState.selectedThreadIds) {
         if (uiState.selectedThreadIds.isEmpty()) {
@@ -160,17 +201,58 @@ fun ConversationsScreen(
             uiState.threads.filter { it.threadId in uiState.selectedThreadIds }
         }
     }
+    val selectionFlags = remember(selectedThreads) {
+        Triple(
+            selectedThreads.isNotEmpty() && selectedThreads.all { it.isPinned },
+            selectedThreads.isNotEmpty() && selectedThreads.all { it.isMuted },
+            selectedThreads.isNotEmpty() && selectedThreads.all { it.isArchived }
+        )
+    }
+    val allPinned = selectionFlags.first
+    val allMuted = selectionFlags.second
+    val allArchived = selectionFlags.third
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSelectionMode) {
         if (!isSelectionMode) {
             showDeleteConfirm = false
+        } else {
+            focusManager.clearFocus()
+            keyboardController?.hide()
         }
     }
 
-    val allPinned = selectedThreads.isNotEmpty() && selectedThreads.all { it.isPinned }
-    val allMuted = selectedThreads.isNotEmpty() && selectedThreads.all { it.isMuted }
-    val allArchived = selectedThreads.isNotEmpty() && selectedThreads.all { it.isArchived }
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+        }
+    }
+
+    val runNavGuarded: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNavActionAt >= ACTION_COOLDOWN_MS) {
+            lastNavActionAt = now
+            action()
+        }
+    }
+    val runCopyOtpGuarded: (String) -> Unit = { code ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCopyOtpAt >= ACTION_COOLDOWN_MS) {
+            lastCopyOtpAt = now
+            haptics.confirm()
+            onCopyOtp(code)
+        }
+    }
+    val runBulkGuarded: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBulkActionAt >= ACTION_COOLDOWN_MS) {
+            lastBulkActionAt = now
+            action()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -190,20 +272,28 @@ fun ConversationsScreen(
                         onClearSelection()
                     },
                     onPinToggle = {
-                        haptics.tick()
-                        onPinSelected(!allPinned)
+                        runBulkGuarded {
+                            haptics.tick()
+                            onPinSelected(!allPinned)
+                        }
                     },
                     onMuteToggle = {
-                        haptics.tick()
-                        onMuteSelected(!allMuted)
+                        runBulkGuarded {
+                            haptics.tick()
+                            onMuteSelected(!allMuted)
+                        }
                     },
                     onArchiveToggle = {
-                        haptics.tick()
-                        onArchiveSelected(!allArchived)
+                        runBulkGuarded {
+                            haptics.tick()
+                            onArchiveSelected(!allArchived)
+                        }
                     },
                     onMarkRead = {
-                        haptics.tick()
-                        onMarkSelectedRead()
+                        runBulkGuarded {
+                            haptics.tick()
+                            onMarkSelectedRead()
+                        }
                     },
                     onDeleteClick = {
                         haptics.warning()
@@ -216,8 +306,10 @@ fun ConversationsScreen(
                     actions = {
                         IconButton(
                             onClick = {
-                                haptics.tick()
-                                onHelpClick()
+                                runNavGuarded {
+                                    haptics.tick()
+                                    onHelpClick()
+                                }
                             },
                             modifier = Modifier.size(PharosSpacing.minTouchTarget)
                         ) {
@@ -250,8 +342,10 @@ fun ConversationsScreen(
                         },
                         grantLabel = if (isRu) "Предоставить доступ" else "Grant access",
                         onGrant = {
-                            haptics.confirm()
-                            onRequestPermissions()
+                            runNavGuarded {
+                                haptics.confirm()
+                                onRequestPermissions()
+                            }
                         }
                     )
                 }
@@ -264,8 +358,10 @@ fun ConversationsScreen(
                     DefaultSmsBanner(
                         isRu = isRu,
                         onSetDefault = {
-                            haptics.confirm()
-                            onRequestDefaultSms()
+                            runNavGuarded {
+                                haptics.confirm()
+                                onRequestDefaultSms()
+                            }
                         },
                         modifier = Modifier.padding(
                             start = PharosSpacing.screenHorizontal,
@@ -320,8 +416,10 @@ fun ConversationsScreen(
                             onClearSearch = { onSearchQueryChange("") },
                             onShowAll = { onCategorySelect(SmsCategory.ALL) },
                             onNewMessage = {
-                                haptics.confirm()
-                                onNewMessageClick()
+                                runNavGuarded {
+                                    haptics.confirm()
+                                    onNewMessageClick()
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -332,6 +430,7 @@ fun ConversationsScreen(
                     else -> {
                         val threads = uiState.filteredThreads
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
@@ -339,7 +438,10 @@ fun ConversationsScreen(
                         ) {
                             itemsIndexed(
                                 items = threads,
-                                key = { _, thread -> thread.threadId }
+                                key = { _, thread -> thread.threadId },
+                                contentType = { _, thread ->
+                                    if (thread.lastOtpCode.isNullOrBlank()) "thread_row" else "thread_row_otp"
+                                }
                             ) { index, thread ->
                                 val isSelected = thread.threadId in uiState.selectedThreadIds
                                 ConversationThreadRow(
@@ -347,13 +449,19 @@ fun ConversationsScreen(
                                     isSelected = isSelected,
                                     isSelectionMode = isSelectionMode,
                                     isRu = isRu,
-                                    locale = locale,
+                                    dateFormatters = dateFormatters,
+                                    zone = zone,
+                                    today = today,
                                     onClick = {
                                         if (isSelectionMode) {
                                             haptics.tick()
                                             onToggleSelection(thread.threadId)
                                         } else {
-                                            onThreadClick(thread)
+                                            runNavGuarded {
+                                                focusManager.clearFocus()
+                                                keyboardController?.hide()
+                                                onThreadClick(thread)
+                                            }
                                         }
                                     },
                                     onLongClick = {
@@ -365,8 +473,7 @@ fun ConversationsScreen(
                                             haptics.tick()
                                             onToggleSelection(thread.threadId)
                                         } else {
-                                            haptics.confirm()
-                                            onCopyOtp(code)
+                                            runCopyOtpGuarded(code)
                                         }
                                     }
                                 )
@@ -374,7 +481,7 @@ fun ConversationsScreen(
                                     PharosInsetDivider()
                                 }
                             }
-                            item(key = "bottom_nav_inset") {
+                            item(key = "bottom_nav_inset", contentType = "bottom_nav_inset") {
                                 Spacer(modifier = Modifier.navigationBarsPadding())
                             }
                         }
@@ -386,8 +493,10 @@ fun ConversationsScreen(
         if (uiState.hasReadSmsPermission && !isSelectionMode) {
             FloatingActionButton(
                 onClick = {
-                    haptics.confirm()
-                    onNewMessageClick()
+                    runNavGuarded {
+                        haptics.confirm()
+                        onNewMessageClick()
+                    }
                 },
                 shape = RoundedCornerShape(PharosCornerRadius.surface),
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -409,7 +518,7 @@ fun ConversationsScreen(
         }
     }
 
-    if (showDeleteConfirm) {
+    if (showDeleteConfirm && uiState.selectedThreadIds.isNotEmpty()) {
         val count = uiState.selectedThreadIds.size
         DeleteConversationsDialog(
             count = count,
@@ -697,13 +806,14 @@ private fun ConversationsEmptyContent(
     ) {
         when {
             searchQuery.isNotBlank() -> {
+                val trimmedQuery = remember(searchQuery) { searchQuery.trim() }
                 PharosEmptyState(
                     icon = Icons.Rounded.SearchOff,
                     title = if (isRu) "Ничего не найдено" else "No matches found",
                     description = if (isRu) {
-                        "По запросу «${searchQuery.trim()}» переписок не нашлось. Попробуйте другой номер или слово."
+                        "По запросу «$trimmedQuery» переписок не нашлось. Попробуйте другой номер или слово."
                     } else {
-                        "No conversations match \"${searchQuery.trim()}\". Try a different name, number, or keyword."
+                        "No conversations match \"$trimmedQuery\". Try a different name, number, or keyword."
                     },
                     actionLabel = if (isRu) "Сбросить поиск" else "Clear search",
                     onAction = onClearSearch
@@ -781,7 +891,9 @@ private fun ConversationThreadRow(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     isRu: Boolean,
-    locale: Locale,
+    dateFormatters: ThreadDateFormatters,
+    zone: ZoneId,
+    today: LocalDate,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCopyOtp: (String) -> Unit
@@ -796,11 +908,16 @@ private fun ConversationThreadRow(
         label = "threadRowBackground"
     )
     val isUnread = thread.unreadCount > 0
-    val displayTitle = thread.displayName?.trim()?.takeIf { it.isNotEmpty() }
-        ?: thread.address.trim().takeIf { it.isNotEmpty() }
-        ?: if (isRu) "Неизвестный" else "Unknown"
-    val formattedTime = remember(thread.timestampMillis, locale) {
-        formatThreadTimestamp(thread.timestampMillis, locale)
+    val displayTitle = remember(thread.displayName, thread.address, isRu) {
+        thread.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: thread.address.trim().takeIf { it.isNotEmpty() }
+            ?: if (isRu) "Неизвестный" else "Unknown"
+    }
+    val formattedTime = remember(thread.timestampMillis, dateFormatters, zone, today) {
+        formatThreadTimestamp(thread.timestampMillis, dateFormatters, zone, today)
+    }
+    val otpCode = remember(thread.lastOtpCode) {
+        thread.lastOtpCode?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     Row(
@@ -908,7 +1025,6 @@ private fun ConversationThreadRow(
                 }
             }
 
-            val otpCode = thread.lastOtpCode?.trim()?.takeIf { it.isNotEmpty() }
             if (otpCode != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 OtpCopyChip(
@@ -1038,11 +1154,14 @@ private fun DeleteConversationsDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val title = when {
-        count == 1 && isRu -> "Удалить переписку?"
-        count == 1 -> "Delete conversation?"
-        isRu -> "Удалить переписки ($count)?"
-        else -> "Delete $count conversations?"
+    var confirmSubmitted by remember { mutableStateOf(false) }
+    val title = remember(count, isRu) {
+        when {
+            count == 1 && isRu -> "Удалить переписку?"
+            count == 1 -> "Delete conversation?"
+            isRu -> "Удалить переписки ($count)?"
+            else -> "Delete $count conversations?"
+        }
     }
     val message = if (isRu) {
         "Выбранные сообщения будут удалены с этого устройства. Это действие нельзя отменить."
@@ -1067,7 +1186,13 @@ private fun DeleteConversationsDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                enabled = !confirmSubmitted,
+                onClick = {
+                    if (!confirmSubmitted) {
+                        confirmSubmitted = true
+                        onConfirm()
+                    }
+                },
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = PharosTheme.colors.danger
                 )
@@ -1079,7 +1204,10 @@ private fun DeleteConversationsDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !confirmSubmitted,
+                onClick = onDismiss
+            ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
                     style = MaterialTheme.typography.labelLarge,
@@ -1097,16 +1225,19 @@ private fun categoryLabel(category: SmsCategory, isRu: Boolean): String = when (
     SmsCategory.ARCHIVED -> if (isRu) "Архив" else "Archived"
 }
 
-private fun formatThreadTimestamp(timestampMillis: Long, locale: Locale): String {
+private fun formatThreadTimestamp(
+    timestampMillis: Long,
+    formatters: ThreadDateFormatters,
+    zone: ZoneId,
+    today: LocalDate
+): String {
     if (timestampMillis <= 0L) return ""
-    val zone = ZoneId.systemDefault()
     val messageDateTime = Instant.ofEpochMilli(timestampMillis).atZone(zone)
-    val today = Instant.now().atZone(zone).toLocalDate()
     val messageDate = messageDateTime.toLocalDate()
-    val pattern = when {
-        messageDate == today -> "HH:mm"
-        messageDate.year == today.year -> "d MMM"
-        else -> "dd.MM.yy"
+    val formatter = when {
+        messageDate == today -> formatters.timeFormatter
+        messageDate.year == today.year -> formatters.sameYearFormatter
+        else -> formatters.otherYearFormatter
     }
-    return DateTimeFormatter.ofPattern(pattern, locale).format(messageDateTime)
+    return formatter.format(messageDateTime)
 }
