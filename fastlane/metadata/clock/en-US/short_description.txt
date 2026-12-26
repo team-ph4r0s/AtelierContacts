@@ -1,1 +1,1 @@
-Offline alarms, gradual volume, math dismiss, timers, and world clock.
+Offline alarms with dismiss tasks, world clock, timers, and stopwatch.

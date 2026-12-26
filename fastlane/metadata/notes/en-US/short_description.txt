@@ -1,1 +1,1 @@
-Offline-first Markdown notes with FTS4 search, graph, and PHAR02 vault.
+Local Markdown notes with FTS4 search, colored graph, and encrypted vault.

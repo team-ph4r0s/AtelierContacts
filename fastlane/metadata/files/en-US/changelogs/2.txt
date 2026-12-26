@@ -1,0 +1,4 @@
+2.0.0:
+- Added standard-only remote storage clients: SFTP, FTPS, FTP, WebDAV, and SMB with SSH keys and TOFU verification (omitted in offline)
+- Refined multi-tab local browser, ZIP/TAR archive engine, .phvault inspection, and SHA-256/SHA-512 checksums
+- Updated project repository link to github.com/team-ph4r0s/PharosSuite

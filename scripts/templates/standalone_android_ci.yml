@@ -124,7 +124,7 @@ jobs:
           & .\gradlew.bat :__MODULE_NAME__:assembleOfflineRelease :__MODULE_NAME__:assembleStandardRelease --no-daemon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify offline APK has no network permissions
+      - name: Verify offline APK has no forbidden permissions
         shell: powershell
         run: |
           Set-StrictMode -Version Latest
@@ -180,7 +180,9 @@ jobs:
 
           $forbidden = @(
             'android.permission.INTERNET',
-            'android.permission.ACCESS_NETWORK_STATE'
+            'android.permission.ACCESS_NETWORK_STATE',
+            'android.permission.USE_EXACT_ALARM',
+            'android.permission.MANAGE_EXTERNAL_STORAGE'
           )
           $violations = New-Object System.Collections.Generic.List[string]
           foreach ($line in $output) {
@@ -194,11 +196,11 @@ jobs:
           }
 
           if ($violations.Count -gt 0) {
-            Write-Error ("Forbidden network permissions found in offline APK:`n" + ($violations -join "`n"))
+            Write-Error ("Forbidden permissions found in offline APK:`n" + ($violations -join "`n"))
             exit 1
           }
 
-          Write-Host 'PASS: offline release APK contains zero INTERNET / ACCESS_NETWORK_STATE permissions.'
+          Write-Host 'PASS: offline release APK contains zero INTERNET, ACCESS_NETWORK_STATE, USE_EXACT_ALARM, or MANAGE_EXTERNAL_STORAGE permissions.'
 
       - name: Optional live ADB smoke check
         shell: powershell
@@ -322,7 +324,7 @@ jobs:
             :__MODULE_NAME__:assembleStandardRelease \
             --no-daemon
 
-      - name: Verify offline APK has no network permissions
+      - name: Verify offline APK has no forbidden permissions
         run: |
           set -euo pipefail
 
@@ -349,12 +351,12 @@ jobs:
           PERMS="$("${AAPT2}" dump permissions "${OFFLINE_APK}")"
           printf '%s\n' "${PERMS}"
 
-          if printf '%s\n' "${PERMS}" | grep -Eqi "(^|['\"[:space:]=:])android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)(['\"[:space:]]|$)"; then
-            echo "::error::Forbidden network permission detected in offline release APK."
+          if printf '%s\n' "${PERMS}" | grep -Eqi "(^|['\"[:space:]=:])android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE)(['\"[:space:]]|$)"; then
+            echo "::error::Forbidden permission detected in offline release APK."
             exit 1
           fi
 
-          echo "PASS: offline release APK contains zero INTERNET / ACCESS_NETWORK_STATE permissions."
+          echo "PASS: offline release APK contains zero INTERNET, ACCESS_NETWORK_STATE, USE_EXACT_ALARM, or MANAGE_EXTERNAL_STORAGE permissions."
 
       - name: Upload release APKs
         uses: actions/upload-artifact@v4

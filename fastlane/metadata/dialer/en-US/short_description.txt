@@ -1,1 +1,1 @@
-Offline-first dialer with T9, call screening, blocklist, and call recording.
+Offline dialer with T9, call screening, blocklist, and call recording.

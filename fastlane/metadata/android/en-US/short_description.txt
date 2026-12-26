@@ -1,1 +1,1 @@
-Offline-first contacts cleanup, duplicate merge, vCard, and E2EE vault.
+Offline contacts app: cleanup, duplicate merge, vCard, and E2EE vault.

@@ -1,22 +1,24 @@
-PharosDialer is an open-source Android phone dialer built by Pharos Team with zero telemetry, zero ads, zero analytics, and no Google Play Services.
+PharosDialer is an open-source Android phone dialer with no telemetry, no ads, no analytics, no Firebase, and no Google Play Services.
 
 Features:
-- Default dialer with custom in-call screen, keypad, T9 search, and speed dial
+- Default dialer with custom in-call screen, keypad, T9 search (Cyrillic and Latin), and speed dial
 - Call history (recents) and multi-SIM selection
 - Local call screening service and blocklist with import/export support
 - Three-tier call recording (disabled by default): standard Android audio source, system/OEM/root tier detection, and external SAF import fallback
 - Encrypted local recording store, built-in player, and recording diagnostics
-- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256)
+- "Create note" handoff to PharosNotes with call context
+- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256) and ATEL01 read compatibility
+- Unified PHSTE1 suite backup format wrapped inside PHAR02
 
 Call recording note:
 Recording is off by default. Users are responsible for complying with applicable call-recording consent laws.
 
-Flavors:
-- offline: zero network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
-- standard: opt-in end-to-end encrypted sync (disabled by default) and a local Network Audit Log
+Editions:
+- offline: no network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
+- standard: opt-in end-to-end encrypted sync (disabled by default); opt-in zero-PII GitHub Releases update check (7-30 days, manual, or off); local Network Audit Log
 
 License and attribution:
 Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
-Source: https://github.com/team-ph4r0s/AtelierContacts
-Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Source: https://github.com/team-ph4r0s/PharosSuite
+Built by 3 developers (@Johnny-Wickky, @bezpaniki-arch, @ghostoftheeleven) as Pharos Team (@team-ph4r0s, @ph4r0s-team).
 Support (voluntary): https://app.lava.top/pharosteam

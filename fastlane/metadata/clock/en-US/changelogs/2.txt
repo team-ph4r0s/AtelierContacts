@@ -1,0 +1,5 @@
+2.0.0:
+- Smooth live stopwatch updates with lap/split tracking and fastest/slowest highlights
+- Verified alarm boot, time, and timezone rescheduling plus dismiss tasks (math and shake)
+- Polish across world clock and concurrent timers with saved presets
+- Updated project repository link to github.com/team-ph4r0s/PharosSuite

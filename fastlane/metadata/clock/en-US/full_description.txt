@@ -1,22 +1,22 @@
-PharosClock is an open-source clock and alarm app by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+PharosClock is an open-source clock, alarm, timer, and stopwatch app from Pharos Team with no ads, analytics, telemetry, Firebase, or Google Play Services.
 
-Features:
-- Alarms with custom repeat days, labels, vibration, configurable snooze duration, skip-next with undo, and rescheduling on boot, time, or timezone change
+What it does:
+- Alarms with repeat days, labels, vibration, configurable snooze duration, skip-next with undo, and automatic reschedule after boot, time, or timezone changes
 - Gradual volume ramp (off, 15 s, 30 s, 60 s)
-- Dismiss challenges: Standard, Math (Easy, Medium, Hard) with preview tester, and Shake
-- Uses SCHEDULE_EXACT_ALARM with zero USE_EXACT_ALARM permission
-- Offline world clock with 60 curated cities, city/time zone search, local time comparison, and day offsets
+- Dismiss tasks: Standard, Math (Easy, Medium, Hard) with a preview tester, and Shake
+- Uses SCHEDULE_EXACT_ALARM with no USE_EXACT_ALARM permission
+- Offline world clock with 60 cities, city and timezone search, local time comparison, and day offsets
 - Concurrent multi-timers with built-in presets (1, 3, 5, 10, 15, 25 min), custom h/m/s durations, +1 min, pause/resume/reset, and saved presets
-- Stopwatch with lap/split tracking, fastest/slowest lap highlights, and copy laps to clipboard
+- Smooth live stopwatch with lap/split tracking, fastest/slowest lap highlights, and copy to clipboard
 - Encrypted .phvault backup and restore for alarms, world clocks, and timer presets
 - System, Light, Dark, AMOLED, and Dynamic Color themes
 
-Flavors:
-- offline: zero network permissions; all data stays on the device (local SAF folder sync only)
-- standard: opt-in end-to-end encrypted sync via SAF folder or configured provider, plus a local Network Audit Log
+Build flavors:
+- offline: no network permissions; everything stays on your device (local SAF folder sync only)
+- standard: optional end-to-end encrypted sync via SAF folder or configured provider, plus a local Network Audit Log
 
-License & Attribution:
-Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
-Original repository: https://github.com/team-ph4r0s/AtelierContacts
-Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
-Support: https://app.lava.top/pharosteam
+About & License:
+Built by a three-developer team: @Johnny-Wickky, @bezpaniki-arch, and @ghostoftheeleven (org accounts: @team-ph4r0s, @ph4r0s-team).
+Source: https://github.com/team-ph4r0s/PharosSuite
+License: GPL-3.0-or-later with Section 7(b) attribution terms.
+Voluntary support: https://app.lava.top/pharosteam

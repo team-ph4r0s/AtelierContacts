@@ -1,24 +1,25 @@
-PharosNotes is an open-source local-first Markdown notes app by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+PharosNotes is an open-source local-first Markdown notes app from Pharos Team with no ads, analytics, telemetry, Firebase, or Google Play Services.
 
-Features:
-- Markdown editor with headings, checklists, callouts, code blocks, quotes, live preview, undo/redo, word count, and read time
-- Structured table editor with row/column controls and column alignment
-- Freehand sketch canvas (pen, highlighter, eraser, colors, stroke widths, undo/redo)
+What it does:
+- Markdown editor with headings, checklists, callouts, code blocks, quotes, live preview, undo/redo, word count, and reading time
+- Table editor with row and column controls and column alignment
+- Freehand sketch canvas (pen, highlighter, eraser, colors, stroke width, undo/redo)
 - Local voice memos and photo attachments stored inside the note
-- Notebooks, tags, colors, pinning, archive, 30-day trash, masonry grid/list view, and 6 Markdown templates
+- Notebooks, tags, colors, pinning, archive, 30-day trash, grid/list views, and 6 Markdown templates
 - Full-text search via SQLite FTS4 (unicode61 tokenizer); locked notes are excluded so plaintext is never indexed
-- [[Wikilinks]], autocomplete for links and tags, and a local knowledge graph with backlinks
+- [[Wikilinks]] with link and tag autocomplete, backlinks, and a local knowledge graph with configurable colored links
+- Cross-app note creation directly from Contacts, Dialer, Messages, and Calendar
 - Automatic revision history with snapshot restore
-- Individual passphrase-locked notes and .phvault encrypted backups (AES-256-GCM, PHAR02)
-- Export notes to Markdown (.md), plain text (.txt), HTML (.html), PDF (.pdf), or bulk ZIP for unlocked notes
+- Passphrase-locked notes and encrypted .phvault backups (AES-256-GCM, PHAR02)
+- Export to Markdown (.md), plain text (.txt), HTML (.html), PDF (.pdf), or bulk ZIP for unlocked notes
 - System, Light, Dark, AMOLED, and Dynamic Color themes
 
-Flavors:
-- offline: zero network permissions; all data stays on the device (audio recording permission is used only for inline voice memos)
-- standard: opt-in end-to-end encrypted sync via SAF folder, WebDAV, or cloud storage, plus a local Network Audit Log
+Build flavors:
+- offline: no network permissions; everything stays on your device (microphone access is used only for inline voice memos)
+- standard: optional end-to-end encrypted sync via SAF folder, WebDAV, or cloud storage, plus a local Network Audit Log
 
-License & Attribution:
-Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
-Original repository: https://github.com/team-ph4r0s/AtelierContacts
-Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
-Support: https://app.lava.top/pharosteam
+About & License:
+Built by a three-developer team: @Johnny-Wickky, @bezpaniki-arch, and @ghostoftheeleven (org accounts: @team-ph4r0s, @ph4r0s-team).
+Source: https://github.com/team-ph4r0s/PharosSuite
+License: GPL-3.0-or-later with Section 7(b) attribution terms.
+Voluntary support: https://app.lava.top/pharosteam

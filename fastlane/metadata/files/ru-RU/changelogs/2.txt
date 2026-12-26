@@ -1,0 +1,4 @@
+2.0.0:
+- В сборке standard добавлены SFTP, FTPS, FTP, WebDAV и SMB с SSH-ключами и проверкой TOFU (в offline полностью отсутствуют)
+- Доработаны многовкладочный браузер, движок ZIP/TAR, просмотр .phvault и суммы SHA-256/SHA-512
+- Репозиторий перенесён на github.com/team-ph4r0s/PharosSuite

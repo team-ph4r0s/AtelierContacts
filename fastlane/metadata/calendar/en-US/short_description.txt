@@ -1,1 +1,1 @@
-Offline-first calendar with agenda, time grid, year heatmap, and ICS files.
+Offline calendar with agenda, time grid, year heatmap, and ICS files.

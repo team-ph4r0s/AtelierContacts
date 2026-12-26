@@ -1,20 +1,22 @@
-PharosCalendar is an open-source Android calendar built by Pharos Team with zero telemetry, zero ads, zero analytics, and no Google Play Services.
+PharosCalendar is an open-source Android calendar with no telemetry, no ads, no analytics, no Firebase, and no Google Play Services.
 
 Features:
 - Agenda, month, time grid, and year heatmap views
-- Recurring events with flexible recurrence rules and local reminders
-- Natural language quick event entry and free slot finder
+- Recurring events with flexible recurrence rules and local reminders using grantable exact-alarm permissions
+- Natural language quick event entry (RU/EN) and free slot finder
 - Multiple calendar management and idempotent birthday sync markers
-- ICS import and export for standards-based calendar portability
+- RFC 5545 ICS import and export for standards-based calendar portability
 - Agenda, calendar, and compact home screen widgets
-- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256)
+- "Create note" handoff to PharosNotes with event context
+- Streaming AES-256-GCM encrypted vault backups (PHAR02, PBKDF2-HMAC-SHA256) and ATEL01 read compatibility
+- Unified PHSTE1 suite backup format wrapped inside PHAR02
 
-Flavors:
-- offline: zero network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
-- standard: opt-in end-to-end encrypted sync (disabled by default) and a local Network Audit Log
+Editions:
+- offline: no network permissions; all data stays on the device (local encrypted archives and SAF folder bridge only)
+- standard: opt-in end-to-end encrypted sync (disabled by default); opt-in zero-PII GitHub Releases update check (7-30 days, manual, or off); local Network Audit Log
 
 License and attribution:
 Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
-Source: https://github.com/team-ph4r0s/AtelierContacts
-Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Source: https://github.com/team-ph4r0s/PharosSuite
+Built by 3 developers (@Johnny-Wickky, @bezpaniki-arch, @ghostoftheeleven) as Pharos Team (@team-ph4r0s, @ph4r0s-team).
 Support (voluntary): https://app.lava.top/pharosteam

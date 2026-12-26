@@ -1,0 +1,1 @@
+2.0.0: Added "Create note" handoff to PharosNotes with contact context, opt-in zero-PII GitHub Releases update checks (standard edition only, 7-30 days, manual, or off), unified PHSTE1/PHAR02 suite backup format, and repository move to github.com/team-ph4r0s/PharosSuite. Offline edition remains free of network permissions and tracking.

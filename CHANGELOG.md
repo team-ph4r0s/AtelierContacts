@@ -1,7 +1,39 @@
 # Changelog
 
-All notable changes to **PharosContacts** and the **Pharos Suite** are documented in this file.
+All notable changes to the **Pharos Suite** ([`team-ph4r0s/PharosSuite`](https://github.com/team-ph4r0s/PharosSuite)) are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-26
+
+Major release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **12 Gradle modules** (7 standalone Android apps + 5 shared core libraries, `versionCode 2`, `versionName 2.0.0`, `minSdk 26`, `targetSdk 36`, 14 signed R8 release APKs: 7 `standard` + 7 `offline`). See [docs/EDITIONS.md](docs/EDITIONS.md) for the full `standard` vs `offline` comparison.
+
+Built and maintained by **Pharos Team** — `@Johnny-Wickky`, `@bezpaniki-arch`, and `@ghostoftheeleven` (org accounts: `@team-ph4r0s`, `@ph4r0s-team`).
+
+### Added
+
+- **Seventh standalone app — PharosMessages** (`:app-messages`, `team.pharos.messages`, Blue `#2563EB`): local SMS/MMS default client with conversation list, thread composer, configurable on-device spam filter and quarantine (`SpamFilterEngine`), RU/EN OTP extraction (`OtpExtractor`), offline link safety inspection with zero network or DNS requests (`LinkSafetyInspector`), GSM-7/UCS-2 segment counting, and redacted lock-screen notification previews.
+- **Colored graph links in PharosNotes** (`:app-notes`): configurable link coloring modes (Auto, by tag, by notebook, direction) with 7 color presets and custom edge labels in the note graph view.
+- **Cross-app `CreateNote` integration** (`:core:interop`): direct "Create note" actions from `PharosContacts`, `PharosDialer`, `PharosMessages`, and `PharosCalendar` opening `PharosNotes` with contextual tags and content via validated deep links.
+- **Remote file protocols in PharosFiles** (`:app-files`, `standard` edition only): SFTP, FTPS, FTP, WebDAV, and SMB clients with SSH key management and TOFU host key verification. `jsch`, `smbj`, and `bcprov` are isolated to `standardImplementation` and excluded completely from `offline` APKs.
+- **Zero-PII GitHub Releases update checker** (`:core:sync`, `standard` edition only): opt-in `GitHubReleaseUpdateChecker` querying `api.github.com` over HTTPS `GET` with redirects disabled, static headers, and no device or account identifiers; configurable interval (`7`, `14`, `21`, or `30` days), manual check, or off. Omitted from `offline` builds.
+- **Editions reference**: added [docs/EDITIONS.md](docs/EDITIONS.md) documenting permissions, dependencies, update checking, and APK verification for `standard` and `offline` builds.
+- **Repository & release metadata**: consolidated canonical repository URL to [`https://github.com/team-ph4r0s/PharosSuite`](https://github.com/team-ph4r0s/PharosSuite) with consistent 3-developer team attribution (`@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`; org accounts `@team-ph4r0s`, `@ph4r0s-team`).
+
+### Changed
+
+- **Smooth 120Hz navigation & overlays** (`:core:design`): introduced `PharosTabContainer` and `PharosOverlayHost` motion transitions tuned for high-refresh-rate displays.
+- **Off-main-thread responsiveness**: moved list filtering, note graph computation, and file directory listing off the main thread to prevent UI jank on large datasets.
+- **Version bump across all 7 apps**: updated `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, and `PharosFiles` to `versionCode 2` and `versionName 2.0.0`.
+- **Network audit persistence** (`:core:sync`): persisted redacted `NetworkAuditLogger` entries via `PersistentNetworkAudit` (`500`-entry ring buffer, no headers, cookies, tokens, or payloads).
+
+### Security
+
+- **`PHAR02` atomic write-after-encrypt** (`:core:crypto`): export paths encrypt into a temporary output/stream and commit only after encryption completes, avoiding partial vault files or truncated plaintext on error; `ATEL01` fallback enforces a 71-byte minimum container length and `64 MiB` cap.
+- **`PHSTE1` suite backup bounds** (`:core:interop`): strict UTF-8 decoding, `0..16` module count, `64 MiB` total payload cap, sorted unique `appId`s, constant-time `SHA-256` verification (`MessageDigest.isEqual`), zero trailing bytes, and buffer zeroing on growth and completion.
+- **HLC future skew guard** (`:core:sync`): `HybridLogicalClock` rejects remote timestamps skewed more than 24 hours into the future; conflict forks remain non-mutating.
+- **OAuth token hygiene** (`:core:sync`): raw OAuth token response byte buffers are wiped after bounded JSON parsing; disconnect and Keystore invalidation cleanly clear stored tokens; aborted SAF writes clean up orphaned temp documents.
+- **FTPS & WebDAV hardening** (`:app-files`, `standard` only): fail-closed TLS verification for FTPS; WebDAV strips UTF-8 BOM, disables XXE/external entities, and strips untrusted `Destination` headers; remote passphrases are held in `CharArray` buffers and zeroed after use.
+- **`ArchiveEngine` symlink guards** (`:app-files`): pre-canonical symlink checks and canonical destination containment (`resolveSafeDestination`) against Zip-Slip traversal, TAR symlink (`'2'`) and hardlink (`'1'`) rejection, safe staging cleanup on cancel/error, and `1,000`-entry / `64 MiB` bomb limits.
 
 ## [1.0.0] - 2026-12-26
 

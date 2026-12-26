@@ -46,7 +46,7 @@ jobs:
             echo "No main AndroidManifest.xml files matched."
             exit 1
           fi
-          if grep -nE 'android\.permission\.INTERNET|USE_EXACT_ALARM' "${manifests[@]}"; then
+          if grep -nE 'android\.permission\.INTERNET|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE' "${manifests[@]}"; then
             echo "Restricted permission found in a main manifest."
             exit 1
           fi
@@ -69,13 +69,13 @@ jobs:
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Run unit tests across all 11 modules
+      - name: Run unit tests across all 12 modules
         run: ./gradlew testDebugUnitTest --stacktrace --no-daemon
 
       - name: Run Android lint
         run: ./gradlew lintDebug --stacktrace --no-daemon
 
-      - name: Assemble all 12 release APKs
+      - name: Assemble all 14 release APKs
         shell: bash
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
@@ -94,6 +94,7 @@ jobs:
           ./gradlew \
             :app-contacts:assembleStandardRelease :app-contacts:assembleOfflineRelease \
             :app-dialer:assembleStandardRelease :app-dialer:assembleOfflineRelease \
+            :app-messages:assembleStandardRelease :app-messages:assembleOfflineRelease \
             :app-calendar:assembleStandardRelease :app-calendar:assembleOfflineRelease \
             :app-notes:assembleStandardRelease :app-notes:assembleOfflineRelease \
             :app-clock:assembleStandardRelease :app-clock:assembleOfflineRelease \
@@ -124,8 +125,8 @@ jobs:
 
           shopt -s nullglob
           offline_apks=(app-*/build/outputs/apk/offline/release/*.apk)
-          if [ "${#offline_apks[@]}" -ne 6 ]; then
-            echo "Expected 6 offline release APKs, found ${#offline_apks[@]}."
+          if [ "${#offline_apks[@]}" -ne 7 ]; then
+            echo "Expected 7 offline release APKs, found ${#offline_apks[@]}."
             exit 1
           fi
 
@@ -136,9 +137,9 @@ jobs:
             else
               perms=$("$apkanalyzer_bin" manifest print "$apk")
             fi
-            if grep -qE 'android\.permission\.(INTERNET|USE_EXACT_ALARM)' <<< "$perms"; then
+            if grep -qE 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE)' <<< "$perms"; then
               echo "Forbidden permission detected in offline APK: $apk"
-              grep -nE 'android\.permission\.(INTERNET|USE_EXACT_ALARM)' <<< "$perms"
+              grep -nE 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE)' <<< "$perms"
               failed=1
             fi
           done
@@ -146,13 +147,56 @@ jobs:
             exit 1
           fi
 
+      - name: Verify app-files offline APK excludes network libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app-files/build/outputs/apk/offline/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "Expected 1 app-files offline release APK, found ${#apks[@]}."
+            exit 1
+          fi
+          python3 - "${apks[0]}" <<'PY'
+          import io
+          import re
+          import sys
+          import zipfile
+
+          apk_path = sys.argv[1]
+          entry_pattern = re.compile(r'(jsch|smbj|bcprov|bouncycastle)', re.IGNORECASE)
+          dex_pattern = re.compile(
+              rb'(Lcom/jcraft/jsch/|Lcom/hierynomus/smbj/|Lorg/bouncycastle/|com\.jcraft\.jsch|com\.hierynomus\.smbj|org\.bouncycastle|bcprov-jdk)'
+          )
+          hits = []
+          with zipfile.ZipFile(apk_path, 'r') as zf:
+              for name in zf.namelist():
+                  if entry_pattern.search(name):
+                      hits.append(f'entry:{name}')
+                  if name.endswith('.dex'):
+                      match = dex_pattern.search(zf.read(name))
+                      if match:
+                          hits.append(f'dex:{name}:{match.group(0).decode("ascii", "replace")}')
+                  elif name.endswith('.jar'):
+                      with zipfile.ZipFile(io.BytesIO(zf.read(name)), 'r') as jar:
+                          for inner in jar.namelist():
+                              if entry_pattern.search(inner):
+                                  hits.append(f'jar:{name}!/{inner}')
+          if hits:
+              print(f'Forbidden library artifacts found in {apk_path}:')
+              for hit in hits:
+                  print(f'  {hit}')
+              sys.exit(1)
+          print(f'Verified zero jsch/smbj/bcprov entries in {apk_path}.')
+          PY
+
       - name: Collect release APKs and generate SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
-          for app in app-contacts app-dialer app-calendar app-notes app-clock app-files; do
+          for app in app-contacts app-dialer app-messages app-calendar app-notes app-clock app-files; do
             for flavor in standard offline; do
               found=0
               for apk in "$app"/build/outputs/apk/"$flavor"/release/*.apk; do
@@ -167,8 +211,8 @@ jobs:
             done
           done
           apk_count=$(find dist -maxdepth 1 -type f -name '*.apk' | wc -l)
-          if [ "$apk_count" -ne 12 ]; then
-            echo "Expected 12 release APKs in dist/, found $apk_count."
+          if [ "$apk_count" -ne 14 ]; then
+            echo "Expected 14 release APKs in dist/, found $apk_count."
             exit 1
           fi
           (cd dist && LC_ALL=C ls -1 *.apk | sort | xargs sha256sum > SHA256SUMS.txt)

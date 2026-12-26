@@ -1,0 +1,5 @@
+2.0.0:
+- Configurable colored links in the wikilinks knowledge graph
+- Cross-app note creation from Contacts, Dialer, Messages, and Calendar
+- Refined Markdown tables, templates, FTS4 search, revision history, locked notes, and export
+- Updated project repository link to github.com/team-ph4r0s/PharosSuite

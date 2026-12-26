@@ -13,6 +13,9 @@
 .PARAMETER RepoFilter
     Optional standalone repository name (for example "PharosContacts") to sync only one repo.
 
+.PARAMETER ScreenshotsDir
+    Optional directory containing screenshots to stage (defaults to docs\screenshots inside the monorepo).
+
 .PARAMETER DryRun
     Stages, validates, and prints planned repository actions without creating repos or pushing.
 
@@ -23,6 +26,7 @@
 [CmdletBinding()]
 param(
     [string]$RepoFilter = "",
+    [string]$ScreenshotsDir = "",
     [switch]$DryRun,
     [switch]$SkipCreate
 )
@@ -34,11 +38,14 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
 $OrgName = "team-ph4r0s"
-$OriginalRepoUrl = "https://github.com/team-ph4r0s/AtelierContacts"
+$OriginalRepoUrl = "https://github.com/team-ph4r0s/PharosSuite"
 $DonationUrl = "https://app.lava.top/pharosteam"
+$SigningCertSha256 = "C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4:E7:3C:92:3A:ED"
 $TemplatePath = Join-Path $ScriptDir "templates\standalone_android_ci.yml"
-$BrainDir = "C:\Users\wintermute\.gemini\antigravity\brain\db80d77b-cf2e-4fc6-88db-6c457f2f7182"
-$QaScreenshotsDir = Join-Path $BrainDir "screenshots\qa_v2"
+$DefaultScreenshotsDir = Join-Path $RepoRoot "docs\screenshots"
+if ([string]::IsNullOrWhiteSpace($ScreenshotsDir)) {
+    $ScreenshotsDir = $DefaultScreenshotsDir
+}
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $ExcludedDirNames = @(
@@ -88,7 +95,8 @@ $ScaffoldRootFiles = @(
     ".gitignore"
 )
 
-$MaintainersLine = "@team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven"
+$OrgAccountsLine = "@team-ph4r0s, @ph4r0s-team"
+$DevelopersLine = "@Johnny-Wickky, @bezpaniki-arch, @ghostoftheeleven"
 
 $Repositories = @(
     [pscustomobject]@{
@@ -175,29 +183,35 @@ $Repositories = @(
         PrimaryScreenshot = "messages-logo.png"
         PrimaryCaptionRu  = "Логотип PharosMessages"
         PrimaryCaptionEn  = "PharosMessages logo"
-        ExtraScreenshots  = @()
-        Description       = "Upcoming open-source offline-first SMS/MMS messaging app in the Pharos Suite (roadmap and initial scaffold)."
-        TaglineRu         = "Будущее открытое приложение сообщений в пакете Pharos Suite (архитектура и дорожная карта)"
-        TaglineEn         = "Upcoming open-source messaging app in the Pharos Suite (architecture and roadmap)"
-        SummaryRu         = "PharosMessages — планируемое автономное приложение для SMS/MMS из открытого пакета Pharos Suite. Этот репозиторий содержит начальный каркас документации, логотип, лицензию GPL-3.0-or-later и дорожную карту. Исходный код модуля :app-messages будет опубликован после завершения этапа проектирования и первых сборок."
-        SummaryEn         = "PharosMessages is a planned standalone SMS/MMS messaging app in the open-source Pharos Suite. This repository hosts the initial documentation scaffold, logo, GPL-3.0-or-later license, and roadmap. The :app-messages Gradle module source will be published once initial architecture and builds are ready."
+        ExtraScreenshots  = @(
+            @{ Source = "messages-threads.png"; Target = "messages-threads.png"; CaptionRu = "Список диалогов"; CaptionEn = "Conversations list" }
+        )
+        Description       = "Open-source offline-first Android SMS/MMS messaging app with Dual-SIM, local OTP extraction, offline link inspection, and opt-in E2EE sync."
+        TaglineRu         = "Открытое приложение SMS/MMS для Android: Dual-SIM, локальные OTP-коды, проверка ссылок и ноль телеметрии"
+        TaglineEn         = "Open-source Android SMS/MMS app: Dual-SIM, local OTP extraction, offline link inspector, zero telemetry"
+        SummaryRu         = "PharosMessages — автономное приложение для SMS/MMS из открытого пакета Pharos Suite. Работает как приложение сообщений по умолчанию без рекламы, трекеров и облачной фильтрации: извлечение OTP-кодов, скрытие на экране блокировки, инспектор ссылок и правила спама выполняются локально на устройстве."
+        SummaryEn         = "PharosMessages is a standalone SMS/MMS messaging app from the open-source Pharos Suite. It works as a default messaging app with zero ads, trackers, or cloud scanning: OTP extraction, lock-screen redaction, link inspection, and spam quarantine all run locally on the device."
         FeaturesRu        = @(
-            "Статус: начальный каркас репозитория (исходный код модуля ещё не опубликован)",
-            "Планируемое ядро: локальные SMS и MMS, быстрый поиск по диалогам (RU/EN)",
-            "Планируемая безопасность: ноль телеметрии, ноль рекламы, локальный фильтр спама",
-            "Планируемое резервное копирование: шифрованные контейнеры PHAR02 (AES-256-GCM)",
-            "Планируемые редакции: полностью автономная offline и standard с E2EE-синхронизацией",
-            "Интеграция с PharosContacts, PharosDialer и остальными приложениями через :core:interop"
+            "Роль приложения SMS/MMS по умолчанию и поддержка Dual-SIM",
+            "Локальное извлечение одноразовых кодов (OTP) с быстрым копированием",
+            "Скрытие текстов и кодов в уведомлениях на экране блокировки",
+            "Офлайн-инспектор ссылок перед открытием в браузере",
+            "Подсчёт сегментов GSM-7 и UCS-2 при вводе сообщений",
+            "Локальные правила спама и карантин нежелательных диалогов",
+            "Межприложенное действие «Создать заметку» в PharosNotes через :core:interop",
+            "Шифрованные резервные копии PHAR02, добровольная E2EE-синхронизация и Zero-PII проверка обновлений (standard)"
         )
         FeaturesEn        = @(
-            "Status: initial repository scaffold (Android module source is not published yet)",
-            "Planned core: local SMS and MMS handling with fast RU/EN conversation search",
-            "Planned privacy: zero telemetry, zero ads, on-device spam filtering",
-            "Planned backups: encrypted PHAR02 containers (AES-256-GCM)",
-            "Planned editions: strictly offline build and standard build with opt-in E2EE sync",
-            "Integration with PharosContacts, PharosDialer, and suite apps via :core:interop"
+            "Default SMS/MMS role handler with Dual-SIM support",
+            "On-device OTP code extraction with one-tap copy",
+            "Lock-screen notification redaction for sensitive messages and codes",
+            "Offline link inspector before opening URLs in a browser",
+            "Real-time GSM-7 and UCS-2 message segment counter",
+            "Local spam rules and quarantine folder",
+            "Cross-app Create note action targeting PharosNotes via :core:interop",
+            "Encrypted PHAR02 backups, opt-in E2EE sync, and zero-PII update checker (standard)"
         )
-        IsScaffoldOnly    = $true
+        IsScaffoldOnly    = $false
     },
     [pscustomobject]@{
         Name              = "PharosCalendar"
@@ -258,7 +272,8 @@ $Repositories = @(
         FeaturesRu        = @(
             "Полнотекстовый поиск Room FTS4 (UNICODE61) по заметкам",
             "Markdown-блоки, таблицы, шаблоны и история ревизий",
-            "Вики-ссылки с обратными ссылками и графом связей",
+            "Вики-ссылки с обратными ссылками и графом связей с настраиваемыми цветными рёбрами",
+            "Создание заметок из PharosContacts, PharosDialer, PharosMessages и PharosCalendar",
             "Наброски (canvas), голосовые заметки и вложения",
             "Шифрование закрытых заметок и блокноты",
             "Экспорт в Markdown (YAML frontmatter), plain text, автономный HTML5 (без JS), ZIP и A4 PDF"
@@ -266,7 +281,8 @@ $Repositories = @(
         FeaturesEn        = @(
             "Room FTS4 (UNICODE61) full-text search across notes",
             "Markdown blocks, tables, templates, and revision history",
-            "Wikilinks with backlinks and relationship graph",
+            "Wikilinks with backlinks and relationship graph with configurable colored links",
+            "Cross-app note creation from PharosContacts, PharosDialer, PharosMessages, and PharosCalendar",
             "Canvas sketches, voice memos, and file attachments",
             "Encryption for locked notes and notebook organization",
             "Export to Markdown (YAML frontmatter), plain text, self-contained HTML5 (no JS), ZIP, and A4 PDF"
@@ -333,18 +349,20 @@ $Repositories = @(
         FeaturesRu        = @(
             "Многовкладочный локальный браузер файлов с поиском и сортировкой",
             "Работа с архивами ZIP и TAR с защитой от выхода за пределы каталога",
+            "Удалённые протоколы в редакции standard: SFTP, FTPS, FTP, WebDAV и SMB с SSH-ключами и проверкой хоста TOFU (полностью исключены в offline)",
             "Инспекция зашифрованных контейнеров .phvault (PHAR02)",
             "Вычисление и проверка контрольных сумм SHA-256 и SHA-512",
             "Лёгкий интерфейс без встроенной рекламы и аналитики",
-            "Полная автономная работа в редакции offline без сетевых разрешений"
+            "Полная автономная работа в редакции offline без сетевых разрешений и библиотек jsch, smbj, bcprov"
         )
         FeaturesEn        = @(
             "Multi-tab local file browser with search and sorting",
             "ZIP and TAR archive handling with path-traversal protection",
+            "Remote protocols in standard edition: SFTP, FTPS, FTP, WebDAV, and SMB with SSH keys and TOFU host verification (omitted in offline)",
             "Inspection of encrypted .phvault (PHAR02) containers",
             "SHA-256 and SHA-512 checksum calculation and verification",
             "Clean interface with zero ads or analytics SDKs",
-            "Fully local operation in the offline edition with zero network permissions"
+            "Fully local operation in the offline edition with zero network permissions and no jsch, smbj, or bcprov libraries"
         )
         IsScaffoldOnly    = $false
     }
@@ -487,6 +505,21 @@ function Invoke-Git {
     }
 }
 
+function Resolve-ScreenshotSource {
+    param([Parameter(Mandatory = $true)][string]$FileName)
+    $primary = Join-Path $ScreenshotsDir $FileName
+    if (Test-Path -LiteralPath $primary -PathType Leaf) {
+        return $primary
+    }
+    if ($ScreenshotsDir -ne $DefaultScreenshotsDir) {
+        $fallback = Join-Path $DefaultScreenshotsDir $FileName
+        if (Test-Path -LiteralPath $fallback -PathType Leaf) {
+            return $fallback
+        }
+    }
+    return $null
+}
+
 function Copy-CuratedMedia {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Repo,
@@ -495,41 +528,29 @@ function Copy-CuratedMedia {
     $shotDestDir = Join-Path $StageDir "docs\screenshots"
     $iconDestDir = Join-Path $StageDir "docs\assets\icons"
     $copiedGallery = New-Object System.Collections.Generic.List[pscustomobject]
+    $iconRelativePath = ""
 
     # App launcher icon
     $monorepoIcon = Join-Path $RepoRoot ("docs\assets\icons\" + $Repo.ShortName + ".png")
     if (Copy-OptionalFile -SourcePath $monorepoIcon -DestinationPath (Join-Path $iconDestDir ($Repo.ShortName + ".png"))) {
-        Write-Host "  [media] Copied icon docs/assets/icons/$($Repo.ShortName).png"
+        $iconRelativePath = "docs/assets/icons/$($Repo.ShortName).png"
+        Write-Host "  [media] Copied icon $iconRelativePath"
     }
 
-    # Primary screenshot (always check monorepo docs/screenshots/<file> first)
-    $primarySource = Join-Path $RepoRoot ("docs\screenshots\" + $Repo.PrimaryScreenshot)
+    # Primary screenshot from -ScreenshotsDir (with monorepo docs/screenshots fallback)
     $primaryTargetName = $Repo.PrimaryScreenshot
-    $primaryCopied = Copy-OptionalFile -SourcePath $primarySource -DestinationPath (Join-Path $shotDestDir $primaryTargetName)
+    $primarySource = Resolve-ScreenshotSource -FileName $Repo.PrimaryScreenshot
+    $primaryCopied = $false
+    if ($null -ne $primarySource) {
+        $primaryCopied = Copy-OptionalFile -SourcePath $primarySource -DestinationPath (Join-Path $shotDestDir $primaryTargetName)
+    }
 
-    # Special fallback lookup for PharosMessages logo/icon
+    # Fallback lookup for PharosMessages logo from docs/assets/icons if primary screenshot is absent
     if (-not $primaryCopied -and $Repo.ShortName -eq "messages") {
-        $candidatePaths = @(
-            (Join-Path $RepoRoot "docs\assets\icons\messages.png"),
-            (Join-Path $BrainDir "pharos_messages_icon.png")
-        )
-        foreach ($candidate in $candidatePaths) {
-            if (Test-Path -LiteralPath $candidate) {
-                $ext = [System.IO.Path]::GetExtension($candidate)
-                $primaryTargetName = "messages-logo" + $ext
-                $primaryCopied = Copy-OptionalFile -SourcePath $candidate -DestinationPath (Join-Path $shotDestDir $primaryTargetName)
-                break
-            }
-        }
-        if (-not $primaryCopied -and (Test-Path -LiteralPath $BrainDir)) {
-            $fallbackLogo = Get-ChildItem -LiteralPath $BrainDir -Filter "pharos_messages_icon*" -File -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending |
-                Select-Object -First 1
-            if ($null -ne $fallbackLogo) {
-                $ext = [System.IO.Path]::GetExtension($fallbackLogo.Name)
-                $primaryTargetName = "messages-logo" + $ext
-                $primaryCopied = Copy-OptionalFile -SourcePath $fallbackLogo.FullName -DestinationPath (Join-Path $shotDestDir $primaryTargetName)
-            }
+        $iconFallback = Join-Path $RepoRoot "docs\assets\icons\messages.png"
+        if (Test-Path -LiteralPath $iconFallback -PathType Leaf) {
+            $primaryTargetName = "messages-logo.png"
+            $primaryCopied = Copy-OptionalFile -SourcePath $iconFallback -DestinationPath (Join-Path $shotDestDir $primaryTargetName)
         }
     }
 
@@ -542,23 +563,27 @@ function Copy-CuratedMedia {
         })
     }
 
-    # Extra curated screenshots from qa_v2 if available
-    if (Test-Path -LiteralPath $QaScreenshotsDir) {
-        foreach ($extra in $Repo.ExtraScreenshots) {
-            $extraSource = Join-Path $QaScreenshotsDir $extra.Source
-            $extraTarget = $extra.Target
-            if (Copy-OptionalFile -SourcePath $extraSource -DestinationPath (Join-Path $shotDestDir $extraTarget)) {
-                Write-Host "  [media] Copied curated docs/screenshots/$extraTarget"
-                $copiedGallery.Add([pscustomobject]@{
-                    File      = $extraTarget
-                    CaptionRu = $extra.CaptionRu
-                    CaptionEn = $extra.CaptionEn
-                })
-            }
+    # Extra optional screenshots (gracefully skipped when absent)
+    foreach ($extra in $Repo.ExtraScreenshots) {
+        $extraSource = Resolve-ScreenshotSource -FileName $extra.Source
+        if ($null -eq $extraSource) {
+            continue
+        }
+        $extraTarget = $extra.Target
+        if (Copy-OptionalFile -SourcePath $extraSource -DestinationPath (Join-Path $shotDestDir $extraTarget)) {
+            Write-Host "  [media] Copied extra docs/screenshots/$extraTarget"
+            $copiedGallery.Add([pscustomobject]@{
+                File      = $extraTarget
+                CaptionRu = $extra.CaptionRu
+                CaptionEn = $extra.CaptionEn
+            })
         }
     }
 
-    return ,$copiedGallery.ToArray()
+    return [pscustomobject]@{
+        IconPath = $iconRelativePath
+        Gallery  = $copiedGallery.ToArray()
+    }
 }
 
 function New-SettingsGradleContent {
@@ -606,10 +631,10 @@ permissions:
 jobs:
   security:
     name: Secret-material guard
-    runs-on: [ self-hosted, oneplus8pro ]
+    runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@v4
 
       - name: Reject tracked credentials and private keys
         shell: bash
@@ -624,7 +649,6 @@ jobs:
             echo "Credential-like material found in tracked text."
             exit 1
           fi
-# NOTE: Replace with standalone_android_ci.yml once :app-messages Gradle module is added.
 "@ + "`n"
     }
 
@@ -648,7 +672,7 @@ jobs:
 function New-GalleryMarkdown {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Repo,
-        [Parameter(Mandatory = $true)][object[]]$Gallery,
+        [AllowEmptyCollection()][object[]]$Gallery = @(),
         [Parameter(Mandatory = $true)][string]$Language
     )
     if ($null -eq $Gallery -or $Gallery.Count -eq 0) {
@@ -678,147 +702,67 @@ function New-GalleryMarkdown {
     return $sb.ToString().TrimEnd()
 }
 
-function New-MessagesRoadmapContent {
-    return @"
-# PharosMessages Roadmap
-
-## Русская версия
-
-Статус: начальный каркас репозитория. Модуль ``:app-messages`` находится в стадии проектирования и будет добавлен в последующем цикле разработки.
-
-### Запланированные этапы
-
-1. **Базовый модуль SMS/MMS (``offline``)**: список диалогов, просмотр и отправка SMS/MMS, локальное хранение без сетевых разрешений.
-2. **Поиск и фильтрация**: полнотекстовый поиск RU/EN, чёрный список, локальный фильтр нежелательных сообщений без внешних облаков.
-3. **Интеграция с Pharos Suite**: связка с ``PharosContacts`` и ``PharosDialer`` через ``:core:interop``, единая тема ``:core:design``.
-4. **Шифрованные резервные копии**: экспорт и импорт в контейнер ``PHAR02`` (``AES-256-GCM``) через ``:core:crypto``.
-5. **Добровольная синхронизация (``standard``)**: опциональный перенос зашифрованных архивов и проверка обновлений GitHub Release без PII.
-6. **Тестирование и CI**: подключение шаблона ``standalone_android_ci.yml`` (``oneplus8pro`` + GitHub failover) и R8 release-сборок.
-
----
-
-## English version
-
-Status: initial repository scaffold. The ``:app-messages`` Gradle module is in design and will be added in an upcoming development cycle.
-
-### Planned Milestones
-
-1. **Core SMS/MMS module (``offline``)**: conversation list, reading and sending SMS/MMS, strictly local storage with zero network permissions.
-2. **Search and filtering**: fast RU/EN full-text search, blocklist, and on-device spam filtering with no external cloud checks.
-3. **Pharos Suite integration**: interop with ``PharosContacts`` and ``PharosDialer`` via ``:core:interop`` and shared UI via ``:core:design``.
-4. **Encrypted backups**: export and import via ``PHAR02`` (``AES-256-GCM``) containers powered by ``:core:crypto``.
-5. **Opt-in sync (``standard``)**: encrypted archive sync plus the zero-PII GitHub Release update checker.
-6. **Testing and CI**: enable ``standalone_android_ci.yml`` (``oneplus8pro`` primary + GitHub failover) and signed R8 release builds.
-"@ + "`n"
-}
-
 function New-ReadmeContent {
     param(
         [Parameter(Mandatory = $true)][pscustomobject]$Repo,
-        [Parameter(Mandatory = $true)][object[]]$Gallery
+        [AllowEmptyCollection()][object[]]$Gallery = @(),
+        [string]$IconPath = ""
     )
     $repoUrl = "https://github.com/$OrgName/$($Repo.Name)"
-    $ciBadge = "https://img.shields.io/github/actions/workflow/status/$OrgName/$($Repo.Name)/android.yml?branch=main&style=for-the-badge&label=CI"
     $releasesUrl = "$repoUrl/releases"
     $actionsUrl = "$repoUrl/actions"
+    $standardApkUrl = "$releasesUrl/latest/download/app-$($Repo.ShortName)-standard-release.apk"
+    $offlineApkUrl = "$releasesUrl/latest/download/app-$($Repo.ShortName)-offline-release.apk"
+
+    $ciBadge = "https://img.shields.io/github/actions/workflow/status/$OrgName/$($Repo.Name)/android.yml?branch=main&style=for-the-badge&label=CI"
+    $releaseBadge = "https://img.shields.io/github/v/release/$OrgName/$($Repo.Name)?style=for-the-badge&label=RELEASE"
     $licenseBadge = "https://img.shields.io/badge/license-GPL--3.0--or--later-315A9D?style=for-the-badge"
-    $platformBadge = "https://img.shields.io/badge/Android-8.0%2B-0B7550?style=for-the-badge"
+    $supportBadge = "https://img.shields.io/badge/Support-Lava.top-9C580C?style=for-the-badge"
+    $downloadStandardBadge = "https://img.shields.io/badge/Download-Standard%20APK-$($Repo.AccentHex)?style=for-the-badge"
+    $downloadOfflineBadge = "https://img.shields.io/badge/Download-Offline%20APK-0B7550?style=for-the-badge"
+    $allReleasesBadge = "https://img.shields.io/badge/All-Releases-334155?style=for-the-badge"
+    $editionsBadge = "https://img.shields.io/badge/Standard%20vs%20Offline-EDITIONS.md-475569?style=for-the-badge"
+    $suiteBadge = "https://img.shields.io/badge/Full%20Suite-PharosSuite-1D1D1F?style=for-the-badge"
+
+    $iconBlock = if ($IconPath) {
+        "<p><img src=""$IconPath"" width=""96"" height=""96"" alt=""$($Repo.Name) icon""></p>`n"
+    }
+    else {
+        ""
+    }
+
     $ruGallery = New-GalleryMarkdown -Repo $Repo -Gallery $Gallery -Language "ru"
     $enGallery = New-GalleryMarkdown -Repo $Repo -Gallery $Gallery -Language "en"
+    $ruGalleryBlock = if ($ruGallery) { "`n$ruGallery`n" } else { "" }
+    $enGalleryBlock = if ($enGallery) { "`n$enGallery`n" } else { "" }
+
     $ruFeatures = ($Repo.FeaturesRu | ForEach-Object { "- $_" }) -join "`n"
     $enFeatures = ($Repo.FeaturesEn | ForEach-Object { "- $_" }) -join "`n"
 
-    $navLinksRu = "<a href=""$releasesUrl""><strong>Релизы</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Конфиденциальность</strong></a> · <a href=""CONTRIBUTING.md""><strong>Участие</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Поддержать</strong></a>"
-    $navLinksEn = "<a href=""$releasesUrl""><strong>Releases</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Privacy</strong></a> · <a href=""CONTRIBUTING.md""><strong>Contributing</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Support</strong></a>"
-
-    if (-not $Repo.IsScaffoldOnly) {
-        $navLinksRu = "<a href=""$releasesUrl""><strong>Релизы</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Конфиденциальность</strong></a> · <a href=""SECURITY_AUDIT.md""><strong>Аудит безопасности</strong></a> · <a href=""CHANGELOG.md""><strong>Журнал изменений</strong></a> · <a href=""CONTRIBUTING.md""><strong>Участие</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Поддержать</strong></a>"
-        $navLinksEn = "<a href=""$releasesUrl""><strong>Releases</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Privacy</strong></a> · <a href=""SECURITY_AUDIT.md""><strong>Security Audit</strong></a> · <a href=""CHANGELOG.md""><strong>Changelog</strong></a> · <a href=""CONTRIBUTING.md""><strong>Contributing</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Support</strong></a>"
-    }
-
-    $buildSectionRu = if ($Repo.IsScaffoldOnly) {
-        @"
-### Статус сборки и CI
-
-Исходный код модуля ``:$($Repo.Module)`` ещё не опубликован; подробный план разработки описан в [docs/ROADMAP.md](docs/ROADMAP.md). После добавления Gradle-модуля репозиторий будет собираться по стандартному шаблону ``standalone_android_ci.yml`` (команда проверки: ``./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):assembleOfflineRelease``).
-
-Сейчас в репозитории включена проверка безопасности от попадания секретов и ключей на основном self-hosted раннере ``oneplus8pro``.
-"@
-    }
-    else {
-        @"
-### Сборка и тестирование
-
-Требования: JDK 17+, Android SDK (``compileSdk 36``, ``targetSdk 36``, ``minSdk 26``), Gradle Wrapper.
-
-``````bash
-./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):assembleOfflineRelease
-``````
-
-Дополнительные команды:
-
-``````bash
-./gradlew :$($Repo.Module):assembleStandardRelease
-./gradlew :$($Repo.Module):lintDebug
-``````
-
-Параметры подписи передаются только через переменные окружения (``SIGNING_KEYSTORE_PATH``, ``SIGNING_STORE_PASSWORD``, ``SIGNING_KEY_ALIAS``, ``SIGNING_KEY_PASSWORD``). Ключи и пароли нельзя коммитить в репозиторий.
-
-### Непрерывная интеграция (CI)
-
-Основной сборочный раннер — выделенный self-hosted ``oneplus8pro``. При его недоступности задачи автоматически переключаются на резервный GitHub-hosted раннер (``ubuntu-24.04``). В пайплайне выполняются проверки утечки секретов, аудит разрешений ``offline``-манифеста, модульные тесты и сборка APK.
-"@
-    }
-
-    $buildSectionEn = if ($Repo.IsScaffoldOnly) {
-        @"
-### Build Status and CI
-
-The ``:$($Repo.Module)`` Android module source has not been published yet; see [docs/ROADMAP.md](docs/ROADMAP.md) for planned milestones. Once the module is added, CI will switch to ``standalone_android_ci.yml`` (verification command: ``./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):assembleOfflineRelease``).
-
-Currently, the repository runs a secret-material guard on the primary self-hosted ``oneplus8pro`` runner.
-"@
-    }
-    else {
-        @"
-### Build and Test
-
-Requirements: JDK 17+, Android SDK (``compileSdk 36``, ``targetSdk 36``, ``minSdk 26``), Gradle Wrapper.
-
-``````bash
-./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):assembleOfflineRelease
-``````
-
-Additional tasks:
-
-``````bash
-./gradlew :$($Repo.Module):assembleStandardRelease
-./gradlew :$($Repo.Module):lintDebug
-``````
-
-Release signing credentials are supplied exclusively via environment variables (``SIGNING_KEYSTORE_PATH``, ``SIGNING_STORE_PASSWORD``, ``SIGNING_KEY_ALIAS``, ``SIGNING_KEY_PASSWORD``). Keystores and passwords must never be committed.
-
-### Continuous Integration (CI)
-
-The primary CI runner is the dedicated self-hosted ``oneplus8pro`` runner, with automatic failover to GitHub-hosted runners (``ubuntu-24.04``) when unavailable. Workflows run secret scanning, ``offline`` manifest permission checks, unit tests, and APK assembly.
-"@
-    }
-
-    $ruGalleryBlock = if ($ruGallery) { "`n$ruGallery`n" } else { "" }
-    $enGalleryBlock = if ($enGallery) { "`n$enGallery`n" } else { "" }
+    $navLinksRu = "<a href=""$releasesUrl""><strong>Релизы</strong></a> · <a href=""docs/EDITIONS.md""><strong>Редакции</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Конфиденциальность</strong></a> · <a href=""SECURITY_AUDIT.md""><strong>Аудит безопасности</strong></a> · <a href=""CHANGELOG.md""><strong>Журнал изменений</strong></a> · <a href=""CONTRIBUTING.md""><strong>Участие</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Поддержать</strong></a>"
+    $navLinksEn = "<a href=""$releasesUrl""><strong>Releases</strong></a> · <a href=""docs/EDITIONS.md""><strong>Editions</strong></a> · <a href=""PRIVACY_POLICY.md""><strong>Privacy</strong></a> · <a href=""SECURITY_AUDIT.md""><strong>Security Audit</strong></a> · <a href=""CHANGELOG.md""><strong>Changelog</strong></a> · <a href=""CONTRIBUTING.md""><strong>Contributing</strong></a> · <a href=""$OriginalRepoUrl""><strong>Pharos Suite</strong></a> · <a href=""$DonationUrl""><strong>Support</strong></a>"
 
     return @"
 <div align="center">
 
-# $($Repo.Name)
+$iconBlock# $($Repo.Name)
 
 **$($Repo.TaglineEn)**
 
 <a href="#русская-версия"><img src="https://img.shields.io/badge/Русский-2E7D6F?style=for-the-badge" alt="Русская версия"></a>
 <a href="#english-version"><img src="https://img.shields.io/badge/English-1D1D1F?style=for-the-badge" alt="English version"></a>
 <a href="$actionsUrl"><img src="$ciBadge" alt="CI"></a>
+<a href="$releasesUrl"><img src="$releaseBadge" alt="Releases"></a>
 <a href="LICENSE"><img src="$licenseBadge" alt="GPL-3.0-or-later"></a>
-<a href="$releasesUrl"><img src="$platformBadge" alt="Android 8.0+"></a>
+<a href="$DonationUrl"><img src="$supportBadge" alt="Support"></a>
+
+<p>
+<a href="$standardApkUrl"><img src="$downloadStandardBadge" alt="Download Standard APK"></a>
+<a href="$offlineApkUrl"><img src="$downloadOfflineBadge" alt="Download Offline APK"></a>
+<a href="$releasesUrl"><img src="$allReleasesBadge" alt="All Releases"></a>
+<a href="docs/EDITIONS.md"><img src="$editionsBadge" alt="Standard vs Offline"></a>
+<a href="$OriginalRepoUrl"><img src="$suiteBadge" alt="Full Suite Monorepo"></a>
+</p>
 
 <p>$navLinksEn</p>
 
@@ -840,34 +784,63 @@ $ruGalleryBlock
 
 $ruFeatures
 
-### Сравнение редакций: Offline и Standard
+### Редакции Standard и Offline
 
-| Редакция | Разрешения сети | Назначение |
+Полное сравнение доступно в [docs/EDITIONS.md](docs/EDITIONS.md).
+
+| Редакция | Разрешения манифеста | Назначение |
 | --- | --- | --- |
-| ``offline`` | ``INTERNET`` отсутствует, ``ACCESS_NETWORK_STATE`` отсутствует, ``USE_EXACT_ALARM`` отсутствует | Полностью локальная работа, изолированные устройства, F-Droid |
-| ``standard`` | ``INTERNET`` и ``ACCESS_NETWORK_STATE`` только для добровольных функций | E2EE-синхронизация (выключена по умолчанию), локальный Network Audit Log и проверка обновлений |
+| ``offline`` | Без ``INTERNET``, ``ACCESS_NETWORK_STATE``, ``USE_EXACT_ALARM``, ``MANAGE_EXTERNAL_STORAGE`` | Полностью локальная работа, изолированные устройства, F-Droid и IzzyOnDroid |
+| ``standard`` | ``INTERNET`` и ``ACCESS_NETWORK_STATE`` только для добровольных функций; без ``USE_EXACT_ALARM`` и ``MANAGE_EXTERNAL_STORAGE`` | Добровольная E2EE-синхронизация (выключена по умолчанию) и проверка обновлений |
 
-### Проверка обновлений GitHub Release (Zero-PII)
+### E2EE-синхронизация и проверка обновлений (Zero-PII)
 
-В редакции ``standard`` предусмотрена встроенная проверка новых версий через публичный API GitHub Releases:
+- Облачная E2EE-синхронизация в ``standard`` выключена по умолчанию: Google Drive (``appDataFolder``, OAuth 2.0 PKCE), Яндекс Диск (``app:/`` или WebDAV), Nextcloud/WebDAV (обязательный TLS). Локальный экспорт/импорт ``.phvault`` и Proton Drive через Android SAF bridge доступны в обеих редакциях.
+- Проверка обновлений в ``standard`` обращается только к публичному GitHub Releases API (HTTPS ``GET``) без телеметрии, cookies и идентификаторов устройства. Интервал по умолчанию — **7 дней** (настраивается **7–30 дней**, ручная проверка или полное отключение). В ``offline`` сетевые запросы полностью отсутствуют.
 
-- Интервал по умолчанию: **7 дней**.
-- Настраиваемые интервалы: **Выключено / 7 / 14 / 21 / 30 дней**.
-- Ручная проверка в настройках и встроенный просмотр журнала изменений (changelog).
-- Без телеметрии, идентификаторов устройства, cookies, аналитики и отслеживающих заголовков.
-- В редакции ``offline`` проверка обновлений и любые сетевые запросы полностью отсутствуют.
+### Сборка и тестирование
 
-$buildSectionRu
+Требования: JDK 17+, Android SDK (``compileSdk 36``, ``targetSdk 36``, ``minSdk 26``), Gradle Wrapper.
 
-### Лицензия, атрибуция (GPL-3.0 Section 7(b)) и поддержка
+``````bash
+./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):testOfflineDebugUnitTest :$($Repo.Module):assembleOfflineRelease
+``````
 
-Проект распространяется по лицензии **GPL-3.0-or-later с дополнительными условиями Section 7(b) (Appropriate Legal Notices)** — см. [LICENSE](LICENSE) и [NOTICE](NOTICE).
+Дополнительные задачи:
 
-- Оригинальный репозиторий: [$OriginalRepoUrl]($OriginalRepoUrl)
-- Организация: [Pharos Team](https://github.com/$OrgName)
-- Авторы и мейнтейнеры: $MaintainersLine
-- Форки, зеркала и производные работы должны сохранять уведомление об авторских правах, текст лицензии GPL-3.0-or-later, ссылку на оригинальный репозиторий и атрибуцию указанных авторов в исходном коде, документации и разделе «О приложении».
-- Добровольная поддержка разработки (Lava.top): [$DonationUrl]($DonationUrl)
+``````bash
+./gradlew :$($Repo.Module):assembleStandardRelease
+./gradlew :$($Repo.Module):lintStandardDebug
+``````
+
+Параметры подписи передаются только через переменные окружения (``SIGNING_KEYSTORE_PATH``, ``SIGNING_STORE_PASSWORD``, ``SIGNING_KEY_ALIAS``, ``SIGNING_KEY_PASSWORD``). Ключи и пароли нельзя коммитить в репозиторий.
+
+### Проверка контрольных сумм и подписи релиза
+
+``````bash
+sha256sum -c SHA256SUMS.txt
+apksigner verify --print-certs <apk>
+``````
+
+Ожидаемый отпечаток SHA-256 публичного сертификата подписи релиза:
+
+``````text
+$SigningCertSha256
+``````
+
+### Непрерывная интеграция (CI)
+
+Основной сборочный раннер — выделенный ``[self-hosted, windows, x64, oneplus8pro]`` с автоматическим резервированием на ``ubuntu-latest`` при недоступности. Проверки ``pull_request`` выполняются строго на ``ubuntu-latest``.
+
+### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
+
+Проект распространяется по лицензии **GPL-3.0-or-later с дополнительными условиями Section 7(b)** — см. [LICENSE](LICENSE) и [NOTICE](NOTICE).
+
+- Оригинальный монорепозиторий: [$OriginalRepoUrl]($OriginalRepoUrl)
+- Аккаунты организации (2): $OrgAccountsLine
+- Разработчики (3): $DevelopersLine
+- Форки, зеркала и производные работы должны сохранять уведомление об авторских правах, текст лицензии GPL-3.0-or-later, ссылку на оригинальный репозиторий и атрибуцию указанных аккаунтов и авторов.
+- Добровольная поддержка (Lava.top): [$DonationUrl]($DonationUrl)
 
 ---
 
@@ -883,34 +856,63 @@ $($Repo.SummaryEn)
 
 $enFeatures
 
-### Edition Comparison: Offline vs Standard
+### Standard vs Offline Editions
 
-| Edition | Network Permissions | Intended Use |
+See [docs/EDITIONS.md](docs/EDITIONS.md) for the full comparison.
+
+| Edition | Manifest Permissions | Intended Use |
 | --- | --- | --- |
-| ``offline`` | No ``INTERNET``, no ``ACCESS_NETWORK_STATE``, no ``USE_EXACT_ALARM`` | Strictly local operation, air-gapped devices, F-Droid |
-| ``standard`` | ``INTERNET`` and ``ACCESS_NETWORK_STATE`` for opt-in features only | Opt-in E2EE sync (off by default), local Network Audit Log, and release update checker |
+| ``offline`` | No ``INTERNET``, ``ACCESS_NETWORK_STATE``, ``USE_EXACT_ALARM``, or ``MANAGE_EXTERNAL_STORAGE`` | Strictly local operation, air-gapped devices, F-Droid, and IzzyOnDroid |
+| ``standard`` | ``INTERNET`` and ``ACCESS_NETWORK_STATE`` for opt-in features only; no ``USE_EXACT_ALARM`` or ``MANAGE_EXTERNAL_STORAGE`` | Opt-in E2EE sync (off by default) and release update checker |
 
-### Zero-PII GitHub Release Auto-Update Checker
+### E2EE Sync and Zero-PII Update Checker
 
-The ``standard`` edition includes a minimal update checker against the public GitHub Releases API:
+- Opt-in E2EE cloud sync in ``standard`` is off by default: Google Drive (``appDataFolder``, OAuth 2.0 PKCE), Yandex Disk (``app:/`` or WebDAV), and Nextcloud/WebDAV (TLS required). Local ``.phvault`` export/import and Proton Drive via the Android SAF bridge work in both editions.
+- The ``standard`` update checker sends a minimal HTTPS ``GET`` to the public GitHub Releases API with zero telemetry, cookies, or device identifiers. Interval defaults to **7 days** (configurable **7–30 days**, manual check, or completely off). Completely absent in ``offline``.
 
-- Default interval: **7 days**.
-- Configurable schedule: **Off / 7 / 14 / 21 / 30 days**.
-- Manual check trigger in settings and built-in changelog viewer.
-- Zero telemetry, zero device identifiers, zero cookies, and zero tracking parameters.
-- Completely absent from the ``offline`` edition (no network code path or permissions).
+### Build and Test
 
-$buildSectionEn
+Requirements: JDK 17+, Android SDK (``compileSdk 36``, ``targetSdk 36``, ``minSdk 26``), Gradle Wrapper.
 
-### License, Attribution (GPL-3.0 Section 7(b)), and Support
+``````bash
+./gradlew :$($Repo.Module):testStandardDebugUnitTest :$($Repo.Module):testOfflineDebugUnitTest :$($Repo.Module):assembleOfflineRelease
+``````
 
-This project is licensed under **GPL-3.0-or-later with Section 7(b) Additional Terms (Appropriate Legal Notices)** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Additional tasks:
 
-- Original repository: [$OriginalRepoUrl]($OriginalRepoUrl)
-- Organization: [Pharos Team](https://github.com/$OrgName)
-- Authors and maintainers: $MaintainersLine
-- Forks, mirrors, and derivative works must preserve the copyright notice, the GPL-3.0-or-later license text, the original repository URL, and attribution to the listed authors in source code, documentation, and the application Appropriate Legal Notices (including the About screen and README).
-- Voluntary community support (Lava.top): [$DonationUrl]($DonationUrl)
+``````bash
+./gradlew :$($Repo.Module):assembleStandardRelease
+./gradlew :$($Repo.Module):lintStandardDebug
+``````
+
+Release signing credentials are supplied exclusively via environment variables (``SIGNING_KEYSTORE_PATH``, ``SIGNING_STORE_PASSWORD``, ``SIGNING_KEY_ALIAS``, ``SIGNING_KEY_PASSWORD``). Keystores and passwords must never be committed.
+
+### Checksum and Signing Verification
+
+``````bash
+sha256sum -c SHA256SUMS.txt
+apksigner verify --print-certs <apk>
+``````
+
+Expected public release signing certificate SHA-256 fingerprint:
+
+``````text
+$SigningCertSha256
+``````
+
+### Continuous Integration (CI)
+
+Primary runner: dedicated ``[self-hosted, windows, x64, oneplus8pro]`` with automatic failover to ``ubuntu-latest`` when unavailable. All ``pull_request`` jobs run strictly on ``ubuntu-latest``.
+
+### License, Attribution (GPL-3.0 §7(b)), and Support
+
+This project is licensed under **GPL-3.0-or-later with Section 7(b) Additional Terms** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+- Original monorepo: [$OriginalRepoUrl]($OriginalRepoUrl)
+- Organization accounts (2): $OrgAccountsLine
+- Developers (3): $DevelopersLine
+- Forks, mirrors, and derivative works must preserve the copyright notice, the GPL-3.0-or-later license text, the original repository URL, and attribution to the listed accounts and developers.
+- Voluntary support (Lava.top): [$DonationUrl]($DonationUrl)
 "@ + "`n"
 }
 
@@ -1004,17 +1006,24 @@ function Sync-StandaloneRepo {
             Write-Host "  [stage] Generated settings.gradle"
         }
         else {
-            # Scaffold-only repo (PharosMessages when app-messages/ does not exist yet)
-            Write-Host "  [stage] Module $($Repo.Module)/ not found yet; generating initial scaffold"
+            # Minimal fallback if a module directory is absent
+            Write-Host "  [stage] Module $($Repo.Module)/ not found; copying minimal root files"
             foreach ($rootFile in $ScaffoldRootFiles) {
                 $srcFile = Join-Path $RepoRoot $rootFile
                 $dstFile = Join-Path $stageDir $rootFile
                 if (-not (Copy-OptionalFile -SourcePath $srcFile -DestinationPath $dstFile)) {
-                    Write-Warning "  [stage] Optional scaffold file not found: $rootFile"
+                    Write-Warning "  [stage] Optional root file not found: $rootFile"
                 }
             }
-            Write-Utf8NoBom -Path (Join-Path $stageDir "docs\ROADMAP.md") -Content (New-MessagesRoadmapContent)
-            Write-Host "  [stage] Generated docs/ROADMAP.md"
+        }
+
+        # Copy docs/EDITIONS.md into every staged standalone repo
+        $editionsSrc = Join-Path $RepoRoot "docs\EDITIONS.md"
+        if (Copy-OptionalFile -SourcePath $editionsSrc -DestinationPath (Join-Path $stageDir "docs\EDITIONS.md")) {
+            Write-Host "  [stage] Copied docs/EDITIONS.md"
+        }
+        else {
+            Write-Warning "  [stage] docs/EDITIONS.md not found at $editionsSrc"
         }
 
         # Copy optional .github/FUNDING.yml
@@ -1023,15 +1032,15 @@ function Sync-StandaloneRepo {
             Write-Host "  [stage] Copied .github/FUNDING.yml"
         }
 
-        # Copy curated media (app icon + primary + extra qa_v2 screenshots)
-        $gallery = Copy-CuratedMedia -Repo $Repo -StageDir $stageDir
+        # Copy curated media (app icon + primary + optional extra screenshots)
+        $media = Copy-CuratedMedia -Repo $Repo -StageDir $stageDir
 
         # Generate .github/workflows/android.yml
         Write-Utf8NoBom -Path (Join-Path $stageDir ".github\workflows\android.yml") -Content (New-WorkflowContent -Repo $Repo)
         Write-Host "  [stage] Generated .github/workflows/android.yml"
 
         # Generate bilingual README.md (RU + EN)
-        Write-Utf8NoBom -Path (Join-Path $stageDir "README.md") -Content (New-ReadmeContent -Repo $Repo -Gallery $gallery)
+        Write-Utf8NoBom -Path (Join-Path $stageDir "README.md") -Content (New-ReadmeContent -Repo $Repo -Gallery $media.Gallery -IconPath $media.IconPath)
         Write-Host "  [stage] Generated README.md (RU + EN)"
 
         # Initialize clean standalone git repository on main branch
@@ -1048,10 +1057,10 @@ function Sync-StandaloneRepo {
         Test-NoTrackedSensitiveFiles -StageDir $stageDir
 
         $commitMsg = if ($hasModuleSource) {
-            "chore: sync standalone $($Repo.Name) from AtelierContacts"
+            "chore: sync standalone $($Repo.Name) from PharosSuite"
         }
         else {
-            "docs: bootstrap standalone $($Repo.Name) repository scaffold"
+            "docs: bootstrap standalone $($Repo.Name) repository"
         }
         [void](Invoke-Git -WorkingDir $stageDir -Arguments @("commit", "-m", $commitMsg))
 
@@ -1121,11 +1130,12 @@ if ($RepoFilter) {
 }
 
 Write-Host "Pharos Suite standalone sync"
-Write-Host "  Source root : $RepoRoot"
-Write-Host "  Target org  : $OrgName"
-Write-Host "  Targets     : $(($targets | ForEach-Object { $_.Name }) -join ', ')"
-Write-Host "  DryRun      : $DryRun"
-Write-Host "  SkipCreate  : $SkipCreate"
+Write-Host "  Source root    : $RepoRoot"
+Write-Host "  ScreenshotsDir : $ScreenshotsDir"
+Write-Host "  Target org     : $OrgName"
+Write-Host "  Targets        : $(($targets | ForEach-Object { $_.Name }) -join ', ')"
+Write-Host "  DryRun         : $DryRun"
+Write-Host "  SkipCreate     : $SkipCreate"
 
 foreach ($repo in $targets) {
     Sync-StandaloneRepo -Repo $repo
