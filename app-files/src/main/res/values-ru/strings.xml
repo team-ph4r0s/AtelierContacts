@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosFiles</string>
-    <string name="app_tagline">Локальный файловый менеджер и шифрованные архивы.</string>
-    <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
 
@@ -20,7 +18,7 @@
     <string name="files_search_placeholder">Поиск файлов и папок</string>
     <string name="files_search_clear_cd">Очистить поиск</string>
     <string name="files_search_idle_title">Поиск по локальным файлам</string>
-    <string name="files_search_idle_desc">Введите имя файла или папки для рекурсивного поиска по рабочей области.</string>
+    <string name="files_search_idle_desc">Введите имя файла или папки для поиска по рабочей области и вложенным папкам.</string>
     <string name="files_search_empty_title">Ничего не найдено</string>
     <string name="files_search_empty_desc">По запросу «%1$s» совпадений нет.</string>
     <string name="files_search_results_count">Результаты (%1$d)</string>
@@ -91,17 +89,17 @@
     <string name="files_dialog_folder_name_label">Название папки</string>
     <string name="files_dialog_rename_title">Переименовать</string>
     <string name="files_dialog_name_label">Имя</string>
-    <string name="files_dialog_name_invalid">Введите корректное имя без символов / и \\</string>
+    <string name="files_dialog_name_invalid">Введите корректное имя без / и \\</string>
     <string name="files_dialog_delete_single_title">Удалить «%1$s»?</string>
-    <string name="files_dialog_delete_title">Удалить объектов: %1$d?</string>
-    <string name="files_dialog_delete_body">Выбранные объекты будут безвозвратно удалены из локального хранилища.</string>
+    <string name="files_dialog_delete_title">Удалить выбранные элементы (%1$d)?</string>
+    <string name="files_dialog_delete_body">Выбранные элементы будут безвозвратно удалены из локального хранилища.</string>
     <string name="files_dialog_archive_title">Создать архив</string>
     <string name="files_dialog_archive_default_name">archive</string>
-    <string name="files_dialog_archive_selected_count">Выбрано объектов: %1$d</string>
+    <string name="files_dialog_archive_selected_count">Выбрано: %1$d</string>
     <string name="files_dialog_archive_name_label">Имя архива</string>
     <string name="files_dialog_archive_format_label">Формат</string>
     <string name="files_dialog_archive_passphrase_label">Парольная фраза</string>
-    <string name="files_dialog_archive_unencrypted_hint">Архивы ZIP и TAR не шифруются. Выберите PHVAULT для шифрования AES-256-GCM.</string>
+    <string name="files_dialog_archive_unencrypted_hint">Архивы ZIP и TAR не шифруются. Выберите PHVAULT для защиты файлов парольной фразой.</string>
     <string name="files_dialog_archive_confirm">Создать</string>
     <string name="files_dialog_extract_vault_title">Расшифровать архив</string>
     <string name="files_dialog_extract_vault_body">Введите парольную фразу для распаковки «%1$s».</string>
@@ -113,7 +111,7 @@
     <!-- Vault & encrypted archives -->
     <string name="files_vault_summary_title">Шифрованные архивы</string>
     <string name="files_vault_spec_kdf_label">Формирование ключа</string>
-    <string name="files_vault_summary_body">Упаковывайте важные файлы в локальные архивы .phvault с шифрованием AES-256-GCM. Ключи не покидают устройство.</string>
+    <string name="files_vault_summary_body">Упаковывайте важные файлы в локальные шифрованные архивы .phvault. Ключи не покидают устройство.</string>
     <string name="files_vault_empty_title">Шифрованных архивов пока нет</string>
     <string name="files_vault_empty_desc">Создайте архив .phvault из файлов рабочей области, чтобы защитить их парольной фразой.</string>
     <string name="files_vault_create_button">Новый шифрованный архив</string>
@@ -132,8 +130,8 @@
     <string name="files_vault_archive_name_hint">backup-2026</string>
     <string name="files_vault_archive_name_suffix_hint">Расширение .phvault добавляется автоматически.</string>
     <string name="files_vault_passphrase_label">Парольная фраза</string>
-    <string name="files_vault_passphrase_confirm_label">Повторите пароль</string>
-    <string name="files_vault_passphrase_min_hint">Минимум %1$d символов</string>
+    <string name="files_vault_passphrase_confirm_label">Повторите парольную фразу</string>
+    <string name="files_vault_passphrase_min_hint">Не менее %1$d символов</string>
     <string name="files_vault_show_passphrase">Показать пароль</string>
     <string name="files_vault_hide_passphrase">Скрыть пароль</string>
     <string name="files_vault_cancel">Отмена</string>
@@ -149,7 +147,7 @@
     <string name="files_vault_delete_body">«%1$s» будет безвозвратно удалён из локального хранилища.</string>
     <string name="files_vault_error_no_sources">Выберите хотя бы один файл или папку</string>
     <string name="files_vault_error_name_empty">Введите имя архива</string>
-    <string name="files_vault_error_name_invalid">Имя архива не должно содержать слеши</string>
+    <string name="files_vault_error_name_invalid">Имя архива не должно содержать / и \\</string>
     <string name="files_vault_error_passphrase_empty">Введите парольную фразу</string>
     <string name="files_vault_error_passphrase_short">Парольная фраза должна содержать не менее %1$d символов</string>
     <string name="files_vault_error_passphrase_mismatch">Парольные фразы не совпадают</string>
@@ -169,7 +167,7 @@
     <string name="files_settings_grid_view">Сетка</string>
     <string name="files_settings_grid_view_desc">Показывать файлы карточками вместо списка</string>
     <string name="files_settings_saf_folders">Внешние папки</string>
-    <string name="files_settings_saf_folders_desc">Выдать доступ к папке через системный выбор</string>
+    <string name="files_settings_saf_folders_desc">Предоставить доступ к папке через систему</string>
     <string name="files_settings_section_privacy">Приватность и сеть</string>
     <string name="files_settings_audit_log">Журнал сетевых запросов</string>
     <string name="files_settings_audit_log_desc">Проверка отсутствия скрытых сетевых обращений</string>

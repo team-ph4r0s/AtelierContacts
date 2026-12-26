@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
@@ -42,11 +43,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,7 +68,9 @@ import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.SafFileHelper
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
@@ -74,7 +81,9 @@ import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosSectionHeader
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
+import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
@@ -86,17 +95,32 @@ import team.pharos.files.R
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.remote.RemoteFilesBridgeFactory
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val FLAVOR_OFFLINE = "offline"
+private const val PHAROS_FILES_REPO_NAME = "PharosFiles"
+private const val PHAROS_FILES_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosFiles/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosFiles/"
+private const val REMOTE_NAV_ID = "REMOTE"
 private const val DEFAULT_MIME_TYPE = "*/*"
 private val IMPORT_MIME_TYPES = arrayOf(DEFAULT_MIME_TYPE)
 private val SearchIconPlateSize = 40.dp
 private val SearchEntryIconSize = 20.dp
 private val SearchShareIconSize = 18.dp
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun navLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language == "ru") ru else en
+
 @Composable
 fun PharosFilesApp(
     viewModel: FilesViewModel,
@@ -110,14 +134,108 @@ fun PharosFilesApp(
     pendingDeepLink: PharosDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {}
 ) {
+    val legacyEvent = remember(pendingDeepLink) {
+        pendingDeepLink?.let { DeepLinkEvent.next(it) }
+    }
+    PharosFilesAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = legacyEvent,
+        onDeepLinkConsumed = { onDeepLinkConsumed() }
+    )
+}
+
+@Composable
+fun PharosFilesApp(
+    viewModel: FilesViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics,
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
+    onDeepLinkConsumed: (Long) -> Unit = {}
+) {
+    PharosFilesAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = deepLinkEvent,
+        onDeepLinkConsumed = onDeepLinkConsumed
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PharosFilesAppImpl(
+    viewModel: FilesViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics,
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
+    onDeepLinkConsumed: (Long) -> Unit = {}
+) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
+    val remoteBridge = remember { RemoteFilesBridgeFactory.create() }
+
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_FILES_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = PersistentNetworkAudit.getOrCreate(appContext)
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
+    var isRemoteTabSelected by rememberSaveable { mutableStateOf(false) }
+    var uploadToRemoteFile by remember { mutableStateOf<File?>(null) }
+    var lastHandledDeepLinkId by rememberSaveable { mutableStateOf(-1L) }
+
+    val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
+    val remoteTabActive = remoteBridge.isSupported && isRemoteTabSelected
+
+    val clearAllOverlays: () -> Unit = {
+        showAuditLog = false
+        showHelpGuide = false
+        showAboutSheet = false
+        uploadToRemoteFile = null
+        pendingUpdateRelease = null
+    }
 
     val importFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -141,13 +259,16 @@ fun PharosFilesApp(
         viewModel.clearSnackbar()
     }
 
-    LaunchedEffect(pendingDeepLink, uiState.workspaceRootPath) {
-        val link = pendingDeepLink ?: return@LaunchedEffect
-        val rootPath = uiState.workspaceRootPath
-        if (rootPath.isBlank()) return@LaunchedEffect
+    LaunchedEffect(deepLinkEvent?.id, uiState.workspaceRootPath) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        if (event.id == lastHandledDeepLinkId) return@LaunchedEffect
+        val link = event.link
         if (link is PharosDeepLink.OpenFilesPath) {
-            showAuditLog = false
-            showAboutSheet = false
+            val rootPath = uiState.workspaceRootPath
+            if (rootPath.isBlank()) return@LaunchedEffect
+            lastHandledDeepLinkId = event.id
+            clearAllOverlays()
+            isRemoteTabSelected = false
             viewModel.setActiveTab(PharosFilesTab.BROWSE)
             val relative = link.relativePath?.trim()?.trimEnd('/')
             when {
@@ -157,8 +278,11 @@ fun PharosFilesApp(
                     viewModel.navigateTo(File(rootPath, relative).path)
                 }
             }
+            latestOnDeepLinkConsumed(event.id)
+        } else {
+            lastHandledDeepLinkId = event.id
+            latestOnDeepLinkConsumed(event.id)
         }
-        onDeepLinkConsumed()
     }
 
     val appName = stringResource(R.string.app_name)
@@ -168,46 +292,154 @@ fun PharosFilesApp(
     val browseLabel = stringResource(R.string.files_nav_browse)
     val searchLabel = stringResource(R.string.files_nav_search)
     val vaultLabel = stringResource(R.string.files_nav_vault)
+    val remoteLabel = navLocalized(ru = "Удалённые", en = "Remote")
     val settingsLabel = stringResource(R.string.files_nav_settings)
     val shareChooserTitle = stringResource(R.string.files_share_chooser_title)
     val shareFailedMessage = stringResource(R.string.files_share_failed)
     val copiedMessage = stringResource(R.string.files_snackbar_copied)
     val linkCopiedMessage = stringResource(R.string.files_snackbar_link_copied)
 
-    val navItems = remember(browseLabel, searchLabel, vaultLabel, settingsLabel) {
-        listOf(
-            PharosNavItem(
-                id = PharosFilesTab.BROWSE.name,
-                label = browseLabel,
-                icon = Icons.Rounded.Folder
-            ),
-            PharosNavItem(
-                id = PharosFilesTab.SEARCH.name,
-                label = searchLabel,
-                icon = Icons.Rounded.Search
-            ),
-            PharosNavItem(
-                id = PharosFilesTab.VAULT.name,
-                label = vaultLabel,
-                icon = Icons.Rounded.Lock
-            ),
-            PharosNavItem(
-                id = PharosFilesTab.SETTINGS.name,
-                label = settingsLabel,
-                icon = Icons.Rounded.Settings
-            )
-        )
-    }
-
-    val topBarTitle = when (uiState.activeTab) {
-        PharosFilesTab.BROWSE -> browseLabel
-        PharosFilesTab.SEARCH -> searchLabel
-        PharosFilesTab.VAULT -> vaultLabel
-        PharosFilesTab.SETTINGS -> settingsLabel
-    }
-
     val showInfoMessage: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+    val openLinkWithFallback: (String) -> Unit = { url ->
+        if (!openExternalUrl(context, url)) {
+            showInfoMessage(linkCopiedMessage)
+        }
+    }
+
+    val updateUpToDateMsg = navLocalized(
+        ru = "Установлена актуальная версия",
+        en = "You're up to date"
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        ru = "Проверка обновлений отключена в офлайн-версии",
+        en = "Update checks are disabled in the offline edition"
+    )
+    val updateCheckFailedMsg = navLocalized(
+        ru = "Не удалось проверить обновления. Попробуйте позже.",
+        en = "Could not check for updates. Please try again later."
+    )
+    val updateSkippedMsg = navLocalized(
+        ru = "Проверка обновлений пропущена по расписанию",
+        en = "Update check skipped by schedule"
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        ru = "Недопустимая ссылка на релиз",
+        en = "Invalid release link"
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    ru = "Доступно обновление: $versionLabel",
+                    en = "Update available: $versionLabel"
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showInfoMessage(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showInfoMessage(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    updateChecker.checkIfScheduled(updatePreferences)
+                }
+                latestHandleUpdateOutcome(outcome, false)
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
+
+    val navItems = remember(
+        browseLabel,
+        searchLabel,
+        vaultLabel,
+        remoteLabel,
+        settingsLabel,
+        remoteBridge.isSupported
+    ) {
+        buildList {
+            add(
+                PharosNavItem(
+                    id = PharosFilesTab.BROWSE.name,
+                    label = browseLabel,
+                    icon = Icons.Rounded.Folder
+                )
+            )
+            add(
+                PharosNavItem(
+                    id = PharosFilesTab.SEARCH.name,
+                    label = searchLabel,
+                    icon = Icons.Rounded.Search
+                )
+            )
+            add(
+                PharosNavItem(
+                    id = PharosFilesTab.VAULT.name,
+                    label = vaultLabel,
+                    icon = Icons.Rounded.Lock
+                )
+            )
+            if (remoteBridge.isSupported) {
+                add(
+                    PharosNavItem(
+                        id = REMOTE_NAV_ID,
+                        label = remoteLabel,
+                        icon = Icons.Rounded.Cloud
+                    )
+                )
+            }
+            add(
+                PharosNavItem(
+                    id = PharosFilesTab.SETTINGS.name,
+                    label = settingsLabel,
+                    icon = Icons.Rounded.Settings
+                )
+            )
+        }
+    }
+
+    val topBarTitle = when {
+        remoteTabActive -> remoteLabel
+        uiState.activeTab == PharosFilesTab.BROWSE -> browseLabel
+        uiState.activeTab == PharosFilesTab.SEARCH -> searchLabel
+        uiState.activeTab == PharosFilesTab.VAULT -> vaultLabel
+        else -> settingsLabel
     }
 
     val onShareEntry: (FileEntry) -> Unit = { entry ->
@@ -231,13 +463,24 @@ fun PharosFilesApp(
     }
 
     val onOpenDonation: () -> Unit = {
-        if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
-            showInfoMessage(linkCopiedMessage)
+        openLinkWithFallback(SupportLinks.DONATION_URL)
+    }
+
+    val onUploadToRemote: ((FileEntry) -> Unit)? = if (remoteBridge.isSupported) {
+        { entry ->
+            if (!entry.isDirectory) {
+                haptics.tick()
+                uploadToRemoteFile = File(entry.path)
+            }
         }
+    } else {
+        null
     }
 
     BackHandler(
         enabled = !showAuditLog &&
+            !showHelpGuide &&
+            !remoteTabActive &&
             uiState.activeTab == PharosFilesTab.BROWSE &&
             (uiState.selectedPaths.isNotEmpty() || uiState.currentDirectoryPath != uiState.workspaceRootPath)
     ) {
@@ -248,188 +491,303 @@ fun PharosFilesApp(
         }
     }
 
-    if (showAuditLog) {
-        BackHandler { showAuditLog = false }
-        Box(modifier = Modifier.fillMaxSize()) {
-            NetworkAuditLogScreen(
-                entries = uiState.auditEntries,
-                onBack = { showAuditLog = false },
-                onClearLog = viewModel::clearAuditLog
-            )
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-            )
-        }
-    } else {
-        PharosScaffold(
-            topBar = {
-                PharosTopBar(
-                    title = topBarTitle,
-                    showBottomHairline = uiState.activeTab != PharosFilesTab.BROWSE
+    CompositionLocalProvider(LocalPharosHaptics provides haptics) {
+        when {
+            showAuditLog -> {
+                BackHandler { showAuditLog = false }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NetworkAuditLogScreen(
+                        entries = uiState.auditEntries,
+                        onBack = { showAuditLog = false },
+                        onClearLog = viewModel::clearAuditLog
+                    )
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                    )
+                }
+            }
+
+            showHelpGuide -> {
+                BackHandler { showHelpGuide = false }
+                FilesHelpGuideScreen(
+                    onBack = { showHelpGuide = false }
                 )
-            },
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            navItems = navItems,
-            selectedNavId = uiState.activeTab.name,
-            onNavSelect = { id ->
-                val target = PharosFilesTab.entries.firstOrNull { it.name == id }
-                    ?: return@PharosScaffold
-                if (target != uiState.activeTab) {
-                    haptics.tick()
-                    viewModel.setActiveTab(target)
-                }
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                when (uiState.activeTab) {
-                    PharosFilesTab.BROWSE -> {
-                        FilesBrowserScreen(
-                            uiState = uiState,
-                            onSwitchTab = viewModel::switchTab,
-                            onAddTab = { viewModel.openTab() },
-                            onCloseTab = viewModel::closeTab,
-                            onNavigateTo = viewModel::navigateTo,
-                            onNavigateUp = { viewModel.navigateUp() },
-                            onRefresh = viewModel::refreshCurrent,
-                            onToggleGridView = { viewModel.setUseGridView(!uiState.useGridView) },
-                            onSortChange = viewModel::setSort,
-                            onToggleSelection = viewModel::toggleSelection,
-                            onClearSelection = viewModel::clearSelection,
-                            onCreateFolder = viewModel::createFolder,
-                            onRenameEntry = viewModel::renameEntry,
-                            onDeleteEntries = { entries ->
-                                if (entries.size == 1) {
-                                    viewModel.deleteEntry(entries.first())
-                                } else if (entries.isNotEmpty()) {
-                                    viewModel.deleteSelected()
-                                }
-                            },
-                            onShareEntry = onShareEntry,
-                            onImportFile = { importFileLauncher.launch(IMPORT_MIME_TYPES) },
-                            onAddSafFolder = { addSafFolderLauncher.launch(null) },
-                            onOpenSafFolder = onOpenSafFolder,
-                            onCreateArchive = viewModel::createArchiveFromPaths,
-                            onExtractArchive = viewModel::extractArchive,
-                            onComputeChecksums = viewModel::computeFileChecksums,
-                            onShowMessage = showInfoMessage
-                        )
-                    }
 
-                    PharosFilesTab.SEARCH -> {
-                        FilesSearchTabContent(
-                            query = uiState.searchQuery,
-                            results = uiState.searchResults,
-                            workspaceRootPath = uiState.workspaceRootPath,
-                            onQueryChange = viewModel::onSearchQueryChange,
-                            onOpenFolder = { folderPath ->
+            else -> {
+                PharosScaffold(
+                    topBar = {
+                        PharosTopBar(
+                            title = topBarTitle,
+                            showBottomHairline = remoteTabActive || uiState.activeTab != PharosFilesTab.BROWSE
+                        )
+                    },
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    navItems = navItems,
+                    selectedNavId = if (remoteTabActive) REMOTE_NAV_ID else uiState.activeTab.name,
+                    onNavSelect = { id ->
+                        if (id == REMOTE_NAV_ID && remoteBridge.isSupported) {
+                            if (!isRemoteTabSelected) {
                                 haptics.tick()
-                                viewModel.navigateTo(folderPath)
-                                viewModel.setActiveTab(PharosFilesTab.BROWSE)
-                            },
-                            onOpenFileParent = { entry ->
-                                haptics.tick()
-                                val targetDir = containedParentPath(entry.path, uiState.workspaceRootPath)
-                                viewModel.navigateTo(targetDir)
-                                viewModel.setActiveTab(PharosFilesTab.BROWSE)
-                            },
-                            onShareFile = { entry ->
-                                haptics.tick()
-                                onShareEntry(entry)
+                                isRemoteTabSelected = true
                             }
-                        )
+                            return@PharosScaffold
+                        }
+                        val target = PharosFilesTab.entries.firstOrNull { it.name == id }
+                            ?: return@PharosScaffold
+                        if (isRemoteTabSelected || target != uiState.activeTab) {
+                            haptics.tick()
+                            isRemoteTabSelected = false
+                            viewModel.setActiveTab(target)
+                        }
                     }
-
-                    PharosFilesTab.VAULT -> {
-                        VaultArchivesScreen(
-                            vaultFiles = uiState.vaultFiles,
-                            workspaceFiles = uiState.currentEntries,
-                            onCreateVault = { paths, archiveName, passphrase ->
-                                viewModel.createArchiveFromPaths(
-                                    paths = paths,
-                                    archiveName = archiveName,
-                                    format = ArchiveFormat.PHVAULT,
-                                    passphrase = passphrase
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        when {
+                            remoteTabActive -> {
+                                remoteBridge.RemoteTabContent(
+                                    onStatusMessage = showInfoMessage,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                            },
-                            onInspectVault = { entry, passphrase ->
-                                viewModel.listArchiveEntries(entry, passphrase)
-                            },
-                            onExtractVault = { entry, passphrase ->
-                                viewModel.extractArchive(entry, passphrase)
-                            },
-                            onShareVault = onShareEntry,
-                            onDeleteVault = viewModel::deleteEntry
-                        )
-                    }
+                            }
 
-                    PharosFilesTab.SETTINGS -> {
-                        FilesSettingsScreen(
-                            editionLabel = editionLabel,
-                            versionName = BuildConfig.VERSION_NAME,
-                            showHiddenFiles = uiState.showHiddenFiles,
-                            onShowHiddenFilesChange = { enabled ->
-                                haptics.tick()
-                                viewModel.setShowHiddenFiles(enabled)
-                            },
-                            useGridView = uiState.useGridView,
-                            onUseGridViewChange = { enabled ->
-                                haptics.tick()
-                                viewModel.setUseGridView(enabled)
-                            },
-                            safRootsCount = uiState.safRoots.size,
-                            themeMode = themeMode,
-                            onThemeModeChange = onThemeModeChange,
-                            dynamicColor = dynamicColor,
-                            onDynamicColorChange = onDynamicColorChange,
-                            hapticsEnabled = hapticsEnabled,
-                            onHapticsEnabledChange = onHapticsEnabledChange,
-                            onAddSafFolder = {
-                                haptics.tick()
-                                addSafFolderLauncher.launch(null)
-                            },
-                            onOpenAuditLog = {
-                                haptics.tick()
-                                showAuditLog = true
-                            },
-                            onOpenDonation = onOpenDonation,
-                            onOpenAbout = { showAboutSheet = true }
-                        )
+                            uiState.activeTab == PharosFilesTab.BROWSE -> {
+                                FilesBrowserScreen(
+                                    uiState = uiState,
+                                    onSwitchTab = viewModel::switchTab,
+                                    onAddTab = { viewModel.openTab() },
+                                    onCloseTab = viewModel::closeTab,
+                                    onNavigateTo = viewModel::navigateTo,
+                                    onNavigateUp = { viewModel.navigateUp() },
+                                    onRefresh = viewModel::refreshCurrent,
+                                    onToggleGridView = { viewModel.setUseGridView(!uiState.useGridView) },
+                                    onSortChange = viewModel::setSort,
+                                    onToggleSelection = viewModel::toggleSelection,
+                                    onClearSelection = viewModel::clearSelection,
+                                    onCreateFolder = viewModel::createFolder,
+                                    onRenameEntry = viewModel::renameEntry,
+                                    onDeleteEntries = { entries ->
+                                        if (entries.size == 1) {
+                                            viewModel.deleteEntry(entries.first())
+                                        } else if (entries.isNotEmpty()) {
+                                            viewModel.deleteSelected()
+                                        }
+                                    },
+                                    onShareEntry = onShareEntry,
+                                    onImportFile = { importFileLauncher.launch(IMPORT_MIME_TYPES) },
+                                    onAddSafFolder = { addSafFolderLauncher.launch(null) },
+                                    onOpenSafFolder = onOpenSafFolder,
+                                    onCreateArchive = viewModel::createArchiveFromPaths,
+                                    onExtractArchive = viewModel::extractArchive,
+                                    onComputeChecksums = viewModel::computeFileChecksums,
+                                    onShowMessage = showInfoMessage,
+                                    onUploadToRemote = onUploadToRemote
+                                )
+                            }
+
+                            uiState.activeTab == PharosFilesTab.SEARCH -> {
+                                FilesSearchTabContent(
+                                    query = uiState.searchQuery,
+                                    results = uiState.searchResults,
+                                    workspaceRootPath = uiState.workspaceRootPath,
+                                    onQueryChange = viewModel::onSearchQueryChange,
+                                    onOpenFolder = { folderPath ->
+                                        haptics.tick()
+                                        viewModel.navigateTo(folderPath)
+                                        viewModel.setActiveTab(PharosFilesTab.BROWSE)
+                                    },
+                                    onOpenFileParent = { entry ->
+                                        haptics.tick()
+                                        val targetDir = containedParentPath(entry.path, uiState.workspaceRootPath)
+                                        viewModel.navigateTo(targetDir)
+                                        viewModel.setActiveTab(PharosFilesTab.BROWSE)
+                                    },
+                                    onShareFile = { entry ->
+                                        haptics.tick()
+                                        onShareEntry(entry)
+                                    }
+                                )
+                            }
+
+                            uiState.activeTab == PharosFilesTab.VAULT -> {
+                                VaultArchivesScreen(
+                                    vaultFiles = uiState.vaultFiles,
+                                    workspaceFiles = uiState.currentEntries,
+                                    onCreateVault = { paths, archiveName, passphrase ->
+                                        viewModel.createArchiveFromPaths(
+                                            paths = paths,
+                                            archiveName = archiveName,
+                                            format = ArchiveFormat.PHVAULT,
+                                            passphrase = passphrase
+                                        )
+                                    },
+                                    onInspectVault = { entry, passphrase ->
+                                        viewModel.listArchiveEntries(entry, passphrase)
+                                    },
+                                    onExtractVault = { entry, passphrase ->
+                                        viewModel.extractArchive(entry, passphrase)
+                                    },
+                                    onShareVault = onShareEntry,
+                                    onDeleteVault = viewModel::deleteEntry
+                                )
+                            }
+
+                            else -> {
+                                FilesSettingsScreen(
+                                    editionLabel = editionLabel,
+                                    versionName = BuildConfig.VERSION_NAME,
+                                    showHiddenFiles = uiState.showHiddenFiles,
+                                    onShowHiddenFilesChange = viewModel::setShowHiddenFiles,
+                                    useGridView = uiState.useGridView,
+                                    onUseGridViewChange = viewModel::setUseGridView,
+                                    safRootsCount = uiState.safRoots.size,
+                                    themeMode = themeMode,
+                                    onThemeModeChange = onThemeModeChange,
+                                    dynamicColor = dynamicColor,
+                                    onDynamicColorChange = onDynamicColorChange,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onHapticsEnabledChange = onHapticsEnabledChange,
+                                    onAddSafFolder = {
+                                        addSafFolderLauncher.launch(null)
+                                    },
+                                    onOpenAuditLog = {
+                                        showAuditLog = true
+                                    },
+                                    onOpenDonation = onOpenDonation,
+                                    onOpenAbout = { showAboutSheet = true },
+                                    isOfflineFlavor = isOfflineFlavor,
+                                    onOpenHelpGuide = { showHelpGuide = true },
+                                    onOpenVaultTab = {
+                                        isRemoteTabSelected = false
+                                        viewModel.setActiveTab(PharosFilesTab.VAULT)
+                                    },
+                                    updateIntervalDays = updateIntervalDays,
+                                    updateLastCheckedMillis = updateLastCheckedMillis,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    updateStatusMessage = updateStatusMessage,
+                                    onUpdateIntervalChange = { days ->
+                                        updatePreferences.setIntervalDays(days)
+                                        updateIntervalDays = updatePreferences.getIntervalDays()
+                                    },
+                                    onCheckUpdateNow = {
+                                        if (isOfflineFlavor) {
+                                            updateStatusMessage = updateOfflineDisabledMsg
+                                        } else if (!isCheckingUpdate) {
+                                            scope.launch {
+                                                isCheckingUpdate = true
+                                                try {
+                                                    val outcome = withContext(Dispatchers.IO) {
+                                                        val result = updateChecker.checkForUpdate()
+                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                        }
+                                                        result
+                                                    }
+                                                    latestHandleUpdateOutcome(outcome, true)
+                                                } finally {
+                                                    isCheckingUpdate = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOpenReleasesPage = {
+                                        openLinkWithFallback(PHAROS_FILES_RELEASES_URL)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (showAboutSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAboutSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            PharosAboutSupportContent(
-                appName = appName,
-                versionName = BuildConfig.VERSION_NAME,
-                editionLabel = editionLabel,
-                onOpenUrl = { url ->
-                    if (!openExternalUrl(context, url)) {
-                        showInfoMessage(linkCopiedMessage)
+        val activeUploadFile = uploadToRemoteFile
+        if (remoteBridge.isSupported && activeUploadFile != null) {
+            remoteBridge.UploadToRemoteSheet(
+                localFile = activeUploadFile,
+                onDismiss = { uploadToRemoteFile = null },
+                onStatusMessage = showInfoMessage
+            )
+        }
+
+        if (showAboutSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAboutSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                PharosAboutSupportContent(
+                    appName = appName,
+                    versionName = BuildConfig.VERSION_NAME,
+                    editionLabel = editionLabel,
+                    onOpenUrl = openLinkWithFallback,
+                    onCopyText = { label, text ->
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+                        showInfoMessage(copiedMessage)
+                    }
+                )
+            }
+        }
+
+        val activeUpdateRelease = pendingUpdateRelease
+        if (activeUpdateRelease != null) {
+            PharosUpdateChangelogDialog(
+                currentVersion = BuildConfig.VERSION_NAME,
+                releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+                releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+                publishedAt = activeUpdateRelease.publishedAtIso,
+                changelogText = activeUpdateRelease.sanitizedChangelog,
+                onOpenRelease = {
+                    val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                    pendingUpdateRelease = null
+                    if (safeUrl == null) {
+                        showInfoMessage(updateInvalidUrlMsg)
+                    } else {
+                        openLinkWithFallback(safeUrl)
                     }
                 },
-                onCopyText = { label, text ->
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
-                    showInfoMessage(copiedMessage)
+                onSkipVersion = {
+                    updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                    pendingUpdateRelease = null
+                },
+                onDismiss = {
+                    pendingUpdateRelease = null
                 }
             )
         }
     }
+}
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = trimmed.toUri()
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 @Composable

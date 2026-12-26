@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -56,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -76,6 +80,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -85,6 +90,7 @@ import kotlinx.coroutines.launch
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosSectionHeader
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -95,8 +101,6 @@ import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.FileEntry
 
 private const val VAULT_EXTENSION = ".phvault"
-private const val CIPHER_SPEC_LABEL = "AES-256-GCM"
-private const val KDF_SPEC_LABEL = "PBKDF2-HMAC-SHA256"
 private val SurfaceBorderWidth = 0.5.dp
 private val IconPlateSize = 40.dp
 private val IconSize = 20.dp
@@ -120,6 +124,12 @@ fun VaultArchivesScreen(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    val haptics = rememberPharosHaptics()
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
+    }
+    val isRu = locale.language == "ru"
     var showCreateSheet by remember { mutableStateOf(false) }
     var unlockRequest by remember { mutableStateOf<UnlockRequest?>(null) }
     var isUnlockBusy by remember { mutableStateOf(false) }
@@ -138,7 +148,7 @@ fun VaultArchivesScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
     ) {
-        item(key = "crypto_summary") { VaultCryptoSummaryCard() }
+        item(key = "vault_summary") { VaultSummaryCard(isRu = isRu) }
 
         if (vaultFiles.isEmpty()) {
             item(key = "empty_state") {
@@ -147,19 +157,30 @@ fun VaultArchivesScreen(
                     title = stringResource(R.string.files_vault_empty_title),
                     description = stringResource(R.string.files_vault_empty_desc),
                     actionLabel = stringResource(R.string.files_vault_create_button),
-                    onAction = { showCreateSheet = true }
+                    onAction = {
+                        haptics.tick()
+                        showCreateSheet = true
+                    }
                 )
             }
         } else {
             item(key = "create_button") {
                 Button(
-                    onClick = { showCreateSheet = true },
+                    onClick = {
+                        haptics.tick()
+                        showCreateSheet = true
+                    },
                     shape = RoundedCornerShape(PharosCornerRadius.control),
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(ActionIconSize))
                     Spacer(Modifier.width(PharosSpacing.xs))
-                    Text(stringResource(R.string.files_vault_create_button), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = stringResource(R.string.files_vault_create_button),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             item(key = "archives_header") {
@@ -168,10 +189,24 @@ fun VaultArchivesScreen(
             items(items = vaultFiles, key = { it.path }) { entry ->
                 VaultArchiveCard(
                     entry = entry,
-                    onInspect = { unlockError = null; unlockRequest = UnlockRequest(entry, UnlockAction.INSPECT) },
-                    onExtract = { unlockError = null; unlockRequest = UnlockRequest(entry, UnlockAction.EXTRACT) },
-                    onShare = { onShareVault(entry) },
-                    onDelete = { pendingDelete = entry }
+                    onInspect = {
+                        haptics.tick()
+                        unlockError = null
+                        unlockRequest = UnlockRequest(entry, UnlockAction.INSPECT)
+                    },
+                    onExtract = {
+                        haptics.tick()
+                        unlockError = null
+                        unlockRequest = UnlockRequest(entry, UnlockAction.EXTRACT)
+                    },
+                    onShare = {
+                        haptics.tick()
+                        onShareVault(entry)
+                    },
+                    onDelete = {
+                        haptics.tick()
+                        pendingDelete = entry
+                    }
                 )
             }
         }
@@ -180,9 +215,12 @@ fun VaultArchivesScreen(
     if (showCreateSheet) {
         CreateVaultSheet(
             workspaceFiles = workspaceFiles,
+            onValidationError = { haptics.warning() },
+            onToggleSelectionHaptic = { haptics.tick() },
             onDismiss = { showCreateSheet = false },
             onCreate = { paths, archiveName, passphrase ->
                 showCreateSheet = false
+                haptics.confirm()
                 onCreateVault(paths, archiveName, passphrase)
             }
         )
@@ -194,13 +232,17 @@ fun VaultArchivesScreen(
             request = activeUnlock,
             isBusy = isUnlockBusy,
             externalError = unlockError,
+            onValidationError = { haptics.warning() },
+            onTogglePassphraseVisibility = { haptics.tick() },
             onClearError = { unlockError = null },
             onDismiss = { if (!isUnlockBusy) { unlockError = null; unlockRequest = null } },
             onConfirm = { passphrase ->
                 if (activeUnlock.action == UnlockAction.EXTRACT) {
                     unlockError = null; unlockRequest = null
+                    haptics.confirm()
                     onExtractVault(activeUnlock.entry, passphrase)
                 } else {
+                    haptics.confirm()
                     isUnlockBusy = true; unlockError = null
                     scope.launch {
                         val result = try { onInspectVault(activeUnlock.entry, passphrase) } finally { passphrase.fill('\u0000') }
@@ -208,7 +250,10 @@ fun VaultArchivesScreen(
                         result.onSuccess { entries ->
                             unlockRequest = null
                             inspectedVault = InspectedVaultState(activeUnlock.entry.name, entries)
-                        }.onFailure { unlockError = inspectFailedMessage }
+                        }.onFailure {
+                            haptics.warning()
+                            unlockError = inspectFailedMessage
+                        }
                     }
                 }
             }
@@ -219,7 +264,11 @@ fun VaultArchivesScreen(
     pendingDelete?.let { target ->
         DeleteVaultConfirmDialog(
             archiveName = target.name,
-            onConfirm = { pendingDelete = null; onDeleteVault(target) },
+            onConfirm = {
+                pendingDelete = null
+                haptics.warning()
+                onDeleteVault(target)
+            },
             onDismiss = { pendingDelete = null }
         )
     }
@@ -250,7 +299,17 @@ private fun LeadingIconPlate(icon: ImageVector, containerColor: Color) {
 }
 
 @Composable
-private fun VaultCryptoSummaryCard() {
+private fun VaultSummaryCard(isRu: Boolean) {
+    val title = if (isRu) "Защищённые архивы" else "Protected archives"
+    val subtitle = if (isRu) "Архив с защитой паролем" else "Password-protected archive"
+    val accessLabel = if (isRu) "Доступ" else "Access"
+    val accessValue = if (isRu) "Только по паролю" else "Password required"
+    val body = if (isRu) {
+        "Сохраняйте важные файлы в отдельном архиве с паролем. Все данные остаются на вашем устройстве."
+    } else {
+        "Keep important files in a separate archive protected with a password. Everything stays on your device."
+    }
+
     VaultCardSurface {
         Column(
             modifier = Modifier.fillMaxWidth().padding(PharosSpacing.md),
@@ -263,11 +322,19 @@ private fun VaultCryptoSummaryCard() {
                 LeadingIconPlate(Icons.Rounded.Lock, PharosTheme.colors.accentSoft)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.files_vault_summary_title),
+                        text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Text(CIPHER_SPEC_LABEL, style = PharosTextStyles.monoCode, color = PharosTheme.colors.accentInk)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PharosTheme.colors.accentInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             Row(
@@ -280,21 +347,23 @@ private fun VaultCryptoSummaryCard() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.files_vault_spec_kdf_label),
+                    text = accessLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.width(PharosSpacing.xs))
                 Text(
-                    text = KDF_SPEC_LABEL,
-                    style = PharosTextStyles.monoCode,
+                    text = accessValue,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Text(
-                text = stringResource(R.string.files_vault_summary_body),
+                text = body,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -333,14 +402,14 @@ private fun VaultArchiveCard(
                         text = entry.name,
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = stringResource(R.string.files_vault_item_meta, sizeLabel, modifiedLabel),
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -378,7 +447,13 @@ private fun VaultActionTextButton(
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(ActionIconSize))
         Spacer(Modifier.width(PharosSpacing.xxs))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -401,7 +476,13 @@ private fun PassphraseOutlinedField(
         value = value,
         onValueChange = onValueChange,
         enabled = enabled,
-        label = { Text(label) },
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         singleLine = true,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(
@@ -411,7 +492,11 @@ private fun PassphraseOutlinedField(
         ),
         trailingIcon = onToggleVisibility?.let { toggle ->
             {
-                IconButton(enabled = enabled, onClick = toggle) {
+                IconButton(
+                    enabled = enabled,
+                    onClick = toggle,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
                     Icon(
                         imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         contentDescription = toggleDesc
@@ -420,15 +505,25 @@ private fun PassphraseOutlinedField(
             }
         },
         isError = isError,
-        supportingText = supportingText?.let { msg -> { Text(msg) } },
+        supportingText = supportingText?.let { msg ->
+            {
+                Text(
+                    text = msg,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
         modifier = Modifier.fillMaxWidth()
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CreateVaultSheet(
     workspaceFiles: List<FileEntry>,
+    onValidationError: () -> Unit,
+    onToggleSelectionHaptic: () -> Unit,
     onDismiss: () -> Unit,
     onCreate: (sourcePaths: List<String>, archiveName: String, passphrase: CharArray) -> Unit
 ) {
@@ -436,9 +531,10 @@ private fun CreateVaultSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedPaths by remember { mutableStateOf(emptySet<String>()) }
     var archiveName by remember { mutableStateOf("") }
-    var passphraseText by remember { mutableStateOf("") }
-    var confirmText by remember { mutableStateOf("") }
+    var passphraseChars by remember { mutableStateOf(CharArray(0)) }
+    var confirmChars by remember { mutableStateOf(CharArray(0)) }
     var passphraseVisible by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val noSourcesError = stringResource(R.string.files_vault_error_no_sources)
@@ -446,9 +542,19 @@ private fun CreateVaultSheet(
     val nameInvalidError = stringResource(R.string.files_vault_error_name_invalid)
     val shortError = stringResource(R.string.files_vault_error_passphrase_short, ArchiveEngine.MIN_PASSPHRASE_LENGTH)
     val mismatchError = stringResource(R.string.files_vault_error_passphrase_mismatch)
-    val clearAndDismiss = { passphraseText = ""; confirmText = ""; onDismiss() }
 
-    DisposableEffect(Unit) { onDispose { passphraseText = ""; confirmText = "" } }
+    val clearSecrets: () -> Unit = {
+        passphraseChars.fill('\u0000')
+        confirmChars.fill('\u0000')
+        passphraseChars = CharArray(0)
+        confirmChars = CharArray(0)
+    }
+    val clearAndDismiss: () -> Unit = {
+        clearSecrets()
+        onDismiss()
+    }
+
+    DisposableEffect(Unit) { onDispose { clearSecrets() } }
 
     ModalBottomSheet(
         onDismissRequest = clearAndDismiss,
@@ -465,13 +571,20 @@ private fun CreateVaultSheet(
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
             item(key = "sheet_header") {
-                Text(stringResource(R.string.files_vault_create_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = stringResource(R.string.files_vault_create_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             item(key = "sheet_sources_label") {
                 Text(
                     text = stringResource(R.string.files_vault_select_sources_label, selectedPaths.size),
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (workspaceFiles.isEmpty()) {
@@ -492,8 +605,11 @@ private fun CreateVaultSheet(
                         Formatter.formatShortFileSize(context, file.sizeBytes.coerceAtLeast(0L))
                     }
                     SelectableSourceRow(file, meta, checked) {
-                        selectedPaths = if (checked) selectedPaths - file.path else selectedPaths + file.path
-                        errorText = null
+                        if (!submitted) {
+                            onToggleSelectionHaptic()
+                            selectedPaths = if (checked) selectedPaths - file.path else selectedPaths + file.path
+                            errorText = null
+                        }
                     }
                 }
             }
@@ -502,9 +618,28 @@ private fun CreateVaultSheet(
                 OutlinedTextField(
                     value = archiveName,
                     onValueChange = { archiveName = it; errorText = null },
-                    label = { Text(stringResource(R.string.files_vault_archive_name_label)) },
-                    placeholder = { Text(stringResource(R.string.files_vault_archive_name_hint)) },
-                    supportingText = { Text(stringResource(R.string.files_vault_archive_name_suffix_hint)) },
+                    enabled = !submitted,
+                    label = {
+                        Text(
+                            text = stringResource(R.string.files_vault_archive_name_label),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.files_vault_archive_name_hint),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    supportingText = {
+                        Text(
+                            text = stringResource(R.string.files_vault_archive_name_suffix_hint),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     isError = errorText == nameEmptyError || errorText == nameInvalidError,
@@ -513,70 +648,103 @@ private fun CreateVaultSheet(
             }
             item(key = "passphrase_field") {
                 PassphraseOutlinedField(
-                    value = passphraseText,
-                    onValueChange = { passphraseText = it; errorText = null },
+                    value = String(passphraseChars),
+                    onValueChange = { next ->
+                        passphraseChars.fill('\u0000')
+                        passphraseChars = next.toCharArray()
+                        errorText = null
+                    },
                     label = stringResource(R.string.files_vault_passphrase_label),
                     visible = passphraseVisible,
                     imeAction = ImeAction.Next,
+                    enabled = !submitted,
                     isError = errorText == shortError,
                     supportingText = stringResource(
                         R.string.files_vault_passphrase_min_hint,
                         ArchiveEngine.MIN_PASSPHRASE_LENGTH
                     ),
-                    onToggleVisibility = { passphraseVisible = !passphraseVisible }
+                    onToggleVisibility = {
+                        onToggleSelectionHaptic()
+                        passphraseVisible = !passphraseVisible
+                    }
                 )
             }
             item(key = "confirm_passphrase_field") {
                 PassphraseOutlinedField(
-                    value = confirmText,
-                    onValueChange = { confirmText = it; errorText = null },
+                    value = String(confirmChars),
+                    onValueChange = { next ->
+                        confirmChars.fill('\u0000')
+                        confirmChars = next.toCharArray()
+                        errorText = null
+                    },
                     label = stringResource(R.string.files_vault_passphrase_confirm_label),
                     visible = passphraseVisible,
                     imeAction = ImeAction.Done,
+                    enabled = !submitted,
                     isError = errorText == mismatchError
                 )
             }
             errorText?.let { msg ->
                 item(key = "create_error") {
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = PharosTheme.colors.danger)
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PharosTheme.colors.danger,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             item(key = "create_actions") {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.End)
                 ) {
                     TextButton(
                         onClick = clearAndDismiss,
+                        enabled = !submitted,
                         modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     ) {
-                        Text(stringResource(R.string.files_vault_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = stringResource(R.string.files_vault_cancel),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Button(
+                        enabled = !submitted,
                         onClick = {
+                            if (submitted) return@Button
                             val trimmed = archiveName.trim()
                             val validation = when {
                                 selectedPaths.isEmpty() -> noSourcesError
                                 trimmed.isEmpty() -> nameEmptyError
                                 !isValidArchiveBaseName(trimmed) -> nameInvalidError
-                                passphraseText.length < ArchiveEngine.MIN_PASSPHRASE_LENGTH -> shortError
-                                passphraseText != confirmText -> mismatchError
+                                passphraseChars.size < ArchiveEngine.MIN_PASSPHRASE_LENGTH -> shortError
+                                !passphraseChars.contentEquals(confirmChars) -> mismatchError
                                 else -> null
                             }
                             if (validation != null) {
                                 errorText = validation
+                                onValidationError()
                                 return@Button
                             }
-                            val chars = passphraseText.toCharArray()
+                            submitted = true
+                            val chars = passphraseChars.copyOf()
                             val paths = selectedPaths.toList()
-                            passphraseText = ""
-                            confirmText = ""
+                            clearSecrets()
                             onCreate(paths, ensureVaultExtension(trimmed), chars)
                         },
                         shape = RoundedCornerShape(PharosCornerRadius.control),
                         modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     ) {
-                        Text(stringResource(R.string.files_vault_create_confirm), style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = stringResource(R.string.files_vault_create_confirm),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -621,12 +789,18 @@ private fun SelectableSourceRow(
                 text = entry.name,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(PharosSpacing.xs))
-            Text(meta, style = PharosTextStyles.tabularNumberCaption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                text = meta,
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.width(PharosSpacing.xs))
         }
     }
@@ -637,21 +811,35 @@ private fun VaultUnlockDialog(
     request: UnlockRequest,
     isBusy: Boolean,
     externalError: String?,
+    onValidationError: () -> Unit,
+    onTogglePassphraseVisibility: () -> Unit,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
-    var passphraseText by remember(request) { mutableStateOf("") }
+    var passphraseChars by remember(request) { mutableStateOf(CharArray(0)) }
     var passphraseVisible by remember(request) { mutableStateOf(false) }
     var localError by remember(request) { mutableStateOf<String?>(null) }
+    var submitted by remember(request) { mutableStateOf(false) }
     val emptyError = stringResource(R.string.files_vault_error_passphrase_empty)
     val shortError = stringResource(R.string.files_vault_error_passphrase_short, ArchiveEngine.MIN_PASSPHRASE_LENGTH)
     val displayError = localError ?: externalError
 
-    DisposableEffect(Unit) { onDispose { passphraseText = "" } }
+    val clearSecret: () -> Unit = {
+        passphraseChars.fill('\u0000')
+        passphraseChars = CharArray(0)
+    }
+
+    LaunchedEffect(isBusy, externalError) {
+        if (!isBusy && externalError != null) {
+            submitted = false
+        }
+    }
+
+    DisposableEffect(Unit) { onDispose { clearSecret() } }
 
     AlertDialog(
-        onDismissRequest = { if (!isBusy) { passphraseText = ""; onDismiss() } },
+        onDismissRequest = { if (!isBusy) { clearSecret(); onDismiss() } },
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
@@ -659,11 +847,16 @@ private fun VaultUnlockDialog(
                     if (request.action == UnlockAction.INSPECT) R.string.files_vault_inspect_title
                     else R.string.files_vault_extract_title
                 ),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
                 Text(
                     text = request.entry.name,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -671,15 +864,23 @@ private fun VaultUnlockDialog(
                     overflow = TextOverflow.Ellipsis
                 )
                 PassphraseOutlinedField(
-                    value = passphraseText,
-                    onValueChange = { passphraseText = it; localError = null; onClearError() },
+                    value = String(passphraseChars),
+                    onValueChange = { next ->
+                        passphraseChars.fill('\u0000')
+                        passphraseChars = next.toCharArray()
+                        localError = null
+                        onClearError()
+                    },
                     label = stringResource(R.string.files_vault_passphrase_label),
                     visible = passphraseVisible,
                     imeAction = ImeAction.Done,
                     isError = displayError != null,
-                    enabled = !isBusy,
+                    enabled = !isBusy && !submitted,
                     supportingText = displayError,
-                    onToggleVisibility = { passphraseVisible = !passphraseVisible }
+                    onToggleVisibility = {
+                        onTogglePassphraseVisibility()
+                        passphraseVisible = !passphraseVisible
+                    }
                 )
                 if (isBusy) {
                     Row(
@@ -694,7 +895,9 @@ private fun VaultUnlockDialog(
                         Text(
                             text = stringResource(R.string.files_vault_inspect_loading),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -702,16 +905,22 @@ private fun VaultUnlockDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !isBusy,
+                enabled = !isBusy && !submitted,
                 onClick = {
+                    if (isBusy || submitted) return@TextButton
                     val err = when {
-                        passphraseText.isEmpty() -> emptyError
-                        passphraseText.length < ArchiveEngine.MIN_PASSPHRASE_LENGTH -> shortError
+                        passphraseChars.isEmpty() -> emptyError
+                        passphraseChars.size < ArchiveEngine.MIN_PASSPHRASE_LENGTH -> shortError
                         else -> null
                     }
-                    if (err != null) { localError = err; return@TextButton }
-                    val chars = passphraseText.toCharArray()
-                    passphraseText = ""
+                    if (err != null) {
+                        localError = err
+                        onValidationError()
+                        return@TextButton
+                    }
+                    submitted = true
+                    val chars = passphraseChars.copyOf()
+                    clearSecret()
                     onConfirm(chars)
                 },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -721,17 +930,24 @@ private fun VaultUnlockDialog(
                         if (request.action == UnlockAction.INSPECT) R.string.files_vault_action_inspect
                         else R.string.files_vault_action_extract
                     ),
-                    color = PharosTheme.colors.accentInk
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
         dismissButton = {
             TextButton(
                 enabled = !isBusy,
-                onClick = { passphraseText = ""; onDismiss() },
+                onClick = { clearSecret(); onDismiss() },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(stringResource(R.string.files_vault_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = stringResource(R.string.files_vault_cancel),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -745,12 +961,17 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(stringResource(R.string.files_vault_contents_title), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = stringResource(R.string.files_vault_contents_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = state.archiveName,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -791,7 +1012,13 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
                             } else {
                                 Formatter.formatShortFileSize(context, item.sizeBytes.coerceAtLeast(0L))
                             }
-                            Text(meta, style = PharosTextStyles.tabularNumberCaption, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Text(
+                                text = meta,
+                                style = PharosTextStyles.tabularNumberCaption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (idx < state.entries.lastIndex) PharosInsetDivider(startIndent = PharosSpacing.xl)
                     }
@@ -800,7 +1027,12 @@ private fun VaultContentsDialog(state: InspectedVaultState, onDismiss: () -> Uni
         },
         confirmButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)) {
-                Text(stringResource(R.string.files_vault_close), color = PharosTheme.colors.accentInk)
+                Text(
+                    text = stringResource(R.string.files_vault_close),
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -811,22 +1043,41 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text(stringResource(R.string.files_vault_delete_title), style = MaterialTheme.typography.titleLarge) },
-        text = {
+        title = {
             Text(
-                text = stringResource(R.string.files_vault_delete_body, archiveName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = stringResource(R.string.files_vault_delete_title),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.files_vault_delete_body, archiveName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)) {
-                Text(stringResource(R.string.files_vault_action_delete), color = PharosTheme.colors.danger)
+                Text(
+                    text = stringResource(R.string.files_vault_action_delete),
+                    color = PharosTheme.colors.danger,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)) {
-                Text(stringResource(R.string.files_vault_cancel), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = stringResource(R.string.files_vault_cancel),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )

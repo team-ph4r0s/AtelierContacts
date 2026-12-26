@@ -17,6 +17,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,11 +43,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -72,6 +76,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VideoFile
@@ -96,6 +101,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -116,6 +122,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,6 +147,7 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.files.R
+import team.pharos.files.core.ArchiveEngine
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.ChecksumResult
 import team.pharos.files.core.FileEntry
@@ -157,7 +166,9 @@ private val TinyIconSize = 14.dp
 private val ListBottomPadding = 88.dp
 private val TabPillHeight = 36.dp
 private val BookmarkChipHeight = 32.dp
+private val SpinnerSize = 18.dp
 private const val MAX_FILE_NAME_LENGTH = 120
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val HIDDEN_ITEM_ALPHA = 0.68f
 private const val SOFT_TINT_ALPHA = 0.12f
 private const val TIME_PATTERN_24H = "HH:mm"
@@ -230,7 +241,8 @@ fun FilesBrowserScreen(
     onExtractArchive: (entry: FileEntry, passphrase: CharArray?) -> Unit,
     onComputeChecksums: suspend (FileEntry) -> Result<ChecksumResult>,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUploadToRemote: ((FileEntry) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -240,6 +252,7 @@ fun FilesBrowserScreen(
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
     }
+    val isRu = locale.language == "ru"
     val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val dateFormatters = remember(locale, is24Hour) { buildDateFormatters(locale, is24Hour) }
 
@@ -308,14 +321,31 @@ fun FilesBrowserScreen(
             if (selecting) {
                 SelectionActionBar(
                     selectedCount = uiState.selectedPaths.size,
-                    onClearSelection = onClearSelection,
+                    isAllSelected = uiState.isAllSelected,
+                    isRu = isRu,
+                    onClearSelection = {
+                        haptics.tick()
+                        onClearSelection()
+                    },
+                    onToggleSelectAll = {
+                        haptics.tick()
+                        if (uiState.isAllSelected) {
+                            onClearSelection()
+                        } else {
+                            uiState.currentEntries
+                                .filter { it.path !in uiState.selectedPaths }
+                                .forEach { onToggleSelection(it.path) }
+                        }
+                    },
                     onArchiveSelected = {
                         if (selectedEntries.isNotEmpty()) {
+                            haptics.tick()
                             archiveTargets = selectedEntries
                         }
                     },
                     onDeleteSelected = {
                         if (selectedEntries.isNotEmpty()) {
+                            haptics.tick()
                             deleteTargets = selectedEntries
                         }
                     }
@@ -470,6 +500,7 @@ fun FilesBrowserScreen(
                 entry = entry,
                 workspaceRootPath = uiState.workspaceRootPath,
                 locale = locale,
+                isRu = isRu,
                 dateFormatters = dateFormatters,
                 checksumState = checksumState,
                 onOpenFolder = {
@@ -479,6 +510,15 @@ fun FilesBrowserScreen(
                 onShare = {
                     sheetEntry = null
                     onShareEntry(entry)
+                },
+                onUploadToRemote = if (!entry.isDirectory && onUploadToRemote != null) {
+                    {
+                        sheetEntry = null
+                        haptics.tick()
+                        onUploadToRemote(entry)
+                    }
+                } else {
+                    null
                 },
                 onRename = {
                     sheetEntry = null
@@ -570,6 +610,9 @@ fun FilesBrowserScreen(
     if (archiveTargets.isNotEmpty()) {
         CreateArchiveDialog(
             entries = archiveTargets,
+            isBusy = uiState.isBusy,
+            onValidationError = { haptics.warning() },
+            onTogglePassphraseVisibility = { haptics.tick() },
             onDismiss = { archiveTargets = emptyList() },
             onConfirm = { name, format, passphrase ->
                 val paths = archiveTargets.map { it.path }
@@ -583,6 +626,8 @@ fun FilesBrowserScreen(
     extractVaultTarget?.let { target ->
         ExtractVaultPassphraseDialog(
             entry = target,
+            isBusy = uiState.isBusy,
+            onTogglePassphraseVisibility = { haptics.tick() },
             onDismiss = { extractVaultTarget = null },
             onConfirm = { passphrase ->
                 extractVaultTarget = null
@@ -638,53 +683,58 @@ private fun BrowserTabStrip(
                 null
             }
 
-            Surface(
-                shape = RoundedCornerShape(PharosCornerRadius.pill),
-                color = containerColor,
-                contentColor = contentColor,
-                border = border,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
+            Box(
                 modifier = Modifier
-                    .heightIn(min = TabPillHeight)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .semantics { selected = isActive }
                     .clip(RoundedCornerShape(PharosCornerRadius.pill))
-                    .clickable(role = Role.Tab) { onSwitchTab(index) }
+                    .clickable(role = Role.Tab) { onSwitchTab(index) },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(
-                        start = PharosSpacing.sm,
-                        end = if (canClose) PharosSpacing.xxs else PharosSpacing.sm
-                    )
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.pill),
+                    color = containerColor,
+                    contentColor = contentColor,
+                    border = border,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.heightIn(min = TabPillHeight)
                 ) {
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
-                    )
-                    if (canClose) {
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = { onCloseTab(index) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(
+                            start = PharosSpacing.sm,
+                            end = if (canClose) PharosSpacing.xxs else PharosSpacing.sm
+                        )
+                    ) {
+                        Text(
+                            text = tab.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
+                        if (canClose) {
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = { onCloseTab(index) }
+                                    )
+                                    .semantics { contentDescription = closeCd },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(TinyIconSize)
                                 )
-                                .semantics { contentDescription = closeCd },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(TinyIconSize)
-                            )
+                            }
                         }
                     }
                 }
@@ -693,24 +743,29 @@ private fun BrowserTabStrip(
 
         item(key = "add_tab_button") {
             val addTabCd = stringResource(R.string.files_tab_add_cd)
-            Surface(
-                shape = CircleShape,
-                color = PharosTheme.colors.surfaceSubtle,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
+            Box(
                 modifier = Modifier
-                    .size(TabPillHeight)
+                    .size(PharosSpacing.minTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onAddTab)
-                    .semantics { contentDescription = addTabCd }
+                    .semantics { contentDescription = addTabCd },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = PharosTheme.colors.surfaceSubtle,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.size(TabPillHeight)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -745,7 +800,7 @@ private fun BreadcrumbBar(
         IconButton(
             onClick = onNavigateUp,
             enabled = canNavigateUp,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
                 imageVector = Icons.Rounded.ArrowUpward,
@@ -781,9 +836,10 @@ private fun BreadcrumbBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
+                            .heightIn(min = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
                             .clickable(enabled = !isLast) { onNavigateTo(segment.path) }
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 12.dp)
                     )
                     if (!isLast) {
                         Icon(
@@ -817,71 +873,81 @@ private fun SafBookmarksRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         items(items = safRoots, key = { it.uriString }) { bookmark ->
-            Surface(
-                shape = RoundedCornerShape(PharosCornerRadius.chip),
-                color = PharosTheme.colors.surfaceSubtle,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = if (!PharosTheme.colors.isDark) {
-                    BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
-                } else {
-                    null
-                },
+            Box(
                 modifier = Modifier
-                    .heightIn(min = BookmarkChipHeight)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(role = Role.Button) { onOpenSafFolder(bookmark) }
+                    .clickable(role = Role.Button) { onOpenSafFolder(bookmark) },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = PharosSpacing.xs)
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = PharosTheme.colors.surfaceSubtle,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = if (!PharosTheme.colors.isDark) {
+                        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.heightIn(min = BookmarkChipHeight)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.FolderOpen,
-                        contentDescription = null,
-                        tint = PharosTheme.colors.accentInk,
-                        modifier = Modifier.size(SmallIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = bookmark.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = PharosSpacing.xs)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = PharosTheme.colors.accentInk,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = bookmark.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
 
         item(key = "add_saf_folder") {
-            Surface(
-                shape = RoundedCornerShape(PharosCornerRadius.chip),
-                color = Color.Transparent,
-                contentColor = PharosTheme.colors.accentInk,
-                border = BorderStroke(HairlineWidth, MaterialTheme.colorScheme.outline),
+            Box(
                 modifier = Modifier
-                    .heightIn(min = BookmarkChipHeight)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button, onClick = onAddSafFolder)
-                    .semantics { contentDescription = addCd }
+                    .semantics { contentDescription = addCd },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = PharosSpacing.xs)
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = Color.Transparent,
+                    contentColor = PharosTheme.colors.accentInk,
+                    border = BorderStroke(HairlineWidth, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.heightIn(min = BookmarkChipHeight)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(SmallIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.files_saf_add_folder),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = PharosSpacing.xs)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.files_saf_add_folder),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -925,6 +991,7 @@ private fun BrowserToolbar(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button) { sortMenuExpanded = true }
                     .semantics { contentDescription = sortCd }
@@ -942,6 +1009,7 @@ private fun BrowserToolbar(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     softWrap = false
                 )
                 Spacer(modifier = Modifier.width(2.dp))
@@ -963,7 +1031,13 @@ private fun BrowserToolbar(
             ) {
                 FileSortBy.entries.forEach { option ->
                     DropdownMenuItem(
-                        text = { Text(sortByLabel(option)) },
+                        text = {
+                            Text(
+                                text = sortByLabel(option),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = if (option == sortBy) {
                             {
                                 Icon(
@@ -990,9 +1064,11 @@ private fun BrowserToolbar(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                stringResource(
+                                text = stringResource(
                                     if (dir == FileSortDir.ASC) R.string.files_sort_asc else R.string.files_sort_desc
-                                )
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = if (dir == sortDir) {
@@ -1046,72 +1122,195 @@ private fun BrowserToolbar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectionActionBar(
     selectedCount: Int,
+    isAllSelected: Boolean,
+    isRu: Boolean,
     onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit,
     onArchiveSelected: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = PharosSpacing.minTouchTarget)
-            .background(PharosTheme.colors.accentSoft)
-            .padding(horizontal = PharosSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onClearSelection) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.files_selection_clear_cd),
-                tint = PharosTheme.colors.accentInk
-            )
-        }
+    val isLargeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val selectAllCd = if (isAllSelected) {
+        stringResource(R.string.files_selection_clear_cd)
+    } else if (isRu) {
+        "Выбрать все"
+    } else {
+        "Select all"
+    }
 
-        Text(
-            text = stringResource(R.string.files_selected_count, selectedCount),
-            style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
-            color = PharosTheme.colors.accentInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-
-        TextButton(
-            onClick = onArchiveSelected,
-            colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk)
+    if (isLargeFont) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(PharosTheme.colors.accentSoft)
+                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Archive,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = stringResource(R.string.files_action_archive),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = PharosSpacing.minTouchTarget),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.files_selection_clear_cd),
+                        tint = PharosTheme.colors.accentInk
+                    )
+                }
 
-        TextButton(
-            onClick = onDeleteSelected,
-            colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger)
+                Text(
+                    text = stringResource(R.string.files_selected_count, selectedCount),
+                    style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = onToggleSelectAll,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SelectAll,
+                        contentDescription = selectAllCd,
+                        tint = PharosTheme.colors.accentInk
+                    )
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
+            ) {
+                TextButton(
+                    onClick = onArchiveSelected,
+                    colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Archive,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.files_action_archive),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                TextButton(
+                    onClick = onDeleteSelected,
+                    colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.files_action_delete),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = PharosSpacing.minTouchTarget)
+                .background(PharosTheme.colors.accentSoft)
+                .padding(horizontal = PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Outlined.DeleteOutline,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.files_selection_clear_cd),
+                    tint = PharosTheme.colors.accentInk
+                )
+            }
+
             Text(
-                text = stringResource(R.string.files_action_delete),
-                style = MaterialTheme.typography.labelLarge,
+                text = stringResource(R.string.files_selected_count, selectedCount),
+                style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
+                color = PharosTheme.colors.accentInk,
                 maxLines = 1,
-                softWrap = false
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+
+            IconButton(
+                onClick = onToggleSelectAll,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SelectAll,
+                    contentDescription = selectAllCd,
+                    tint = PharosTheme.colors.accentInk
+                )
+            }
+
+            TextButton(
+                onClick = onArchiveSelected,
+                contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
+                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Archive,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = stringResource(R.string.files_action_archive),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            TextButton(
+                onClick = onDeleteSelected,
+                contentPadding = PaddingValues(horizontal = PharosSpacing.xs),
+                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = stringResource(R.string.files_action_delete),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -1291,7 +1490,7 @@ private fun FileGridCard(
 
                 if (isSelectionMode) {
                     Box(
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(PharosSpacing.minTouchTarget),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1312,7 +1511,7 @@ private fun FileGridCard(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(PharosSpacing.minTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = onMoreClick)
                             .semantics { contentDescription = moreCd },
@@ -1362,10 +1561,12 @@ private fun FilePropertiesSheetContent(
     entry: FileEntry,
     workspaceRootPath: String,
     locale: Locale,
+    isRu: Boolean,
     dateFormatters: FileDateFormatters,
     checksumState: ChecksumState,
     onOpenFolder: () -> Unit,
     onShare: () -> Unit,
+    onUploadToRemote: (() -> Unit)?,
     onRename: () -> Unit,
     onArchive: () -> Unit,
     onExtract: () -> Unit,
@@ -1500,6 +1701,14 @@ private fun FilePropertiesSheetContent(
                     onClick = onShare
                 )
                 PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                if (onUploadToRemote != null) {
+                    SheetActionRow(
+                        icon = Icons.Outlined.CloudUpload,
+                        label = if (isRu) "Загрузить на сервер" else "Upload to remote",
+                        onClick = onUploadToRemote
+                    )
+                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                }
             }
 
             if (canExtract) {
@@ -1615,8 +1824,15 @@ private fun ChecksumSection(
                         color = PharosTheme.colors.danger,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onCompute) {
-                        Text(text = stringResource(R.string.files_checksum_retry))
+                    TextButton(
+                        onClick = onCompute,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.files_checksum_retry),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1702,33 +1918,59 @@ private fun NameEntryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = title) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text(text = fieldLabel) },
-                singleLine = true,
-                isError = showError,
-                supportingText = if (showError) {
-                    { Text(text = stringResource(R.string.files_dialog_name_invalid)) }
-                } else {
-                    null
-                },
-                modifier = Modifier.fillMaxWidth()
+        title = {
+            Text(
+                text = title,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = {
+                        Text(
+                            text = fieldLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    isError = showError,
+                    supportingText = if (showError) {
+                        { Text(text = stringResource(R.string.files_dialog_name_invalid)) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.files_dialog_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_dialog_cancel),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(trimmed) },
-                enabled = canConfirm
+                enabled = canConfirm,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = confirmLabel)
+                Text(
+                    text = confirmLabel,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1748,19 +1990,41 @@ private fun DeleteConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = title) },
-        text = { Text(text = stringResource(R.string.files_dialog_delete_body)) },
+        title = {
+            Text(
+                text = title,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(text = stringResource(R.string.files_dialog_delete_body))
+            }
+        },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = stringResource(R.string.files_dialog_cancel))
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_dialog_cancel),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
             TextButton(
                 onClick = onConfirm,
-                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger)
+                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.files_action_delete))
+                Text(
+                    text = stringResource(R.string.files_action_delete),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1769,6 +2033,9 @@ private fun DeleteConfirmDialog(
 @Composable
 private fun CreateArchiveDialog(
     entries: List<FileEntry>,
+    isBusy: Boolean,
+    onValidationError: () -> Unit,
+    onTogglePassphraseVisibility: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (name: String, format: ArchiveFormat, passphrase: CharArray?) -> Unit
 ) {
@@ -1784,38 +2051,93 @@ private fun CreateArchiveDialog(
     }
     var archiveName by remember(defaultBase) { mutableStateOf(defaultBase) }
     var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
-    var passphrase by remember { mutableStateOf("") }
+    var passphraseChars by remember { mutableStateOf(CharArray(0)) }
+    var confirmChars by remember { mutableStateOf(CharArray(0)) }
     var showPassphrase by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val shortError = stringResource(
+        R.string.files_vault_error_passphrase_short,
+        ArchiveEngine.MIN_PASSPHRASE_LENGTH
+    )
+    val mismatchError = stringResource(R.string.files_vault_error_passphrase_mismatch)
+    val invalidNameError = stringResource(R.string.files_dialog_name_invalid)
+
+    val clearSecrets: () -> Unit = {
+        passphraseChars.fill('\u0000')
+        confirmChars.fill('\u0000')
+        passphraseChars = CharArray(0)
+        confirmChars = CharArray(0)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            clearSecrets()
+        }
+    }
 
     val trimmedName = archiveName.trim()
     val hasInvalidName = archiveName.contains('/') || archiveName.contains('\\') ||
         archiveName.length > MAX_FILE_NAME_LENGTH || trimmedName == "." || trimmedName == ".."
     val needsPassphrase = format == ArchiveFormat.PHVAULT
-    val canConfirm = trimmedName.isNotEmpty() && !hasInvalidName &&
-        (!needsPassphrase || passphrase.isNotEmpty())
+    val passphraseTooShort = needsPassphrase && passphraseChars.isNotEmpty() &&
+        passphraseChars.size < ArchiveEngine.MIN_PASSPHRASE_LENGTH
+    val passphraseMismatch = needsPassphrase && confirmChars.isNotEmpty() &&
+        !passphraseChars.contentEquals(confirmChars)
+    val canAttemptConfirm = !isBusy && !submitted && trimmedName.isNotEmpty() && !hasInvalidName
+
+    val dismissSafely: () -> Unit = {
+        if (!isBusy) {
+            clearSecrets()
+            onDismiss()
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = {
-            passphrase = ""
-            onDismiss()
+        onDismissRequest = dismissSafely,
+        title = {
+            Text(
+                text = stringResource(R.string.files_dialog_archive_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         },
-        title = { Text(text = stringResource(R.string.files_dialog_archive_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
                 Text(
                     text = stringResource(R.string.files_dialog_archive_selected_count, entries.size),
                     style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 OutlinedTextField(
                     value = archiveName,
-                    onValueChange = { archiveName = it },
-                    label = { Text(text = stringResource(R.string.files_dialog_archive_name_label)) },
+                    onValueChange = {
+                        archiveName = it
+                        validationError = null
+                    },
+                    enabled = !isBusy && !submitted,
+                    label = {
+                        Text(
+                            text = stringResource(R.string.files_dialog_archive_name_label),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = if (needsPassphrase) ImeAction.Next else ImeAction.Done
+                    ),
                     isError = archiveName.isNotEmpty() && (trimmedName.isEmpty() || hasInvalidName),
                     supportingText = if (archiveName.isNotEmpty() && (trimmedName.isEmpty() || hasInvalidName)) {
-                        { Text(text = stringResource(R.string.files_dialog_name_invalid)) }
+                        { Text(text = invalidNameError) }
                     } else {
                         null
                     },
@@ -1826,7 +2148,9 @@ private fun CreateArchiveDialog(
                     Text(
                         text = stringResource(R.string.files_dialog_archive_format_label),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Row(
                         modifier = Modifier
@@ -1847,18 +2171,20 @@ private fun CreateArchiveDialog(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = PharosSpacing.minTouchTarget)
                                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                                     .background(
                                         if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent
                                     )
                                     .selectable(
                                         selected = isSelected,
+                                        enabled = !isBusy && !submitted,
                                         role = Role.RadioButton,
                                         onClick = {
                                             if (option != ArchiveFormat.PHVAULT) {
-                                                passphrase = ""
+                                                clearSecrets()
                                             }
+                                            validationError = null
                                             format = option
                                         }
                                     )
@@ -1876,6 +2202,7 @@ private fun CreateArchiveDialog(
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
                             }
@@ -1885,11 +2212,52 @@ private fun CreateArchiveDialog(
 
                 if (needsPassphrase) {
                     PassphraseField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
+                        value = String(passphraseChars),
+                        onValueChange = { next ->
+                            passphraseChars.fill('\u0000')
+                            passphraseChars = next.toCharArray()
+                            validationError = null
+                        },
                         label = stringResource(R.string.files_dialog_archive_passphrase_label),
                         visible = showPassphrase,
-                        onToggleVisible = { showPassphrase = !showPassphrase }
+                        enabled = !isBusy && !submitted,
+                        isError = passphraseTooShort || validationError == shortError,
+                        supportingText = if (passphraseTooShort || validationError == shortError) {
+                            shortError
+                        } else {
+                            stringResource(
+                                R.string.files_vault_passphrase_min_hint,
+                                ArchiveEngine.MIN_PASSPHRASE_LENGTH
+                            )
+                        },
+                        imeAction = ImeAction.Next,
+                        onToggleVisible = {
+                            onTogglePassphraseVisibility()
+                            showPassphrase = !showPassphrase
+                        }
+                    )
+
+                    PassphraseField(
+                        value = String(confirmChars),
+                        onValueChange = { next ->
+                            confirmChars.fill('\u0000')
+                            confirmChars = next.toCharArray()
+                            validationError = null
+                        },
+                        label = stringResource(R.string.files_vault_passphrase_confirm_label),
+                        visible = showPassphrase,
+                        enabled = !isBusy && !submitted,
+                        isError = passphraseMismatch || validationError == mismatchError,
+                        supportingText = if (passphraseMismatch || validationError == mismatchError) {
+                            mismatchError
+                        } else {
+                            null
+                        },
+                        imeAction = ImeAction.Done,
+                        onToggleVisible = {
+                            onTogglePassphraseVisibility()
+                            showPassphrase = !showPassphrase
+                        }
                     )
                 } else {
                     Text(
@@ -1898,28 +2266,68 @@ private fun CreateArchiveDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                if (isBusy) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(SpinnerSize),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.files_dialog_archive_confirm),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         },
         dismissButton = {
             TextButton(
-                onClick = {
-                    passphrase = ""
-                    onDismiss()
-                }
+                onClick = dismissSafely,
+                enabled = !isBusy,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.files_dialog_cancel))
+                Text(
+                    text = stringResource(R.string.files_dialog_cancel),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    val secret = if (needsPassphrase) passphrase.toCharArray() else null
-                    passphrase = ""
+                    if (isBusy || submitted) return@TextButton
+                    val error = when {
+                        trimmedName.isEmpty() || hasInvalidName -> invalidNameError
+                        needsPassphrase && passphraseChars.size < ArchiveEngine.MIN_PASSPHRASE_LENGTH -> shortError
+                        needsPassphrase && !passphraseChars.contentEquals(confirmChars) -> mismatchError
+                        else -> null
+                    }
+                    if (error != null) {
+                        validationError = error
+                        onValidationError()
+                        return@TextButton
+                    }
+                    submitted = true
+                    val secret = if (needsPassphrase) passphraseChars.copyOf() else null
+                    clearSecrets()
                     onConfirm(trimmedName, format, secret)
                 },
-                enabled = canConfirm
+                enabled = canAttemptConfirm,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.files_dialog_archive_confirm))
+                Text(
+                    text = stringResource(R.string.files_dialog_archive_confirm),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1928,54 +2336,99 @@ private fun CreateArchiveDialog(
 @Composable
 private fun ExtractVaultPassphraseDialog(
     entry: FileEntry,
+    isBusy: Boolean,
+    onTogglePassphraseVisibility: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
-    var passphrase by remember { mutableStateOf("") }
+    var passphraseChars by remember { mutableStateOf(CharArray(0)) }
     var visible by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
+
+    val clearSecret: () -> Unit = {
+        passphraseChars.fill('\u0000')
+        passphraseChars = CharArray(0)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            clearSecret()
+        }
+    }
+
+    val dismissSafely: () -> Unit = {
+        if (!isBusy) {
+            clearSecret()
+            onDismiss()
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = {
-            passphrase = ""
-            onDismiss()
+        onDismissRequest = dismissSafely,
+        title = {
+            Text(
+                text = stringResource(R.string.files_dialog_extract_vault_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         },
-        title = { Text(text = stringResource(R.string.files_dialog_extract_vault_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
                 Text(
                     text = stringResource(R.string.files_dialog_extract_vault_body, entry.name),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 PassphraseField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
+                    value = String(passphraseChars),
+                    onValueChange = { next ->
+                        passphraseChars.fill('\u0000')
+                        passphraseChars = next.toCharArray()
+                    },
                     label = stringResource(R.string.files_dialog_passphrase_label),
                     visible = visible,
-                    onToggleVisible = { visible = !visible }
+                    enabled = !isBusy && !submitted,
+                    imeAction = ImeAction.Done,
+                    onToggleVisible = {
+                        onTogglePassphraseVisibility()
+                        visible = !visible
+                    }
                 )
             }
         },
         dismissButton = {
             TextButton(
-                onClick = {
-                    passphrase = ""
-                    onDismiss()
-                }
+                onClick = dismissSafely,
+                enabled = !isBusy,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.files_dialog_cancel))
+                Text(
+                    text = stringResource(R.string.files_dialog_cancel),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    val secret = passphrase.toCharArray()
-                    passphrase = ""
+                    if (isBusy || submitted || passphraseChars.isEmpty()) return@TextButton
+                    submitted = true
+                    val secret = passphraseChars.copyOf()
+                    clearSecret()
                     onConfirm(secret)
                 },
-                enabled = passphrase.isNotEmpty()
+                enabled = !isBusy && !submitted && passphraseChars.isNotEmpty(),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.files_dialog_extract_confirm))
+                Text(
+                    text = stringResource(R.string.files_dialog_extract_confirm),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1987,16 +2440,46 @@ private fun PassphraseField(
     onValueChange: (String) -> Unit,
     label: String,
     visible: Boolean,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    supportingText: String? = null,
+    imeAction: ImeAction = ImeAction.Done,
     onToggleVisible: () -> Unit
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(text = label) },
+        enabled = enabled,
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         singleLine = true,
+        isError = isError,
+        supportingText = supportingText?.let { msg ->
+            {
+                Text(
+                    text = msg,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+            imeAction = imeAction
+        ),
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
-            IconButton(onClick = onToggleVisible) {
+            IconButton(
+                onClick = onToggleVisible,
+                enabled = enabled,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                     contentDescription = stringResource(
