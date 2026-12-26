@@ -14,6 +14,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.data.CalendarRepository
+import team.pharos.common.runCatchingCancellable
 
 object CalendarWidgetUpdater {
     const val ACTION_MIDNIGHT_REFRESH = "team.pharos.calendar.action.MIDNIGHT_WIDGET_REFRESH"
@@ -86,13 +87,13 @@ object CalendarWidgetUpdater {
         ) == PackageManager.PERMISSION_GRANTED
 
         val repository = CalendarRepository(context)
-        val calendars = runCatching { repository.loadCalendars() }.getOrDefault(emptyList())
+        val calendars = runCatchingCancellable { repository.loadCalendars() }.getOrDefault(emptyList())
         val visibleCalendarIds = calendars
             .filter { it.isVisible }
             .mapTo(HashSet()) { it.id }
         if (visibleCalendarIds.isEmpty()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             repository.loadAllEvents(
                 includeSystem = hasReadCalendar,
                 includeBirthdays = hasReadContacts

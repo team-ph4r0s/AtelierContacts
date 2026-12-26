@@ -66,11 +66,12 @@ private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
 private const val TIMER_PRESET_UID_PREFIX = "tp-"
 private const val TIMER_PRESET_UID_SUFFIX = "@pharos.local"
 
+private const val MAX_USER_MESSAGE_LENGTH = 240
 private val LAP_JSON_ENTRY_REGEX = Regex(
     """\{\s*"n"\s*:\s*(\d+)\s*,\s*"l"\s*:\s*(\d+)\s*,\s*"t"\s*:\s*(\d+)\s*}"""
 )
 private val TECHNICAL_JARGON_REGEX = Regex(
-    """(объектов:|снимок|в этой сборке|in this build|\b(OAuth|SAF|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\b)""",
+    """(объектов:|снимок|в этой сборке|in this build|/data/|/storage/|content://|\b(OAuth|SAF|E2EE|HLC|PBKDF2|PHAR02|PHCLK\d*|PHRK01|ATEL01|AES|GCM|SHA-256|KDF|UTF-8|WebDAV|SQLite|Exception|Throwable|IOException|IllegalArgument|SecurityException)\b)""",
     RegexOption.IGNORE_CASE
 )
 
@@ -110,9 +111,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private val timerActionGuard = KeyedActionGuard<Long>()
     private val timerPresetSaveGuard = IdempotentActionGuard()
     private val timerPresetDeleteGuard = KeyedActionGuard<Long>()
-    private val vaultExportGuard = IdempotentActionGuard()
-    private val vaultImportGuard = IdempotentActionGuard()
-    private val syncGuard = IdempotentActionGuard()
+    private val transferGuard = IdempotentActionGuard()
     private val auditClearGuard = IdempotentActionGuard()
 
     private val nextTimerId = AtomicLong(1L)
@@ -746,9 +745,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
-                vaultExportGuard.runOrSkip {
+                transferGuard.runOrSkip {
                     val outcome = runCatchingCancellable {
                         syncController.exportToSaf(uri, passphraseCopy)
                     }.getOrElse { Result.failure(it) }
@@ -762,6 +761,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun importVaultFromUri(uri: Uri, passphrase: CharArray) {
@@ -772,9 +772,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             postString(R.string.clock_msg_passphrase_required)
             return
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
-                vaultImportGuard.runOrSkip {
+                transferGuard.runOrSkip {
                     val outcome = runCatchingCancellable {
                         syncController.importFromSaf(uri, passphraseCopy)
                     }.getOrElse { Result.failure(it) }
@@ -793,6 +793,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun refreshSyncState(
@@ -847,9 +848,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             postString(R.string.clock_msg_passphrase_required)
             return
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
-                syncGuard.runOrSkip {
+                transferGuard.runOrSkip {
                     refreshSyncState(passphraseConfigured = true, isBusy = true)
                     val syncOutcome = runCatchingCancellable {
                         syncController.syncWithSafBridge(passphraseCopy)
@@ -917,6 +918,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 passphraseCopy.fill('\u0000')
             }
         }
+        job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
     }
 
     fun clearAuditLog() {
@@ -1202,7 +1204,12 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sanitizeUserMessage(raw: String, fallback: String): String {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+        if (trimmed.isEmpty() ||
+            trimmed.length > MAX_USER_MESSAGE_LENGTH ||
+            trimmed.contains('\n') ||
+            trimmed.contains('\r') ||
+            TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)
+        ) {
             return fallback
         }
         return trimmed

@@ -634,7 +634,12 @@ private fun PharosClockAppImpl(
                                     syncAfterPassphrase = true
                                     passphraseDialogMode = PassphraseDialogMode.SYNC
                                 } else {
-                                    viewModel.syncNowWithSaf(currentPassphrase.copyOf())
+                                    val syncCopy = currentPassphrase.copyOf()
+                                    try {
+                                        viewModel.syncNowWithSaf(syncCopy)
+                                    } finally {
+                                        syncCopy.fill('\u0000')
+                                    }
                                 }
                             }
                         },
@@ -943,33 +948,37 @@ private fun PharosClockAppImpl(
                     passphraseDialogMode = null
                     pendingVaultUri = null
                     syncAfterPassphrase = false
-                    when (activePassphraseMode) {
-                        PassphraseDialogMode.EXPORT_VAULT -> {
-                            if (targetUri != null) {
-                                viewModel.exportVaultToUri(targetUri, chars)
-                            } else {
-                                chars.fill('\u0000')
+                    try {
+                        when (activePassphraseMode) {
+                            PassphraseDialogMode.EXPORT_VAULT -> {
+                                if (targetUri != null) {
+                                    viewModel.exportVaultToUri(targetUri, chars)
+                                }
                             }
-                        }
-                        PassphraseDialogMode.IMPORT_VAULT -> {
-                            if (targetUri != null) {
-                                viewModel.importVaultFromUri(targetUri, chars)
-                            } else {
-                                chars.fill('\u0000')
+                            PassphraseDialogMode.IMPORT_VAULT -> {
+                                if (targetUri != null) {
+                                    viewModel.importVaultFromUri(targetUri, chars)
+                                }
                             }
-                        }
-                        PassphraseDialogMode.SYNC -> {
-                            syncPassphrase?.fill('\u0000')
-                            syncPassphrase = chars.copyOf()
-                            chars.fill('\u0000')
-                            viewModel.refreshSyncState(passphraseConfigured = true)
-                            if (shouldSyncNow) {
-                                val activePass = syncPassphrase
-                                if (activePass != null && activePass.isNotEmpty()) {
-                                    viewModel.syncNowWithSaf(activePass.copyOf())
+                            PassphraseDialogMode.SYNC -> {
+                                syncPassphrase?.fill('\u0000')
+                                syncPassphrase = chars.copyOf()
+                                viewModel.refreshSyncState(passphraseConfigured = true)
+                                if (shouldSyncNow) {
+                                    val activePass = syncPassphrase
+                                    if (activePass != null && activePass.isNotEmpty()) {
+                                        val syncCopy = activePass.copyOf()
+                                        try {
+                                            viewModel.syncNowWithSaf(syncCopy)
+                                        } finally {
+                                            syncCopy.fill('\u0000')
+                                        }
+                                    }
                                 }
                             }
                         }
+                    } finally {
+                        chars.fill('\u0000')
                     }
                 }
             )
@@ -1322,7 +1331,11 @@ private fun VaultPassphraseDialog(
                     val chars = passphrase.toCharArray()
                     passphrase = ""
                     confirmPassphrase = ""
-                    onConfirm(chars)
+                    try {
+                        onConfirm(chars)
+                    } finally {
+                        chars.fill('\u0000')
+                    }
                 }
             ) {
                 Text(stringResource(confirmRes))

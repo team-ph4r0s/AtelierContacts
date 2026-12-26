@@ -96,6 +96,7 @@ object ClockSyncCodec {
     private const val MAX_UID_BYTES: Int = 1_024
     private const val MAX_LABEL_BYTES: Int = 4 * 1024
     private const val MAX_DISMISS_MODE_BYTES: Int = 64
+    private const val MAX_RINGTONE_URI_BYTES: Int = 2 * 1024
     private const val MAX_ZONE_ID_BYTES: Int = 256
     private const val MAX_CITY_NAME_BYTES: Int = 1_024
     private const val MAX_SNOOZE_MINUTES: Int = 120
@@ -106,6 +107,7 @@ object ClockSyncCodec {
     private const val ENTITY_TYPE_TIMER_PRESET: String = "timer_preset"
 
     private val MAGIC_BYTES: ByteArray = MAGIC_TEXT.toByteArray(StandardCharsets.US_ASCII)
+    private val EXT1_MAGIC_BYTES: ByteArray = "EXT1".toByteArray(StandardCharsets.US_ASCII)
     private val VALID_DISMISS_MODES: Set<String> = DismissMode.entries.mapTo(HashSet()) { it.name }
 
     private val ALARM_COMPARATOR: Comparator<AlarmEntity> = compareBy(
@@ -115,7 +117,8 @@ object ClockSyncCodec {
         { it.minute },
         { it.label },
         { it.repeatDaysMask },
-        { it.updatedAtMillis }
+        { it.updatedAtMillis },
+        { it.ringtoneUri.orEmpty() }
     )
 
     private val WORLD_CLOCK_COMPARATOR: Comparator<WorldClockEntity> = compareBy(
@@ -129,7 +132,8 @@ object ClockSyncCodec {
     private val TIMER_PRESET_COMPARATOR: Comparator<TimerPresetEntity> = compareBy(
         { it.id },
         { it.durationSeconds },
-        { it.label }
+        { it.label },
+        { it.uid }
     )
 
     fun encode(snapshot: ClockSyncSnapshot): ByteArray {
@@ -164,6 +168,10 @@ object ClockSyncCodec {
         writer.writeInt(sortedPresets.size)
         for (preset in sortedPresets) {
             writeTimerPreset(writer, preset)
+        }
+
+        if (sortedAlarms.any { it.ringtoneUri != null } || sortedPresets.any { it.uid.isNotBlank() }) {
+            writeExtensions(writer, sortedAlarms, sortedPresets)
         }
 
         return writer.toByteArray()
@@ -204,6 +212,10 @@ object ClockSyncCodec {
         val timerPresets = ArrayList<TimerPresetEntity>(presetCount)
         repeat(presetCount) {
             timerPresets.add(readTimerPreset(reader))
+        }
+
+        if (reader.remaining() > 0) {
+            readExtensions(reader, alarms, timerPresets)
         }
 
         require(reader.remaining() == 0) { "Unexpected trailing bytes in clock snapshot" }
@@ -249,7 +261,8 @@ object ClockSyncCodec {
                             alarm.skipNextTriggerEpochMillis?.toString(),
                             hlc
                         ),
-                        "updatedAtMillis" to SyncFieldValue(alarm.updatedAtMillis.toString(), hlc)
+                        "updatedAtMillis" to SyncFieldValue(alarm.updatedAtMillis.toString(), hlc),
+                        "ringtoneUri" to optionalField(alarm.ringtoneUri, hlc)
                     ),
                     updatedHlc = hlc
                 )
@@ -549,6 +562,94 @@ object ClockSyncCodec {
             "Alarm skipNextTriggerEpochMillis must be non-negative"
         }
         require(alarm.updatedAtMillis >= 0L) { "Alarm updatedAtMillis must be non-negative" }
+        val ringtoneUri = alarm.ringtoneUri
+        if (ringtoneUri != null) {
+            require(ringtoneUri.toByteArray(StandardCharsets.UTF_8).size <= MAX_RINGTONE_URI_BYTES) {
+                "Alarm ringtoneUri exceeds maximum allowed size"
+            }
+            require(ringtoneUri.none { it.isISOControl() }) {
+                "Alarm ringtoneUri contains disallowed control characters"
+            }
+        }
+    }
+
+    private fun writeExtensions(
+        writer: BoundedBinaryWriter,
+        sortedAlarms: List<AlarmEntity>,
+        sortedPresets: List<TimerPresetEntity>
+    ) {
+        val ringtoneEntries = ArrayList<Pair<Int, String>>()
+        for (index in sortedAlarms.indices) {
+            val uri = sortedAlarms[index].ringtoneUri ?: continue
+            ringtoneEntries.add(index to uri)
+        }
+        val presetUidEntries = ArrayList<Pair<Int, String>>()
+        for (index in sortedPresets.indices) {
+            val uid = sortedPresets[index].uid
+            if (uid.isNotBlank()) {
+                presetUidEntries.add(index to uid)
+            }
+        }
+
+        writer.writeRawBytes(EXT1_MAGIC_BYTES)
+        writer.writeInt(ringtoneEntries.size)
+        for ((index, uri) in ringtoneEntries) {
+            writer.writeInt(index)
+            writer.writeString(uri, MAX_RINGTONE_URI_BYTES)
+        }
+        writer.writeInt(presetUidEntries.size)
+        for ((index, uid) in presetUidEntries) {
+            writer.writeInt(index)
+            writer.writeString(uid, MAX_UID_BYTES)
+        }
+    }
+
+    private fun readExtensions(
+        reader: BoundedBinaryReader,
+        alarms: MutableList<AlarmEntity>,
+        timerPresets: MutableList<TimerPresetEntity>
+    ) {
+        require(reader.remaining() >= EXT1_MAGIC_BYTES.size) {
+            "Unexpected trailing bytes in clock snapshot"
+        }
+        val extMagic = reader.readRawBytes(EXT1_MAGIC_BYTES.size)
+        require(extMagic.contentEquals(EXT1_MAGIC_BYTES)) {
+            "Unexpected trailing bytes in clock snapshot"
+        }
+
+        val ringtoneCount = reader.readInt()
+        require(ringtoneCount in 0..alarms.size) {
+            "Invalid alarm ringtone extension count: $ringtoneCount"
+        }
+        var lastAlarmIndex = -1
+        repeat(ringtoneCount) {
+            val alarmIndex = reader.readInt()
+            require(alarmIndex > lastAlarmIndex && alarmIndex < alarms.size) {
+                "Invalid alarm index in extension section"
+            }
+            val uri = reader.readString(MAX_RINGTONE_URI_BYTES)
+            require(uri.none { it.isISOControl() }) {
+                "Alarm ringtoneUri contains disallowed control characters"
+            }
+            alarms[alarmIndex] = alarms[alarmIndex].copy(ringtoneUri = uri)
+            lastAlarmIndex = alarmIndex
+        }
+
+        val presetUidCount = reader.readInt()
+        require(presetUidCount in 0..timerPresets.size) {
+            "Invalid timer preset uid extension count: $presetUidCount"
+        }
+        var lastPresetIndex = -1
+        repeat(presetUidCount) {
+            val presetIndex = reader.readInt()
+            require(presetIndex > lastPresetIndex && presetIndex < timerPresets.size) {
+                "Invalid timer preset index in extension section"
+            }
+            val uid = reader.readString(MAX_UID_BYTES)
+            require(uid.isNotBlank()) { "Timer preset uid must not be blank" }
+            timerPresets[presetIndex] = timerPresets[presetIndex].copy(uid = uid)
+            lastPresetIndex = presetIndex
+        }
     }
 
     private fun validateWorldClock(city: WorldClockEntity) {
@@ -589,6 +690,10 @@ object ClockSyncCodec {
         if (skipNext != null && skipNext < 0L) return null
         val updatedAtMillis = entity.readField("updatedAtMillis")?.toLongOrNull() ?: 0L
         if (updatedAtMillis < 0L) return null
+        val ringtoneUri = entity.readField("ringtoneUri")?.takeIf { candidate ->
+            candidate.toByteArray(StandardCharsets.UTF_8).size <= MAX_RINGTONE_URI_BYTES &&
+                candidate.none { it.isISOControl() }
+        }
 
         return AlarmEntity(
             id = id,
@@ -603,7 +708,8 @@ object ClockSyncCodec {
             snoozeMinutes = snoozeMinutes,
             dismissMode = dismissMode,
             skipNextTriggerEpochMillis = skipNext,
-            updatedAtMillis = updatedAtMillis
+            updatedAtMillis = updatedAtMillis,
+            ringtoneUri = ringtoneUri
         )
     }
 
@@ -815,23 +921,11 @@ class ClockSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) {
-                localized("Файл резервной копии пуст", "Backup file is empty")
-            }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                localized(
-                    "Размер резервной копии превышает допустимый предел",
-                    "Backup file exceeds maximum allowed size"
-                )
-            }
+            require(bytes.isNotEmpty()) { localizedEmptyBackupError() }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) { localizedSizeExceededError() }
             require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException(
-                    localized(
-                        "Неподдерживаемый формат резервной копии",
-                        "Unsupported backup format"
-                    )
-                )
+                throw DecryptionAuthException(localizedUnsupportedFormatError())
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             ClockSyncCodec.decode(plainBytes)
@@ -879,7 +973,7 @@ class ClockSyncController(
             require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = decryptVaultStream(inputStream, passphraseCopy)
             val restoredCount = restoreSnapshot(snapshot)
-            AlarmScheduler.rescheduleAllEnabled(appContext)
+            runCatchingCancellable { AlarmScheduler.rescheduleAllEnabled(appContext) }
             Result.success(restoredCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -923,16 +1017,10 @@ class ClockSyncController(
     suspend fun importFromSaf(uri: Uri, passphrase: CharArray): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         try {
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(
-                    IOException(
-                        localized(
-                            "Не удалось открыть выбранный файл",
-                            "Unable to open selected file"
-                        )
-                    )
-                )
+                ?: return@withContext Result.failure(IOException(localizedUnableToOpenFileError()))
 
             inputStream.use { stream ->
                 importEncryptedVault(passphraseCopy, stream)
@@ -997,7 +1085,7 @@ class ClockSyncController(
                         deletedTimerPresetUids = deletedTimerPresetUids,
                         deletedTimerPresetSignatures = deletedTimerPresetSignatures
                     )
-                    AlarmScheduler.rescheduleAllEnabled(appContext)
+                    runCatchingCancellable { AlarmScheduler.rescheduleAllEnabled(appContext) }
                     saveLastSyncEpochMillis(System.currentTimeMillis())
                     if (!rawResult.snapshotHash.isNullOrBlank()) {
                         saveLastSnapshotHash(rawResult.snapshotHash)
@@ -1100,7 +1188,7 @@ class ClockSyncController(
     }
 
     fun observeAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): Flow<List<NetworkAuditEntry>> {
-        runCatching { PersistentNetworkAudit.getOrCreate(appContext) }
+        runCatchingCancellable { PersistentNetworkAudit.getOrCreate(appContext) }
         val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
         return syncDao().observeAuditLog(safeLimit).map { rows ->
             rows.map(NetworkAuditLogEntity::toAuditEntry)
@@ -1143,13 +1231,13 @@ class ClockSyncController(
     fun getSavedSafFolderUri(): Uri? {
         val raw = prefs.getString(KEY_SAF_FOLDER_URI, null)?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        return runCatching { Uri.parse(raw) }.getOrNull()
+        return runCatchingCancellable { Uri.parse(raw) }.getOrNull()
     }
 
     fun saveSafFolderUri(uri: Uri?) {
         val previous = getSavedSafFolderUri()
         if (previous != null && previous != uri) {
-            runCatching { ProtonDriveSafBridge.releaseFolderPermission(appContext, previous) }
+            runCatchingCancellable { ProtonDriveSafBridge.releaseFolderPermission(appContext, previous) }
         }
 
         if (uri == null) {
@@ -1162,7 +1250,7 @@ class ClockSyncController(
             return
         }
 
-        runCatching { ProtonDriveSafBridge.persistFolderPermission(appContext, uri) }
+        runCatchingCancellable { ProtonDriveSafBridge.persistFolderPermission(appContext, uri) }
         prefs.edit {
             putString(KEY_SAF_FOLDER_URI, uri.toString())
             putString(KEY_PROVIDER_TYPE, SyncProviderType.PROTON_DRIVE_BRIDGE.name)
@@ -1445,33 +1533,34 @@ class ClockSyncController(
     ): ClockSyncSnapshot {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Файл резервной копии повреждён или неполный",
-                    "Backup file is incomplete or damaged"
-                )
-            )
+            throw DecryptionAuthException(localizedIncompleteBackupError())
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Неподдерживаемый формат резервной копии",
-                    "Unsupported backup format"
-                )
-            )
+            throw DecryptionAuthException(localizedUnsupportedFormatError())
         }
 
+        val boundedInput = BoundedInputStream(inputStream, MAX_VAULT_BYTES - PHAR02_MAGIC.size)
         val combinedInput = SequenceInputStream(
             ByteArrayInputStream(headerMagic),
-            BoundedInputStream(inputStream, MAX_VAULT_BYTES - PHAR02_MAGIC.size)
+            boundedInput
         )
         val plainOutput = BoundedByteArrayOutputStream(ClockSyncCodec.MAX_PAYLOAD_BYTES)
         var plainBytes = ByteArray(0)
         val passphraseCopy = passphrase.copyOf()
         return try {
-            PharosVaultStream.decryptStream(combinedInput, plainOutput, passphraseCopy)
+            PharosVaultStream.decryptStream(
+                input = combinedInput,
+                output = plainOutput,
+                password = passphraseCopy,
+                maxPlaintextBytes = ClockSyncCodec.MAX_PAYLOAD_BYTES.toLong()
+            )
             plainBytes = plainOutput.toByteArray()
             ClockSyncCodec.decode(plainBytes)
+        } catch (error: DecryptionAuthException) {
+            if (boundedInput.limitExceeded || plainOutput.limitExceeded) {
+                throw IOException(localizedSizeExceededError(), error)
+            }
+            throw error
         } finally {
             plainBytes.fill(0)
             plainOutput.wipe()
@@ -1506,7 +1595,7 @@ class ClockSyncController(
                 "Couldn't reach the sync service. Check your connection and try again."
             )
             SyncFailureReason.STORAGE_ERROR -> localizedStorageError()
-            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
+            SyncFailureReason.UNKNOWN -> localizedDefaultSyncFailure()
         }
         return failure.copy(message = message)
     }
@@ -1515,49 +1604,64 @@ class ClockSyncController(
         val raw = skipped.reason.trim()
         val lower = raw.lowercase(Locale.ROOT)
         val message = when {
-            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+            raw in knownSafeVaultMessages(isRussianLocale()) -> raw
+            "passphrase" in lower -> localizedPassphraseRequired()
+            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
+            else -> localized(
                 "Синхронизация пропущена",
                 "Sync skipped"
             )
-            "passphrase" in lower -> localizedPassphraseRequired()
-            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
-            else -> raw
         }
         return if (message == skipped.reason) skipped else skipped.copy(reason = message)
     }
 
-    private fun sanitizeUnknownFailureMessage(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
-            return localizedDefaultSyncFailure()
-        }
-        return trimmed
-    }
-
     private fun localizeVaultError(error: Exception, isExport: Boolean): Exception {
+        val isRussian = isRussianLocale()
         val raw = error.message?.trim().orEmpty()
-        if (raw.isNotEmpty() && !TECHNICAL_JARGON_REGEX.containsMatchIn(raw) &&
+        if (raw.isNotEmpty() &&
+            raw in knownSafeVaultMessages(isRussian) &&
             (error is DecryptionAuthException || error is IllegalArgumentException || error is IOException)
         ) {
-            return error
+            return when (error) {
+                is DecryptionAuthException -> DecryptionAuthException(raw)
+                is IllegalArgumentException -> IllegalArgumentException(raw)
+                else -> IOException(raw)
+            }
         }
-        val safeMessage = when {
-            error is DecryptionAuthException -> localized(
-                "Не удалось открыть резервную копию. Проверьте парольную фразу и файл.",
-                "Couldn't open the backup. Check your passphrase and file."
+        return when {
+            error is DecryptionAuthException -> DecryptionAuthException(
+                localized(
+                    isRussian,
+                    "Не удалось открыть резервную копию. Проверьте парольную фразу и файл.",
+                    "Couldn't open the backup. Check your passphrase and file."
+                )
             )
-            error is SecurityException -> localizedFolderRevokedError()
-            isExport -> localized(
-                "Не удалось сохранить резервную копию.",
-                "Couldn't save the backup file."
+            error is SecurityException -> IOException(localizedFolderRevokedError(isRussian))
+            isExport -> IOException(
+                localized(
+                    isRussian,
+                    "Не удалось сохранить резервную копию.",
+                    "Couldn't save the backup file."
+                )
             )
-            else -> localized(
-                "Не удалось восстановить данные из резервной копии.",
-                "Couldn't restore data from the backup file."
+            else -> IOException(
+                localized(
+                    isRussian,
+                    "Не удалось восстановить данные из резервной копии.",
+                    "Couldn't restore data from the backup file."
+                )
             )
         }
-        return IOException(safeMessage)
     }
+
+    private fun knownSafeVaultMessages(isRussian: Boolean): Set<String> = setOf(
+        localizedPassphraseRequired(isRussian),
+        localizedEmptyBackupError(isRussian),
+        localizedSizeExceededError(isRussian),
+        localizedUnsupportedFormatError(isRussian),
+        localizedIncompleteBackupError(isRussian),
+        localizedUnableToOpenFileError(isRussian)
+    )
 
     private suspend fun persistSafConfigCheckpoint(
         folderUri: Uri,
@@ -1620,27 +1724,63 @@ class ClockSyncController(
     private fun normalizeLabelKey(label: String): String =
         label.trim().lowercase(Locale.ROOT)
 
-    private fun localizedPassphraseRequired(): String = localized(
+    private fun localizedEmptyBackupError(isRussian: Boolean = isRussianLocale()): String =
+        localized(isRussian, "Файл резервной копии пуст", "Backup file is empty")
+
+    private fun localizedSizeExceededError(isRussian: Boolean = isRussianLocale()): String =
+        localized(
+            isRussian,
+            "Размер резервной копии превышает допустимый предел",
+            "Backup file exceeds maximum allowed size"
+        )
+
+    private fun localizedUnsupportedFormatError(isRussian: Boolean = isRussianLocale()): String =
+        localized(
+            isRussian,
+            "Неподдерживаемый формат резервной копии",
+            "Unsupported backup format"
+        )
+
+    private fun localizedIncompleteBackupError(isRussian: Boolean = isRussianLocale()): String =
+        localized(
+            isRussian,
+            "Файл резервной копии повреждён или неполный",
+            "Backup file is incomplete or damaged"
+        )
+
+    private fun localizedUnableToOpenFileError(isRussian: Boolean = isRussianLocale()): String =
+        localized(
+            isRussian,
+            "Не удалось открыть выбранный файл",
+            "Unable to open selected file"
+        )
+
+    private fun localizedPassphraseRequired(isRussian: Boolean = isRussianLocale()): String = localized(
+        isRussian,
         "Для синхронизации нужна парольная фраза",
         "Sync passphrase is required"
     )
 
-    private fun localizedFolderNotSelected(): String = localized(
+    private fun localizedFolderNotSelected(isRussian: Boolean = isRussianLocale()): String = localized(
+        isRussian,
         "Папка синхронизации не выбрана",
         "Sync folder is not selected"
     )
 
-    private fun localizedStorageError(): String = localized(
+    private fun localizedStorageError(isRussian: Boolean = isRussianLocale()): String = localized(
+        isRussian,
         "Нет доступа к папке. Выберите папку синхронизации снова.",
         "Folder access is missing. Choose the sync folder again."
     )
 
-    private fun localizedFolderRevokedError(): String = localized(
+    private fun localizedFolderRevokedError(isRussian: Boolean = isRussianLocale()): String = localized(
+        isRussian,
         "Доступ к папке отозван. Выберите папку синхронизации снова.",
         "Folder access was removed. Choose the sync folder again."
     )
 
-    private fun localizedDefaultSyncFailure(): String = localized(
+    private fun localizedDefaultSyncFailure(isRussian: Boolean = isRussianLocale()): String = localized(
+        isRussian,
         "Не удалось завершить синхронизацию. Попробуйте снова.",
         "Sync didn't finish. Please try again."
     )
@@ -1649,7 +1789,10 @@ class ClockSyncController(
         Locale.getDefault().language == "ru"
 
     private fun localized(ru: String, en: String): String =
-        if (isRussianLocale()) ru else en
+        localized(isRussianLocale(), ru, en)
+
+    private fun localized(isRussian: Boolean, ru: String, en: String): String =
+        if (isRussian) ru else en
 
     private fun parseAllowedProvider(raw: String): SyncProviderType? {
         val parsed = SyncProviderType.entries.firstOrNull { it.name == raw } ?: return null
@@ -1667,6 +1810,8 @@ class ClockSyncController(
         private val maxBytes: Long
     ) : InputStream() {
         private var readBytes: Long = 0L
+        var limitExceeded: Boolean = false
+            private set
 
         override fun read(): Int {
             val value = delegate.read()
@@ -1687,6 +1832,7 @@ class ClockSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
+                limitExceeded = true
                 throw IOException(
                     if (Locale.getDefault().language == "ru") {
                         "Размер резервной копии превышает допустимый предел"
@@ -1699,6 +1845,9 @@ class ClockSyncController(
     }
 
     private class BoundedByteArrayOutputStream(private val maxBytes: Int) : ByteArrayOutputStream() {
+        var limitExceeded: Boolean = false
+            private set
+
         override fun write(b: Int) {
             ensureRoom(1)
             super.write(b)
@@ -1716,6 +1865,7 @@ class ClockSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
+                limitExceeded = true
                 throw IOException(
                     if (Locale.getDefault().language == "ru") {
                         "Размер резервной копии превышает допустимый предел"
@@ -1736,10 +1886,6 @@ class ClockSyncController(
 
         private const val FLAVOR_OFFLINE: String = "offline"
         private const val DEFAULT_INTERVAL_MINUTES: Int = 60
-        private val TECHNICAL_JARGON_REGEX = Regex(
-            "\\b(SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
-            RegexOption.IGNORE_CASE
-        )
         private val PHAR02_MAGIC: ByteArray = "PHAR02".toByteArray(Charsets.US_ASCII)
 
         private const val PREFS_NAME: String = "pharos_clock_sync_prefs"

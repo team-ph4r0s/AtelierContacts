@@ -90,6 +90,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.calendar.BuildConfig
@@ -99,6 +100,7 @@ import team.pharos.calendar.core.CalendarSource
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.IcsCodec
 import team.pharos.calendar.core.humanSummary
+import team.pharos.common.SafFileHelper
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -108,6 +110,7 @@ import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.interop.PharosInteropRouter
 
 private const val SHARED_DIR_NAME = "shared"
+private const val SHARED_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
 private const val FALLBACK_ICS_BASE_NAME = "event"
 private const val ICS_EXTENSION = ".ics"
 private const val ICS_MIME_TYPE = "text/calendar"
@@ -295,28 +298,38 @@ fun EventDetailSheetContent(
                 if (isSharing) return@EventActionBar
                 haptics.tick()
                 isSharing = true
-                val appContext = context.applicationContext
+                val appContext = context.applicationContext ?: context
                 scope.launch {
-                    val result = try {
-                        writeEventIcsForShare(appContext, event)
+                    var targetFile: File? = null
+                    var shared = false
+                    try {
+                        val result = writeEventIcsForShare(appContext, event)
+                        result.fold(
+                            onSuccess = { prepared ->
+                                targetFile = prepared.file
+                                shared = launchIcsShareChooser(
+                                    context = context,
+                                    uri = prepared.uri,
+                                    subject = titleText,
+                                    chooserTitle = shareChooserTitle,
+                                    errorMessage = shareFailedMessage,
+                                    onShowMessage = onShowMessage
+                                )
+                            },
+                            onFailure = {
+                                onShowMessage(shareFailedMessage)
+                            }
+                        )
                     } finally {
                         isSharing = false
-                    }
-                    result.fold(
-                        onSuccess = { uri ->
-                            launchIcsShareChooser(
-                                context = context,
-                                uri = uri,
-                                subject = titleText,
-                                chooserTitle = shareChooserTitle,
-                                errorMessage = shareFailedMessage,
-                                onShowMessage = onShowMessage
-                            )
-                        },
-                        onFailure = {
-                            onShowMessage(shareFailedMessage)
+                        if (!shared) {
+                            targetFile?.let { file ->
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    runCatching { file.delete() }
+                                }
+                            }
                         }
-                    )
+                    }
                 }
             },
             onEdit = { onEdit(event) },
@@ -1146,30 +1159,48 @@ private fun String.titleCaseFirst(locale: Locale): String = replaceFirstChar { c
     if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
 }
 
+private data class PreparedIcsShare(
+    val file: File,
+    val uri: Uri
+)
+
 private suspend fun writeEventIcsForShare(
     context: Context,
     event: CalendarEvent
-): Result<Uri> = withContext(Dispatchers.IO) {
+): Result<PreparedIcsShare> = withContext(Dispatchers.IO) {
+    var targetFile: File? = null
+    var prepared = false
     try {
         val payload = IcsCodec.serialize(listOf(event))
         val sharedDir = File(context.cacheDir, SHARED_DIR_NAME)
-        if (!sharedDir.exists() && !sharedDir.mkdirs()) {
+        if (!sharedDir.exists() && !sharedDir.mkdirs() && !sharedDir.isDirectory) {
             return@withContext Result.failure(IOException("Unable to create shared cache directory"))
         }
+        runCatching {
+            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CACHE_MAX_AGE_MS)
+        }
         val canonicalDir = sharedDir.canonicalFile
-        val targetFile = File(canonicalDir, sanitizeIcsFileName(event.title)).canonicalFile
+        val resolvedTarget = File(canonicalDir, sanitizeIcsFileName(event.title)).canonicalFile
         val expectedPrefix = canonicalDir.path + File.separator
-        if (!targetFile.path.startsWith(expectedPrefix)) {
+        if (!resolvedTarget.path.startsWith(expectedPrefix)) {
             return@withContext Result.failure(SecurityException("Resolved ICS path escapes shared directory"))
         }
-        targetFile.writeBytes(payload)
+        targetFile = resolvedTarget
+        resolvedTarget.writeBytes(payload)
         val authority = "${BuildConfig.APPLICATION_ID}.fileprovider"
-        val uri = FileProvider.getUriForFile(context, authority, targetFile)
-        Result.success(uri)
+        val uri = FileProvider.getUriForFile(context, authority, resolvedTarget)
+        prepared = true
+        Result.success(PreparedIcsShare(file = resolvedTarget, uri = uri))
     } catch (ce: CancellationException) {
         throw ce
     } catch (ex: Exception) {
         Result.failure(ex)
+    } finally {
+        if (!prepared) {
+            targetFile?.let { file ->
+                runCatching { file.delete() }
+            }
+        }
     }
 }
 
@@ -1190,7 +1221,7 @@ private fun launchIcsShareChooser(
     chooserTitle: String,
     errorMessage: String,
     onShowMessage: (String) -> Unit
-) {
+): Boolean {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = ICS_MIME_TYPE
         putExtra(Intent.EXTRA_STREAM, uri)
@@ -1201,11 +1232,11 @@ private fun launchIcsShareChooser(
     val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching {
+    return runCatching {
         context.startActivity(chooser)
     }.onFailure {
         onShowMessage(errorMessage)
-    }
+    }.isSuccess
 }
 
 private fun copyTextToClipboard(

@@ -31,6 +31,7 @@ import team.pharos.calendar.data.LocalCalendarEntity
 import team.pharos.calendar.data.PharosCalendarDao
 import team.pharos.calendar.data.PharosCalendarDatabase
 import team.pharos.calendar.reminder.CalendarReminderScheduler
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
@@ -856,23 +857,11 @@ class CalendarSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) {
-                localized("Файл резервной копии пуст", "Backup file is empty")
-            }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                localized(
-                    "Размер резервной копии превышает допустимый предел",
-                    "Backup file exceeds maximum allowed size"
-                )
-            }
+            require(bytes.isNotEmpty()) { localizedEmptyBackupError() }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) { localizedSizeExceededError() }
             require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException(
-                    localized(
-                        "Неподдерживаемый формат резервной копии",
-                        "Unsupported backup format"
-                    )
-                )
+                throw DecryptionAuthException(localizedUnsupportedFormatError())
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             CalendarSyncCodec.decode(plainBytes)
@@ -898,11 +887,12 @@ class CalendarSyncController(
                 output = outputStream,
                 password = passphraseCopy
             )
+            plainBytes.fill(0)
             Result.success(snapshot.totalItemCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = true))
         } finally {
             plainBytes.fill(0)
             passphraseCopy.fill('\u0000')
@@ -924,7 +914,7 @@ class CalendarSyncController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = false))
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -933,31 +923,33 @@ class CalendarSyncController(
 
     suspend fun exportToSaf(uri: Uri, passphrase: CharArray): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
+        val encryptedOutput = BoundedByteArrayOutputStream(MAX_VAULT_BYTES.toInt())
+        var encryptedBytes = ByteArray(0)
         try {
-            val resolver = appContext.contentResolver
-            val outputStream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (_: IllegalArgumentException) {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: UnsupportedOperationException) {
-                resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(
-                IOException(
-                    localized(
-                        "Не удалось открыть выбранный файл для записи",
-                        "Unable to open destination file"
-                    )
-                )
-            )
-
-            outputStream.use { stream ->
-                exportEncryptedVault(passphraseCopy, stream)
+            val exportedCount = exportEncryptedVault(passphraseCopy, encryptedOutput).getOrElse { error ->
+                val safeError = if (error is Exception) {
+                    localizeVaultError(error, isExport = true)
+                } else {
+                    IOException(localizedVaultSaveFailure())
+                }
+                return@withContext Result.failure(safeError)
             }
+            encryptedBytes = encryptedOutput.toByteArray()
+            encryptedOutput.wipe()
+
+            val outputStream = SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri)
+            outputStream.use { stream ->
+                stream.write(encryptedBytes)
+                stream.flush()
+            }
+            Result.success(exportedCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = true))
         } finally {
+            encryptedBytes.fill(0)
+            encryptedOutput.wipe()
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }
@@ -969,12 +961,7 @@ class CalendarSyncController(
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
                 ?: return@withContext Result.failure(
-                    IOException(
-                        localized(
-                            "Не удалось открыть выбранный файл",
-                            "Unable to open selected file"
-                        )
-                    )
+                    IOException(localizedUnableToOpenFileError())
                 )
 
             inputStream.use { stream ->
@@ -983,7 +970,7 @@ class CalendarSyncController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = false))
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -1357,9 +1344,13 @@ class CalendarSyncController(
                 }
 
                 val savedId = if (matchedLocal != null) {
+                    val resolvedUid = calendar.uid.trim().ifEmpty {
+                        matchedLocal.uid.trim().ifEmpty { "cal-${UUID.randomUUID()}@pharos.local" }
+                    }
                     val updatedCalendar = calendar.copy(
                         id = matchedLocal.id,
-                        isDefault = matchedLocal.isDefault || calendar.isDefault
+                        isDefault = matchedLocal.isDefault || calendar.isDefault,
+                        uid = resolvedUid
                     )
                     if (updatedCalendar != matchedLocal) {
                         dao.updateCalendar(updatedCalendar)
@@ -1487,9 +1478,13 @@ class CalendarSyncController(
                 }
 
                 val savedId = if (matchedLocal != null) {
+                    val resolvedUid = template.uid.trim().ifEmpty {
+                        matchedLocal.uid.trim().ifEmpty { "tpl-${UUID.randomUUID()}@pharos.local" }
+                    }
                     val updatedTemplate = template.copy(
                         id = matchedLocal.id,
-                        calendarId = targetCalendarId
+                        calendarId = targetCalendarId,
+                        uid = resolvedUid
                     )
                     if (updatedTemplate != matchedLocal) {
                         dao.updateTemplate(updatedTemplate)
@@ -1523,20 +1518,10 @@ class CalendarSyncController(
     ): CalendarSyncSnapshot {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Файл резервной копии повреждён или неполный",
-                    "Backup file is incomplete or damaged"
-                )
-            )
+            throw DecryptionAuthException(localizedIncompleteBackupError())
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException(
-                localized(
-                    "Неподдерживаемый формат резервной копии",
-                    "Unsupported backup format"
-                )
-            )
+            throw DecryptionAuthException(localizedUnsupportedFormatError())
         }
 
         val combinedInput = SequenceInputStream(
@@ -1652,10 +1637,8 @@ class CalendarSyncController(
         }
     }
 
-    private fun localizedPassphraseRequired(): String = localized(
-        "Для синхронизации нужна парольная фраза",
-        "Sync passphrase is required"
-    )
+    private fun localizedPassphraseRequired(): String =
+        localizedPassphraseRequired(isRussianLocale())
 
     private fun localizedFolderNotSelected(): String = localized(
         "Папка синхронизации не выбрана",
@@ -1667,21 +1650,16 @@ class CalendarSyncController(
         "Folder access is missing. Choose the sync folder again."
     )
 
-    private fun localizedFolderRevokedError(): String = localized(
-        "Доступ к папке отозван. Выберите папку синхронизации снова.",
-        "Folder access was removed. Choose the sync folder again."
-    )
+    private fun localizedFolderRevokedError(): String =
+        localizedFolderRevokedError(isRussianLocale())
 
     private fun localizedDefaultSyncFailure(): String = localized(
         "Не удалось завершить синхронизацию. Попробуйте снова.",
         "Sync didn't finish. Please try again."
     )
 
-    private fun isRussianLocale(): Boolean =
-        Locale.getDefault().language == "ru"
-
     private fun localized(ru: String, en: String): String =
-        if (isRussianLocale()) ru else en
+        localized(isRussianLocale(), ru, en)
 
     private fun parseAllowedProvider(raw: String): SyncProviderType? {
         val parsed = SyncProviderType.entries.firstOrNull { it.name == raw } ?: return null
@@ -1719,13 +1697,7 @@ class CalendarSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
-                throw IOException(
-                    if (Locale.getDefault().language == "ru") {
-                        "Размер резервной копии превышает допустимый предел"
-                    } else {
-                        "Backup file exceeds maximum allowed size"
-                    }
-                )
+                throw IOException(localizedSizeExceededError())
             }
         }
     }
@@ -1748,13 +1720,7 @@ class CalendarSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
-                throw IOException(
-                    if (Locale.getDefault().language == "ru") {
-                        "Размер резервной копии превышает допустимый предел"
-                    } else {
-                        "Backup file exceeds maximum allowed size"
-                    }
-                )
+                throw IOException(localizedSizeExceededError())
             }
         }
     }
@@ -1782,6 +1748,112 @@ class CalendarSyncController(
         private const val KEY_LAST_SYNC_MILLIS: String = "last_sync_millis"
         private const val KEY_LAST_SNAPSHOT_HASH: String = "last_snapshot_hash"
         private const val KEY_DEVICE_ID: String = "device_id"
+
+        internal fun localizeVaultError(
+            error: Exception,
+            isExport: Boolean,
+            isRussian: Boolean = isRussianLocale()
+        ): Exception {
+            val raw = error.message?.trim().orEmpty()
+            if (raw.isNotEmpty() &&
+                raw in knownSafeVaultMessages(isRussian) &&
+                (error is DecryptionAuthException || error is IllegalArgumentException || error is IOException)
+            ) {
+                return error
+            }
+            val safeMessage = when {
+                error is DecryptionAuthException -> localizedVaultOpenFailure(isRussian)
+                error is SecurityException -> localizedFolderRevokedError(isRussian)
+                isExport -> localizedVaultSaveFailure(isRussian)
+                else -> localizedVaultRestoreFailure(isRussian)
+            }
+            return IOException(safeMessage)
+        }
+
+        private fun knownSafeVaultMessages(isRussian: Boolean): Set<String> = setOf(
+            localizedPassphraseRequired(isRussian),
+            localizedEmptyBackupError(isRussian),
+            localizedSizeExceededError(isRussian),
+            localizedUnsupportedFormatError(isRussian),
+            localizedIncompleteBackupError(isRussian),
+            localizedUnableToOpenFileError(isRussian),
+            localizedFolderRevokedError(isRussian),
+            localizedVaultOpenFailure(isRussian),
+            localizedVaultSaveFailure(isRussian),
+            localizedVaultRestoreFailure(isRussian)
+        )
+
+        private fun localizedPassphraseRequired(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Для синхронизации нужна парольная фраза",
+                "Sync passphrase is required"
+            )
+
+        private fun localizedFolderRevokedError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Доступ к папке отозван. Выберите папку синхронизации снова.",
+                "Folder access was removed. Choose the sync folder again."
+            )
+
+        private fun localizedEmptyBackupError(isRussian: Boolean = isRussianLocale()): String =
+            localized(isRussian, "Файл резервной копии пуст", "Backup file is empty")
+
+        private fun localizedSizeExceededError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Размер резервной копии превышает допустимый предел",
+                "Backup file exceeds maximum allowed size"
+            )
+
+        private fun localizedUnsupportedFormatError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Неподдерживаемый формат резервной копии",
+                "Unsupported backup format"
+            )
+
+        private fun localizedIncompleteBackupError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Файл резервной копии повреждён или неполный",
+                "Backup file is incomplete or damaged"
+            )
+
+        private fun localizedUnableToOpenFileError(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Не удалось открыть выбранный файл",
+                "Unable to open selected file"
+            )
+
+        private fun localizedVaultOpenFailure(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Не удалось открыть резервную копию. Проверьте парольную фразу и файл.",
+                "Couldn't open the backup. Check your passphrase and file."
+            )
+
+        private fun localizedVaultSaveFailure(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Не удалось сохранить резервную копию.",
+                "Couldn't save the backup file."
+            )
+
+        private fun localizedVaultRestoreFailure(isRussian: Boolean = isRussianLocale()): String =
+            localized(
+                isRussian,
+                "Не удалось восстановить данные из резервной копии.",
+                "Couldn't restore data from the backup file."
+            )
+
+        private fun isRussianLocale(): Boolean =
+            Locale.getDefault().language == "ru"
+
+        private fun localized(isRussian: Boolean, ru: String, en: String): String =
+            if (isRussian) ru else en
 
         private fun hasPhar02Header(bytes: ByteArray): Boolean {
             if (bytes.size < PHAR02_MAGIC.size) return false
