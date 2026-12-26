@@ -236,7 +236,9 @@ fun PharosCalendarApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     pendingDeepLink: PharosDeepLink? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val legacyEvent = remember(pendingDeepLink) {
         pendingDeepLink?.let { DeepLinkEvent.next(it) }
@@ -251,7 +253,9 @@ fun PharosCalendarApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = legacyEvent,
-        onDeepLinkConsumed = { onDeepLinkConsumed() }
+        onDeepLinkConsumed = { onDeepLinkConsumed() },
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -266,7 +270,9 @@ fun PharosCalendarApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     PharosCalendarAppImpl(
         viewModel = viewModel,
@@ -278,7 +284,9 @@ fun PharosCalendarApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = deepLinkEvent,
-        onDeepLinkConsumed = onDeepLinkConsumed
+        onDeepLinkConsumed = onDeepLinkConsumed,
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -294,7 +302,9 @@ private fun PharosCalendarAppImpl(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -849,6 +859,8 @@ private fun PharosCalendarAppImpl(
                                 onDynamicColorChange = onDynamicColorChange,
                                 hapticsEnabled = hapticsEnabled,
                                 onHapticsEnabledChange = onHapticsEnabledChange,
+                                screenProtectionEnabled = screenProtectionEnabled,
+                                onScreenProtectionChange = onScreenProtectionChange,
                                 onOpenCalendarManager = {
                                     haptics.tick()
                                     showCalendarManagerSheet = true

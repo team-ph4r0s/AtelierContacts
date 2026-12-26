@@ -134,7 +134,9 @@ fun PharosFilesApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     pendingDeepLink: PharosDeepLink? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val legacyEvent = remember(pendingDeepLink) {
         pendingDeepLink?.let { DeepLinkEvent.next(it) }
@@ -149,7 +151,9 @@ fun PharosFilesApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = legacyEvent,
-        onDeepLinkConsumed = { onDeepLinkConsumed() }
+        onDeepLinkConsumed = { onDeepLinkConsumed() },
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -164,7 +168,9 @@ fun PharosFilesApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     PharosFilesAppImpl(
         viewModel = viewModel,
@@ -176,7 +182,9 @@ fun PharosFilesApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = deepLinkEvent,
-        onDeepLinkConsumed = onDeepLinkConsumed
+        onDeepLinkConsumed = onDeepLinkConsumed,
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -192,7 +200,9 @@ private fun PharosFilesAppImpl(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -686,7 +696,9 @@ private fun PharosFilesAppImpl(
                                 },
                                 onOpenReleasesPage = {
                                     openLinkWithFallback(PHAROS_FILES_RELEASES_URL)
-                                }
+                                },
+                                screenProtectionEnabled = screenProtectionEnabled,
+                                onScreenProtectionChange = onScreenProtectionChange
                             )
                         }
                     }

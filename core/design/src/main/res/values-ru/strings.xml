@@ -37,4 +37,7 @@
     <string name="pharos_updates_up_to_date">У вас последняя версия (%1$s).</string>
     <string name="pharos_updates_last_checked_never">Ещё не проверялось</string>
     <string name="pharos_updates_error_generic">Не удалось проверить обновления.</string>
+
+    <string name="pharos_settings_screen_protection_title">Защита от снимков (FLAG_SECURE)</string>
+    <string name="pharos_settings_screen_protection_desc">Блокировать скриншоты и скрывать экран в списке недавних</string>
 </resources>

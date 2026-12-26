@@ -37,6 +37,12 @@ class PharosDesignPreferences(context: Context) {
             prefs.edit { putBoolean(KEY_HAPTICS_ENABLED, value) }
         }
 
+    var screenProtectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SCREEN_PROTECTION_ENABLED, true)
+        set(value) {
+            prefs.edit { putBoolean(KEY_SCREEN_PROTECTION_ENABLED, value) }
+        }
+
     var supportBannerDismissedForever: Boolean
         get() = prefs.getBoolean(KEY_SUPPORT_BANNER_DISMISSED_FOREVER, false)
         set(value) {
@@ -95,6 +101,7 @@ class PharosDesignPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        private const val KEY_SCREEN_PROTECTION_ENABLED = "screen_protection_enabled"
         private const val KEY_SUPPORT_BANNER_DISMISSED_FOREVER = "support_banner_dismissed_forever"
         private const val KEY_LAST_SUPPORT_PROMPT_EPOCH_MILLIS = "last_support_prompt_epoch_millis"
         private const val KEY_FIRST_LAUNCH_EPOCH_MILLIS = "first_launch_epoch_millis"

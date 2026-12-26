@@ -161,6 +161,8 @@ fun PharosContactsApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
     onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
@@ -930,6 +932,8 @@ fun PharosContactsApp(
                             onDynamicColorChange = onDynamicColorChange,
                             hapticsEnabled = hapticsEnabled,
                             onHapticsEnabledChange = onHapticsEnabledChange,
+                            screenProtectionEnabled = screenProtectionEnabled,
+                            onScreenProtectionChange = onScreenProtectionChange,
                             sortByLastName = uiState.sortByLastName,
                             onToggleSortByLastName = {
                                 haptics.tick()

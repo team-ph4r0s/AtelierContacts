@@ -165,6 +165,8 @@ fun PharosDialerApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
     onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
@@ -797,6 +799,8 @@ fun PharosDialerApp(
                             onDynamicColorChange = onDynamicColorChange,
                             hapticsEnabled = hapticsEnabled,
                             onHapticsEnabledChange = onHapticsEnabledChange,
+                            screenProtectionEnabled = screenProtectionEnabled,
+                            onScreenProtectionChange = onScreenProtectionChange,
                             onRequestDefaultDialer = requestDefaultDialer,
                             onOpenDiagnostic = { showDiagnostic = true },
                             onOpenRecordingRules = { showRecordingRules = true },

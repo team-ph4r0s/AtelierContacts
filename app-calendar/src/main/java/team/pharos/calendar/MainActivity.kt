@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember { mutableStateOf(prefs.themeMode) }
             var dynamicColor by remember { mutableStateOf(prefs.dynamicColor) }
             var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
+            var screenProtectionEnabled by remember { mutableStateOf(prefs.screenProtectionEnabled) }
             val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
             val calendarViewModel: CalendarViewModel = viewModel()
             val activeDeepLinkEvent = pendingDeepLink
@@ -51,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = dynamicColor,
                 hapticsEnabled = hapticsEnabled
             ) {
-                PharosPrivacyShield(enabled = true)
+                PharosPrivacyShield(enabled = screenProtectionEnabled)
                 PharosCalendarApp(
                     viewModel = calendarViewModel,
                     themeMode = themeMode,
@@ -71,6 +72,12 @@ class MainActivity : ComponentActivity() {
                         hapticsEnabled = next
                         prefs.hapticsEnabled = next
                         if (next) haptics.tick()
+                    },
+                    screenProtectionEnabled = screenProtectionEnabled,
+                    onScreenProtectionChange = { next ->
+                        screenProtectionEnabled = next
+                        prefs.screenProtectionEnabled = next
+                        haptics.tick()
                     },
                     haptics = haptics,
                     pendingDeepLink = activeDeepLinkEvent?.link,

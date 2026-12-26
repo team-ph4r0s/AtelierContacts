@@ -375,6 +375,8 @@ fun PharosNotesApp(
     haptics: PharosHaptics = rememberPharosHaptics(enabled = hapticsEnabled),
     pendingDeepLink: PharosDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
 ) {
     val legacyEvent = remember(pendingDeepLink) {
         pendingDeepLink?.let { DeepLinkEvent.next(it) }
@@ -390,6 +392,8 @@ fun PharosNotesApp(
         haptics = haptics,
         deepLinkEvent = legacyEvent,
         onDeepLinkConsumed = { onDeepLinkConsumed() },
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange,
     )
 }
 
@@ -405,6 +409,8 @@ fun PharosNotesApp(
     haptics: PharosHaptics = rememberPharosHaptics(enabled = hapticsEnabled),
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
     onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
 ) {
     PharosNotesAppImpl(
         viewModel = viewModel,
@@ -417,6 +423,8 @@ fun PharosNotesApp(
         haptics = haptics,
         deepLinkEvent = deepLinkEvent,
         onDeepLinkConsumed = onDeepLinkConsumed,
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange,
     )
 }
 
@@ -433,6 +441,8 @@ private fun PharosNotesAppImpl(
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
     onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -1228,6 +1238,8 @@ private fun PharosNotesAppImpl(
                             onDynamicColorChange = onDynamicColorChange,
                             hapticsEnabled = hapticsEnabled,
                             onHapticsEnabledChange = onHapticsEnabledChange,
+                            screenProtectionEnabled = screenProtectionEnabled,
+                            onScreenProtectionChange = onScreenProtectionChange,
                             onOpenGraph = {
                                 haptics.tick()
                                 graphFocusNoteId = null

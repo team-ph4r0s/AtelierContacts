@@ -228,7 +228,9 @@ fun PharosClockApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     pendingDeepLink: PharosDeepLink? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val legacyEvent = remember(pendingDeepLink) {
         pendingDeepLink?.let { DeepLinkEvent.next(it) }
@@ -243,7 +245,9 @@ fun PharosClockApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = legacyEvent,
-        onDeepLinkConsumed = { onDeepLinkConsumed() }
+        onDeepLinkConsumed = { onDeepLinkConsumed() },
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -258,7 +262,9 @@ fun PharosClockApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     PharosClockAppImpl(
         viewModel = viewModel,
@@ -270,7 +276,9 @@ fun PharosClockApp(
         onHapticsEnabledChange = onHapticsEnabledChange,
         haptics = haptics,
         deepLinkEvent = deepLinkEvent,
-        onDeepLinkConsumed = onDeepLinkConsumed
+        onDeepLinkConsumed = onDeepLinkConsumed,
+        screenProtectionEnabled = screenProtectionEnabled,
+        onScreenProtectionChange = onScreenProtectionChange
     )
 }
 
@@ -286,7 +294,9 @@ private fun PharosClockAppImpl(
     onHapticsEnabledChange: (Boolean) -> Unit,
     haptics: PharosHaptics,
     deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
-    onDeepLinkConsumed: (Long) -> Unit = {}
+    onDeepLinkConsumed: (Long) -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -776,6 +786,8 @@ private fun PharosClockAppImpl(
                                 onDynamicColorChange = onDynamicColorChange,
                                 hapticsEnabled = hapticsEnabled,
                                 onHapticsEnabledChange = onHapticsEnabledChange,
+                                screenProtectionEnabled = screenProtectionEnabled,
+                                onScreenProtectionChange = onScreenProtectionChange,
                                 onOpenVaultBackup = {
                                     showVaultBackupDialog = true
                                 },

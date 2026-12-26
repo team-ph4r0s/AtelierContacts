@@ -48,6 +48,7 @@ import team.pharos.contacts.R
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosScreenProtectionRow
 import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -75,6 +76,8 @@ fun ContactsSettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
     sortByLastName: Boolean,
     onToggleSortByLastName: () -> Unit,
     accounts: List<ContactAccountInfo>,
@@ -142,6 +145,8 @@ fun ContactsSettingsScreen(
         )
 
         DataAndPrivacySection(
+            screenProtectionEnabled = screenProtectionEnabled,
+            onScreenProtectionChange = onScreenProtectionChange,
             onOpenTransferHub = {
                 haptics.tick()
                 onOpenTransferHub()
@@ -382,6 +387,8 @@ private fun AccountMenuOption(
 
 @Composable
 private fun DataAndPrivacySection(
+    screenProtectionEnabled: Boolean,
+    onScreenProtectionChange: (Boolean) -> Unit,
     onOpenTransferHub: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
@@ -398,6 +405,11 @@ private fun DataAndPrivacySection(
             subtitle = stringResource(R.string.vault_audit_log_subtitle),
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosScreenProtectionRow(
+            enabled = screenProtectionEnabled,
+            onCheckedChange = onScreenProtectionChange
         )
     }
 }

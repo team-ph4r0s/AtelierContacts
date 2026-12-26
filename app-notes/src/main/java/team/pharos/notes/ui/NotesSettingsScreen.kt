@@ -49,6 +49,7 @@ import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosScreenProtectionRow
 import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -115,7 +116,9 @@ fun NotesSettingsScreen(
     updateStatusMessage: String? = null,
     onUpdateIntervalChange: (Int) -> Unit = {},
     onCheckUpdateNow: () -> Unit = {},
-    onOpenReleasesPage: () -> Unit = {}
+    onOpenReleasesPage: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
@@ -186,6 +189,8 @@ fun NotesSettingsScreen(
         PrivacyAndDataSection(
             isRu = isRu,
             isOfflineFlavor = isOfflineFlavor,
+            screenProtectionEnabled = screenProtectionEnabled,
+            onScreenProtectionChange = onScreenProtectionChange,
             onOpenVaultBackup = {
                 haptics.tick()
                 onOpenVaultBackup()
@@ -379,6 +384,8 @@ private fun NotesAndExportSection(
 private fun PrivacyAndDataSection(
     isRu: Boolean,
     isOfflineFlavor: Boolean,
+    screenProtectionEnabled: Boolean,
+    onScreenProtectionChange: (Boolean) -> Unit,
     onOpenVaultBackup: () -> Unit,
     onOpenCloudSync: () -> Unit,
     onOpenAuditLog: () -> Unit
@@ -409,6 +416,11 @@ private fun PrivacyAndDataSection(
             subtitle = stringResource(R.string.notes_settings_audit_log_desc),
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosScreenProtectionRow(
+            enabled = screenProtectionEnabled,
+            onCheckedChange = onScreenProtectionChange
         )
     }
 }

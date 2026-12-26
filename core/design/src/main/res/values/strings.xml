@@ -37,4 +37,7 @@
     <string name="pharos_updates_up_to_date">You are using the latest version (%1$s).</string>
     <string name="pharos_updates_last_checked_never">Not checked yet</string>
     <string name="pharos_updates_error_generic">Could not check for updates right now.</string>
+
+    <string name="pharos_settings_screen_protection_title">Screen protection (FLAG_SECURE)</string>
+    <string name="pharos_settings_screen_protection_desc">Block screenshots and hide preview in Recents</string>
 </resources>

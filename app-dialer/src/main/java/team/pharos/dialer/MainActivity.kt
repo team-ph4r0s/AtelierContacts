@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember { mutableStateOf(prefs.themeMode) }
             var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
             var dynamicColor by remember { mutableStateOf(prefs.dynamicColor) }
+            var screenProtectionEnabled by remember { mutableStateOf(prefs.screenProtectionEnabled) }
             val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
             val dialerViewModel: DialerViewModel = viewModel()
 
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = dynamicColor,
                 hapticsEnabled = hapticsEnabled
             ) {
-                PharosPrivacyShield(enabled = true)
+                PharosPrivacyShield(enabled = screenProtectionEnabled)
                 PharosDialerApp(
                     viewModel = dialerViewModel,
                     themeMode = themeMode,
@@ -71,6 +72,12 @@ class MainActivity : ComponentActivity() {
                     onDynamicColorChange = { next ->
                         dynamicColor = next
                         prefs.dynamicColor = next
+                        haptics.tick()
+                    },
+                    screenProtectionEnabled = screenProtectionEnabled,
+                    onScreenProtectionChange = { next ->
+                        screenProtectionEnabled = next
+                        prefs.screenProtectionEnabled = next
                         haptics.tick()
                     },
                     deepLinkEvent = pendingDeepLink,

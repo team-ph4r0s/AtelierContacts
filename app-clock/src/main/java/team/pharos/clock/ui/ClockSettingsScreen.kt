@@ -49,6 +49,7 @@ import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosScreenProtectionRow
 import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -113,7 +114,9 @@ fun ClockSettingsScreen(
     updateStatusMessage: String? = null,
     onUpdateIntervalChange: (Int) -> Unit = {},
     onCheckUpdateNow: () -> Unit = {},
-    onOpenReleasesPage: () -> Unit = {}
+    onOpenReleasesPage: () -> Unit = {},
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
@@ -179,6 +182,11 @@ fun ClockSettingsScreen(
             onOpenAuditLog = {
                 haptics.tick()
                 onOpenAuditLog()
+            },
+            screenProtectionEnabled = screenProtectionEnabled,
+            onScreenProtectionChange = { enabled ->
+                haptics.tick()
+                onScreenProtectionChange(enabled)
             }
         )
 
@@ -319,7 +327,9 @@ private fun PrivacyAndDataSection(
     isOfflineFlavor: Boolean,
     onOpenVaultBackup: () -> Unit,
     onOpenCloudSync: () -> Unit,
-    onOpenAuditLog: () -> Unit
+    onOpenAuditLog: () -> Unit,
+    screenProtectionEnabled: Boolean,
+    onScreenProtectionChange: (Boolean) -> Unit
 ) {
     val syncSubtitle = if (isOfflineFlavor) {
         settingsText(
@@ -359,6 +369,11 @@ private fun PrivacyAndDataSection(
             ),
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosScreenProtectionRow(
+            enabled = screenProtectionEnabled,
+            onCheckedChange = onScreenProtectionChange
         )
     }
 }

@@ -48,6 +48,7 @@ import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosScreenProtectionRow
 import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -102,6 +103,8 @@ fun DialerSettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
+    screenProtectionEnabled: Boolean = true,
+    onScreenProtectionChange: (Boolean) -> Unit = {},
     onRequestDefaultDialer: () -> Unit,
     onOpenDiagnostic: () -> Unit,
     onOpenBlocklist: () -> Unit,
@@ -200,6 +203,8 @@ fun DialerSettingsScreen(
         // (3) Privacy & Data + Updates
         SyncAndPrivacySection(
             isRu = isRu,
+            screenProtectionEnabled = screenProtectionEnabled,
+            onScreenProtectionChange = onScreenProtectionChange,
             onOpenCloudSync = {
                 haptics.tick()
                 onOpenCloudSync()
@@ -485,6 +490,8 @@ private fun AppearanceSection(
 @Composable
 private fun SyncAndPrivacySection(
     isRu: Boolean,
+    screenProtectionEnabled: Boolean,
+    onScreenProtectionChange: (Boolean) -> Unit,
     onOpenCloudSync: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
@@ -503,6 +510,11 @@ private fun SyncAndPrivacySection(
             subtitle = stringResource(R.string.settings_audit_log_desc),
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosScreenProtectionRow(
+            enabled = screenProtectionEnabled,
+            onCheckedChange = onScreenProtectionChange
         )
     }
 }
