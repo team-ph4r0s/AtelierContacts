@@ -9,11 +9,18 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.files.core.ArchiveEngine
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.ArchiveFormat
@@ -201,7 +208,7 @@ class FilesRepository(
         if (target.exists()) {
             throw IOException("Destination already exists")
         }
-        if (!source.renameTo(target)) {
+        if (!tryAtomicMove(source, target) && !source.renameTo(target)) {
             throw IOException("Unable to rename entry")
         }
         return toFileEntry(target)
@@ -222,7 +229,7 @@ class FilesRepository(
                 throw IOException("Cannot copy folder into itself")
             }
             val destination = ensureContained(uniqueDestination(targetDir, source.name))
-            copyRecursivelyContained(source, destination)
+            copyEntryAtomically(source, destination)
             copied.add(toFileEntry(destination))
         }
         return copied
@@ -247,8 +254,8 @@ class FilesRepository(
                 throw IOException("Cannot move folder into itself")
             }
             val destination = ensureContained(uniqueDestination(targetDir, source.name))
-            if (!source.renameTo(destination)) {
-                copyRecursivelyContained(source, destination)
+            if (!tryAtomicMove(source, destination) && !source.renameTo(destination)) {
+                copyEntryAtomically(source, destination)
                 if (!deleteRecursivelyContained(source)) {
                     throw IOException("Moved copy created, but source could not be removed")
                 }
@@ -285,20 +292,30 @@ class FilesRepository(
         val rawName = queryDisplayName(uri) ?: uri.lastPathSegment ?: DEFAULT_IMPORT_NAME
         val safeName = SafFileHelper.sanitizeFileName(rawName, fallback = DEFAULT_IMPORT_NAME)
         val destination = ensureContained(uniqueDestination(targetDir, safeName))
+        val tempFile = createTempSibling(destination)
         val input = appContext.contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open selected file")
-        var succeeded = false
+        var moved = false
         try {
-            input.use { stream ->
-                destination.outputStream().use { output ->
-                    SafFileHelper.copyWithLimit(stream, output, maxBytes)
+            val copiedBytes = input.use { stream ->
+                FileOutputStream(tempFile).use { output ->
+                    val written = SafFileHelper.copyWithLimit(stream, output, maxBytes)
+                    output.flush()
+                    output.fd.sync()
+                    written
                 }
             }
-            succeeded = true
+            if (!tempFile.exists() || tempFile.length() != copiedBytes) {
+                throw IOException("Imported file write did not complete")
+            }
+            if (!tryAtomicMove(tempFile, destination) && !tempFile.renameTo(destination)) {
+                throw IOException("Unable to finalize imported file")
+            }
+            moved = true
             return toFileEntry(destination)
         } finally {
-            if (!succeeded && destination.exists()) {
-                destination.delete()
+            if (!moved && tempFile.exists()) {
+                tempFile.delete()
             }
         }
     }
@@ -311,8 +328,8 @@ class FilesRepository(
         passphrase: CharArray? = null
     ): FileEntry {
         var localSecret: CharArray? = null
-        var outputFile: File? = null
-        var succeeded = false
+        var tempFile: File? = null
+        var moved = false
         try {
             localSecret = passphrase?.copyOf()
             passphrase?.fill('\u0000')
@@ -334,24 +351,31 @@ class FilesRepository(
             }
             val safeFileName = ensureArchiveExtension(archiveName, format)
             val destination = ensureContained(uniqueDestination(targetDir, safeFileName))
-            outputFile = destination
+            val staging = createTempSibling(destination)
+            tempFile = staging
 
             when (format) {
-                ArchiveFormat.ZIP -> ArchiveEngine.createZip(sources, destination)
-                ArchiveFormat.TAR -> ArchiveEngine.createTar(sources, destination)
+                ArchiveFormat.ZIP -> ArchiveEngine.createZip(sources, staging)
+                ArchiveFormat.TAR -> ArchiveEngine.createTar(sources, staging)
                 ArchiveFormat.PHVAULT -> {
                     val secret = localSecret
                         ?: throw IllegalArgumentException("Passphrase is required for .phvault archives")
-                    ArchiveEngine.createPhVault(sources, destination, secret)
+                    ArchiveEngine.createPhVault(sources, staging, secret)
                 }
             }
-            succeeded = true
+            if (!staging.exists() || !staging.isFile) {
+                throw IOException("Archive creation did not complete")
+            }
+            if (!tryAtomicMove(staging, destination) && !staging.renameTo(destination)) {
+                throw IOException("Unable to finalize archive")
+            }
+            moved = true
             return toFileEntry(destination)
         } finally {
             localSecret?.fill('\u0000')
             passphrase?.fill('\u0000')
-            if (!succeeded && outputFile != null && outputFile.exists()) {
-                outputFile.delete()
+            if (!moved && tempFile != null && tempFile.exists()) {
+                tempFile.delete()
             }
         }
     }
@@ -378,9 +402,6 @@ class FilesRepository(
                 val parent = ensureContained(archiveFile.parentFile ?: workspaceRoot)
                 val stem = stripArchiveExtension(archiveFile.name).ifBlank { DEFAULT_EXTRACT_DIR }
                 ensureContained(uniqueDestination(parent, SafFileHelper.sanitizeFileName(stem, DEFAULT_EXTRACT_DIR)))
-            }
-            if (!destDir.exists() && !destDir.mkdirs()) {
-                throw IOException("Unable to create extraction directory")
             }
             return when (format) {
                 ArchiveFormat.ZIP -> ArchiveEngine.extractZip(archiveFile, destDir)
@@ -447,21 +468,28 @@ class FilesRepository(
     fun getSafRoots(): List<SafRootBookmark> {
         val raw = prefs.getString(KEY_SAF_ROOTS, null).orEmpty()
         if (raw.isBlank()) return emptyList()
-        return try {
+        return runCatchingCancellable {
             val array = JSONArray(raw)
             buildList(array.length()) {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val uri = obj.optString(JSON_URI).trim()
                     val name = obj.optString(JSON_DISPLAY_NAME).trim()
+                    val canRead = obj.optBoolean(JSON_CAN_READ, true)
+                    val canWrite = obj.optBoolean(JSON_CAN_WRITE, false)
                     if (uri.isNotEmpty()) {
-                        add(SafRootBookmark(uriString = uri, displayName = name.ifEmpty { uri }))
+                        add(
+                            SafRootBookmark(
+                                uriString = uri,
+                                displayName = name.ifEmpty { uri },
+                                canRead = canRead,
+                                canWrite = canWrite
+                            )
+                        )
                     }
                 }
             }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
     }
 
     fun addSafRoot(uri: Uri, displayName: String? = null): SafRootBookmark {
@@ -475,41 +503,45 @@ class FilesRepository(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // Provider may not grant persistable permission; bookmark is still kept locally.
+                // Verified below against contentResolver.persistedUriPermissions.
             } catch (_: IllegalArgumentException) {
-                // Ignored for non-SAF URIs.
+                // Verified below against contentResolver.persistedUriPermissions.
             }
         } catch (_: IllegalArgumentException) {
-            // Ignored for non-SAF URIs.
+            // Verified below against contentResolver.persistedUriPermissions.
         }
 
+        val grant = verifyPersistedGrant(uri)
         val resolvedName = displayName?.trim()?.takeIf { it.isNotEmpty() }
             ?: queryDisplayName(uri)
             ?: uri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
             ?: DEFAULT_SAF_NAME
-        val bookmark = SafRootBookmark(uriString = uri.toString(), displayName = resolvedName)
+        val bookmark = SafRootBookmark(
+            uriString = uri.toString(),
+            displayName = resolvedName,
+            canRead = grant.canRead,
+            canWrite = grant.canWrite
+        )
         val updated = getSafRoots()
             .filterNot { it.uriString == bookmark.uriString } + bookmark
         persistSafRoots(updated)
         return bookmark
     }
 
-    fun removeSafRoot(uriString: String): Boolean {
+    fun removeSafTree(uriString: String): Boolean {
+        val trimmed = uriString.trim()
+        if (trimmed.isEmpty()) return false
         val current = getSafRoots()
-        val updated = current.filterNot { it.uriString == uriString }
-        if (updated.size == current.size) return false
-        persistSafRoots(updated)
-        try {
-            val uri = Uri.parse(uriString)
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            appContext.contentResolver.releasePersistableUriPermission(uri, flags)
-        } catch (_: SecurityException) {
-            // Permission may already be revoked.
-        } catch (_: IllegalArgumentException) {
-            // Ignored.
+        val updated = current.filterNot { it.uriString == trimmed }
+        val removed = updated.size != current.size
+        if (removed) {
+            persistSafRoots(updated)
         }
-        return true
+        releasePersistedGrant(trimmed)
+        return removed
     }
+
+    fun removeSafRoot(uriString: String): Boolean = removeSafTree(uriString)
 
     fun detectArchiveFormat(fileName: String): ArchiveFormat? {
         val lower = fileName.lowercase(Locale.ROOT)
@@ -521,12 +553,55 @@ class FilesRepository(
         }
     }
 
+    private fun verifyPersistedGrant(uri: Uri): PersistedGrantState {
+        val target = uri.toString()
+        val match = runCatchingCancellable {
+            appContext.contentResolver.persistedUriPermissions.firstOrNull { permission ->
+                permission.uri == uri || permission.uri.toString() == target
+            }
+        }.getOrNull()
+        if (match == null || (!match.isReadPermission && !match.isWritePermission)) {
+            throw SecurityException("Persisted folder permission was not granted")
+        }
+        return PersistedGrantState(
+            canRead = match.isReadPermission,
+            canWrite = match.isWritePermission
+        )
+    }
+
+    private fun releasePersistedGrant(uriString: String) {
+        val uri = runCatchingCancellable { Uri.parse(uriString) }.getOrNull() ?: return
+        val held = runCatchingCancellable {
+            appContext.contentResolver.persistedUriPermissions.firstOrNull { permission ->
+                permission.uri == uri || permission.uri.toString() == uriString
+            }
+        }.getOrNull()
+        val flags = if (held != null) {
+            var heldFlags = 0
+            if (held.isReadPermission) heldFlags = heldFlags or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (held.isWritePermission) heldFlags = heldFlags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            heldFlags
+        } else {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        }
+        if (flags == 0) return
+        try {
+            appContext.contentResolver.releasePersistableUriPermission(uri, flags)
+        } catch (_: SecurityException) {
+            // Permission may already be revoked.
+        } catch (_: IllegalArgumentException) {
+            // Ignored for non-SAF or invalid URIs.
+        }
+    }
+
     private fun persistSafRoots(roots: List<SafRootBookmark>) {
         val array = JSONArray()
         for (root in roots) {
             val obj = JSONObject()
                 .put(JSON_URI, root.uriString)
                 .put(JSON_DISPLAY_NAME, root.displayName)
+                .put(JSON_CAN_READ, root.canRead)
+                .put(JSON_CAN_WRITE, root.canWrite)
             array.put(obj)
         }
         prefs.edit { putString(KEY_SAF_ROOTS, array.toString()) }
@@ -585,23 +660,95 @@ class FilesRepository(
         throw IOException("Too many files with the same name")
     }
 
-    private fun copyRecursivelyContained(source: File, destination: File) {
+    private fun createTempSibling(destination: File): File {
+        val parent = ensureContained(destination.parentFile ?: workspaceRoot)
+        return ensureContained(File(parent, "$TEMP_FILE_PREFIX${UUID.randomUUID()}"))
+    }
+
+    private fun tryAtomicMove(source: File, destination: File): Boolean {
+        val destPath = destination.toPath()
+        if (Files.exists(destPath)) {
+            throw IOException("Destination already exists")
+        }
+        return try {
+            Files.move(
+                source.toPath(),
+                destPath,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            true
+        } catch (_: FileAlreadyExistsException) {
+            throw IOException("Destination already exists")
+        } catch (_: AtomicMoveNotSupportedException) {
+            false
+        } catch (_: UnsupportedOperationException) {
+            false
+        }
+    }
+
+    private fun copyEntryAtomically(source: File, destination: File) {
+        val safeDestination = ensureContained(destination)
         if (source.isDirectory) {
-            if (!destination.exists() && !destination.mkdirs()) {
-                throw IOException("Unable to create destination directory")
-            }
-            val children = source.listFiles() ?: emptyArray()
-            for (child in children) {
-                if (!isFileContained(child)) continue
-                val childDest = ensureContained(File(destination, child.name))
-                copyRecursivelyContained(child, childDest)
-            }
-        } else {
-            source.inputStream().use { input ->
-                destination.outputStream().use { output ->
-                    SafFileHelper.copyWithLimit(input, output, DEFAULT_MAX_IMPORT_BYTES)
+            val stagingDir = createTempSibling(safeDestination)
+            var moved = false
+            try {
+                if (!stagingDir.mkdir()) {
+                    throw IOException("Unable to create temporary staging directory")
+                }
+                copyDirectoryContents(source, stagingDir)
+                if (!tryAtomicMove(stagingDir, safeDestination) && !stagingDir.renameTo(safeDestination)) {
+                    throw IOException("Unable to finalize copied directory")
+                }
+                moved = true
+            } finally {
+                if (!moved && stagingDir.exists()) {
+                    deleteRecursivelyContained(stagingDir)
                 }
             }
+        } else {
+            val tempFile = createTempSibling(safeDestination)
+            var moved = false
+            try {
+                copyFileVerified(source, tempFile)
+                if (!tryAtomicMove(tempFile, safeDestination) && !tempFile.renameTo(safeDestination)) {
+                    throw IOException("Unable to finalize copied file")
+                }
+                moved = true
+            } finally {
+                if (!moved && tempFile.exists()) {
+                    tempFile.delete()
+                }
+            }
+        }
+    }
+
+    private fun copyDirectoryContents(sourceDir: File, stagingDir: File) {
+        val children = sourceDir.listFiles() ?: emptyArray()
+        for (child in children) {
+            if (!isFileContained(child)) continue
+            val childDest = ensureContained(File(stagingDir, child.name))
+            if (child.isDirectory) {
+                if (!childDest.exists() && !childDest.mkdirs()) {
+                    throw IOException("Unable to create destination directory")
+                }
+                copyDirectoryContents(child, childDest)
+            } else {
+                copyFileVerified(child, childDest)
+            }
+        }
+    }
+
+    private fun copyFileVerified(source: File, destination: File) {
+        val copiedBytes = source.inputStream().use { input ->
+            FileOutputStream(destination).use { output ->
+                val written = SafFileHelper.copyWithLimit(input, output, DEFAULT_MAX_IMPORT_BYTES)
+                output.flush()
+                output.fd.sync()
+                written
+            }
+        }
+        if (!destination.exists() || destination.length() != copiedBytes) {
+            throw IOException("File copy verification failed")
         }
     }
 
@@ -618,7 +765,7 @@ class FilesRepository(
         return safeTarget.delete()
     }
 
-    private fun queryDisplayName(uri: Uri): String? = try {
+    private fun queryDisplayName(uri: Uri): String? = runCatchingCancellable {
         appContext.contentResolver.query(
             uri,
             arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -633,9 +780,7 @@ class FilesRepository(
                 null
             }
         }
-    } catch (_: Exception) {
-        null
-    }
+    }.getOrNull()
 
     private fun ensureArchiveExtension(rawName: String, format: ArchiveFormat): String {
         val ext = when (format) {
@@ -700,6 +845,9 @@ class FilesRepository(
         private const val KEY_SAF_ROOTS = "pref_saf_roots"
         private const val JSON_URI = "uri"
         private const val JSON_DISPLAY_NAME = "displayName"
+        private const val JSON_CAN_READ = "canRead"
+        private const val JSON_CAN_WRITE = "canWrite"
+        private const val TEMP_FILE_PREFIX = ".tmp-"
         private const val DEFAULT_IMPORT_NAME = "imported_file"
         private const val DEFAULT_EXTRACT_DIR = "extracted"
         private const val DEFAULT_SAF_NAME = "Folder"
@@ -717,6 +865,11 @@ class FilesRepository(
         private val STARTER_FOLDERS = listOf("Documents", "Archives", "Vaults")
     }
 }
+
+private data class PersistedGrantState(
+    val canRead: Boolean,
+    val canWrite: Boolean
+)
 
 private fun extensionOf(fileName: String): String {
     val dotIndex = fileName.lastIndexOf('.')

@@ -2,6 +2,8 @@ package team.pharos.files
 
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertArrayEquals
@@ -9,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -314,6 +317,160 @@ class FilesCoreAndArchiveTest {
         assertThrowsSecurity { ArchiveEngine.resolveSafeDestination(dest, "") }
     }
 
+    @Test
+    fun phVaultWrongPassphraseDoesNotCreateDestDir() {
+        val src = tempFolder.newFile("vault_no_mkdir.txt").apply { writeText("secret", Charsets.UTF_8) }
+        val vaultFile = File(tempFolder.root, "no_mkdir.phvault")
+        ArchiveEngine.createPhVault(listOf(src), vaultFile, "right-passphrase".toCharArray())
+
+        val destDir = File(tempFolder.root, "uncreated_vault_out")
+        assertFalse(destDir.exists())
+        try {
+            ArchiveEngine.extractPhVault(vaultFile, destDir, "wrong-passphrase".toCharArray())
+            fail("Expected DecryptionAuthException for wrong passphrase")
+        } catch (_: DecryptionAuthException) {
+            // expected
+        }
+        assertFalse("extractPhVault must not create destDir on wrong passphrase", destDir.exists())
+    }
+
+    @Test
+    fun tarExtractInvalidArchiveDoesNotCreateDestDir() {
+        val corruptTar = writeRawTarEntry("ok.txt", '0'.code.toByte(), "hello".toByteArray())
+        val bytes = corruptTar.readBytes()
+        bytes[12] = (bytes[12].toInt() xor 0xFF).toByte()
+        corruptTar.writeBytes(bytes)
+
+        val destDir = File(tempFolder.root, "uncreated_tar_out")
+        assertFalse(destDir.exists())
+        try {
+            ArchiveEngine.extractTar(corruptTar, destDir)
+            fail("Expected IllegalArgumentException for corrupt TAR archive")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertFalse("extractTar must not create destDir on invalid archive", destDir.exists())
+    }
+
+    @Test
+    fun zipExtractTraversalDoesNotCreateDestDir() {
+        val archive = writeRawZip("../escape.txt" to "pwned".toByteArray())
+        val destDir = File(tempFolder.root, "uncreated_zip_out")
+        assertFalse(destDir.exists())
+        assertThrowsSecurity { ArchiveEngine.extractZip(archive, destDir) }
+        assertFalse("extractZip must not create destDir on invalid entry", destDir.exists())
+        assertFalse(File(tempFolder.root, "escape.txt").exists())
+    }
+
+    @Test
+    fun listTarRejectsExcessiveEntryCount() {
+        val tarFile = File(tempFolder.root, "many_entries.tar")
+        tarFile.outputStream().buffered().use { out ->
+            for (index in 0..ArchiveEngine.MAX_ENTRIES) {
+                out.write(buildTarHeader("entry_$index.txt", '0'.code.toByte(), 0L))
+            }
+            out.write(ByteArray(1024))
+        }
+        assertThrowsSecurity { ArchiveEngine.listTar(tarFile) }
+    }
+
+    @Test
+    fun listTarRejectsTruncatedHeaderAndOversizedClaimWithoutOom() {
+        val truncatedHeader = File(tempFolder.root, "truncated_header.tar").apply {
+            writeBytes(ByteArray(200) { 0x41 })
+        }
+        try {
+            ArchiveEngine.listTar(truncatedHeader)
+            fail("Expected IllegalArgumentException for truncated TAR header")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        val oversizedClaim = File(tempFolder.root, "oversized_claim.tar").apply {
+            writeBytes(buildTarHeader("huge.bin", '0'.code.toByte(), 256L * 1024L * 1024L))
+        }
+        try {
+            ArchiveEngine.listTar(oversizedClaim)
+            fail("Expected SecurityException or IllegalArgumentException for oversized TAR payload")
+        } catch (_: SecurityException) {
+            // expected (rejected by max uncompressed size bound)
+        } catch (_: IllegalArgumentException) {
+            // expected (rejected as truncated payload)
+        }
+    }
+
+    @Test
+    fun tarExtractRejectsSymlinkAndHardlinkWithLinkTarget() {
+        val symlinkTar = writeRawTarEntry("sym_escape", '2'.code.toByte(), ByteArray(0), linkName = "../../etc/passwd")
+        val hardlinkTar = writeRawTarEntry("hard_escape", '1'.code.toByte(), ByteArray(0), linkName = "../secret.txt")
+        val outDir = tempFolder.newFolder("tar_link_targets_out")
+        assertThrowsSecurity { ArchiveEngine.extractTar(symlinkTar, outDir) }
+        assertThrowsSecurity { ArchiveEngine.extractTar(hardlinkTar, outDir) }
+        assertFalse(File(outDir, "sym_escape").exists())
+        assertFalse(File(outDir, "hard_escape").exists())
+    }
+
+    @Test
+    fun archiveRejectsPathTraversalAndNullByteVectors() {
+        val destDir = tempFolder.newFolder("traversal_dest")
+        val unsafePaths = listOf("../escape", "/etc/passwd", "a\\b", "a\u0000b")
+        for (path in unsafePaths) {
+            assertThrowsSecurity { ArchiveEngine.resolveSafeDestination(destDir, path) }
+        }
+        for (path in listOf("../escape", "/etc/passwd", "a\\b")) {
+            val zip = writeRawZip(path to "bad".toByteArray())
+            val tar = writeRawTarEntry(path, '0'.code.toByte(), "bad".toByteArray())
+            assertThrowsSecurity { ArchiveEngine.extractZip(zip, destDir) }
+            assertThrowsSecurity { ArchiveEngine.extractTar(tar, destDir) }
+        }
+    }
+
+    @Test
+    fun createZipAndTarGuardAgainstSymlinkCycle() {
+        val srcDir = tempFolder.newFolder("symlink_src")
+        File(srcDir, "keep.txt").writeText("ok", Charsets.UTF_8)
+        val linkPath = srcDir.toPath().resolve("loop")
+        val created = try {
+            Files.createSymbolicLink(linkPath, srcDir.toPath())
+            true
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        assumeTrue("Symbolic link creation is unavailable on this host", created)
+
+        val outZip = File(tempFolder.root, "cycle.zip")
+        try {
+            val count = ArchiveEngine.createZip(listOf(srcDir), outZip)
+            assertTrue(count >= 1)
+            val names = ArchiveEngine.listZip(outZip).map { it.name }
+            assertFalse("ZIP archive must not traverse cyclic symlink", names.any { it.contains("loop/") })
+            assertTrue(names.any { it.endsWith("keep.txt") })
+        } catch (ex: SecurityException) {
+            assertFalse(
+                "Symlink cycle must be guarded before hitting MAX_ENTRIES",
+                (ex.message ?: "").contains("maximum entry count", ignoreCase = true)
+            )
+        }
+
+        val outTar = File(tempFolder.root, "cycle.tar")
+        try {
+            val count = ArchiveEngine.createTar(listOf(srcDir), outTar)
+            assertTrue(count >= 1)
+            val names = ArchiveEngine.listTar(outTar).map { it.name }
+            assertFalse("TAR archive must not traverse cyclic symlink", names.any { it.contains("loop/") })
+            assertTrue(names.any { it.endsWith("keep.txt") })
+        } catch (ex: SecurityException) {
+            assertFalse(
+                "Symlink cycle must be guarded before hitting MAX_ENTRIES",
+                (ex.message ?: "").contains("maximum entry count", ignoreCase = true)
+            )
+        }
+    }
+
     private fun writeRawZip(vararg entries: Pair<String, ByteArray>): File {
         val file = File(tempFolder.root, "raw_${System.nanoTime()}.zip")
         ZipOutputStream(file.outputStream().buffered(), Charsets.UTF_8).use { zip ->
@@ -326,22 +483,14 @@ class FilesCoreAndArchiveTest {
         return file
     }
 
-    private fun writeRawTarEntry(name: String, typeFlag: Byte, data: ByteArray): File {
+    private fun writeRawTarEntry(
+        name: String,
+        typeFlag: Byte,
+        data: ByteArray,
+        linkName: String = ""
+    ): File {
         val file = File(tempFolder.root, "raw_${System.nanoTime()}.tar")
-        val header = ByteArray(512)
-        val nameBytes = name.toByteArray(Charsets.UTF_8)
-        System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
-        val sizeStr = data.size.toLong().toString(8).padStart(11, '0') + "\u0000"
-        System.arraycopy(sizeStr.toByteArray(Charsets.US_ASCII), 0, header, 124, 12)
-        header[156] = typeFlag
-        System.arraycopy("ustar\u0000".toByteArray(Charsets.US_ASCII), 0, header, 257, 6)
-        System.arraycopy("00".toByteArray(Charsets.US_ASCII), 0, header, 263, 2)
-        for (index in 148 until 156) {
-            header[index] = ' '.code.toByte()
-        }
-        val checksum = header.sumOf { (it.toInt() and 0xFF).toLong() }
-        val checksumStr = checksum.toString(8).padStart(6, '0') + "\u0000 "
-        System.arraycopy(checksumStr.toByteArray(Charsets.US_ASCII), 0, header, 148, 8)
+        val header = buildTarHeader(name, typeFlag, data.size.toLong(), linkName)
 
         file.outputStream().use { out ->
             out.write(header)
@@ -355,6 +504,33 @@ class FilesCoreAndArchiveTest {
             out.write(ByteArray(1024))
         }
         return file
+    }
+
+    private fun buildTarHeader(
+        name: String,
+        typeFlag: Byte,
+        sizeBytes: Long,
+        linkName: String = ""
+    ): ByteArray {
+        val header = ByteArray(512)
+        val nameBytes = name.toByteArray(Charsets.UTF_8)
+        System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
+        val sizeStr = sizeBytes.toString(8).padStart(11, '0') + "\u0000"
+        System.arraycopy(sizeStr.toByteArray(Charsets.US_ASCII), 0, header, 124, 12)
+        header[156] = typeFlag
+        if (linkName.isNotEmpty()) {
+            val linkBytes = linkName.toByteArray(Charsets.UTF_8)
+            System.arraycopy(linkBytes, 0, header, 157, linkBytes.size)
+        }
+        System.arraycopy("ustar\u0000".toByteArray(Charsets.US_ASCII), 0, header, 257, 6)
+        System.arraycopy("00".toByteArray(Charsets.US_ASCII), 0, header, 263, 2)
+        for (index in 148 until 156) {
+            header[index] = ' '.code.toByte()
+        }
+        val checksum = header.sumOf { (it.toInt() and 0xFF).toLong() }
+        val checksumStr = checksum.toString(8).padStart(6, '0') + "\u0000 "
+        System.arraycopy(checksumStr.toByteArray(Charsets.US_ASCII), 0, header, 148, 8)
+        return header
     }
 
     private fun assertThrowsSecurity(block: () -> Unit) {

@@ -9,7 +9,7 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.Locale
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
+import team.pharos.common.runCatchingCancellable
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.ChecksumResult
@@ -32,6 +35,7 @@ import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
 import team.pharos.sync.db.NetworkAuditLogEntity
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.network.PersistentNetworkAudit
 
 private const val KEY_USE_GRID_VIEW = "pref_use_grid_view"
 private const val KEY_SHOW_HIDDEN_FILES = "pref_show_hidden_files"
@@ -39,12 +43,27 @@ private const val KEY_SORT_BY = "pref_sort_by"
 private const val KEY_SORT_DIR = "pref_sort_dir"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val AUDIT_LIMIT = 200
+private val SAF_WORD_REGEX = Regex("(?i)\\bsaf\\b")
+private val JARGON_SUBSTRINGS = listOf(
+    "объектов:",
+    "снимок",
+    "в этой сборке",
+    "in this build",
+    "oauth",
+    "e2ee",
+    "pbkdf2",
+    "aes-256-gcm"
+)
 
 class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PHAROS_FILES_PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = FilesRepository(appContext, prefs)
     private val syncDao = SyncDatabase.getInstance(appContext).syncDao()
+    private val networkAuditLogger = PersistentNetworkAudit.getOrCreate(appContext)
+    private val fileActionGuard = IdempotentActionGuard()
+    private val keyedActionGuard = KeyedActionGuard<String>()
+    private val activeBusyCount = AtomicInteger(0)
 
     private val initialRoot = repository.workspaceRootPath
     private val initialSortBy = readSortBy()
@@ -87,7 +106,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openTab(directoryPath: String? = null) {
         val targetPath = directoryPath ?: _uiState.value.workspaceRootPath
-        val safePath = runCatching { repository.resolveContained(targetPath).canonicalPath }
+        val safePath = runCatchingCancellable { repository.resolveContained(targetPath).canonicalPath }
             .getOrDefault(_uiState.value.workspaceRootPath)
         val newTab = buildTab(safePath)
         _uiState.update { state ->
@@ -139,14 +158,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateTo(path: String) {
         viewModelScope.launch {
-            try {
-                val safeDir = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
                     val resolved = repository.resolveContained(path)
                     if (!resolved.isDirectory) {
-                        error(if (isRu) "Выбранный элемент не является папкой" else "Target is not a folder")
+                        error(msg("Выбранный элемент не является папкой", "Target is not a folder"))
                     }
                     resolved.canonicalPath
                 }
+            }.onSuccess { safeDir ->
                 _uiState.update { state ->
                     val updatedTabs = state.tabs.mapIndexed { idx, tab ->
                         if (idx == state.activeTabIndex) {
@@ -162,10 +182,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshCurrent()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Не удалось открыть папку", "Could not open folder"))
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, msg("Не удалось открыть папку", "Could not open folder")))
             }
         }
     }
@@ -188,31 +206,30 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = _uiState.value
         val dirPath = snapshot.currentDirectoryPath.ifBlank { snapshot.workspaceRootPath }
         viewModelScope.launch {
-            try {
-                val entries = withContext(Dispatchers.IO) {
-                    repository.listDirectory(
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val entries = repository.listDirectory(
                         dirPath = dirPath,
                         showHidden = snapshot.showHiddenFiles,
                         sortBy = snapshot.sortBy,
                         sortDir = snapshot.sortDir
                     )
+                    val vaults = repository.listVaultFiles(showHidden = snapshot.showHiddenFiles)
+                    val roots = repository.getSafRoots()
+                    Triple(entries, vaults, roots)
                 }
-                val vaults = withContext(Dispatchers.IO) {
-                    repository.listVaultFiles(showHidden = snapshot.showHiddenFiles)
-                }
+            }.onSuccess { (entries, vaults, roots) ->
                 val validPaths = entries.mapTo(HashSet()) { it.path }
                 _uiState.update { state ->
                     state.copy(
                         currentEntries = entries,
                         vaultFiles = vaults,
                         selectedPaths = state.selectedPaths.intersect(validPaths),
-                        safRoots = repository.getSafRoots()
+                        safRoots = roots
                     )
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Ошибка чтения папки", "Failed to read folder"))
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, msg("Ошибка чтения папки", "Failed to read folder")))
             }
         }
     }
@@ -272,13 +289,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val showHidden = _uiState.value.showHiddenFiles
         searchJob = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
-            try {
-                val results = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
                     repository.searchRecursive(
                         query = query,
                         showHidden = showHidden
                     )
                 }
+            }.onSuccess { results ->
                 _uiState.update { state ->
                     if (state.searchQuery == query) {
                         state.copy(searchResults = results)
@@ -286,10 +304,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         state
                     }
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Ошибка поиска", "Search failed"))
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, msg("Ошибка поиска", "Search failed")))
             }
         }
     }
@@ -297,6 +313,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun createFolder(name: String) {
         val dirPath = _uiState.value.currentDirectoryPath
         runBusyAction(
+            actionKey = "folder_create:$dirPath:${name.trim()}",
             fallbackError = msg("Не удалось создать папку", "Could not create folder"),
             action = {
                 val created = repository.createFolder(dirPath, name)
@@ -307,6 +324,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renameEntry(entry: FileEntry, newName: String) {
         runBusyAction(
+            actionKey = "rename:${entry.path}",
             fallbackError = msg("Не удалось переименовать", "Could not rename entry"),
             action = {
                 val renamed = repository.renameEntry(entry.path, newName)
@@ -315,28 +333,70 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun copyEntries(sourcePaths: List<String>, targetDirPath: String) {
+        if (sourcePaths.isEmpty()) return
+        val key = "copy:${targetDirPath}:${sourcePaths.sorted().joinToString("\u0000")}"
+        runBusyAction(
+            actionKey = key,
+            fallbackError = msg("Не удалось скопировать файлы", "Could not copy items"),
+            clearSelectionOnSuccess = true,
+            action = {
+                val copied = repository.copyEntries(sourcePaths, targetDirPath)
+                val count = copied.size
+                msg(
+                    "Скопировано: $count ${countItemsRu(count)}",
+                    "Copied $count ${countItemsEn(count)}"
+                )
+            }
+        )
+    }
+
+    fun moveEntries(sourcePaths: List<String>, targetDirPath: String) {
+        if (sourcePaths.isEmpty()) return
+        val key = "move:${targetDirPath}:${sourcePaths.sorted().joinToString("\u0000")}"
+        runBusyAction(
+            actionKey = key,
+            fallbackError = msg("Не удалось переместить файлы", "Could not move items"),
+            clearSelectionOnSuccess = true,
+            action = {
+                val moved = repository.moveEntries(sourcePaths, targetDirPath)
+                val count = moved.size
+                msg(
+                    "Перемещено: $count ${countItemsRu(count)}",
+                    "Moved $count ${countItemsEn(count)}"
+                )
+            }
+        )
+    }
+
     fun deleteSelected() {
         val paths = _uiState.value.selectedPaths.toList()
         if (paths.isEmpty()) return
+        val key = "delete:${paths.sorted().joinToString("\u0000")}"
         runBusyAction(
+            actionKey = key,
             fallbackError = msg("Не удалось удалить файлы", "Could not delete items"),
             clearSelectionOnSuccess = true,
             action = {
                 val count = repository.deleteEntries(paths)
-                msg("Удалено объектов: $count", "Deleted $count item(s)")
+                msg(
+                    "Удалено: $count ${countItemsRu(count)}",
+                    "Deleted $count ${countItemsEn(count)}"
+                )
             }
         )
     }
 
     fun deleteEntry(entry: FileEntry) {
         runBusyAction(
-            fallbackError = msg("Не удалось удалить объект", "Could not delete item"),
+            actionKey = "delete:${entry.path}",
+            fallbackError = msg("Не удалось удалить элемент", "Could not delete item"),
             action = {
                 val count = repository.deleteEntries(listOf(entry.path))
                 if (count > 0) {
                     msg("Удалено: «${entry.name}»", "Deleted \"${entry.name}\"")
                 } else {
-                    msg("Объект не найден", "Item not found")
+                    msg("Элемент не найден", "Item not found")
                 }
             }
         )
@@ -345,6 +405,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun importUriToCurrentDir(uri: Uri) {
         val dirPath = _uiState.value.currentDirectoryPath
         runBusyAction(
+            actionKey = "import:$dirPath:$uri",
             fallbackError = msg("Не удалось импортировать файл", "Could not import file"),
             action = {
                 val imported = repository.importFromUri(uri, dirPath)
@@ -362,10 +423,10 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
         val dirPath = _uiState.value.currentDirectoryPath
+        val actionKey = "archive_create:$dirPath:${archiveName.trim()}:${format.name}"
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
             try {
-                val created = withContext(Dispatchers.IO) {
+                val result = runGuardedBusy(actionKey, exclusive = true) {
                     repository.createArchive(
                         sourcePaths = paths,
                         targetDirPath = dirPath,
@@ -373,24 +434,25 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         format = format,
                         passphrase = secretCopy
                     )
-                }
-                _uiState.update { state ->
-                    state.copy(
-                        selectedPaths = emptySet(),
-                        pendingSnackbarMessage = msg(
-                            "Архив «${created.name}» создан",
-                            "Archive \"${created.name}\" created"
+                } ?: return@launch
+                result.onSuccess { created ->
+                    _uiState.update { state ->
+                        state.copy(
+                            selectedPaths = emptySet(),
+                            pendingSnackbarMessage = msg(
+                                "Архив «${created.name}» создан",
+                                "Archive \"${created.name}\" created"
+                            )
                         )
+                    }
+                    refreshCurrent()
+                }.onFailure { error ->
+                    showMessage(
+                        userErrorMessage(error, msg("Не удалось создать архив", "Could not create archive"))
                     )
                 }
-                refreshCurrent()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Не удалось создать архив", "Could not create archive"))
             } finally {
                 secretCopy?.fill('\u0000')
-                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -398,25 +460,34 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun extractArchive(file: FileEntry, passphrase: CharArray? = null) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
+        val actionKey = "archive_extract:${file.path}"
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
             try {
-                val count = withContext(Dispatchers.IO) {
+                val result = runGuardedBusy(actionKey, exclusive = true) {
                     repository.extractArchive(
                         archivePath = file.path,
                         destDirPath = null,
                         passphrase = secretCopy
                     )
+                } ?: return@launch
+                result.onSuccess { count ->
+                    showMessage(
+                        msg(
+                            "Распаковано: $count ${countItemsRu(count)}",
+                            "Extracted $count ${countItemsEn(count)}"
+                        )
+                    )
+                    refreshCurrent()
+                }.onFailure { error ->
+                    showMessage(
+                        userErrorMessage(
+                            error,
+                            msg("Не удалось распаковать архив", "Could not extract archive")
+                        )
+                    )
                 }
-                showMessage(msg("Распаковано объектов: $count", "Extracted $count item(s)"))
-                refreshCurrent()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Не удалось распаковать архив", "Could not extract archive"))
             } finally {
                 secretCopy?.fill('\u0000')
-                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -428,87 +499,86 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
         return try {
-            val entries = withContext(Dispatchers.IO) {
+            runGuardedBusy("archive_list:${file.path}") {
                 repository.listArchive(file.path, secretCopy)
-            }
-            Result.success(entries)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Result.failure(error)
+            } ?: Result.failure(
+                IllegalStateException(msg("Операция уже выполняется", "Operation already in progress"))
+            )
         } finally {
             secretCopy?.fill('\u0000')
         }
     }
 
-    suspend fun computeFileChecksums(entry: FileEntry): Result<ChecksumResult> = try {
-        val result = withContext(Dispatchers.IO) {
+    suspend fun computeFileChecksums(entry: FileEntry): Result<ChecksumResult> =
+        runGuardedBusy("checksum:${entry.path}") {
             repository.computeChecksums(entry.path)
-        }
-        Result.success(result)
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Exception) {
-        Result.failure(error)
-    }
+        } ?: Result.failure(
+            IllegalStateException(msg("Операция уже выполняется", "Operation already in progress"))
+        )
 
-    fun getShareableUri(entry: FileEntry): Uri? = try {
+    fun getShareableUri(entry: FileEntry): Uri? = runCatchingCancellable {
         repository.getShareableUri(entry.path)
-    } catch (error: Exception) {
-        showMessage(error.message ?: msg("Не удалось подготовить файл", "Could not share file"))
-        null
-    }
+    }.onFailure { error ->
+        showMessage(userErrorMessage(error, msg("Не удалось подготовить файл", "Could not share file")))
+    }.getOrNull()
 
     fun addSafTree(uri: Uri) {
         viewModelScope.launch {
-            try {
-                val bookmark = withContext(Dispatchers.IO) {
-                    repository.addSafRoot(uri)
-                }
+            val result = runGuardedBusy("saf_add:$uri") {
+                val bookmark = repository.addSafRoot(uri)
+                bookmark to repository.getSafRoots()
+            } ?: return@launch
+            result.onSuccess { (bookmark, roots) ->
                 _uiState.update {
                     it.copy(
-                        safRoots = repository.getSafRoots(),
+                        safRoots = roots,
                         pendingSnackbarMessage = msg(
                             "Папка «${bookmark.displayName}» добавлена",
                             "Added folder \"${bookmark.displayName}\""
                         )
                     )
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Не удалось добавить папку", "Could not add folder"))
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, msg("Не удалось добавить папку", "Could not add folder")))
             }
         }
     }
 
     fun removeSafTree(uriString: String) {
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) {
-                repository.removeSafRoot(uriString)
-            }
-            if (removed) {
-                _uiState.update {
-                    it.copy(
-                        safRoots = repository.getSafRoots(),
-                        pendingSnackbarMessage = msg("Закладка удалена", "Bookmark removed")
-                    )
+            val result = runGuardedBusy("saf_remove:$uriString") {
+                val removed = repository.removeSafRoot(uriString)
+                removed to repository.getSafRoots()
+            } ?: return@launch
+            result.onSuccess { (removed, roots) ->
+                if (removed) {
+                    _uiState.update {
+                        it.copy(
+                            safRoots = roots,
+                            pendingSnackbarMessage = msg("Закладка удалена", "Bookmark removed")
+                        )
+                    }
                 }
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось удалить закладку", "Could not remove bookmark"))
+                )
             }
         }
     }
 
     fun clearAuditLog() {
         viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    syncDao.clearAuditLog()
-                }
+            val result = runGuardedBusy("audit_clear") {
+                PersistentNetworkAudit.clear(appContext)
+                syncDao.clearAuditLog()
+            } ?: return@launch
+            result.onSuccess {
                 showMessage(msg("Журнал очищен", "Audit log cleared"))
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: msg("Не удалось очистить журнал", "Could not clear audit log"))
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось очистить журнал", "Could not clear audit log"))
+                )
             }
         }
     }
@@ -520,15 +590,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshVaultFiles() {
         val showHidden = _uiState.value.showHiddenFiles
         viewModelScope.launch {
-            try {
-                val vaults = withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
                     repository.listVaultFiles(showHidden = showHidden)
                 }
+            }.onSuccess { vaults ->
                 _uiState.update { it.copy(vaultFiles = vaults) }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                // Keep previous list on transient error.
             }
         }
     }
@@ -536,7 +603,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeAuditLog() {
         viewModelScope.launch {
             syncDao.observeAuditLog(AUDIT_LIMIT)
-                .catch { emit(emptyList()) }
+                .catch {
+                    _uiState.update { state ->
+                        state.copy(
+                            auditEntries = networkAuditLogger.entries()
+                                .asReversed()
+                                .take(AUDIT_LIMIT)
+                        )
+                    }
+                }
                 .collect { rows ->
                     _uiState.update { state ->
                         state.copy(auditEntries = rows.map(NetworkAuditLogEntity::toAuditEntry))
@@ -546,14 +621,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runBusyAction(
+        actionKey: String,
         fallbackError: String,
         clearSelectionOnSuccess: Boolean = false,
         action: () -> String
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            try {
-                val message = withContext(Dispatchers.IO) { action() }
+            val result = runGuardedBusy(actionKey, exclusive = true) { action() } ?: return@launch
+            result.onSuccess { message ->
                 _uiState.update { state ->
                     state.copy(
                         selectedPaths = if (clearSelectionOnSuccess) emptySet() else state.selectedPaths,
@@ -561,15 +636,68 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshCurrent()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                showMessage(error.message ?: fallbackError)
-            } finally {
-                _uiState.update { it.copy(isBusy = false) }
+            }.onFailure { error ->
+                showMessage(userErrorMessage(error, fallbackError))
             }
         }
     }
+
+    private suspend fun <T> runGuardedBusy(
+        actionKey: String,
+        exclusive: Boolean = false,
+        block: suspend () -> T
+    ): Result<T>? = if (exclusive) {
+        fileActionGuard.runOrSkip { executeKeyedBusy(actionKey, block) }
+    } else {
+        executeKeyedBusy(actionKey, block)
+    }
+
+    private suspend fun <T> executeKeyedBusy(
+        actionKey: String,
+        block: suspend () -> T
+    ): Result<T>? = keyedActionGuard.runOrSkip(actionKey) {
+        beginBusy()
+        try {
+            runCatchingCancellable { withContext(Dispatchers.IO) { block() } }
+        } finally {
+            endBusy()
+        }
+    }
+
+    private fun beginBusy() {
+        if (activeBusyCount.incrementAndGet() == 1) {
+            _uiState.update { it.copy(isBusy = true) }
+        }
+    }
+
+    private fun endBusy() {
+        val remaining = activeBusyCount.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0) {
+            _uiState.update { it.copy(isBusy = false) }
+        }
+    }
+
+    private fun userErrorMessage(error: Throwable, fallback: String): String {
+        val raw = error.message?.trim().orEmpty()
+        if (raw.isEmpty()) return fallback
+        val lower = raw.lowercase(Locale.ROOT)
+        val hasJargon = JARGON_SUBSTRINGS.any { it in lower } || SAF_WORD_REGEX.containsMatchIn(raw)
+        return if (hasJargon) fallback else raw
+    }
+
+    private fun countItemsRu(count: Int): String {
+        val abs = if (count < 0) -count else count
+        val mod100 = abs % 100
+        val mod10 = abs % 10
+        return when {
+            mod100 in 11..14 -> "элементов"
+            mod10 == 1 -> "элемент"
+            mod10 in 2..4 -> "элемента"
+            else -> "элементов"
+        }
+    }
+
+    private fun countItemsEn(count: Int): String = if (count == 1) "item" else "items"
 
     private fun readSortBy(): FileSortBy {
         val raw = prefs.getString(KEY_SORT_BY, FileSortBy.NAME.name)

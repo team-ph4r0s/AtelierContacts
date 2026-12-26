@@ -37,7 +37,9 @@ data class FileTab(
 
 data class SafRootBookmark(
     val uriString: String,
-    val displayName: String
+    val displayName: String,
+    val canRead: Boolean = true,
+    val canWrite: Boolean = false
 )
 
 data class ArchiveEntryInfo(

@@ -28,4 +28,10 @@ data class FilesUiState(
     val auditEntries: List<NetworkAuditEntry> = emptyList(),
     val isBusy: Boolean = false,
     val pendingSnackbarMessage: String? = null
-)
+) {
+    val selectionCount: Int
+        get() = selectedPaths.size
+
+    val isAllSelected: Boolean
+        get() = currentEntries.isNotEmpty() && currentEntries.all { it.path in selectedPaths }
+}
