@@ -5,27 +5,22 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -35,16 +30,21 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.ViewWeek
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,13 +57,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -77,7 +75,9 @@ import kotlinx.coroutines.launch
 import team.pharos.calendar.BuildConfig
 import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarEvent
+import team.pharos.calendar.core.CalendarSource
 import team.pharos.calendar.core.ExpandedOccurrence
+import team.pharos.calendar.sync.CalendarSyncController
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
@@ -88,14 +88,25 @@ import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.PharosHaptics
-import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.sync.SyncProviderType
+import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.ui.SyncSetupScreen
 
-private val SettingsChevronSize = 20.dp
-private val ExternalIconSize = 18.dp
-private val ThemeSegmentMinHeight = 40.dp
+private const val DEFAULT_ICS_FILENAME = "pharos-calendar.ics"
+private const val DEFAULT_VAULT_FILENAME = "pharos-calendar.phvault"
+private const val FLAVOR_OFFLINE = "offline"
+private val ICS_IMPORT_MIME_TYPES = arrayOf("text/calendar", "application/ics", "*/*")
+private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
+private val DialogChevronSize = 20.dp
+
+private enum class PassphraseDialogMode {
+    EXPORT_VAULT,
+    IMPORT_VAULT,
+    SYNC
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,11 +125,18 @@ fun PharosCalendarApp(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
+    val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
+    val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
     var showYearHeatmap by rememberSaveable { mutableStateOf(false) }
     var showDatePickerSheet by rememberSaveable { mutableStateOf(false) }
     var showQuickEntrySheet by rememberSaveable { mutableStateOf(false) }
     var showFreeSlotFinderSheet by rememberSaveable { mutableStateOf(false) }
+    var showCalendarManagerSheet by rememberSaveable { mutableStateOf(false) }
+    var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
+    var showCloudSync by rememberSaveable { mutableStateOf(false) }
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var selectedOccurrence by remember { mutableStateOf<ExpandedOccurrence?>(null) }
     var showEditor by remember { mutableStateOf(false) }
@@ -126,6 +144,18 @@ fun PharosCalendarApp(
     var editorInitialDate by remember { mutableStateOf(uiState.selectedDate) }
     var editorInitialStartMinutes by remember { mutableStateOf<Int?>(null) }
     var didRequestPermissions by rememberSaveable { mutableStateOf(false) }
+
+    var pendingVaultUri by remember { mutableStateOf<Uri?>(null) }
+    var passphraseDialogMode by remember { mutableStateOf<PassphraseDialogMode?>(null) }
+    var syncAfterPassphrase by remember { mutableStateOf(false) }
+    var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            syncPassphrase?.fill('\u0000')
+            syncPassphrase = null
+        }
+    }
 
     val openEditor: (CalendarEvent?, LocalDate, Int?) -> Unit = { event, date, startMinutes ->
         editingEvent = event
@@ -152,6 +182,48 @@ fun PharosCalendarApp(
             hasCalendar = hasRuntimePermission(context, Manifest.permission.READ_CALENDAR),
             hasContacts = hasRuntimePermission(context, Manifest.permission.READ_CONTACTS)
         )
+    }
+
+    val importIcsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importIcsFromUri(uri)
+        }
+    }
+
+    val exportIcsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/calendar")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportIcsToUri(uri)
+        }
+    }
+
+    val exportVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultUri = uri
+            passphraseDialogMode = PassphraseDialogMode.EXPORT_VAULT
+        }
+    }
+
+    val importVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultUri = uri
+            passphraseDialogMode = PassphraseDialogMode.IMPORT_VAULT
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveSafFolder(uri)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -190,7 +262,7 @@ fun PharosCalendarApp(
     val copiedMessage = stringResource(R.string.snackbar_copied)
     val appName = stringResource(R.string.app_name)
     val editionLabel = stringResource(
-        if (BuildConfig.FLAVOR == "offline") R.string.edition_offline else R.string.edition_standard
+        if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
     )
 
     val agendaLabel = stringResource(R.string.tab_agenda)
@@ -234,209 +306,369 @@ fun PharosCalendarApp(
         PharosCalendarTab.SETTINGS -> settingsLabel
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        PharosScaffold(
-            topBar = {
-                PharosTopBar(
-                    title = topBarTitle,
-                    showBottomHairline = uiState.activeTab != PharosCalendarTab.MONTH,
-                    actions = {
-                        if (showScheduleChrome) {
-                            IconButton(
-                                onClick = {
-                                    haptics.tick()
-                                    showFreeSlotFinderSheet = true
-                                },
-                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.EventAvailable,
-                                    contentDescription = stringResource(R.string.action_find_free_time),
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    haptics.tick()
-                                    viewModel.goToToday()
-                                },
-                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Today,
-                                    contentDescription = stringResource(R.string.action_jump_today),
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+    when {
+        showAuditLog -> {
+            BackHandler { showAuditLog = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                NetworkAuditLogScreen(
+                    entries = auditEntries,
+                    onBack = { showAuditLog = false },
+                    onClearLog = viewModel::clearAuditLog
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        showCloudSync -> {
+            BackHandler { showCloudSync = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                SyncSetupScreen(
+                    state = syncSetupState,
+                    onBack = { showCloudSync = false },
+                    onConnectGoogleDrive = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onConnectYandexDisk = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onOpenWebDavSetup = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onPickSafFolder = {
+                        haptics.tick()
+                        safFolderLauncher.launch(null)
+                    },
+                    onDisconnect = {
+                        haptics.warning()
+                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase = null
+                        viewModel.disconnectSync()
+                    },
+                    onSyncNow = {
+                        haptics.tick()
+                        if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
+                            safFolderLauncher.launch(null)
+                        } else {
+                            val currentPassphrase = syncPassphrase
+                            if (currentPassphrase == null || currentPassphrase.isEmpty()) {
+                                syncAfterPassphrase = true
+                                passphraseDialogMode = PassphraseDialogMode.SYNC
+                            } else {
+                                viewModel.syncNowWithSaf(currentPassphrase.copyOf())
                             }
                         }
-                        if (showHeatmapAction) {
-                            IconButton(
-                                onClick = {
-                                    haptics.tick()
-                                    showYearHeatmap = true
-                                },
-                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GridView,
-                                    contentDescription = stringResource(R.string.calendar_month_year_heatmap),
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
+                    },
+                    onSetupPassphrase = {
+                        haptics.tick()
+                        syncAfterPassphrase = false
+                        passphraseDialogMode = PassphraseDialogMode.SYNC
+                    },
+                    onToggleWifiOnly = viewModel::toggleWifiOnly,
+                    onToggleChargingOnly = viewModel::toggleChargingOnly,
+                    onOpenConflicts = {
+                        haptics.tick()
+                        viewModel.refreshSyncState(
+                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true
+                        )
+                    },
+                    onOpenAuditLog = {
+                        haptics.tick()
+                        showAuditLog = true
                     }
                 )
-            },
-            floatingActionButton = {
-                if (showScheduleChrome) {
-                    FloatingActionButton(
-                        onClick = {
-                            haptics.tick()
-                            showQuickEntrySheet = true
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = stringResource(R.string.action_add_event)
-                        )
-                    }
-                }
-            },
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            navItems = navItems,
-            selectedNavId = uiState.activeTab.name,
-            onNavSelect = { id ->
-                val target = PharosCalendarTab.entries.firstOrNull { it.name == id } ?: return@PharosScaffold
-                if (target != uiState.activeTab) {
-                    haptics.tick()
-                    viewModel.selectTab(target)
-                }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                when (uiState.activeTab) {
-                    PharosCalendarTab.AGENDA -> {
-                        AgendaScreen(
-                            uiState = uiState,
-                            onSearchQueryChange = viewModel::onSearchQueryChange,
-                            onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                            onToggleTask = viewModel::toggleTaskCompleted,
-                            onJumpToToday = viewModel::goToToday,
-                            onAddEventForDate = { date ->
-                                haptics.tick()
-                                openEditor(null, date, null)
-                            }
-                        )
-                    }
+        }
 
-                    PharosCalendarTab.MONTH -> {
-                        MonthViewScreen(
-                            uiState = uiState,
-                            onSelectDate = viewModel::selectDate,
-                            onNavigateMonth = viewModel::navigateMonth,
-                            onOpenDatePicker = { showDatePickerSheet = true },
-                            onOpenYearHeatmap = { showYearHeatmap = true },
-                            onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                            onToggleTask = viewModel::toggleTaskCompleted,
-                            onAddEventForDate = { date ->
-                                haptics.tick()
-                                openEditor(null, date, null)
-                            }
-                        )
-                    }
-
-                    PharosCalendarTab.GRID -> {
-                        TimeGridScreen(
-                            uiState = uiState,
-                            onSelectDate = viewModel::selectDate,
-                            onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                            onCreateEventAt = { date, startMinutes ->
-                                haptics.tick()
-                                openEditor(null, date, startMinutes)
-                            },
-                            onRescheduleEvent = viewModel::rescheduleEvent
-                        )
-                    }
-
-                    PharosCalendarTab.SETTINGS -> {
-                        CalendarSettingsContent(
-                            themeMode = themeMode,
-                            onThemeModeChange = onThemeModeChange,
-                            dynamicColor = dynamicColor,
-                            onDynamicColorChange = onDynamicColorChange,
-                            hapticsEnabled = hapticsEnabled,
-                            onHapticsEnabledChange = onHapticsEnabledChange,
-                            preferences = uiState.preferences,
-                            onPreferencesChange = { next ->
-                                haptics.tick()
-                                viewModel.updatePreferences(next)
-                            },
-                            editionLabel = editionLabel,
-                            versionName = BuildConfig.VERSION_NAME,
-                            onOpenSupport = {
-                                if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
-                                    scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
+        else -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                PharosScaffold(
+                    topBar = {
+                        PharosTopBar(
+                            title = topBarTitle,
+                            showBottomHairline = uiState.activeTab != PharosCalendarTab.MONTH,
+                            actions = {
+                                if (showScheduleChrome) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            showFreeSlotFinderSheet = true
+                                        },
+                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.EventAvailable,
+                                            contentDescription = stringResource(R.string.action_find_free_time),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            viewModel.goToToday()
+                                        },
+                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Today,
+                                            contentDescription = stringResource(R.string.action_jump_today),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
-                            },
-                            onOpenAbout = { showAboutSheet = true }
+                                if (showHeatmapAction) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            showYearHeatmap = true
+                                        },
+                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GridView,
+                                            contentDescription = stringResource(R.string.calendar_month_year_heatmap),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         )
+                    },
+                    floatingActionButton = {
+                        if (showScheduleChrome) {
+                            FloatingActionButton(
+                                onClick = {
+                                    haptics.tick()
+                                    showQuickEntrySheet = true
+                                },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.action_add_event)
+                                )
+                            }
+                        }
+                    },
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    navItems = navItems,
+                    selectedNavId = uiState.activeTab.name,
+                    onNavSelect = { id ->
+                        val target = PharosCalendarTab.entries.firstOrNull { it.name == id }
+                            ?: return@PharosScaffold
+                        if (target != uiState.activeTab) {
+                            haptics.tick()
+                            viewModel.selectTab(target)
+                        }
                     }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        when (uiState.activeTab) {
+                            PharosCalendarTab.AGENDA -> {
+                                AgendaScreen(
+                                    uiState = uiState,
+                                    onSearchQueryChange = viewModel::onSearchQueryChange,
+                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                    onToggleTask = viewModel::toggleTaskCompleted,
+                                    onJumpToToday = viewModel::goToToday,
+                                    onAddEventForDate = { date ->
+                                        haptics.tick()
+                                        openEditor(null, date, null)
+                                    }
+                                )
+                            }
+
+                            PharosCalendarTab.MONTH -> {
+                                MonthViewScreen(
+                                    uiState = uiState,
+                                    onSelectDate = viewModel::selectDate,
+                                    onNavigateMonth = viewModel::navigateMonth,
+                                    onOpenDatePicker = { showDatePickerSheet = true },
+                                    onOpenYearHeatmap = { showYearHeatmap = true },
+                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                    onToggleTask = viewModel::toggleTaskCompleted,
+                                    onAddEventForDate = { date ->
+                                        haptics.tick()
+                                        openEditor(null, date, null)
+                                    }
+                                )
+                            }
+
+                            PharosCalendarTab.GRID -> {
+                                TimeGridScreen(
+                                    uiState = uiState,
+                                    onSelectDate = viewModel::selectDate,
+                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                    onCreateEventAt = { date, startMinutes ->
+                                        haptics.tick()
+                                        openEditor(null, date, startMinutes)
+                                    },
+                                    onRescheduleEvent = viewModel::rescheduleEvent
+                                )
+                            }
+
+                            PharosCalendarTab.SETTINGS -> {
+                                CalendarSettingsScreen(
+                                    editionLabel = editionLabel,
+                                    versionName = BuildConfig.VERSION_NAME,
+                                    isOfflineFlavor = isOfflineFlavor,
+                                    preferences = uiState.preferences,
+                                    onPreferencesChange = { next ->
+                                        haptics.tick()
+                                        viewModel.updatePreferences(next)
+                                    },
+                                    calendarsCount = uiState.calendars.size,
+                                    eventsCount = uiState.allEvents.count { it.source == CalendarSource.LOCAL },
+                                    themeMode = themeMode,
+                                    onThemeModeChange = onThemeModeChange,
+                                    dynamicColor = dynamicColor,
+                                    onDynamicColorChange = onDynamicColorChange,
+                                    hapticsEnabled = hapticsEnabled,
+                                    onHapticsEnabledChange = onHapticsEnabledChange,
+                                    onOpenCalendarManager = {
+                                        haptics.tick()
+                                        showCalendarManagerSheet = true
+                                    },
+                                    onImportIcs = {
+                                        haptics.tick()
+                                        importIcsLauncher.launch(ICS_IMPORT_MIME_TYPES)
+                                    },
+                                    onExportIcs = {
+                                        haptics.tick()
+                                        exportIcsLauncher.launch(DEFAULT_ICS_FILENAME)
+                                    },
+                                    onOpenCloudSync = {
+                                        haptics.tick()
+                                        viewModel.refreshSyncState(
+                                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true
+                                        )
+                                        showCloudSync = true
+                                    },
+                                    onOpenVaultBackup = {
+                                        haptics.tick()
+                                        showVaultBackupDialog = true
+                                    },
+                                    onOpenAuditLog = {
+                                        haptics.tick()
+                                        showAuditLog = true
+                                    },
+                                    onOpenDonation = {
+                                        if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
+                                            scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
+                                        }
+                                    },
+                                    onOpenAbout = { showAboutSheet = true }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showYearHeatmap) {
+                    BackHandler { showYearHeatmap = false }
+                    YearHeatmapScreen(
+                        year = uiState.displayedYear,
+                        occurrencesByDate = uiState.occurrencesByDate,
+                        startOnMonday = uiState.preferences.startOnMonday,
+                        onNavigateYear = { targetYear ->
+                            val delta = targetYear - uiState.displayedYear
+                            if (delta != 0) {
+                                haptics.tick()
+                                viewModel.navigateYear(delta)
+                            }
+                        },
+                        onSelectMonth = { yearMonth ->
+                            haptics.tick()
+                            viewModel.selectDate(yearMonth.atDay(1))
+                            viewModel.selectTab(PharosCalendarTab.MONTH)
+                            showYearHeatmap = false
+                        },
+                        onBack = { showYearHeatmap = false }
+                    )
+                }
+
+                if (showEditor) {
+                    EventEditorScreen(
+                        initialEvent = editingEvent,
+                        initialDate = editorInitialDate,
+                        initialStartMinutes = editorInitialStartMinutes,
+                        calendars = uiState.calendars,
+                        defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
+                        onSave = { event ->
+                            haptics.tick()
+                            viewModel.saveEvent(event)
+                            showEditor = false
+                            editingEvent = null
+                        },
+                        onDelete = { event ->
+                            haptics.tick()
+                            viewModel.deleteEvent(event)
+                            showEditor = false
+                            editingEvent = null
+                        },
+                        onDismiss = {
+                            showEditor = false
+                            editingEvent = null
+                        }
+                    )
                 }
             }
         }
+    }
 
-        if (showYearHeatmap) {
-            BackHandler { showYearHeatmap = false }
-            YearHeatmapScreen(
-                year = uiState.displayedYear,
-                occurrencesByDate = uiState.occurrencesByDate,
-                startOnMonday = uiState.preferences.startOnMonday,
-                onNavigateYear = { targetYear ->
-                    val delta = targetYear - uiState.displayedYear
-                    if (delta != 0) {
-                        haptics.tick()
-                        viewModel.navigateYear(delta)
-                    }
-                },
-                onSelectMonth = { yearMonth ->
-                    haptics.tick()
-                    viewModel.selectDate(yearMonth.atDay(1))
-                    viewModel.selectTab(PharosCalendarTab.MONTH)
-                    showYearHeatmap = false
-                },
-                onBack = { showYearHeatmap = false }
-            )
-        }
-
-        if (showEditor) {
-            EventEditorScreen(
-                initialEvent = editingEvent,
-                initialDate = editorInitialDate,
-                initialStartMinutes = editorInitialStartMinutes,
+    if (showCalendarManagerSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCalendarManagerSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            CalendarManagerSheetContent(
                 calendars = uiState.calendars,
-                defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
-                onSave = { event ->
+                showBirthdays = uiState.preferences.showBirthdays,
+                showSystemCalendars = uiState.preferences.showSystemCalendars,
+                onToggleCalendarVisibility = { calendar, visible ->
                     haptics.tick()
-                    viewModel.saveEvent(event)
-                    showEditor = false
-                    editingEvent = null
+                    viewModel.toggleCalendarVisibility(calendar, visible)
                 },
-                onDelete = { event ->
+                onToggleShowBirthdays = { checked ->
                     haptics.tick()
-                    viewModel.deleteEvent(event)
-                    showEditor = false
-                    editingEvent = null
+                    viewModel.updatePreferences(uiState.preferences.copy(showBirthdays = checked))
                 },
-                onDismiss = {
-                    showEditor = false
-                    editingEvent = null
-                }
+                onToggleShowSystemCalendars = { checked ->
+                    haptics.tick()
+                    viewModel.updatePreferences(uiState.preferences.copy(showSystemCalendars = checked))
+                },
+                onCreateCalendar = { name, colorArgb ->
+                    haptics.tick()
+                    viewModel.createLocalCalendar(name, colorArgb)
+                },
+                onUpdateCalendar = { calendar, name, colorArgb ->
+                    haptics.tick()
+                    viewModel.updateLocalCalendar(calendar, name, colorArgb)
+                },
+                onDeleteCalendar = { calendar ->
+                    haptics.tick()
+                    viewModel.deleteLocalCalendar(calendar)
+                },
+                onDismiss = { showCalendarManagerSheet = false }
             )
         }
     }
@@ -516,7 +748,11 @@ fun PharosCalendarApp(
                 onOpenFullEditor = { prefill ->
                     haptics.tick()
                     showQuickEntrySheet = false
-                    openEditor(prefill.copy(id = ""), uiState.selectedDate, null)
+                    val cleanPrefill = prefill.copy(
+                        id = "",
+                        reminderMinutes = prefill.reminderMinutes?.takeIf { it >= 0 }
+                    )
+                    openEditor(cleanPrefill, uiState.selectedDate, null)
                 },
                 onSaveTemplate = viewModel::saveTemplate,
                 onDeleteTemplate = viewModel::deleteTemplate,
@@ -550,6 +786,69 @@ fun PharosCalendarApp(
         }
     }
 
+    if (showVaultBackupDialog) {
+        VaultBackupActionDialog(
+            onExport = {
+                haptics.tick()
+                showVaultBackupDialog = false
+                exportVaultLauncher.launch(DEFAULT_VAULT_FILENAME)
+            },
+            onImport = {
+                haptics.tick()
+                showVaultBackupDialog = false
+                importVaultLauncher.launch(VAULT_IMPORT_MIME_TYPES)
+            },
+            onDismiss = { showVaultBackupDialog = false }
+        )
+    }
+
+    val activePassphraseMode = passphraseDialogMode
+    if (activePassphraseMode != null) {
+        VaultPassphraseDialog(
+            mode = activePassphraseMode,
+            onDismiss = {
+                passphraseDialogMode = null
+                pendingVaultUri = null
+                syncAfterPassphrase = false
+            },
+            onConfirm = { chars ->
+                val targetUri = pendingVaultUri
+                val shouldSyncNow = syncAfterPassphrase
+                passphraseDialogMode = null
+                pendingVaultUri = null
+                syncAfterPassphrase = false
+                when (activePassphraseMode) {
+                    PassphraseDialogMode.EXPORT_VAULT -> {
+                        if (targetUri != null) {
+                            viewModel.exportVaultToUri(targetUri, chars)
+                        } else {
+                            chars.fill('\u0000')
+                        }
+                    }
+                    PassphraseDialogMode.IMPORT_VAULT -> {
+                        if (targetUri != null) {
+                            viewModel.importVaultFromUri(targetUri, chars)
+                        } else {
+                            chars.fill('\u0000')
+                        }
+                    }
+                    PassphraseDialogMode.SYNC -> {
+                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase = chars.copyOf()
+                        chars.fill('\u0000')
+                        viewModel.refreshSyncState(passphraseConfigured = true)
+                        if (shouldSyncNow) {
+                            val activePass = syncPassphrase
+                            if (activePass != null && activePass.isNotEmpty()) {
+                                viewModel.syncNowWithSaf(activePass.copyOf())
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
     if (showAboutSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAboutSheet = false },
@@ -576,204 +875,214 @@ fun PharosCalendarApp(
 }
 
 @Composable
-private fun CalendarSettingsContent(
-    themeMode: PharosThemeMode,
-    onThemeModeChange: (PharosThemeMode) -> Unit,
-    dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    hapticsEnabled: Boolean,
-    onHapticsEnabledChange: (Boolean) -> Unit,
-    preferences: CalendarPreferences,
-    onPreferencesChange: (CalendarPreferences) -> Unit,
-    editionLabel: String,
-    versionName: String,
-    onOpenSupport: () -> Unit,
-    onOpenAbout: () -> Unit
+private fun VaultBackupActionDialog(
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
-    ) {
-        PharosGroupedSection(title = stringResource(R.string.settings_appearance)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_theme_mode),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                ThemeModeSelectorRow(selected = themeMode, onSelect = onThemeModeChange)
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                SettingsSwitchRow(
-                    title = stringResource(R.string.settings_dynamic_color),
-                    checked = dynamicColor,
-                    onCheckedChange = onDynamicColorChange
-                )
-            }
-
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_haptics),
-                checked = hapticsEnabled,
-                onCheckedChange = onHapticsEnabledChange
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_calendar_section)) {
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_start_monday),
-                checked = preferences.startOnMonday,
-                onCheckedChange = { checked ->
-                    onPreferencesChange(preferences.copy(startOnMonday = checked))
-                }
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_show_week_numbers),
-                checked = preferences.showWeekNumbers,
-                onCheckedChange = { checked ->
-                    onPreferencesChange(preferences.copy(showWeekNumbers = checked))
-                }
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_show_birthdays),
-                checked = preferences.showBirthdays,
-                onCheckedChange = { checked ->
-                    onPreferencesChange(preferences.copy(showBirthdays = checked))
-                }
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_about_section)) {
-            PharosListRow(
-                title = stringResource(R.string.settings_edition_row),
-                meta = editionLabel
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_version_row),
-                meta = versionName
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_support_link),
-                subtitle = stringResource(R.string.settings_support_desc),
-                trailing = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(ExternalIconSize)
-                    )
-                },
-                onClick = onOpenSupport
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_about_support),
-                trailing = {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(SettingsChevronSize)
-                    )
-                },
-                onClick = onOpenAbout
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    PharosListRow(
-        title = title,
-        trailing = {
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(R.string.cal_vault_dialog_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
             )
         },
-        onClick = { onCheckedChange(!checked) }
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)) {
+                Text(
+                    text = stringResource(R.string.cal_vault_dialog_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PharosGroupedSection {
+                    PharosListRow(
+                        title = stringResource(R.string.cal_vault_action_export),
+                        subtitle = stringResource(R.string.cal_vault_action_export_desc),
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DialogChevronSize)
+                            )
+                        },
+                        onClick = onExport
+                    )
+                    PharosInsetDivider(startIndent = PharosSpacing.md)
+                    PharosListRow(
+                        title = stringResource(R.string.cal_vault_action_import),
+                        subtitle = stringResource(R.string.cal_vault_action_import_desc),
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DialogChevronSize)
+                            )
+                        },
+                        onClick = onImport
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        }
     )
 }
 
 @Composable
-private fun ThemeModeSelectorRow(
-    selected: PharosThemeMode,
-    onSelect: (PharosThemeMode) -> Unit
+private fun VaultPassphraseDialog(
+    mode: PassphraseDialogMode,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
 ) {
-    val options = listOf(
-        PharosThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-        PharosThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-        PharosThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-        PharosThemeMode.AMOLED to stringResource(R.string.settings_theme_amoled)
-    )
+    val minLength = CalendarSyncController.MIN_PASSPHRASE_LENGTH
+    var passphrase by remember(mode) { mutableStateOf("") }
+    var confirmPassphrase by remember(mode) { mutableStateOf("") }
+    var visible by remember(mode) { mutableStateOf(false) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup()
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
-            .background(PharosTheme.colors.surfaceSubtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.forEach { (mode, label) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = ThemeSegmentMinHeight)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(
-                        if (isSelected) {
-                            PharosTheme.colors.accentSoft
-                        } else {
-                            Color.Transparent
-                        }
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
+    val requiresConfirm = mode == PassphraseDialogMode.EXPORT_VAULT
+    val requiresMinLength = mode != PassphraseDialogMode.IMPORT_VAULT
+    val isTooShort = requiresMinLength && passphrase.isNotEmpty() && passphrase.length < minLength
+    val isMismatch = requiresConfirm && confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase
+    val isValid = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> passphrase.length >= minLength && passphrase == confirmPassphrase
+        PassphraseDialogMode.IMPORT_VAULT -> passphrase.isNotEmpty()
+        PassphraseDialogMode.SYNC -> passphrase.length >= minLength
+    }
+
+    val titleRes = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> R.string.cal_passphrase_export_title
+        PassphraseDialogMode.IMPORT_VAULT -> R.string.cal_passphrase_import_title
+        PassphraseDialogMode.SYNC -> R.string.cal_passphrase_sync_title
+    }
+    val bodyText = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.cal_passphrase_export_body, minLength)
+        PassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.cal_passphrase_import_body)
+        PassphraseDialogMode.SYNC -> stringResource(R.string.cal_passphrase_sync_body, minLength)
+    }
+    val confirmRes = when (mode) {
+        PassphraseDialogMode.EXPORT_VAULT -> R.string.cal_passphrase_export_confirm
+        PassphraseDialogMode.IMPORT_VAULT -> R.string.cal_passphrase_import_confirm
+        PassphraseDialogMode.SYNC -> R.string.cal_passphrase_continue
+    }
+
+    val clearAndDismiss: () -> Unit = {
+        passphrase = ""
+        confirmPassphrase = ""
+        onDismiss()
+    }
+
+    AlertDialog(
+        onDismissRequest = clearAndDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text(stringResource(R.string.cal_passphrase_label)) },
+                    singleLine = true,
+                    isError = isTooShort,
+                    supportingText = if (isTooShort) {
+                        { Text(stringResource(R.string.cal_passphrase_min_length, minLength)) }
+                    } else {
+                        null
+                    },
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (visible) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = stringResource(
+                                    if (visible) R.string.cal_passphrase_hide_cd else R.string.cal_passphrase_show_cd
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(PharosCornerRadius.control),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (requiresConfirm) {
+                    OutlinedTextField(
+                        value = confirmPassphrase,
+                        onValueChange = { confirmPassphrase = it },
+                        label = { Text(stringResource(R.string.cal_passphrase_confirm_label)) },
+                        singleLine = true,
+                        isError = isMismatch,
+                        supportingText = if (isMismatch) {
+                            { Text(stringResource(R.string.cal_passphrase_mismatch)) }
+                        } else {
+                            null
+                        },
+                        visualTransformation = if (visible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        shape = RoundedCornerShape(PharosCornerRadius.control),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = isValid,
+                onClick = {
+                    val chars = passphrase.toCharArray()
+                    passphrase = ""
+                    confirmPassphrase = ""
+                    onConfirm(chars)
+                }
+            ) {
+                Text(stringResource(confirmRes))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = clearAndDismiss) {
+                Text(stringResource(R.string.editor_action_cancel))
             }
         }
-    }
+    )
 }
 
 private fun hasRuntimePermission(context: Context, permission: String): Boolean =

@@ -19,9 +19,11 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,7 +36,15 @@ import team.pharos.calendar.data.CalendarRepository
 import team.pharos.calendar.data.EventTemplateEntity
 import team.pharos.calendar.data.PharosCalendarDatabase
 import team.pharos.calendar.data.formatLocalCalendarId
+import team.pharos.calendar.data.parseLocalCalendarId
 import team.pharos.calendar.data.parseLocalEventId
+import team.pharos.calendar.reminder.CalendarReminderScheduler
+import team.pharos.calendar.sync.CalendarSyncController
+import team.pharos.calendar.widget.CalendarWidgetUpdater
+import team.pharos.crypto.DecryptionAuthException
+import team.pharos.sync.model.SyncResult
+import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.ui.SyncSetupUiState
 
 private const val PREFS_NAME = "pharos_calendar_prefs"
 private const val KEY_START_ON_MONDAY = "pref_start_on_monday"
@@ -47,12 +57,14 @@ private const val KEY_DEFAULT_REMINDER_MINUTES = "pref_default_reminder_minutes"
 private const val MIN_SUPPORTED_YEAR = 1970
 private const val MAX_SUPPORTED_YEAR = 2100
 private const val IO_BUFFER_BYTES = 8192
+private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
 
 class CalendarViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = CalendarRepository(appContext)
     private val dao = PharosCalendarDatabase.getInstance(appContext).calendarDao()
+    val syncController = CalendarSyncController(appContext)
 
     private val _uiState = MutableStateFlow(
         CalendarUiState(
@@ -63,6 +75,18 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     )
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
+    private val _syncSetupState = MutableStateFlow(SyncSetupUiState())
+    val syncSetupState: StateFlow<SyncSetupUiState> = _syncSetupState.asStateFlow()
+
+    val auditEntries: StateFlow<List<NetworkAuditEntry>> = syncController
+        .observeAuditEntries()
+        .catch { emit(emptyList()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(AUDIT_FLOW_STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
     private var refreshJob: Job? = null
     private var expansionJob: Job? = null
     private var expansionVersion: Long = 0L
@@ -70,6 +94,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     init {
         observeTemplates()
         refreshAll()
+        refreshSyncState()
     }
 
     fun selectTab(tab: PharosCalendarTab) {
@@ -188,7 +213,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updatePreferences(next: CalendarPreferences) {
-        val sanitized = next.copy(defaultReminderMinutes = next.defaultReminderMinutes.coerceAtLeast(0))
+        val sanitized = next.copy(defaultReminderMinutes = next.defaultReminderMinutes.coerceAtLeast(-1))
         val previous = _uiState.value.preferences
         if (previous == sanitized) return
         persistPreferences(sanitized)
@@ -219,6 +244,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 )
                 repository.saveLocalEvent(normalized)
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = if (event.isTask) "Задача сохранена" else "Событие сохранено",
                     en = if (event.isTask) "Task saved" else "Event saved"
@@ -245,6 +271,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             try {
                 repository.deleteLocalEvent(localId)
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = if (event.isTask) "Задача удалена" else "Событие удалено",
                     en = if (event.isTask) "Task deleted" else "Event deleted"
@@ -276,6 +303,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = "Событие перенесено",
                     en = "Event rescheduled"
@@ -307,6 +335,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = "Событие продублировано",
                     en = "Event duplicated"
@@ -334,6 +363,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             try {
                 repository.setTaskCompleted(localId, nextCompleted)
                 refreshAll()
+                refreshWidgets()
             } catch (_: Exception) {
                 postSnackbar(
                     ru = "Не удалось обновить статус задачи",
@@ -356,6 +386,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             try {
                 repository.createLocalCalendar(trimmed, colorArgb)
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = "Календарь создан",
                     en = "Calendar created"
@@ -364,6 +395,120 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 postSnackbar(
                     ru = "Не удалось создать календарь",
                     en = "Failed to create calendar"
+                )
+            }
+        }
+    }
+
+    fun updateLocalCalendar(calendar: CalendarDescriptor, name: String, colorArgb: Int) {
+        if (calendar.source != CalendarSource.LOCAL) {
+            postSnackbar(
+                ru = "Этот календарь доступен только для чтения",
+                en = "This calendar is read-only"
+            )
+            return
+        }
+        val localId = calendar.localId ?: parseLocalCalendarId(calendar.id) ?: return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            postSnackbar(
+                ru = "Введите название календаря",
+                en = "Enter a calendar name"
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    val existing = dao.getCalendarById(localId) ?: return@withContext false
+                    dao.updateCalendar(existing.copy(name = trimmed, colorArgb = colorArgb))
+                    true
+                }
+                if (!updated) {
+                    postSnackbar(
+                        ru = "Календарь не найден",
+                        en = "Calendar not found"
+                    )
+                    refreshAll()
+                    return@launch
+                }
+                refreshAll()
+                refreshWidgets()
+                postSnackbar(
+                    ru = "Календарь обновлён",
+                    en = "Calendar updated"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось обновить календарь",
+                    en = "Failed to update calendar"
+                )
+            }
+        }
+    }
+
+    fun deleteLocalCalendar(calendar: CalendarDescriptor) {
+        if (calendar.source != CalendarSource.LOCAL) {
+            postSnackbar(
+                ru = "Этот календарь нельзя удалить",
+                en = "This calendar cannot be deleted"
+            )
+            return
+        }
+        if (calendar.isDefault) {
+            postSnackbar(
+                ru = "Нельзя удалить основной календарь",
+                en = "Cannot delete the default calendar"
+            )
+            return
+        }
+        val localId = calendar.localId ?: parseLocalCalendarId(calendar.id) ?: return
+        viewModelScope.launch {
+            try {
+                val deletionError = withContext(Dispatchers.IO) {
+                    val localCalendars = dao.getCalendars()
+                    if (localCalendars.size <= 1) {
+                        return@withContext text(
+                            ru = "Нельзя удалить единственный локальный календарь",
+                            en = "Cannot delete the last local calendar"
+                        )
+                    }
+                    val target = localCalendars.firstOrNull { it.id == localId }
+                        ?: return@withContext text(
+                            ru = "Календарь не найден",
+                            en = "Calendar not found"
+                        )
+                    if (target.isDefault) {
+                        return@withContext text(
+                            ru = "Нельзя удалить основной календарь",
+                            en = "Cannot delete the default calendar"
+                        )
+                    }
+                    dao.getEvents()
+                        .asSequence()
+                        .filter { it.calendarId == localId }
+                        .forEach { entity ->
+                            CalendarReminderScheduler.cancelReminder(appContext, entity.id)
+                        }
+                    dao.deleteEventsForCalendar(localId)
+                    dao.deleteCalendar(localId)
+                    null
+                }
+                if (deletionError != null) {
+                    postInfoMessage(deletionError)
+                    refreshAll()
+                    return@launch
+                }
+                refreshAll()
+                refreshWidgets()
+                postSnackbar(
+                    ru = "Календарь удалён",
+                    en = "Calendar deleted"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось удалить календарь",
+                    en = "Failed to delete calendar"
                 )
             }
         }
@@ -381,6 +526,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 repository.setCalendarVisible(calendar, visible)
+                refreshWidgets()
             } catch (_: Exception) {
                 postSnackbar(
                     ru = "Не удалось обновить видимость календаря",
@@ -463,6 +609,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             }
             outcome.onSuccess { count ->
                 refreshAll()
+                refreshWidgets()
                 postSnackbar(
                     ru = "Импортировано событий: $count",
                     en = "Imported $count events"
@@ -535,6 +682,208 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+    }
+
+    fun exportVaultToUri(uri: Uri, passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        passphrase.fill('\u0000')
+        if (passphraseCopy.size < CalendarSyncController.MIN_PASSPHRASE_LENGTH) {
+            passphraseCopy.fill('\u0000')
+            postSnackbar(
+                ru = "Парольная фраза должна содержать не менее ${CalendarSyncController.MIN_PASSPHRASE_LENGTH} символов",
+                en = "Passphrase must be at least ${CalendarSyncController.MIN_PASSPHRASE_LENGTH} characters"
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = syncController.exportToSaf(uri, passphraseCopy)
+                result.onSuccess { count ->
+                    postSnackbar(
+                        ru = "Резервная копия сохранена (объектов: $count)",
+                        en = "Encrypted backup saved ($count items)"
+                    )
+                }.onFailure {
+                    postSnackbar(
+                        ru = "Не удалось сохранить резервную копию",
+                        en = "Failed to save encrypted backup"
+                    )
+                }
+            } finally {
+                passphraseCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun importVaultFromUri(uri: Uri, passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        passphrase.fill('\u0000')
+        if (passphraseCopy.isEmpty()) {
+            passphraseCopy.fill('\u0000')
+            postSnackbar(
+                ru = "Введите парольную фразу",
+                en = "Enter the backup passphrase"
+            )
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val result = syncController.importFromSaf(uri, passphraseCopy)
+                result.onSuccess { count ->
+                    refreshAll()
+                    refreshWidgets()
+                    postSnackbar(
+                        ru = "Восстановлено объектов: $count",
+                        en = "Restored $count items"
+                    )
+                }.onFailure { error ->
+                    val message = if (error is DecryptionAuthException) {
+                        text(
+                            ru = "Неверная парольная фраза или повреждённый файл",
+                            en = "Wrong passphrase or corrupted backup file"
+                        )
+                    } else {
+                        text(
+                            ru = "Не удалось восстановить резервную копию",
+                            en = "Failed to restore encrypted backup"
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = false,
+                            pendingSnackbarMessage = message
+                        )
+                    }
+                }
+            } finally {
+                passphraseCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun refreshSyncState(
+        passphraseConfigured: Boolean = false,
+        isBusy: Boolean = false,
+        inlineError: String? = null
+    ) {
+        viewModelScope.launch {
+            val state = syncController.buildSyncSetupUiState(
+                passphraseConfigured = passphraseConfigured,
+                isBusy = isBusy,
+                inlineError = inlineError
+            )
+            _syncSetupState.value = state
+        }
+    }
+
+    fun saveSafFolder(uri: Uri) {
+        syncController.saveSafFolderUri(uri)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+        postSnackbar(
+            ru = "Папка синхронизации выбрана",
+            en = "Sync folder selected"
+        )
+    }
+
+    fun disconnectSync() {
+        syncController.saveSafFolderUri(null)
+        syncController.saveProvider(null)
+        refreshSyncState(passphraseConfigured = false)
+        postSnackbar(
+            ru = "Синхронизация отключена",
+            en = "Sync disconnected"
+        )
+    }
+
+    fun toggleWifiOnly(enabled: Boolean) {
+        syncController.setWifiOnly(enabled)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+    }
+
+    fun toggleChargingOnly(enabled: Boolean) {
+        syncController.setChargingOnly(enabled)
+        refreshSyncState(passphraseConfigured = _syncSetupState.value.passphraseConfigured)
+    }
+
+    fun syncNowWithSaf(passphrase: CharArray) {
+        val passphraseCopy = passphrase.copyOf()
+        passphrase.fill('\u0000')
+        if (passphraseCopy.isEmpty()) {
+            passphraseCopy.fill('\u0000')
+            postSnackbar(
+                ru = "Введите парольную фразу",
+                en = "Enter a sync passphrase"
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                refreshSyncState(passphraseConfigured = true, isBusy = true)
+                val (result, itemCount) = syncController.syncWithSafBridge(passphraseCopy)
+                when (result) {
+                    is SyncResult.Success -> {
+                        refreshAll()
+                        refreshWidgets()
+                        refreshSyncState(passphraseConfigured = true, isBusy = false)
+                        postSnackbar(
+                            ru = "Синхронизация завершена (объектов: $itemCount)",
+                            en = "Sync completed ($itemCount items)"
+                        )
+                    }
+                    is SyncResult.Skipped -> {
+                        refreshSyncState(passphraseConfigured = true, isBusy = false)
+                        postInfoMessage(result.reason)
+                    }
+                    is SyncResult.Failure -> {
+                        refreshSyncState(
+                            passphraseConfigured = true,
+                            isBusy = false,
+                            inlineError = result.message
+                        )
+                        postInfoMessage(result.message)
+                    }
+                }
+            } finally {
+                passphraseCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun clearAuditLog() {
+        viewModelScope.launch {
+            try {
+                syncController.clearAuditLog()
+                postSnackbar(
+                    ru = "Журнал сети очищен",
+                    en = "Network audit log cleared"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось очистить журнал сети",
+                    en = "Failed to clear network audit log"
+                )
+            }
+        }
+    }
+
+    fun showOAuthNotConfiguredMessage() {
+        if (syncController.isOfflineFlavor()) {
+            postSnackbar(
+                ru = "Облачная синхронизация отключена в офлайн-версии. Используйте папку SAF или .phvault.",
+                en = "Cloud sync is disabled in Offline edition. Use a SAF folder or .phvault backup."
+            )
+        } else {
+            postSnackbar(
+                ru = "Облачный OAuth не настроен в этой сборке. Используйте папку SAF или .phvault.",
+                en = "Cloud OAuth is not configured in this build. Use a SAF folder or .phvault backup."
+            )
+        }
+    }
+
+    fun postInfoMessage(message: String) {
+        if (message.isBlank()) return
+        _uiState.update { state -> state.copy(pendingSnackbarMessage = message) }
     }
 
     fun clearSnackbar() {
@@ -636,7 +985,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         highlightWeekends = prefs.getBoolean(KEY_HIGHLIGHT_WEEKENDS, true),
         showBirthdays = prefs.getBoolean(KEY_SHOW_BIRTHDAYS, true),
         showSystemCalendars = prefs.getBoolean(KEY_SHOW_SYSTEM_CALENDARS, true),
-        defaultReminderMinutes = prefs.getInt(KEY_DEFAULT_REMINDER_MINUTES, 15).coerceAtLeast(0)
+        defaultReminderMinutes = prefs.getInt(KEY_DEFAULT_REMINDER_MINUTES, 15).coerceAtLeast(-1)
     )
 
     private fun persistPreferences(next: CalendarPreferences) {
@@ -652,6 +1001,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun refreshWidgets() {
+        runCatching { CalendarWidgetUpdater.refreshAll(appContext) }
+    }
 
     private fun postSnackbar(ru: String, en: String) {
         _uiState.update { state -> state.copy(pendingSnackbarMessage = text(ru = ru, en = en)) }
