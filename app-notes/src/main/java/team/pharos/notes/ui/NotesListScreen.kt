@@ -1,0 +1,1539 @@
+package team.pharos.notes.ui
+
+import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import team.pharos.design.chrome.PharosSearchBar
+import team.pharos.design.components.PharosEmptyState
+import team.pharos.design.components.PharosLoadingListSkeleton
+import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.notes.R
+import team.pharos.notes.core.ChecklistStats
+import team.pharos.notes.core.NoteFilterMode
+import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteSortOrder
+import team.pharos.notes.core.Notebook
+import team.pharos.notes.core.WikilinkParser
+
+private val ColorRailWidth = 3.dp
+private val NotebookDotSize = 8.dp
+private val HairlineBorderWidth = 0.5.dp
+private val SelectedBorderWidth = 1.5.dp
+private val FilterChipMinHeight = 36.dp
+private val FilterDividerHeight = 20.dp
+private val SmallIconSize = 14.dp
+private val ActionIconSize = 18.dp
+private val SelectionBadgeSize = 22.dp
+private val SelectionIconSize = 14.dp
+private val ListBottomPadding = 88.dp
+private const val MAX_VISIBLE_TAGS = 3
+private const val SNIPPET_MAX_CHARS = 240
+private const val SUCCESS_TINT_ALPHA = 0.12f
+private const val TIME_PATTERN_24H = "HH:mm"
+private const val TIME_PATTERN_12H = "h:mm a"
+private const val SHORT_DATE_PATTERN = "d MMM"
+private const val FULL_DATE_PATTERN = "d MMM yyyy"
+
+private val fencedBlockRegex = Regex("""(?s)(`{3,}|~{3,}).*?\1""")
+private val headingPrefixRegex = Regex("""^\s{0,3}#{1,6}\s+""")
+private val checklistPrefixRegex = Regex("""^\s*[-*+]\s+\[[ xX]]\s+""")
+private val bulletPrefixRegex = Regex("""^\s*(?:[-*+]|\d+\.)\s+""")
+private val blockquotePrefixRegex = Regex("""^\s*>\s?""")
+private val horizontalRuleRegex = Regex("""^\s*(?:[-*_]\s*){3,}$""")
+private val imageSyntaxRegex = Regex("""!\[([^\]]*)]\([^)]*\)""")
+private val markdownLinkRegex = Regex("""\[([^\]]*)]\([^)]*\)""")
+private val wikilinkSyntaxRegex = Regex("""\[\[([^\]|]+)(?:\|([^\]]+))?]]""")
+private val inlineFormatRegex = Regex("""(\*\*|__|~~|\*|`)""")
+private val whitespaceRunRegex = Regex("""\s+""")
+
+private data class NoteDateFormatters(
+    val zone: ZoneId,
+    val today: LocalDate,
+    val timeFormatter: DateTimeFormatter,
+    val sameYearFormatter: DateTimeFormatter,
+    val otherYearFormatter: DateTimeFormatter
+)
+
+private data class NotesListSections(
+    val pinned: List<NoteItem>,
+    val other: List<NoteItem>,
+    val showSectionHeaders: Boolean
+)
+
+@Composable
+fun NotesListScreen(
+    uiState: NotesUiState,
+    displayedNotes: List<NoteItem>,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectFilterMode: (NoteFilterMode) -> Unit,
+    onSelectNotebook: (Long?) -> Unit,
+    onSelectTag: (String?) -> Unit,
+    onSelectSortOrder: (NoteSortOrder) -> Unit,
+    onNoteClick: (NoteItem) -> Unit,
+    onTogglePin: (NoteItem) -> Unit,
+    onArchiveNote: (NoteItem) -> Unit,
+    onTrashNote: (NoteItem) -> Unit,
+    onRestoreNote: (NoteItem) -> Unit,
+    onDeletePermanently: (NoteItem) -> Unit,
+    onToggleSelection: (Long) -> Unit,
+    onClearSelection: () -> Unit,
+    onBulkTrash: () -> Unit,
+    onCreateNote: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
+    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val dateFormatters = remember(locale, use24Hour) {
+        val zone = ZoneId.systemDefault()
+        NoteDateFormatters(
+            zone = zone,
+            today = LocalDate.now(zone),
+            timeFormatter = DateTimeFormatter.ofPattern(
+                if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
+                locale
+            ),
+            sameYearFormatter = DateTimeFormatter.ofPattern(SHORT_DATE_PATTERN, locale),
+            otherYearFormatter = DateTimeFormatter.ofPattern(FULL_DATE_PATTERN, locale)
+        )
+    }
+    val haptics = rememberPharosHaptics()
+    val isSelectionMode = uiState.selectedNoteIds.isNotEmpty()
+    var pendingPermanentDelete by remember { mutableStateOf<NoteItem?>(null) }
+
+    val sections = remember(
+        displayedNotes,
+        uiState.filterMode,
+        uiState.selectedTag,
+        uiState.searchQuery
+    ) {
+        splitNoteSections(
+            notes = displayedNotes,
+            filterMode = uiState.filterMode,
+            selectedTag = uiState.selectedTag,
+            searchQuery = uiState.searchQuery
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        AnimatedContent(
+            targetState = isSelectionMode,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "notesListTopControls"
+        ) { selecting ->
+            if (selecting) {
+                MultiSelectBar(
+                    selectedCount = uiState.selectedNoteIds.size,
+                    showBulkTrash = uiState.filterMode != NoteFilterMode.TRASH,
+                    onClearSelection = {
+                        haptics.tick()
+                        onClearSelection()
+                    },
+                    onBulkTrash = {
+                        haptics.warning()
+                        onBulkTrash()
+                    }
+                )
+            } else {
+                NotesSearchAndSortBar(
+                    query = uiState.searchQuery,
+                    sortOrder = uiState.sortOrder,
+                    onQueryChange = onSearchQueryChange,
+                    onSelectSortOrder = { order ->
+                        haptics.tick()
+                        onSelectSortOrder(order)
+                    }
+                )
+            }
+        }
+
+        if (!isSelectionMode) {
+            NotesFilterStrip(
+                filterMode = uiState.filterMode,
+                notebooks = uiState.notebooks,
+                selectedNotebookId = uiState.selectedNotebookId,
+                selectedTag = uiState.selectedTag,
+                onSelectFilterMode = { mode ->
+                    haptics.tick()
+                    onSelectFilterMode(mode)
+                },
+                onSelectNotebook = { notebookId ->
+                    haptics.tick()
+                    onSelectNotebook(notebookId)
+                },
+                onClearTag = {
+                    haptics.tick()
+                    onSelectTag(null)
+                }
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when {
+                uiState.isLoading && displayedNotes.isEmpty() -> {
+                    PharosLoadingListSkeleton(
+                        rowCount = 6,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                displayedNotes.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        NotesEmptyStateView(
+                            filterMode = uiState.filterMode,
+                            searchQuery = uiState.searchQuery,
+                            selectedTag = uiState.selectedTag,
+                            onClearSearch = {
+                                haptics.tick()
+                                onSearchQueryChange("")
+                            },
+                            onClearTag = {
+                                haptics.tick()
+                                onSelectTag(null)
+                            },
+                            onCreateNote = {
+                                haptics.confirm()
+                                onCreateNote()
+                            }
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = PharosSpacing.screenHorizontal,
+                            end = PharosSpacing.screenHorizontal,
+                            top = PharosSpacing.xs,
+                            bottom = ListBottomPadding
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+                    ) {
+                        if (sections.showSectionHeaders) {
+                            item(key = "section_pinned") {
+                                NoteSectionLabel(
+                                    title = stringResource(R.string.notes_list_section_pinned)
+                                )
+                            }
+                            noteCardItems(
+                                notes = sections.pinned,
+                                keyPrefix = "pinned",
+                                filterMode = uiState.filterMode,
+                                selectedTag = uiState.selectedTag,
+                                selectedNoteIds = uiState.selectedNoteIds,
+                                isSelectionMode = isSelectionMode,
+                                dateFormatters = dateFormatters,
+                                haptics = haptics,
+                                onNoteClick = onNoteClick,
+                                onToggleSelection = onToggleSelection,
+                                onSelectTag = onSelectTag,
+                                onTogglePin = onTogglePin,
+                                onArchiveNote = onArchiveNote,
+                                onTrashNote = onTrashNote,
+                                onRestoreNote = onRestoreNote,
+                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                            )
+
+                            if (sections.other.isNotEmpty()) {
+                                item(key = "section_notes") {
+                                    NoteSectionLabel(
+                                        title = stringResource(R.string.notes_list_section_notes),
+                                        modifier = Modifier.padding(top = PharosSpacing.xs)
+                                    )
+                                }
+                                noteCardItems(
+                                    notes = sections.other,
+                                    keyPrefix = "note",
+                                    filterMode = uiState.filterMode,
+                                    selectedTag = uiState.selectedTag,
+                                    selectedNoteIds = uiState.selectedNoteIds,
+                                    isSelectionMode = isSelectionMode,
+                                    dateFormatters = dateFormatters,
+                                    haptics = haptics,
+                                    onNoteClick = onNoteClick,
+                                    onToggleSelection = onToggleSelection,
+                                    onSelectTag = onSelectTag,
+                                    onTogglePin = onTogglePin,
+                                    onArchiveNote = onArchiveNote,
+                                    onTrashNote = onTrashNote,
+                                    onRestoreNote = onRestoreNote,
+                                    onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                )
+                            }
+                        } else {
+                            noteCardItems(
+                                notes = displayedNotes,
+                                keyPrefix = "note",
+                                filterMode = uiState.filterMode,
+                                selectedTag = uiState.selectedTag,
+                                selectedNoteIds = uiState.selectedNoteIds,
+                                isSelectionMode = isSelectionMode,
+                                dateFormatters = dateFormatters,
+                                haptics = haptics,
+                                onNoteClick = onNoteClick,
+                                onToggleSelection = onToggleSelection,
+                                onSelectTag = onSelectTag,
+                                onTogglePin = onTogglePin,
+                                onArchiveNote = onArchiveNote,
+                                onTrashNote = onTrashNote,
+                                onRestoreNote = onRestoreNote,
+                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val deleteTarget = pendingPermanentDelete
+    if (deleteTarget != null) {
+        val displayTitle = deleteTarget.title.trim().ifEmpty {
+            stringResource(R.string.notes_list_untitled)
+        }
+        AlertDialog(
+            onDismissRequest = { pendingPermanentDelete = null },
+            title = {
+                Text(
+                    text = stringResource(R.string.notes_list_delete_confirm_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.notes_list_delete_confirm_body, displayTitle),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics.warning()
+                        pendingPermanentDelete = null
+                        onDeletePermanently(deleteTarget)
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.notes_list_delete_confirm_action),
+                        color = PharosTheme.colors.danger
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPermanentDelete = null }) {
+                    Text(text = stringResource(R.string.notes_list_cancel))
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    }
+}
+
+@Composable
+private fun NoteSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = PharosSpacing.xxs, top = PharosSpacing.xxs)
+            .semantics { heading() }
+    )
+}
+
+private fun LazyListScope.noteCardItems(
+    notes: List<NoteItem>,
+    keyPrefix: String,
+    filterMode: NoteFilterMode,
+    selectedTag: String?,
+    selectedNoteIds: Set<Long>,
+    isSelectionMode: Boolean,
+    dateFormatters: NoteDateFormatters,
+    haptics: PharosHaptics,
+    onNoteClick: (NoteItem) -> Unit,
+    onToggleSelection: (Long) -> Unit,
+    onSelectTag: (String?) -> Unit,
+    onTogglePin: (NoteItem) -> Unit,
+    onArchiveNote: (NoteItem) -> Unit,
+    onTrashNote: (NoteItem) -> Unit,
+    onRestoreNote: (NoteItem) -> Unit,
+    onRequestPermanentDelete: (NoteItem) -> Unit
+) {
+    items(
+        items = notes,
+        key = { "${keyPrefix}_${it.id}_${it.uid}" }
+    ) { note ->
+        NoteListCard(
+            note = note,
+            filterMode = filterMode,
+            selectedTag = selectedTag,
+            isSelected = note.id in selectedNoteIds,
+            isSelectionMode = isSelectionMode,
+            dateFormatters = dateFormatters,
+            onClick = {
+                if (isSelectionMode) {
+                    haptics.tick()
+                    onToggleSelection(note.id)
+                } else {
+                    onNoteClick(note)
+                }
+            },
+            onLongClick = {
+                haptics.confirm()
+                onToggleSelection(note.id)
+            },
+            onTagClick = { tag ->
+                haptics.tick()
+                onSelectTag(tag)
+            },
+            onTogglePin = {
+                haptics.tick()
+                onTogglePin(note)
+            },
+            onArchiveNote = {
+                haptics.tick()
+                onArchiveNote(note)
+            },
+            onTrashNote = {
+                haptics.warning()
+                onTrashNote(note)
+            },
+            onRestoreNote = {
+                haptics.confirm()
+                onRestoreNote(note)
+            },
+            onRequestPermanentDelete = {
+                onRequestPermanentDelete(note)
+            },
+            onToggleSelection = {
+                haptics.tick()
+                onToggleSelection(note.id)
+            }
+        )
+    }
+}
+
+@Composable
+private fun NotesSearchAndSortBar(
+    query: String,
+    sortOrder: NoteSortOrder,
+    onQueryChange: (String) -> Unit,
+    onSelectSortOrder: (NoteSortOrder) -> Unit
+) {
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    PharosSearchBar(
+        query = query,
+        onQueryChange = onQueryChange,
+        placeholder = stringResource(R.string.notes_list_search_placeholder),
+        clearContentDescription = stringResource(R.string.notes_list_clear_search),
+        trailingContent = {
+            Box {
+                IconButton(
+                    onClick = { sortMenuExpanded = true },
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = stringResource(R.string.notes_list_sort_menu),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false }
+                ) {
+                    SortMenuItem(
+                        label = stringResource(R.string.notes_list_sort_updated),
+                        selected = sortOrder == NoteSortOrder.UPDATED_DESC,
+                        onClick = {
+                            sortMenuExpanded = false
+                            onSelectSortOrder(NoteSortOrder.UPDATED_DESC)
+                        }
+                    )
+                    SortMenuItem(
+                        label = stringResource(R.string.notes_list_sort_created),
+                        selected = sortOrder == NoteSortOrder.CREATED_DESC,
+                        onClick = {
+                            sortMenuExpanded = false
+                            onSelectSortOrder(NoteSortOrder.CREATED_DESC)
+                        }
+                    )
+                    SortMenuItem(
+                        label = stringResource(R.string.notes_list_sort_title),
+                        selected = sortOrder == NoteSortOrder.TITLE_ASC,
+                        onClick = {
+                            sortMenuExpanded = false
+                            onSelectSortOrder(NoteSortOrder.TITLE_ASC)
+                        }
+                    )
+                }
+            }
+        },
+        modifier = Modifier
+            .padding(horizontal = PharosSpacing.screenHorizontal)
+            .padding(top = PharosSpacing.sm, bottom = PharosSpacing.xs)
+    )
+}
+
+@Composable
+private fun SortMenuItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = if (selected) {
+                    PharosTheme.colors.accentInk
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        },
+        trailingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.accentInk,
+                    modifier = Modifier.size(ActionIconSize)
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun MultiSelectBar(
+    selectedCount: Int,
+    showBulkTrash: Boolean,
+    onClearSelection: () -> Unit,
+    onBulkTrash: () -> Unit
+) {
+    val isDark = PharosTheme.colors.isDark
+    val border = if (!isDark) {
+        BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PharosSpacing.screenHorizontal)
+            .padding(top = PharosSpacing.sm, bottom = PharosSpacing.xs),
+        shape = RoundedCornerShape(PharosCornerRadius.control),
+        color = PharosTheme.colors.accentSoft,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = PharosSpacing.minTouchTarget)
+                .padding(horizontal = PharosSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onClearSelection,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.notes_list_clear_selection),
+                    tint = PharosTheme.colors.accentInk,
+                    modifier = Modifier.size(ActionIconSize)
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.notes_list_selected_count, selectedCount),
+                style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
+                color = PharosTheme.colors.accentInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            if (showBulkTrash) {
+                IconButton(
+                    onClick = onBulkTrash,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.notes_list_bulk_trash),
+                        tint = PharosTheme.colors.danger,
+                        modifier = Modifier.size(ActionIconSize + 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesFilterStrip(
+    filterMode: NoteFilterMode,
+    notebooks: List<Notebook>,
+    selectedNotebookId: Long?,
+    selectedTag: String?,
+    onSelectFilterMode: (NoteFilterMode) -> Unit,
+    onSelectNotebook: (Long?) -> Unit,
+    onClearTag: () -> Unit
+) {
+    val showNotebooks = notebooks.size > 1 &&
+        filterMode != NoteFilterMode.TRASH &&
+        filterMode != NoteFilterMode.ARCHIVED &&
+        filterMode != NoteFilterMode.LOCKED
+
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = PharosSpacing.xxs),
+        contentPadding = PaddingValues(horizontal = PharosSpacing.screenHorizontal),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (selectedTag != null) {
+            item(key = "active_tag_chip") {
+                ActiveTagClearChip(
+                    tag = selectedTag,
+                    onClear = onClearTag
+                )
+            }
+        }
+
+        item(key = "filter_all") {
+            FilterPillChip(
+                label = stringResource(R.string.notes_list_filter_all),
+                selected = filterMode == NoteFilterMode.ALL,
+                onClick = { onSelectFilterMode(NoteFilterMode.ALL) }
+            )
+        }
+        item(key = "filter_pinned") {
+            FilterPillChip(
+                label = stringResource(R.string.notes_list_filter_pinned),
+                selected = filterMode == NoteFilterMode.PINNED,
+                onClick = { onSelectFilterMode(NoteFilterMode.PINNED) }
+            )
+        }
+        item(key = "filter_archived") {
+            FilterPillChip(
+                label = stringResource(R.string.notes_list_filter_archived),
+                selected = filterMode == NoteFilterMode.ARCHIVED,
+                onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
+            )
+        }
+        item(key = "filter_locked") {
+            FilterPillChip(
+                label = stringResource(R.string.notes_list_filter_locked),
+                selected = filterMode == NoteFilterMode.LOCKED,
+                onClick = { onSelectFilterMode(NoteFilterMode.LOCKED) }
+            )
+        }
+        item(key = "filter_trash") {
+            FilterPillChip(
+                label = stringResource(R.string.notes_list_filter_trash),
+                selected = filterMode == NoteFilterMode.TRASH,
+                onClick = { onSelectFilterMode(NoteFilterMode.TRASH) }
+            )
+        }
+
+        if (showNotebooks) {
+            item(key = "notebook_divider") {
+                VerticalDivider(
+                    modifier = Modifier.height(FilterDividerHeight),
+                    thickness = HairlineBorderWidth,
+                    color = PharosTheme.colors.hairline
+                )
+            }
+            items(
+                items = notebooks,
+                key = { "notebook_${it.id}" }
+            ) { notebook ->
+                val isSelected = notebook.id == selectedNotebookId
+                FilterPillChip(
+                    label = notebook.name,
+                    selected = isSelected,
+                    leadingDotColor = if (notebook.colorArgb != 0) Color(notebook.colorArgb) else null,
+                    onClick = {
+                        onSelectNotebook(if (isSelected) null else notebook.id)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    leadingDotColor: Color? = null
+) {
+    val isDark = PharosTheme.colors.isDark
+    val backgroundColor = if (selected) {
+        PharosTheme.colors.accentSoft
+    } else {
+        PharosTheme.colors.surfaceSubtle
+    }
+    val contentColor = if (selected) {
+        PharosTheme.colors.accentInk
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val border = if (!selected && !isDark) {
+        BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Surface(
+        shape = RoundedCornerShape(PharosCornerRadius.pill),
+        color = backgroundColor,
+        border = border,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .heightIn(min = FilterChipMinHeight)
+            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .semantics { this.selected = selected }
+            .clickable(role = Role.Tab, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (leadingDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(NotebookDotSize)
+                        .clip(CircleShape)
+                        .background(leadingDotColor)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveTagClearChip(
+    tag: String,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(PharosCornerRadius.pill),
+        color = MaterialTheme.colorScheme.primary,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .heightIn(min = FilterChipMinHeight)
+            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.notes_list_clear_tag),
+                onClick = onClear
+            )
+    ) {
+        Row(
+            modifier = Modifier.padding(start = PharosSpacing.sm, end = PharosSpacing.xs, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.notes_list_tag_chip, tag),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.notes_list_clear_tag),
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(SmallIconSize)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun NoteListCard(
+    note: NoteItem,
+    filterMode: NoteFilterMode,
+    selectedTag: String?,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    dateFormatters: NoteDateFormatters,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onTagClick: (String) -> Unit,
+    onTogglePin: () -> Unit,
+    onArchiveNote: () -> Unit,
+    onTrashNote: () -> Unit,
+    onRestoreNote: () -> Unit,
+    onRequestPermanentDelete: () -> Unit,
+    onToggleSelection: () -> Unit
+) {
+    val isEncrypted = note.isLocked || note.hasEncryptedPayload
+    val snippet = remember(note.contentMarkdown, isEncrypted) {
+        if (isEncrypted) "" else buildMarkdownSnippet(note.contentMarkdown)
+    }
+    val checklistStats = remember(note.contentMarkdown, isEncrypted) {
+        if (isEncrypted) ChecklistStats(checked = 0, total = 0)
+        else WikilinkParser.countChecklist(note.contentMarkdown)
+    }
+    val timestampMillis = if (filterMode == NoteFilterMode.TRASH) {
+        note.trashedAtMillis ?: note.updatedAtMillis.takeIf { it > 0L } ?: note.createdAtMillis
+    } else {
+        note.updatedAtMillis.takeIf { it > 0L } ?: note.createdAtMillis
+    }
+    val formattedDate = remember(timestampMillis, dateFormatters) {
+        formatNoteTimestamp(timestampMillis, dateFormatters)
+    }
+
+    val isDark = PharosTheme.colors.isDark
+    val cardShape = RoundedCornerShape(PharosCornerRadius.surface)
+    val containerColor = if (isSelected) {
+        PharosTheme.colors.accentSoft
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val border = when {
+        isSelected -> BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.primary)
+        !isDark -> BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
+        else -> null
+    }
+    val hasColorRail = note.colorArgb != 0
+    val hasTitle = note.title.isNotBlank()
+    val untitledLabel = stringResource(R.string.notes_list_untitled)
+    val showMetadataRow = (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
+        formattedDate.isNotEmpty()
+
+    var overflowExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = cardShape,
+        color = containerColor,
+        border = border,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .semantics { this.selected = isSelected }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            if (hasColorRail) {
+                Box(
+                    modifier = Modifier
+                        .width(ColorRailWidth)
+                        .fillMaxHeight()
+                        .background(Color(note.colorArgb))
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        start = PharosSpacing.md,
+                        end = if (isSelectionMode) PharosSpacing.md else PharosSpacing.xxs,
+                        top = PharosSpacing.sm,
+                        bottom = PharosSpacing.sm
+                    ),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isSelectionMode) {
+                        SelectionIndicator(
+                            isSelected = isSelected,
+                            modifier = Modifier.padding(end = PharosSpacing.sm)
+                        )
+                    }
+
+                    Text(
+                        text = if (hasTitle) note.title.trim() else untitledLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = if (hasTitle) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (hasTitle) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (!isSelectionMode) {
+                        if (filterMode == NoteFilterMode.TRASH) {
+                            IconButton(
+                                onClick = onRestoreNote,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestoreFromTrash,
+                                    contentDescription = stringResource(R.string.notes_list_action_restore),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                            }
+                            IconButton(
+                                onClick = onRequestPermanentDelete,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteForever,
+                                    contentDescription = stringResource(R.string.notes_list_action_delete_permanently),
+                                    tint = PharosTheme.colors.danger,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onTogglePin,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = if (note.isPinned) {
+                                        Icons.Rounded.PushPin
+                                    } else {
+                                        Icons.Outlined.PushPin
+                                    },
+                                    contentDescription = stringResource(
+                                        if (note.isPinned) {
+                                            R.string.notes_list_action_unpin
+                                        } else {
+                                            R.string.notes_list_action_pin
+                                        }
+                                    ),
+                                    tint = if (note.isPinned) {
+                                        PharosTheme.colors.accentInk
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { overflowExpanded = true },
+                                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = stringResource(R.string.notes_list_action_more),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(ActionIconSize)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = overflowExpanded,
+                                    onDismissRequest = { overflowExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(
+                                                    if (note.isPinned) {
+                                                        R.string.notes_list_action_unpin
+                                                    } else {
+                                                        R.string.notes_list_action_pin
+                                                    }
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (note.isPinned) {
+                                                    Icons.Rounded.PushPin
+                                                } else {
+                                                    Icons.Outlined.PushPin
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(ActionIconSize)
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            onTogglePin()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(
+                                                    if (note.isArchived) {
+                                                        R.string.notes_list_action_unarchive
+                                                    } else {
+                                                        R.string.notes_list_action_archive
+                                                    }
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (note.isArchived) {
+                                                    Icons.Rounded.Unarchive
+                                                } else {
+                                                    Icons.Rounded.Archive
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(ActionIconSize)
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            onArchiveNote()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(text = stringResource(R.string.notes_list_action_select))
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(ActionIconSize)
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            onToggleSelection()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.notes_list_action_trash),
+                                                color = PharosTheme.colors.danger
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = PharosTheme.colors.danger,
+                                                modifier = Modifier.size(ActionIconSize)
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            onTrashNote()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isEncrypted) {
+                    Row(
+                        modifier = Modifier.padding(end = PharosSpacing.sm, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = PharosTheme.colors.accentInk,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Text(
+                            text = stringResource(R.string.notes_list_encrypted_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = PharosTheme.colors.accentInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (snippet.isNotEmpty()) {
+                    Text(
+                        text = snippet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = PharosSpacing.sm)
+                    )
+                }
+
+                if (showMetadataRow) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = PharosSpacing.sm, top = PharosSpacing.xxs),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!isEncrypted && checklistStats.total > 0) {
+                                ChecklistBadge(stats = checklistStats)
+                            }
+                            if (!isEncrypted && note.tags.isNotEmpty()) {
+                                val visibleTags = note.tags.take(MAX_VISIBLE_TAGS)
+                                val remainingCount = note.tags.size - visibleTags.size
+                                visibleTags.forEach { tag ->
+                                    NoteTagPill(
+                                        tag = tag,
+                                        isActive = tag.equals(selectedTag, ignoreCase = true),
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                onClick()
+                                            } else {
+                                                onTagClick(tag)
+                                            }
+                                        }
+                                    )
+                                }
+                                if (remainingCount > 0) {
+                                    TagOverflowPill(remainingCount = remainingCount)
+                                }
+                            }
+                        }
+
+                        if (formattedDate.isNotEmpty()) {
+                            Text(
+                                text = formattedDate,
+                                style = PharosTextStyles.tabularNumberCaption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionIndicator(
+    isSelected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (isSelected) {
+        Box(
+            modifier = modifier
+                .size(SelectionBadgeSize)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(SelectionIconSize)
+            )
+        }
+    } else {
+        Surface(
+            modifier = modifier.size(SelectionBadgeSize),
+            shape = CircleShape,
+            color = Color.Transparent,
+            border = BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.outline)
+        ) {}
+    }
+}
+
+@Composable
+private fun ChecklistBadge(stats: ChecklistStats) {
+    val complete = stats.isComplete
+    val bgColor = if (complete) {
+        PharosTheme.colors.success.copy(alpha = SUCCESS_TINT_ALPHA)
+    } else {
+        PharosTheme.colors.surfaceSubtle
+    }
+    val fgColor = if (complete) {
+        PharosTheme.colors.success
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .background(bgColor)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = if (complete) Icons.Rounded.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+            contentDescription = null,
+            tint = fgColor,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = stringResource(R.string.notes_list_checklist_progress, stats.checked, stats.total),
+            style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun NoteTagPill(
+    tag: String,
+    isActive: Boolean,
+    onClick: () -> Unit
+) {
+    val bgColor = if (isActive) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle
+    val fgColor = if (isActive) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .background(bgColor)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.notes_list_tag_chip, tag),
+            style = MaterialTheme.typography.labelSmall,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TagOverflowPill(remainingCount: Int) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.notes_list_tags_overflow, remainingCount),
+            style = PharosTextStyles.tabularNumberCaption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun NotesEmptyStateView(
+    filterMode: NoteFilterMode,
+    searchQuery: String,
+    selectedTag: String?,
+    onClearSearch: () -> Unit,
+    onClearTag: () -> Unit,
+    onCreateNote: () -> Unit
+) {
+    val icon: ImageVector
+    val title: String
+    val description: String
+    val actionLabel: String?
+    val onAction: (() -> Unit)?
+
+    when {
+        searchQuery.isNotBlank() -> {
+            icon = Icons.Rounded.SearchOff
+            title = stringResource(R.string.notes_list_empty_search_title)
+            description = stringResource(R.string.notes_list_empty_search_desc)
+            actionLabel = stringResource(R.string.notes_list_clear_search)
+            onAction = onClearSearch
+        }
+
+        selectedTag != null -> {
+            icon = Icons.Rounded.Tag
+            title = stringResource(R.string.notes_list_empty_tag_title, selectedTag)
+            description = stringResource(R.string.notes_list_empty_tag_desc)
+            actionLabel = stringResource(R.string.notes_list_clear_tag)
+            onAction = onClearTag
+        }
+
+        filterMode == NoteFilterMode.PINNED -> {
+            icon = Icons.Outlined.PushPin
+            title = stringResource(R.string.notes_list_empty_pinned_title)
+            description = stringResource(R.string.notes_list_empty_pinned_desc)
+            actionLabel = null
+            onAction = null
+        }
+
+        filterMode == NoteFilterMode.ARCHIVED -> {
+            icon = Icons.Outlined.Archive
+            title = stringResource(R.string.notes_list_empty_archived_title)
+            description = stringResource(R.string.notes_list_empty_archived_desc)
+            actionLabel = null
+            onAction = null
+        }
+
+        filterMode == NoteFilterMode.LOCKED -> {
+            icon = Icons.Outlined.Lock
+            title = stringResource(R.string.notes_list_empty_locked_title)
+            description = stringResource(R.string.notes_list_empty_locked_desc)
+            actionLabel = null
+            onAction = null
+        }
+
+        filterMode == NoteFilterMode.TRASH -> {
+            icon = Icons.Outlined.DeleteOutline
+            title = stringResource(R.string.notes_list_empty_trash_title)
+            description = stringResource(R.string.notes_list_empty_trash_desc)
+            actionLabel = null
+            onAction = null
+        }
+
+        else -> {
+            icon = Icons.Outlined.Description
+            title = stringResource(R.string.notes_list_empty_all_title)
+            description = stringResource(R.string.notes_list_empty_all_desc)
+            actionLabel = stringResource(R.string.notes_list_create_note)
+            onAction = onCreateNote
+        }
+    }
+
+    PharosEmptyState(
+        icon = icon,
+        title = title,
+        description = description,
+        actionLabel = actionLabel,
+        onAction = onAction,
+        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+    )
+}
+
+private fun splitNoteSections(
+    notes: List<NoteItem>,
+    filterMode: NoteFilterMode,
+    selectedTag: String?,
+    searchQuery: String
+): NotesListSections {
+    val shouldSplit = filterMode == NoteFilterMode.ALL &&
+        selectedTag == null &&
+        searchQuery.isBlank()
+    if (!shouldSplit) {
+        return NotesListSections(
+            pinned = emptyList(),
+            other = notes,
+            showSectionHeaders = false
+        )
+    }
+    val pinned = notes.filter { it.isPinned }
+    if (pinned.isEmpty()) {
+        return NotesListSections(
+            pinned = emptyList(),
+            other = notes,
+            showSectionHeaders = false
+        )
+    }
+    return NotesListSections(
+        pinned = pinned,
+        other = notes.filterNot { it.isPinned },
+        showSectionHeaders = true
+    )
+}
+
+private fun buildMarkdownSnippet(markdown: String): String {
+    if (markdown.isBlank()) return ""
+    val withoutFences = fencedBlockRegex.replace(markdown, " ")
+    val cleanedLines = withoutFences.lineSequence()
+        .map { raw ->
+            if (horizontalRuleRegex.matches(raw)) return@map ""
+            var line = raw
+            line = headingPrefixRegex.replace(line, "")
+            line = checklistPrefixRegex.replace(line, "")
+            line = bulletPrefixRegex.replace(line, "")
+            line = blockquotePrefixRegex.replace(line, "")
+            line = imageSyntaxRegex.replace(line, "$1")
+            line = markdownLinkRegex.replace(line, "$1")
+            line = wikilinkSyntaxRegex.replace(line) { match ->
+                val alias = match.groupValues[2].trim()
+                if (alias.isNotEmpty()) alias else match.groupValues[1].trim()
+            }
+            line = inlineFormatRegex.replace(line, "")
+            line.trim()
+        }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+    val collapsed = whitespaceRunRegex.replace(cleanedLines, " ").trim()
+    return if (collapsed.length <= SNIPPET_MAX_CHARS) {
+        collapsed
+    } else {
+        collapsed.substring(0, SNIPPET_MAX_CHARS).trimEnd()
+    }
+}
+
+private fun formatNoteTimestamp(
+    millis: Long,
+    formatters: NoteDateFormatters
+): String {
+    if (millis <= 0L) return ""
+    val dateTime = Instant.ofEpochMilli(millis).atZone(formatters.zone)
+    val date = dateTime.toLocalDate()
+    return when {
+        date == formatters.today -> formatters.timeFormatter.format(dateTime)
+        date.year == formatters.today.year -> formatters.sameYearFormatter.format(date)
+        else -> formatters.otherYearFormatter.format(date)
+    }
+}
