@@ -373,7 +373,7 @@ private fun PrivacyAndMessagingSection(
         title = settingsText(isRu, "Приватность и сообщения", "Privacy & messaging")
     ) {
         PharosListRow(
-            title = settingsText(isRu, "SMS-приложение по умолчанию", "Default SMS app"),
+            title = settingsText(isRu, "SMS по умолчанию", "Default SMS app"),
             subtitle = if (isDefaultSmsApp) {
                 settingsText(
                     isRu,
@@ -558,8 +558,8 @@ private fun HelpAndAboutSection(
             title = settingsText(isRu, "Поддержать Pharos Team", "Support Pharos Team"),
             subtitle = settingsText(
                 isRu,
-                "Добровольная поддержка разработки без рекламы и подписок",
-                "Optional support for development with no ads or subscriptions"
+                "Помогите развивать приватные приложения без рекламы.",
+                "Help keep private, ad-free apps growing."
             ),
             meta = supportHost,
             trailing = {
@@ -574,7 +574,7 @@ private fun HelpAndAboutSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = settingsText(isRu, "Версия", "Version"),
+            title = settingsText(isRu, "Сборка", "Build"),
             meta = "$versionName · ${shortEditionLabel(editionLabel)}"
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)

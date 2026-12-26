@@ -80,6 +80,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
@@ -133,7 +134,7 @@ private const val INACTIVE_EDGE_ALPHA = 0.35f
 private const val FILTERED_OUT_EDGE_ALPHA = 0.14f
 private const val ACTIVE_EDGE_ALPHA = 0.90f
 private const val HALO_ALPHA = 0.22f
-private const val LABEL_BACKDROP_ALPHA = 0.86f
+private const val LABEL_BACKDROP_ALPHA = 1f
 private const val DOT_GRID_ALPHA = 0.55f
 private const val PREVIEW_BUTTON_ICON_SIZE_DP = 18
 private const val MAX_LEGEND_TAGS = 12
@@ -1368,7 +1369,7 @@ private fun InteractiveNoteGraphViewport(
                 )
             }
 
-            // Draw node labels on top with subtle translucent pill backdrop.
+            // Draw node labels on top with opaque pill backdrop so edges never show through.
             for (i in preparedNodes.indices) {
                 val prepared = preparedNodes[i]
                 val layoutResult = prepared.labelLayout ?: continue
@@ -1399,17 +1400,18 @@ private fun InteractiveNoteGraphViewport(
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = PharosSpacing.xs),
-                shape = ControlChipShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    .padding(start = PharosSpacing.sm, end = PharosSpacing.sm, top = PharosSpacing.xs),
+                shape = ButtonShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
             ) {
                 Text(
                     text = stringResource(R.string.notes_graph_no_links_hint),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1429,8 +1431,8 @@ private fun InteractiveNoteGraphViewport(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xxs),
-                maxLines = 1,
+                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 

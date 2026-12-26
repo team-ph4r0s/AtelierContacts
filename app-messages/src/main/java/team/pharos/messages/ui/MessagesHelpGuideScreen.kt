@@ -61,7 +61,7 @@ private fun buildRussianMessagesGuideSections(): List<PharosGuideSection> = list
 
 private fun defaultSmsRoleSectionEn() = PharosGuideSection(
     id = "default_sms_role",
-    title = "Default SMS role & read-only browsing",
+    title = "SMS role",
     summary = "What works right away and what requires the Android default SMS role",
     initiallyExpanded = true,
     items = listOf(
@@ -76,14 +76,14 @@ private fun defaultSmsRoleSectionEn() = PharosGuideSection(
             ),
             table = PharosGuideTable(
                 caption = "Capabilities by role status",
-                headers = listOf("Feature", "Read-only", "Default SMS app"),
+                headers = listOf("Feature", "Mode required"),
                 rows = listOf(
-                    listOf("Browse threads & search", "Yes", "Yes"),
-                    listOf("Extract OTP codes & inspect links", "Yes", "Yes"),
-                    listOf("Export .phvault backups", "Yes", "Yes"),
-                    listOf("Send & receive SMS/MMS", "No", "Yes"),
-                    listOf("Mark read & delete threads", "No", "Yes"),
-                    listOf("Quarantine incoming spam", "No", "Yes")
+                    listOf("Browse threads & search", "Read-only & default"),
+                    listOf("Extract OTP codes & inspect links", "Read-only & default"),
+                    listOf("Export .phvault backups", "Read-only & default"),
+                    listOf("Send & receive SMS/MMS", "Default SMS only"),
+                    listOf("Mark read & delete threads", "Default SMS only"),
+                    listOf("Quarantine incoming spam", "Default SMS only")
                 )
             )
         )
@@ -92,7 +92,7 @@ private fun defaultSmsRoleSectionEn() = PharosGuideSection(
 
 private fun defaultSmsRoleSectionRu() = PharosGuideSection(
     id = "default_sms_role",
-    title = "SMS-приложение по умолчанию и просмотр",
+    title = "Роль SMS",
     summary = "Что работает сразу, а что требует системную роль SMS по умолчанию",
     initiallyExpanded = true,
     items = listOf(
@@ -103,18 +103,18 @@ private fun defaultSmsRoleSectionRu() = PharosGuideSection(
                 "До переключения можно просматривать существующие чаты, искать по истории, проверять ссылки, " +
                 "копировать коды подтверждения и выгружать зашифрованные резервные копии.",
             keywords = listOf(
-                "по умолчанию", "sms", "роль", "чтение", "разрешения", "отправка", "приём", "удаление", "ROLE_SMS"
+                "по умолчанию", "sms", "роль", "чтение", "просмотр", "разрешения", "отправка", "приём", "удаление", "ROLE_SMS"
             ),
             table = PharosGuideTable(
                 caption = "Возможности в зависимости от роли",
-                headers = listOf("Функция", "Только чтение", "Основное SMS"),
+                headers = listOf("Функция", "Нужный режим"),
                 rows = listOf(
-                    listOf("Просмотр чатов и поиск", "Да", "Да"),
-                    listOf("Коды OTP и проверка ссылок", "Да", "Да"),
-                    listOf("Экспорт копий .phvault", "Да", "Да"),
-                    listOf("Отправка и приём SMS/MMS", "Нет", "Да"),
-                    listOf("Отметка прочитанных и удаление", "Нет", "Да"),
-                    listOf("Карантин входящего спама", "Нет", "Да")
+                    listOf("Просмотр чатов и поиск", "Чтение и основное"),
+                    listOf("Коды OTP и проверка ссылок", "Чтение и основное"),
+                    listOf("Экспорт копий .phvault", "Чтение и основное"),
+                    listOf("Отправка и приём SMS/MMS", "Только основное"),
+                    listOf("Отметка прочитанных и удаление", "Только основное"),
+                    listOf("Карантин входящего спама", "Только основное")
                 )
             )
         )
@@ -123,7 +123,7 @@ private fun defaultSmsRoleSectionRu() = PharosGuideSection(
 
 private fun dualSimAndSegmentsSectionEn() = PharosGuideSection(
     id = "dual_sim_segments",
-    title = "Dual-SIM & message segments",
+    title = "SIM & segments",
     summary = "Choosing a SIM slot and how GSM-7 vs UCS-2 changes SMS length limits",
     initiallyExpanded = false,
     items = listOf(
@@ -143,10 +143,10 @@ private fun dualSimAndSegmentsSectionEn() = PharosGuideSection(
             keywords = listOf("gsm", "gsm-7", "ucs-2", "segments", "160", "153", "70", "67", "length", "encoding", "cyrillic"),
             table = PharosGuideTable(
                 caption = "Character limits per SMS encoding",
-                headers = listOf("Encoding", "Single SMS", "Multipart per segment"),
+                headers = listOf("Encoding", "Single / segment"),
                 rows = listOf(
-                    listOf("GSM-7 (Latin & basic symbols)", "160 septets", "153 septets"),
-                    listOf("UCS-2 (Cyrillic & Unicode)", "70 code units", "67 code units")
+                    listOf("GSM-7 (Latin & basic symbols)", "160 / 153 septets"),
+                    listOf("UCS-2 (Cyrillic & Unicode)", "70 / 67 code units")
                 )
             )
         )
@@ -155,7 +155,7 @@ private fun dualSimAndSegmentsSectionEn() = PharosGuideSection(
 
 private fun dualSimAndSegmentsSectionRu() = PharosGuideSection(
     id = "dual_sim_segments",
-    title = "Две SIM-карты и сегменты SMS",
+    title = "SIM и сегменты",
     summary = "Выбор SIM-карты и расчёт длины сообщений в GSM-7 и UCS-2",
     initiallyExpanded = false,
     items = listOf(
@@ -175,10 +175,10 @@ private fun dualSimAndSegmentsSectionRu() = PharosGuideSection(
             keywords = listOf("gsm", "gsm-7", "ucs-2", "сегменты", "160", "153", "70", "67", "длина", "кодировка", "кириллица"),
             table = PharosGuideTable(
                 caption = "Лимиты символов по кодировке SMS",
-                headers = listOf("Кодировка", "Одно SMS", "Составное (на сегмент)"),
+                headers = listOf("Кодировка", "1 SMS / сегмент"),
                 rows = listOf(
-                    listOf("GSM-7 (латиница)", "160 септетов", "153 септета"),
-                    listOf("UCS-2 (кириллица и Юникод)", "70 символов UTF-16", "67 символов UTF-16")
+                    listOf("GSM-7 (латиница)", "160 / 153 септета"),
+                    listOf("UCS-2 (кириллица и Юникод)", "70 / 67 UTF-16")
                 )
             )
         )
@@ -187,7 +187,7 @@ private fun dualSimAndSegmentsSectionRu() = PharosGuideSection(
 
 private fun otpAndLockScreenSectionEn() = PharosGuideSection(
     id = "otp_lock_screen",
-    title = "One-time codes (OTP) & lock-screen privacy",
+    title = "OTP & lock",
     summary = "Local code extraction, redacted notifications, and sensitive clipboard handling",
     initiallyExpanded = false,
     items = listOf(
@@ -215,7 +215,7 @@ private fun otpAndLockScreenSectionEn() = PharosGuideSection(
 
 private fun otpAndLockScreenSectionRu() = PharosGuideSection(
     id = "otp_lock_screen",
-    title = "Одноразовые коды (OTP) и экран блокировки",
+    title = "Коды OTP",
     summary = "Локальное распознавание кодов, скрытые уведомления и защита буфера обмена",
     initiallyExpanded = false,
     items = listOf(
@@ -243,7 +243,7 @@ private fun otpAndLockScreenSectionRu() = PharosGuideSection(
 
 private fun spamRulesAndQuarantineSectionEn() = PharosGuideSection(
     id = "spam_quarantine",
-    title = "Local spam rules & quarantine",
+    title = "Spam filters",
     summary = "On-device EXACT, PREFIX, and KEYWORD rules with allow-over-block priority",
     initiallyExpanded = false,
     items = listOf(
@@ -268,7 +268,7 @@ private fun spamRulesAndQuarantineSectionEn() = PharosGuideSection(
 
 private fun spamRulesAndQuarantineSectionRu() = PharosGuideSection(
     id = "spam_quarantine",
-    title = "Локальные правила спама и карантин",
+    title = "Спам-фильтры",
     summary = "Правила EXACT, PREFIX и KEYWORD с приоритетом разрешений над блокировкой",
     initiallyExpanded = false,
     items = listOf(
@@ -293,7 +293,7 @@ private fun spamRulesAndQuarantineSectionRu() = PharosGuideSection(
 
 private fun safeLinkInspectionSectionEn() = PharosGuideSection(
     id = "safe_links",
-    title = "Safe link inspection",
+    title = "Safe links",
     summary = "Strictly offline URL checks with zero prefetching and zero WebView",
     initiallyExpanded = false,
     items = listOf(
@@ -321,7 +321,7 @@ private fun safeLinkInspectionSectionEn() = PharosGuideSection(
 
 private fun safeLinkInspectionSectionRu() = PharosGuideSection(
     id = "safe_links",
-    title = "Безопасная проверка ссылок",
+    title = "Ссылки",
     summary = "Анализ URL строго офлайн без предзагрузки и без WebView",
     initiallyExpanded = false,
     items = listOf(
@@ -349,7 +349,7 @@ private fun safeLinkInspectionSectionRu() = PharosGuideSection(
 
 private fun encryptedBackupsAndSyncSectionEn() = PharosGuideSection(
     id = "backups_sync",
-    title = "Encrypted .phvault backups & cloud sync",
+    title = "Vault backups",
     summary = "Passphrase-protected archives and folder bridge compatibility",
     initiallyExpanded = false,
     items = listOf(
@@ -372,7 +372,7 @@ private fun encryptedBackupsAndSyncSectionEn() = PharosGuideSection(
 
 private fun encryptedBackupsAndSyncSectionRu() = PharosGuideSection(
     id = "backups_sync",
-    title = "Шифрованные копии .phvault и облако",
+    title = "Копии .phvault",
     summary = "Архивы с паролем и перенос через папки облачных сервисов",
     initiallyExpanded = false,
     items = listOf(
@@ -395,7 +395,7 @@ private fun encryptedBackupsAndSyncSectionRu() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy guarantees & offline edition",
+    title = "Privacy",
     summary = "Zero telemetry, zero analytics, and the difference between Standard and Offline builds",
     initiallyExpanded = false,
     items = listOf(
@@ -423,7 +423,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Гарантии приватности и офлайн-версия",
+    title = "Приватность",
     summary = "Без телеметрии и аналитики, отличия версий Стандарт и Офлайн",
     initiallyExpanded = false,
     items = listOf(

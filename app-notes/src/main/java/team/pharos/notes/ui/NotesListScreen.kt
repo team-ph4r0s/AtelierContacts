@@ -455,7 +455,7 @@ fun NotesListScreen(
             }
         }
 
-        if (!isSelectionMode) {
+        if (!isSelectionMode && (!isArchiveTab || uiState.selectedTag != null)) {
             NotesFilterStrip(
                 isArchiveTab = isArchiveTab,
                 filterMode = effectiveFilterMode,
@@ -1167,15 +1167,7 @@ private fun NotesFilterStrip(
             }
         }
 
-        if (isArchiveTab) {
-            item(key = "filter_archived", contentType = "filter_chip") {
-                FilterPillChip(
-                    label = stringResource(R.string.notes_list_filter_archived),
-                    selected = true,
-                    onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
-                )
-            }
-        } else {
+        if (!isArchiveTab) {
             item(key = "filter_all", contentType = "filter_chip") {
                 FilterPillChip(
                     label = stringResource(R.string.notes_list_filter_all),
