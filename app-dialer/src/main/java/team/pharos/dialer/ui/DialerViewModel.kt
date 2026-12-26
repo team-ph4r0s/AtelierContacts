@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,22 +29,37 @@ import team.pharos.dialer.data.CallLogEntry
 import team.pharos.dialer.data.CallLogFilter
 import team.pharos.dialer.data.CallLogGrouper
 import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.data.DialerBackupPayload
 import team.pharos.dialer.data.DialerRepository
+import team.pharos.dialer.data.DialerSyncController
 import team.pharos.dialer.data.PharosDialerDatabase
 import team.pharos.dialer.data.SpeedDialEntity
+import team.pharos.dialer.recording.CallRecordingManager
+import team.pharos.dialer.recording.EncryptedRecordingStore
+import team.pharos.dialer.recording.RecordingConfig
 import team.pharos.dialer.telecom.BlockMatchType
 import team.pharos.dialer.telecom.BlockRule
 import team.pharos.dialer.telecom.BlocklistMatcher
 import team.pharos.dialer.telecom.DefaultDialerHelper
 import team.pharos.dialer.telecom.PharosCallScreeningService
 import team.pharos.dialer.telecom.SimAccountInfo
+import team.pharos.sync.model.SyncResult
+import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.ui.SyncSetupUiState
 
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val repository = DialerRepository(appContext.contentResolver)
     private val dao = PharosDialerDatabase.getInstance(appContext).dialerDao()
+    private val recordingManager = CallRecordingManager.getInstance(application)
+    private val recordingStore = EncryptedRecordingStore(application)
+    val syncController = DialerSyncController(application)
     private val prefs = appContext.getSharedPreferences(
         PharosCallScreeningService.PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+    private val supportPrefs = appContext.getSharedPreferences(
+        SUPPORT_PREFS_NAME,
         Context.MODE_PRIVATE
     )
 
@@ -63,16 +79,35 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     )
     val blockHiddenNumbers: StateFlow<Boolean> = _blockHiddenNumbers.asStateFlow()
 
+    private val _recordings = MutableStateFlow<List<CallRecordingEntity>>(emptyList())
+    val recordings: StateFlow<List<CallRecordingEntity>> = _recordings.asStateFlow()
+
+    val recordingConfig: StateFlow<RecordingConfig> = recordingManager.config
+
+    private val _auditEntries = MutableStateFlow<List<NetworkAuditEntry>>(emptyList())
+    val auditEntries: StateFlow<List<NetworkAuditEntry>> = _auditEntries.asStateFlow()
+
+    private val _syncSetupState = MutableStateFlow(SyncSetupUiState())
+    val syncSetupState: StateFlow<SyncSetupUiState> = _syncSetupState.asStateFlow()
+
+    private val _showSupportBanner = MutableStateFlow(false)
+    val showSupportBanner: StateFlow<Boolean> = _showSupportBanner.asStateFlow()
+
     @Volatile
     private var latestRecordings: List<CallRecordingEntity> = emptyList()
+    @Volatile
+    private var sessionPassphraseConfigured: Boolean = false
     private var refreshJob: Job? = null
     private var t9Job: Job? = null
     private var recordingsReloadJob: Job? = null
 
     init {
+        recordLaunchAndEvaluateSupportBanner()
         observeSpeedDials()
         observeRecordings()
         observeBlocklistRules()
+        observeAuditEntries()
+        refreshSyncSetupState()
         refreshAll()
     }
 
@@ -574,6 +609,188 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateRecordingConfig(next: RecordingConfig) {
+        recordingManager.updateConfig(next)
+        if (next.retentionDays > 0) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { recordingStore.purgeExpired(next.retentionDays) }
+            }
+        }
+    }
+
+    fun toggleRecordingStar(recording: CallRecordingEntity) {
+        if (recording.id <= 0L) return
+        val nextStarred = !recording.isStarred
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.setRecordingStarred(recording.id, nextStarred) }
+        }
+    }
+
+    fun saveRecordingNote(recordingId: Long, note: String) {
+        if (recordingId <= 0L) return
+        val trimmedNote = note.trim().take(MAX_RECORDING_NOTE_LENGTH)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.updateRecordingNote(recordingId, trimmedNote) }
+                .onSuccess {
+                    postSnackbar(appContext.getString(R.string.recording_note_saved))
+                }
+        }
+    }
+
+    fun deleteRecording(recording: CallRecordingEntity) {
+        if (recording.id <= 0L) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { recordingStore.deleteRecording(recording) }
+                .onSuccess {
+                    postSnackbar(appContext.getString(R.string.recording_deleted))
+                }
+        }
+    }
+
+    fun onSupportBannerLater() {
+        val nextAllowed = System.currentTimeMillis() + SUPPORT_COOLDOWN_MS
+        supportPrefs.edit { putLong(KEY_SUPPORT_LATER_UNTIL_MS, nextAllowed) }
+        _showSupportBanner.value = false
+    }
+
+    fun onSupportBannerDismissForever() {
+        supportPrefs.edit { putBoolean(KEY_SUPPORT_DISMISSED_FOREVER, true) }
+        _showSupportBanner.value = false
+    }
+
+    fun saveSafFolder(uri: Uri?) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                syncController.saveSafFolderUri(uri)
+            }
+            if (uri != null) {
+                postSnackbar(appContext.getString(R.string.saf_folder_saved))
+            }
+            refreshSyncSetupState()
+        }
+    }
+
+    fun setSessionPassphraseConfigured(configured: Boolean) {
+        sessionPassphraseConfigured = configured
+        refreshSyncSetupState()
+    }
+
+    fun syncNowWithSaf(passphrase: CharArray?) {
+        val passphraseCopy = passphrase?.copyOf()
+        passphrase?.fill('\u0000')
+        if (passphraseCopy == null || passphraseCopy.isEmpty()) {
+            val message = appContext.getString(R.string.sync_failed)
+            refreshSyncSetupState(inlineError = message)
+            postSnackbar(message)
+            return
+        }
+        sessionPassphraseConfigured = true
+        viewModelScope.launch {
+            _syncSetupState.update { it.copy(isBusy = true, inlineError = null) }
+            try {
+                val (speedDials, blocklist, recordingRules) = withContext(Dispatchers.IO) {
+                    Triple(
+                        dao.getSpeedDials(),
+                        dao.getAllBlocklistRules(),
+                        dao.getAllRecordingRules()
+                    )
+                }
+                val (result, mergedPayload) = syncController.syncWithSafBridge(
+                    speedDials = speedDials,
+                    blocklist = blocklist,
+                    recordingRules = recordingRules,
+                    passphrase = passphraseCopy
+                )
+                when (result) {
+                    is SyncResult.Success -> {
+                        applyMergedBackupPayload(mergedPayload)
+                        postSnackbar(appContext.getString(R.string.sync_completed))
+                        _syncSetupState.value = syncController.buildSyncSetupUiState(
+                            passphraseConfigured = sessionPassphraseConfigured,
+                            isBusy = false,
+                            inlineError = null
+                        )
+                    }
+                    is SyncResult.Skipped -> {
+                        val message = result.reason.ifBlank {
+                            appContext.getString(R.string.sync_failed)
+                        }
+                        _syncSetupState.value = syncController.buildSyncSetupUiState(
+                            passphraseConfigured = sessionPassphraseConfigured,
+                            isBusy = false,
+                            inlineError = message
+                        )
+                        postSnackbar(message)
+                    }
+                    is SyncResult.Failure -> {
+                        val message = result.message.ifBlank {
+                            appContext.getString(R.string.sync_failed)
+                        }
+                        _syncSetupState.value = syncController.buildSyncSetupUiState(
+                            passphraseConfigured = sessionPassphraseConfigured,
+                            isBusy = false,
+                            inlineError = message
+                        )
+                        postSnackbar(message)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val message = appContext.getString(R.string.sync_failed)
+                _syncSetupState.value = syncController.buildSyncSetupUiState(
+                    passphraseConfigured = sessionPassphraseConfigured,
+                    isBusy = false,
+                    inlineError = message
+                )
+                postSnackbar(message)
+            } finally {
+                passphraseCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun toggleWifiOnly(wifiOnly: Boolean) {
+        syncController.setWifiOnly(wifiOnly)
+        refreshSyncSetupState()
+    }
+
+    fun toggleChargingOnly(chargingOnly: Boolean) {
+        syncController.setChargingOnly(chargingOnly)
+        refreshSyncSetupState()
+    }
+
+    fun disconnectSync() {
+        sessionPassphraseConfigured = false
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                syncController.saveSafFolderUri(null)
+                syncController.saveProvider(null)
+            }
+            refreshSyncSetupState()
+        }
+    }
+
+    fun clearAuditLog() {
+        viewModelScope.launch {
+            runCatching { syncController.clearAuditLog() }
+        }
+    }
+
+    fun refreshSyncSetupState(inlineError: String? = null) {
+        viewModelScope.launch {
+            _syncSetupState.value = syncController.buildSyncSetupUiState(
+                passphraseConfigured = sessionPassphraseConfigured,
+                isBusy = false,
+                inlineError = inlineError
+            )
+        }
+    }
+
+    fun showOAuthNotConfiguredMessage() {
+        postSnackbar(appContext.getString(R.string.oauth_not_configured))
+    }
+
     fun clearSnackbar() {
         _uiState.update { it.copy(pendingSnackbarMessage = null) }
     }
@@ -590,6 +807,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             dao.observeRecordings().collect { recordings ->
                 latestRecordings = recordings
+                _recordings.value = recordings
                 _uiState.update { it.copy(recordingsCount = recordings.size) }
                 if (_uiState.value.hasCallLogPermission) {
                     reloadCallLogForRecordings(recordings)
@@ -602,6 +820,72 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             dao.observeBlocklistRules().collect { rules ->
                 _blocklistRules.value = rules
+            }
+        }
+    }
+
+    private fun observeAuditEntries() {
+        viewModelScope.launch {
+            syncController.observeAuditEntries().collect { entries ->
+                _auditEntries.value = entries
+            }
+        }
+    }
+
+    private fun recordLaunchAndEvaluateSupportBanner() {
+        val now = System.currentTimeMillis()
+        val storedFirstLaunch = supportPrefs.getLong(KEY_SUPPORT_FIRST_LAUNCH_MS, 0L)
+        val firstLaunch = if (storedFirstLaunch > 0L) storedFirstLaunch else now
+        val launchCount = supportPrefs.getInt(KEY_SUPPORT_LAUNCH_COUNT, 0) + 1
+        supportPrefs.edit {
+            if (storedFirstLaunch <= 0L) {
+                putLong(KEY_SUPPORT_FIRST_LAUNCH_MS, firstLaunch)
+            }
+            putInt(KEY_SUPPORT_LAUNCH_COUNT, launchCount)
+        }
+        val dismissedForever = supportPrefs.getBoolean(KEY_SUPPORT_DISMISSED_FOREVER, false)
+        val laterUntil = supportPrefs.getLong(KEY_SUPPORT_LATER_UNTIL_MS, 0L)
+        val elapsed = (now - firstLaunch).coerceAtLeast(0L)
+        _showSupportBanner.value = !dismissedForever &&
+            launchCount >= SUPPORT_MIN_LAUNCHES &&
+            elapsed >= SUPPORT_COOLDOWN_MS &&
+            now >= laterUntil
+    }
+
+    private suspend fun applyMergedBackupPayload(payload: DialerBackupPayload) {
+        withContext(Dispatchers.IO) {
+            for (entry in payload.speedDials) {
+                if (entry.slot in MIN_SPEED_DIAL_SLOT..MAX_SPEED_DIAL_SLOT &&
+                    entry.phoneNumber.isNotBlank()
+                ) {
+                    dao.upsertSpeedDial(entry)
+                }
+            }
+
+            val existingBlockKeys = dao.getAllBlocklistRules()
+                .map { Triple(it.isAllowlist, it.matchType, it.pattern) }
+                .toMutableSet()
+            for (rule in payload.blocklist) {
+                val key = Triple(rule.isAllowlist, rule.matchType, rule.pattern)
+                if (rule.id > 0L) {
+                    dao.upsertBlocklistRule(rule)
+                    existingBlockKeys.add(key)
+                } else if (existingBlockKeys.add(key)) {
+                    dao.upsertBlocklistRule(rule)
+                }
+            }
+
+            val existingRecordingKeys = dao.getAllRecordingRules()
+                .map { Pair(it.targetNumber, it.action) }
+                .toMutableSet()
+            for (rule in payload.recordingRules) {
+                val key = Pair(rule.targetNumber, rule.action)
+                if (rule.id > 0L) {
+                    dao.upsertRecordingRule(rule)
+                    existingRecordingKeys.add(key)
+                } else if (existingRecordingKeys.add(key)) {
+                    dao.upsertRecordingRule(rule)
+                }
             }
         }
     }
@@ -706,9 +990,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         private const val MAX_QUERY_LENGTH = 64
         private const val MAX_PHONE_LENGTH = 64
         private const val MAX_LABEL_LENGTH = 80
+        private const val MAX_RECORDING_NOTE_LENGTH = 500
         private const val MIN_SPEED_DIAL_SLOT = 1
         private const val MAX_SPEED_DIAL_SLOT = 9
         private const val SYNC_T9_THRESHOLD = 400
         private const val IMPORT_BUFFER_BYTES = 8 * 1024
+        private const val SUPPORT_PREFS_NAME = "pharos_dialer_support_prefs"
+        private const val KEY_SUPPORT_FIRST_LAUNCH_MS = "first_launch_ms"
+        private const val KEY_SUPPORT_LAUNCH_COUNT = "launch_count"
+        private const val KEY_SUPPORT_DISMISSED_FOREVER = "dismissed_forever"
+        private const val KEY_SUPPORT_LATER_UNTIL_MS = "later_until_ms"
+        private const val SUPPORT_MIN_LAUNCHES = 5
+        private const val SUPPORT_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
     }
 }

@@ -8,44 +8,42 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -63,6 +61,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -78,10 +79,6 @@ import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
-import team.pharos.design.components.PharosEmptyState
-import team.pharos.design.components.PharosGroupedSection
-import team.pharos.design.components.PharosInsetDivider
-import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -90,7 +87,14 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.dialer.BuildConfig
 import team.pharos.dialer.R
+import team.pharos.dialer.data.DialerSyncController
 import team.pharos.dialer.telecom.DefaultDialerHelper
+import team.pharos.sync.SyncProviderType
+import team.pharos.sync.ui.ConflictResolverSheet
+import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.ui.SyncSetupScreen
+import team.pharos.sync.ui.WebDavDialog
+import team.pharos.sync.ui.WebDavTestState
 
 private const val PERMISSION_PREFS_NAME = "pharos_dialer_permissions"
 private const val KEY_RUNTIME_PERMISSIONS_REQUESTED = "runtime_permissions_requested"
@@ -126,11 +130,53 @@ fun PharosDialerApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val blocklistRules by viewModel.blocklistRules.collectAsStateWithLifecycle()
     val blockHiddenNumbers by viewModel.blockHiddenNumbers.collectAsStateWithLifecycle()
+    val recordings by viewModel.recordings.collectAsStateWithLifecycle()
+    val recordingConfig by viewModel.recordingConfig.collectAsStateWithLifecycle()
+    val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
+    val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
+    val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
     val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
 
     var showSpeedDialSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostic by rememberSaveable { mutableStateOf(false) }
+    var showCloudSync by rememberSaveable { mutableStateOf(false) }
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showConflictsSheet by remember { mutableStateOf(false) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    var webDavTestState by remember { mutableStateOf<WebDavTestState>(WebDavTestState.Idle) }
+    var showPassphraseDialog by remember { mutableStateOf(false) }
+    var syncAfterPassphrase by remember { mutableStateOf(false) }
+    var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var activePlayerRecordingId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            syncPassphrase?.fill('\u0000')
+            syncPassphrase = null
+        }
+    }
+
+    val activePlayerRecording = remember(activePlayerRecordingId, recordings) {
+        val targetId = activePlayerRecordingId ?: return@remember null
+        recordings.firstOrNull { it.id == targetId }
+    }
+
+    LaunchedEffect(activePlayerRecordingId, recordings) {
+        val targetId = activePlayerRecordingId
+        if (targetId != null && recordings.none { it.id == targetId }) {
+            activePlayerRecordingId = null
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveSafFolder(uri)
+        }
+    }
 
     val exportBlocklistLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -278,168 +324,408 @@ fun PharosDialerApp(
         scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
     }
 
-    if (showBlocklist) {
-        BackHandler { showBlocklist = false }
-        Box(modifier = Modifier.fillMaxSize()) {
-            BlocklistScreen(
-                rules = blocklistRules,
-                blockHiddenNumbers = blockHiddenNumbers,
-                onBack = { showBlocklist = false },
-                onToggleBlockHidden = { enabled ->
-                    viewModel.setBlockHiddenNumbers(enabled)
-                },
-                onAddRule = { pattern, matchType, label, isAllowlist ->
-                    viewModel.addBlocklistRule(pattern, matchType, label, isAllowlist)
-                },
-                onDeleteRule = { id ->
-                    viewModel.deleteBlocklistRule(id)
-                },
-                onExportRules = {
-                    exportBlocklistLauncher.launch("pharos-blocklist.json")
-                },
-                onImportRules = {
-                    importBlocklistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                }
-            )
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-            )
+    when {
+        showAuditLog -> {
+            BackHandler { showAuditLog = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                NetworkAuditLogScreen(
+                    entries = auditEntries,
+                    onBack = { showAuditLog = false },
+                    onClearLog = { viewModel.clearAuditLog() }
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
         }
-    } else {
-        PharosScaffold(
-            topBar = {
-                DialerTopBar(
-                    activeTab = uiState.activeTab,
-                    appName = appName,
-                    isDefaultDialer = uiState.isDefaultDialer,
-                    onSetDefaultDialer = {
+
+        showCloudSync -> {
+            BackHandler { showCloudSync = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                SyncSetupScreen(
+                    state = syncSetupState,
+                    onBack = { showCloudSync = false },
+                    onConnectGoogleDrive = {
                         haptics.tick()
-                        requestDefaultDialer()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onConnectYandexDisk = {
+                        haptics.tick()
+                        viewModel.showOAuthNotConfiguredMessage()
+                    },
+                    onOpenWebDavSetup = {
+                        haptics.tick()
+                        if (viewModel.syncController.isOfflineFlavor) {
+                            viewModel.showOAuthNotConfiguredMessage()
+                        } else {
+                            webDavTestState = WebDavTestState.Idle
+                            showWebDavDialog = true
+                        }
+                    },
+                    onPickSafFolder = {
+                        haptics.tick()
+                        safFolderLauncher.launch(null)
+                    },
+                    onDisconnect = {
+                        haptics.warning()
+                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase = null
+                        viewModel.disconnectSync()
+                    },
+                    onSyncNow = {
+                        haptics.tick()
+                        if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
+                            safFolderLauncher.launch(null)
+                        } else {
+                            val currentPassphrase = syncPassphrase
+                            if (currentPassphrase == null || currentPassphrase.isEmpty()) {
+                                syncAfterPassphrase = true
+                                showPassphraseDialog = true
+                            } else {
+                                viewModel.syncNowWithSaf(currentPassphrase.copyOf())
+                            }
+                        }
+                    },
+                    onSetupPassphrase = {
+                        haptics.tick()
+                        syncAfterPassphrase = false
+                        showPassphraseDialog = true
+                    },
+                    onToggleWifiOnly = viewModel::toggleWifiOnly,
+                    onToggleChargingOnly = viewModel::toggleChargingOnly,
+                    onOpenConflicts = {
+                        haptics.tick()
+                        showConflictsSheet = true
+                    },
+                    onOpenAuditLog = {
+                        haptics.tick()
+                        showAuditLog = true
                     }
                 )
-            },
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            navItems = navItems,
-            selectedNavId = uiState.activeTab.name,
-            onNavSelect = { nextId ->
-                val nextTab = tabFromId(nextId)
-                if (nextTab != uiState.activeTab) {
-                    haptics.tick()
-                    viewModel.selectTab(nextTab)
-                    if (nextTab == PharosDialerTab.RECENTS && uiState.missedCount > 0) {
-                        viewModel.markMissedRead()
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        showDiagnostic -> {
+            BackHandler { showDiagnostic = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                RecordingDiagnosticScreen(
+                    config = recordingConfig,
+                    onUpdateConfig = viewModel::updateRecordingConfig,
+                    onBack = { showDiagnostic = false }
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        showBlocklist -> {
+            BackHandler { showBlocklist = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                BlocklistScreen(
+                    rules = blocklistRules,
+                    blockHiddenNumbers = blockHiddenNumbers,
+                    onBack = { showBlocklist = false },
+                    onToggleBlockHidden = { enabled ->
+                        viewModel.setBlockHiddenNumbers(enabled)
+                    },
+                    onAddRule = { pattern, matchType, label, isAllowlist ->
+                        viewModel.addBlocklistRule(pattern, matchType, label, isAllowlist)
+                    },
+                    onDeleteRule = { id ->
+                        viewModel.deleteBlocklistRule(id)
+                    },
+                    onExportRules = {
+                        exportBlocklistLauncher.launch("pharos-blocklist.json")
+                    },
+                    onImportRules = {
+                        importBlocklistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        else -> {
+            PharosScaffold(
+                topBar = {
+                    DialerTopBar(
+                        activeTab = uiState.activeTab,
+                        appName = appName,
+                        isDefaultDialer = uiState.isDefaultDialer,
+                        onSetDefaultDialer = {
+                            haptics.tick()
+                            requestDefaultDialer()
+                        }
+                    )
+                },
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                navItems = navItems,
+                selectedNavId = uiState.activeTab.name,
+                onNavSelect = { nextId ->
+                    val nextTab = tabFromId(nextId)
+                    if (nextTab != uiState.activeTab) {
+                        haptics.tick()
+                        viewModel.selectTab(nextTab)
+                        if (nextTab == PharosDialerTab.RECENTS && uiState.missedCount > 0) {
+                            viewModel.markMissedRead()
+                        }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                when (uiState.activeTab) {
-                    PharosDialerTab.KEYPAD -> {
-                        KeypadScreen(
-                            uiState = uiState,
-                            onAppendDigit = { digit ->
-                                haptics.dialKey()
-                                viewModel.appendDigit(digit)
-                            },
-                            onBackspace = {
-                                haptics.tick()
-                                viewModel.backspaceDigit()
-                            },
-                            onClearInput = {
-                                haptics.tick()
-                                viewModel.clearDialInput()
-                            },
-                            onLongPressSpeedDial = { slot ->
-                                haptics.confirm()
-                                viewModel.triggerSpeedDial(slot)
-                            },
-                            onCallClick = { number ->
-                                haptics.confirm()
-                                viewModel.placeCall(number)
-                            },
-                            onSelectSimIndex = { index ->
-                                haptics.tick()
-                                viewModel.selectSimIndex(index)
-                            },
-                            onSmsClick = { number -> openSms(context, number) },
-                            onAddContactClick = { number -> openAddContact(context, number) },
-                            onOpenSpeedDial = {
-                                haptics.tick()
-                                showSpeedDialSheet = true
-                            }
-                        )
-                    }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    when (uiState.activeTab) {
+                        PharosDialerTab.KEYPAD -> {
+                            KeypadScreen(
+                                uiState = uiState,
+                                onAppendDigit = { digit ->
+                                    haptics.dialKey()
+                                    viewModel.appendDigit(digit)
+                                },
+                                onBackspace = {
+                                    haptics.tick()
+                                    viewModel.backspaceDigit()
+                                },
+                                onClearInput = {
+                                    haptics.tick()
+                                    viewModel.clearDialInput()
+                                },
+                                onLongPressSpeedDial = { slot ->
+                                    haptics.confirm()
+                                    viewModel.triggerSpeedDial(slot)
+                                },
+                                onCallClick = { number ->
+                                    haptics.confirm()
+                                    viewModel.placeCall(number)
+                                },
+                                onSelectSimIndex = { index ->
+                                    haptics.tick()
+                                    viewModel.selectSimIndex(index)
+                                },
+                                onSmsClick = { number -> openSms(context, number) },
+                                onAddContactClick = { number -> openAddContact(context, number) },
+                                onOpenSpeedDial = {
+                                    haptics.tick()
+                                    showSpeedDialSheet = true
+                                }
+                            )
+                        }
 
-                    PharosDialerTab.RECENTS -> {
-                        RecentsScreen(
-                            uiState = uiState,
-                            onSelectFilter = { filter ->
-                                haptics.tick()
-                                viewModel.selectCallLogFilter(filter)
-                            },
-                            onQueryChange = viewModel::onCallLogQueryChange,
-                            onCallClick = { number, simOverride ->
-                                haptics.confirm()
-                                viewModel.placeCall(number, simOverride)
-                            },
-                            onSmsClick = { number -> openSms(context, number) },
-                            onAddContactClick = { number -> openAddContact(context, number) },
-                            onBlockNumberClick = { number, label ->
-                                haptics.warning()
-                                viewModel.blockNumber(number, label)
-                            },
-                            onDeleteGroup = { entryIds ->
-                                haptics.warning()
-                                viewModel.deleteCallLogGroup(entryIds)
-                            },
-                            onRequestPermissions = requestRuntimePermissions,
-                            onOpenRecording = {
-                                haptics.tick()
-                                viewModel.selectTab(PharosDialerTab.RECORDINGS)
-                            }
-                        )
-                    }
+                        PharosDialerTab.RECENTS -> {
+                            RecentsScreen(
+                                uiState = uiState,
+                                onSelectFilter = { filter ->
+                                    haptics.tick()
+                                    viewModel.selectCallLogFilter(filter)
+                                },
+                                onQueryChange = viewModel::onCallLogQueryChange,
+                                onCallClick = { number, simOverride ->
+                                    haptics.confirm()
+                                    viewModel.placeCall(number, simOverride)
+                                },
+                                onSmsClick = { number -> openSms(context, number) },
+                                onAddContactClick = { number -> openAddContact(context, number) },
+                                onBlockNumberClick = { number, label ->
+                                    haptics.warning()
+                                    viewModel.blockNumber(number, label)
+                                },
+                                onDeleteGroup = { entryIds ->
+                                    haptics.warning()
+                                    viewModel.deleteCallLogGroup(entryIds)
+                                },
+                                onRequestPermissions = requestRuntimePermissions,
+                                onOpenRecording = { recordingId ->
+                                    haptics.tick()
+                                    if (recordings.any { it.id == recordingId }) {
+                                        activePlayerRecordingId = recordingId
+                                    } else {
+                                        viewModel.selectTab(PharosDialerTab.RECORDINGS)
+                                    }
+                                }
+                            )
+                        }
 
-                    PharosDialerTab.RECORDINGS -> {
-                        RecordingsPlaceholderScreen()
-                    }
+                        PharosDialerTab.RECORDINGS -> {
+                            RecordingsScreen(
+                                recordings = recordings,
+                                onOpenRecording = { recording ->
+                                    haptics.tick()
+                                    activePlayerRecordingId = recording.id
+                                },
+                                onToggleStar = { recording ->
+                                    viewModel.toggleRecordingStar(recording)
+                                },
+                                onDeleteRecording = { recording ->
+                                    if (activePlayerRecordingId == recording.id) {
+                                        activePlayerRecordingId = null
+                                    }
+                                    viewModel.deleteRecording(recording)
+                                },
+                                onOpenDiagnostic = {
+                                    haptics.tick()
+                                    showDiagnostic = true
+                                }
+                            )
+                        }
 
-                    PharosDialerTab.SETTINGS -> {
-                        DialerSettingsPlaceholderScreen(
-                            editionLabel = editionLabel,
-                            isDefaultDialer = uiState.isDefaultDialer,
-                            themeMode = themeMode,
-                            onThemeModeChange = onThemeModeChange,
-                            dynamicColor = dynamicColor,
-                            onDynamicColorChange = onDynamicColorChange,
-                            hapticsEnabled = hapticsEnabled,
-                            onHapticsEnabledChange = onHapticsEnabledChange,
-                            onRequestDefaultDialer = {
-                                haptics.tick()
-                                requestDefaultDialer()
-                            },
-                            onOpenSpeedDial = {
-                                haptics.tick()
-                                showSpeedDialSheet = true
-                            },
-                            onOpenBlocklist = {
-                                haptics.tick()
-                                showBlocklist = true
-                            },
-                            onOpenAbout = { showAboutSheet = true },
-                            onOpenSupportUrl = { openLinkWithFallback(SupportLinks.DONATION_URL) }
-                        )
+                        PharosDialerTab.SETTINGS -> {
+                            DialerSettingsScreen(
+                                editionLabel = editionLabel,
+                                versionName = BuildConfig.VERSION_NAME,
+                                isDefaultDialer = uiState.isDefaultDialer,
+                                simAccounts = uiState.simAccounts,
+                                selectedSimIndex = uiState.selectedSimIndex,
+                                onSelectSimIndex = { index ->
+                                    haptics.tick()
+                                    viewModel.selectSimIndex(index)
+                                },
+                                recordingConfig = recordingConfig,
+                                blocklistCount = blocklistRules.size,
+                                speedDialCount = uiState.speedDials.size,
+                                themeMode = themeMode,
+                                onThemeModeChange = onThemeModeChange,
+                                dynamicColor = dynamicColor,
+                                onDynamicColorChange = onDynamicColorChange,
+                                hapticsEnabled = hapticsEnabled,
+                                onHapticsEnabledChange = onHapticsEnabledChange,
+                                onRequestDefaultDialer = {
+                                    haptics.tick()
+                                    requestDefaultDialer()
+                                },
+                                onOpenDiagnostic = {
+                                    haptics.tick()
+                                    showDiagnostic = true
+                                },
+                                onOpenBlocklist = {
+                                    haptics.tick()
+                                    showBlocklist = true
+                                },
+                                onOpenSpeedDial = {
+                                    haptics.tick()
+                                    showSpeedDialSheet = true
+                                },
+                                onOpenCloudSync = {
+                                    haptics.tick()
+                                    viewModel.refreshSyncSetupState()
+                                    showCloudSync = true
+                                },
+                                onOpenAuditLog = {
+                                    haptics.tick()
+                                    showAuditLog = true
+                                },
+                                onOpenSupportUrl = { openLinkWithFallback(SupportLinks.DONATION_URL) },
+                                onOpenAbout = { showAboutSheet = true },
+                                showSupportBanner = showSupportBanner,
+                                onSupportBannerLater = {
+                                    haptics.tick()
+                                    viewModel.onSupportBannerLater()
+                                },
+                                onSupportBannerDismissForever = {
+                                    haptics.tick()
+                                    viewModel.onSupportBannerDismissForever()
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (activePlayerRecording != null) {
+        ModalBottomSheet(
+            onDismissRequest = { activePlayerRecordingId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            RecordingPlayerSheetContent(
+                recording = activePlayerRecording,
+                onSaveNote = { recordingId, note ->
+                    viewModel.saveRecordingNote(recordingId, note)
+                },
+                onToggleStar = { recording ->
+                    viewModel.toggleRecordingStar(recording)
+                },
+                onDelete = { recording ->
+                    activePlayerRecordingId = null
+                    viewModel.deleteRecording(recording)
+                },
+                onDismiss = { activePlayerRecordingId = null }
+            )
+        }
+    }
+
+    if (showConflictsSheet) {
+        ConflictResolverSheet(
+            conflicts = emptyList(),
+            onResolve = { _, _, _ -> showConflictsSheet = false },
+            onDismiss = { showConflictsSheet = false }
+        )
+    }
+
+    if (showWebDavDialog) {
+        val unavailableMessage = if (isRu) {
+            "Транспорт WebDAV не настроен в этой сборке."
+        } else {
+            "WebDAV transport is not configured in this build."
+        }
+        WebDavDialog(
+            testState = webDavTestState,
+            onDismiss = {
+                showWebDavDialog = false
+                webDavTestState = WebDavTestState.Idle
+            },
+            onTestConnection = { _ ->
+                webDavTestState = WebDavTestState.Error(unavailableMessage)
+            },
+            onSave = { _ ->
+                webDavTestState = WebDavTestState.Error(unavailableMessage)
+            }
+        )
+    }
+
+    if (showPassphraseDialog) {
+        SyncPassphraseDialog(
+            isRu = isRu,
+            onDismiss = {
+                showPassphraseDialog = false
+                syncAfterPassphrase = false
+            },
+            onConfirm = { chars ->
+                val shouldSyncNow = syncAfterPassphrase
+                syncAfterPassphrase = false
+                showPassphraseDialog = false
+                syncPassphrase?.fill('\u0000')
+                syncPassphrase = chars.copyOf()
+                viewModel.setSessionPassphraseConfigured(true)
+                if (shouldSyncNow) {
+                    viewModel.syncNowWithSaf(chars)
+                } else {
+                    chars.fill('\u0000')
+                }
+            }
+        )
     }
 
     if (showSpeedDialSheet) {
@@ -540,218 +826,105 @@ private fun SetDefaultDialerChip(onClick: () -> Unit) {
 }
 
 @Composable
-private fun RecordingsPlaceholderScreen() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.Center
-    ) {
-        PharosEmptyState(
-            icon = Icons.Rounded.Mic,
-            title = stringResource(R.string.recordings_placeholder_title),
-            description = stringResource(R.string.recordings_placeholder_desc)
-        )
-    }
-}
-
-@Composable
-private fun DialerSettingsPlaceholderScreen(
-    editionLabel: String,
-    isDefaultDialer: Boolean,
-    themeMode: PharosThemeMode,
-    onThemeModeChange: (PharosThemeMode) -> Unit,
-    dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    hapticsEnabled: Boolean,
-    onHapticsEnabledChange: (Boolean) -> Unit,
-    onRequestDefaultDialer: () -> Unit,
-    onOpenSpeedDial: () -> Unit,
-    onOpenBlocklist: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onOpenSupportUrl: () -> Unit
+private fun SyncPassphraseDialog(
+    isRu: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
-    ) {
-        PharosGroupedSection(title = stringResource(R.string.settings_appearance)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_theme_mode),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                ThemeModeSelectorRow(selected = themeMode, onSelect = onThemeModeChange)
-            }
+    var passphrase by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val minLength = DialerSyncController.MIN_PASSPHRASE_LENGTH
+    val isValid = passphrase.length >= minLength
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = stringResource(R.string.settings_dynamic_color),
-                    trailing = {
-                        Switch(
-                            checked = dynamicColor,
-                            onCheckedChange = onDynamicColorChange
-                        )
-                    },
-                    onClick = { onDynamicColorChange(!dynamicColor) }
-                )
-            }
-
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_haptics),
-                trailing = {
-                    Switch(
-                        checked = hapticsEnabled,
-                        onCheckedChange = onHapticsEnabledChange
-                    )
-                },
-                onClick = { onHapticsEnabledChange(!hapticsEnabled) }
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_dialer_section)) {
-            PharosListRow(
-                title = stringResource(R.string.settings_default_dialer),
-                meta = stringResource(
-                    if (isDefaultDialer) R.string.dialer_is_default else R.string.dialer_set_default
-                ),
-                trailing = if (!isDefaultDialer) {
-                    { ChevronTrailingIcon() }
-                } else {
-                    null
-                },
-                onClick = if (!isDefaultDialer) onRequestDefaultDialer else null
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.keypad_speed_dial),
-                trailing = { ChevronTrailingIcon() },
-                onClick = onOpenSpeedDial
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.blocklist_title),
-                subtitle = stringResource(R.string.settings_blocklist_desc),
-                trailing = { ChevronTrailingIcon() },
-                onClick = onOpenBlocklist
-            )
-        }
-
-        PharosGroupedSection(title = stringResource(R.string.settings_about_section)) {
-            PharosListRow(
-                title = stringResource(R.string.settings_edition_row),
-                meta = editionLabel
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_version_row),
-                meta = BuildConfig.VERSION_NAME
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_about_support),
-                trailing = { ChevronTrailingIcon() },
-                onClick = onOpenAbout
-            )
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.settings_support_link),
-                subtitle = SupportLinks.DONATION_URL,
-                trailing = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                onClick = onOpenSupportUrl
-            )
-        }
+    val title = if (isRu) "Парольная фраза" else "Sync passphrase"
+    val body = if (isRu) {
+        "Хранится только в памяти для шифрования резервной копии (минимум $minLength символов)."
+    } else {
+        "Kept in memory only to encrypt your sync snapshot (at least $minLength characters)."
     }
-}
+    val label = if (isRu) "Парольная фраза" else "Passphrase"
+    val showCd = if (isRu) "Показать пароль" else "Show passphrase"
+    val hideCd = if (isRu) "Скрыть пароль" else "Hide passphrase"
+    val confirmLabel = if (isRu) "Продолжить" else "Continue"
 
-@Composable
-private fun ChevronTrailingIcon() {
-    Icon(
-        imageVector = Icons.Rounded.ChevronRight,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(20.dp)
-    )
-}
-
-@Composable
-private fun ThemeModeSelectorRow(
-    selected: PharosThemeMode,
-    onSelect: (PharosThemeMode) -> Unit
-) {
-    val options = listOf(
-        PharosThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-        PharosThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-        PharosThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-        PharosThemeMode.AMOLED to stringResource(R.string.settings_theme_amoled)
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup()
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
-            .background(PharosTheme.colors.surfaceSubtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.forEach { (mode, label) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(
-                        if (isSelected) {
-                            PharosTheme.colors.accentSoft
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0f)
-                        }
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
+    AlertDialog(
+        onDismissRequest = {
+            passphrase = ""
+            onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text(label) },
+                    singleLine = true,
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        PasswordVisualTransformation()
                     },
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (visible) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = if (visible) hideCd else showCd,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(PharosCornerRadius.control),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
+        },
+        confirmButton = {
+            Button(
+                enabled = isValid,
+                onClick = {
+                    val chars = passphrase.toCharArray()
+                    passphrase = ""
+                    onConfirm(chars)
+                }
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphrase = ""
+                    onDismiss()
+                }
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
         }
-    }
+    )
 }
 
 fun openSms(context: Context, number: String): Boolean {

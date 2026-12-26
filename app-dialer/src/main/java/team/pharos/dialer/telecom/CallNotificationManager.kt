@@ -211,7 +211,7 @@ object CallNotificationManager {
         }
         if (!canPostNotifications(appContext)) return
 
-        runCatching {
+        try {
             if (primary.status == CallStatus.RINGING) {
                 val notification = buildIncomingNotification(appContext, primary, fullScreenActivity)
                 manager.cancel(NOTIFICATION_ID_ONGOING)
@@ -226,6 +226,10 @@ object CallNotificationManager {
                 manager.cancel(NOTIFICATION_ID_INCOMING)
                 manager.notify(NOTIFICATION_ID_ONGOING, notification)
             }
+        } catch (_: SecurityException) {
+            // Notification permission revoked between check and post.
+        } catch (_: RuntimeException) {
+            // Ignore platform notification dispatch failures.
         }
     }
 

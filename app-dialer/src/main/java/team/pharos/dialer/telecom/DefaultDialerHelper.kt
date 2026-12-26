@@ -128,9 +128,9 @@ object DefaultDialerHelper {
         telUri: Uri,
         phoneAccountHandle: PhoneAccountHandle?
     ): Boolean {
-        return runCatching {
+        return try {
             val telecomManager = context.getSystemService(TelecomManager::class.java)
-                ?: return@runCatching false
+                ?: return false
             val extras = Bundle().apply {
                 if (phoneAccountHandle != null) {
                     putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccountHandle)
@@ -138,7 +138,11 @@ object DefaultDialerHelper {
             }
             telecomManager.placeCall(telUri, extras)
             true
-        }.getOrDefault(false)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
     }
 
     private fun tryActionCall(
