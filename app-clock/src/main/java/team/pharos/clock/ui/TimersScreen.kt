@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -473,12 +472,6 @@ private fun ActiveTimerCard(
                     contentPadding = PaddingValues(horizontal = PharosSpacing.sm),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(SmallIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                     Text(
                         text = stringResource(R.string.clock_timers_add_one_minute),
                         style = MaterialTheme.typography.labelLarge,

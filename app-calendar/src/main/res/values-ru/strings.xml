@@ -303,7 +303,7 @@
     <string name="cal_settings_export_ics_desc">Экспорт: %1$s</string>
     <string name="cal_settings_privacy_section">Приватность и резервные копии</string>
     <string name="cal_settings_vault_backup">Зашифрованная копия</string>
-    <string name="cal_settings_vault_backup_desc">Архив .phvault (PHAR02) под парольной фразой</string>
+    <string name="cal_settings_vault_backup_desc">Архив .phvault под парольной фразой</string>
     <string name="cal_settings_cloud_sync">E2EE облачная синхронизация</string>
     <string name="cal_settings_cloud_sync_desc">Шифрованная синхронизация через папку SAF, WebDAV или облако</string>
     <string name="cal_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
@@ -319,7 +319,7 @@
     <string name="cal_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
 
     <string name="cal_vault_dialog_title">Зашифрованная копия (.phvault)</string>
-    <string name="cal_vault_dialog_body">Копии шифруются локально в формате PHAR02 с парольной фразой, которая не покидает устройство.</string>
+    <string name="cal_vault_dialog_body">Копии шифруются локально с парольной фразой, которая не покидает устройство.</string>
     <string name="cal_vault_action_export">Экспортировать зашифрованную копию</string>
     <string name="cal_vault_action_export_desc">Сохранить локальные календари, события и шаблоны</string>
     <string name="cal_vault_action_import">Импортировать зашифрованную копию</string>

@@ -909,13 +909,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun showOAuthNotConfiguredMessage() {
         if (syncController.isOfflineFlavor()) {
             showSnackbar(
-                ru = "Облачная синхронизация отключена в офлайн-версии. Используйте папку SAF или .phvault.",
-                en = "Cloud sync is disabled in Offline edition. Use a SAF folder or .phvault backup.",
+                ru = "Облачная синхронизация отключена в офлайн-версии. Используйте локальную папку или копию .phvault.",
+                en = "Cloud sync is disabled in Offline edition. Use a local folder or .phvault backup.",
             )
         } else {
             showSnackbar(
-                ru = "Облачный OAuth не настроен в этой сборке. Используйте папку SAF или .phvault.",
-                en = "Cloud OAuth is not configured in this build. Use a SAF folder or .phvault backup.",
+                ru = "Вход в облачные сервисы не настроен в этой сборке. Используйте локальную папку или копию .phvault.",
+                en = "Cloud sign-in is not configured in this build. Use a local folder or .phvault backup.",
             )
         }
     }

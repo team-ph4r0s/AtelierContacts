@@ -361,9 +361,9 @@
     <string name="notes_settings_empty_trash_desc">Навсегда удалить все заметки из корзины</string>
     <string name="notes_settings_section_privacy">Приватность и резервные копии</string>
     <string name="notes_settings_vault_backup">Зашифрованная копия</string>
-    <string name="notes_settings_vault_backup_desc">Архив .phvault (PHAR02) под парольной фразой</string>
+    <string name="notes_settings_vault_backup_desc">Архив .phvault под парольной фразой</string>
     <string name="notes_settings_cloud_sync">E2EE облачная синхронизация</string>
-    <string name="notes_settings_cloud_sync_desc">Шифрованная синхронизация через папку SAF, WebDAV или облако</string>
+    <string name="notes_settings_cloud_sync_desc">Шифрованная синхронизация через локальную папку, WebDAV или облако</string>
     <string name="notes_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
     <string name="notes_settings_audit_log">Журнал сети</string>
     <string name="notes_settings_audit_log_desc">Без телеметрии. Локальный журнал исходящих запросов.</string>
@@ -379,7 +379,7 @@
     <!-- Vault backup & passphrase dialogs (W5) -->
     <string name="notes_action_close">Закрыть</string>
     <string name="notes_vault_dialog_title">Зашифрованная копия (.phvault)</string>
-    <string name="notes_vault_dialog_body">Копии шифруются локально в формате PHAR02 с парольной фразой, которая не покидает устройство.</string>
+    <string name="notes_vault_dialog_body">Копии шифруются локально с парольной фразой, которая не покидает устройство.</string>
     <string name="notes_vault_action_export">Экспортировать зашифрованную копию</string>
     <string name="notes_vault_action_export_desc">Сохранить блокноты, заметки и зашифрованные блоки</string>
     <string name="notes_vault_action_import">Импортировать зашифрованную копию</string>

@@ -95,7 +95,7 @@ import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.FileEntry
 
 private const val VAULT_EXTENSION = ".phvault"
-private const val CIPHER_SPEC_LABEL = "AES-256-GCM · PHAR02"
+private const val CIPHER_SPEC_LABEL = "AES-256-GCM"
 private const val KDF_SPEC_LABEL = "PBKDF2-HMAC-SHA256"
 private val SurfaceBorderWidth = 0.5.dp
 private val IconPlateSize = 40.dp

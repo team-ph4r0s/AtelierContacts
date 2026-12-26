@@ -152,8 +152,8 @@
     <string name="clock_settings_audit_log">Журнал сетевых запросов</string>
     <string name="clock_settings_audit_log_desc">Просмотр зафиксированных исходящих запросов</string>
     <string name="clock_settings_cloud_sync">Зашифрованная синхронизация</string>
-    <string name="clock_settings_cloud_sync_desc">Синхронизация через папку SAF или провайдера</string>
-    <string name="clock_settings_cloud_sync_offline_desc">В офлайн-версии доступна только синхронизация через папку SAF</string>
+    <string name="clock_settings_cloud_sync_desc">Синхронизация через локальную папку или провайдера</string>
+    <string name="clock_settings_cloud_sync_offline_desc">В офлайн-версии доступна только синхронизация через локальную папку</string>
     <string name="clock_settings_default_snooze">Повтор по умолчанию</string>
     <string name="clock_settings_dynamic_color">Динамические цвета</string>
     <string name="clock_settings_edition">Издание</string>

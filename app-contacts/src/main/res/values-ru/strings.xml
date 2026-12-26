@@ -63,6 +63,7 @@
     <string name="delete_selected_message">Выбранные контакты будут удалены из адресной книги. Действие можно сразу отменить.</string>
     <string name="editor_coming_next_wave">Редактор контактов появится в ближайшем обновлении.</string>
     <string name="phone_copied">Номер скопирован</string>
+    <string name="copied_to_clipboard">Скопировано</string>
 
     <!-- Очистка и дни рождения -->
     <string name="hygiene_section_summary">Сводка</string>
@@ -233,7 +234,7 @@
     <string name="vault_offline_sync_title">Сетевая синхронизация отключена</string>
     <string name="vault_offline_sync_subtitle">Офлайн-версия сохраняет копии только в выбранные локальные файлы.</string>
     <string name="vault_cloud_sync_title">Синхронизация и папки</string>
-    <string name="vault_cloud_sync_subtitle">Настройка папки SAF, WebDAV и облачного хранилища</string>
+    <string name="vault_cloud_sync_subtitle">Настройка папки синхронизации, WebDAV и облачного хранилища</string>
     <string name="vault_audit_log_title">Журнал сети</string>
     <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без токенов и содержимого</string>
     <string name="vault_dialog_export_title">Шифрование копии</string>
@@ -262,7 +263,7 @@
     <string name="vault_imported">Зашифрованная копия импортирована</string>
     <string name="sync_completed">Синхронизация завершена</string>
     <string name="sync_failed">Ошибка синхронизации</string>
-    <string name="oauth_not_configured">OAuth client ID не задан в этой сборке</string>
+    <string name="oauth_not_configured">Вход в облако не настроен в этой сборке</string>
     <string name="saf_folder_saved">Папка синхронизации сохранена</string>
     <string name="settings_backup_sync">Резервные копии и синхронизация</string>
     <string name="settings_backup_sync_desc">Зашифрованный архив, файлы vCard, папка синхронизации и журнал сети</string>

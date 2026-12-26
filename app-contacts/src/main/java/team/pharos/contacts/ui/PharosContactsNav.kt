@@ -341,7 +341,7 @@ fun PharosContactsApp(
     }
 
     val undoLabel = stringResource(R.string.action_undo)
-    val phoneCopiedMsg = stringResource(R.string.phone_copied)
+    val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val shortcutRequestedMsg = stringResource(R.string.contact_shortcut_requested)
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
 
@@ -569,7 +569,7 @@ fun PharosContactsApp(
                                         SupportLinks.DONATION_URL,
                                         SupportLinks.DONATION_URL
                                     )
-                                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                                 }
                             },
                             onOpenAbout = { showAboutSheet = true },
@@ -700,7 +700,7 @@ fun PharosContactsApp(
                 onOpenWebsite = { url -> ContactActionsHelper.openWebsite(context, url) },
                 onCopy = { label, value ->
                     ContactActionsHelper.copyToClipboard(context, label, value)
-                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                 },
                 onToggleFavorite = { viewModel.toggleFavorite(detailContact) },
                 onShowQr = { showQrForContact = detailContact },
@@ -822,7 +822,7 @@ fun PharosContactsApp(
                 vCardPayload = qrPayload,
                 onCopyVCard = {
                     ContactActionsHelper.copyToClipboard(context, qrName, qrPayload)
-                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                 },
                 onShareQrImage = { bitmap ->
                     ContactActionsHelper.shareQrBitmap(context, qrName, bitmap)
@@ -896,12 +896,12 @@ fun PharosContactsApp(
                 onOpenUrl = { url ->
                     if (!openExternalUrl(context, url)) {
                         ContactActionsHelper.copyToClipboard(context, url, url)
-                        scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                        scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                     }
                 },
                 onCopyText = { label, text ->
                     ContactActionsHelper.copyToClipboard(context, label, text)
-                    scope.launch { snackbarHostState.showSnackbar(phoneCopiedMsg) }
+                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
                 }
             )
         }

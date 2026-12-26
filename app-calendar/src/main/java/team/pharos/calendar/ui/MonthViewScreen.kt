@@ -625,7 +625,7 @@ private fun MonthDayCell(
     ) {
         Box(
             modifier = Modifier
-                .size(DayBadgeSize)
+                .defaultMinSize(minWidth = DayBadgeSize, minHeight = DayBadgeSize)
                 .then(
                     if (isToday) {
                         Modifier
@@ -634,7 +634,8 @@ private fun MonthDayCell(
                     } else {
                         Modifier
                     }
-                ),
+                )
+                .padding(horizontal = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

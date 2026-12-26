@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">PharosDialer</string>
-    <string name="app_tagline">Быстрые звонки и умный поиск T9.</string>
+    <string name="app_tagline">Быстрые звонки и поиск T9.</string>
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
@@ -331,7 +331,7 @@
     <string name="support_banner_dismiss_forever">Больше не показывать</string>
 
     <!-- Уведомления интеграции -->
-    <string name="oauth_not_configured">Облачный OAuth не настроен в этой сборке. Используйте локальную зашифрованную папку.</string>
+    <string name="oauth_not_configured">Вход в облако не настроен в этой сборке. Используйте локальную зашифрованную папку.</string>
     <string name="saf_folder_saved">Папка для шифрованной синхронизации сохранена</string>
     <string name="sync_completed">Шифрованная синхронизация завершена</string>
     <string name="sync_failed">Не удалось выполнить синхронизацию</string>

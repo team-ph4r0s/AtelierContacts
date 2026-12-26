@@ -647,9 +647,13 @@ private fun TimeGridDayHeaderRow(
                 )
                 Box(
                     modifier = Modifier
-                        .size(DayNumberCircleSize)
+                        .defaultMinSize(
+                            minWidth = DayNumberCircleSize,
+                            minHeight = DayNumberCircleSize
+                        )
                         .clip(CircleShape)
-                        .background(circleColor),
+                        .background(circleColor)
+                        .padding(horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

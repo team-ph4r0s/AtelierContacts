@@ -303,7 +303,7 @@
     <string name="cal_settings_export_ics_desc">Export: %1$s</string>
     <string name="cal_settings_privacy_section">Privacy &amp; backup</string>
     <string name="cal_settings_vault_backup">Encrypted vault backup</string>
-    <string name="cal_settings_vault_backup_desc">Passphrase-protected .phvault archive (PHAR02)</string>
+    <string name="cal_settings_vault_backup_desc">Passphrase-protected .phvault archive</string>
     <string name="cal_settings_cloud_sync">E2EE cloud sync</string>
     <string name="cal_settings_cloud_sync_desc">Encrypted sync via SAF folder, WebDAV, or cloud storage</string>
     <string name="cal_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
@@ -319,7 +319,7 @@
     <string name="cal_settings_about_license_desc">GPL-3.0 §7(b) terms, source code, and privacy guarantees</string>
 
     <string name="cal_vault_dialog_title">Encrypted backup (.phvault)</string>
-    <string name="cal_vault_dialog_body">Backups are encrypted locally using PHAR02 with a passphrase that never leaves this device.</string>
+    <string name="cal_vault_dialog_body">Backups are encrypted locally with a passphrase that never leaves this device.</string>
     <string name="cal_vault_action_export">Export encrypted backup</string>
     <string name="cal_vault_action_export_desc">Save local calendars, events, and templates</string>
     <string name="cal_vault_action_import">Import encrypted backup</string>

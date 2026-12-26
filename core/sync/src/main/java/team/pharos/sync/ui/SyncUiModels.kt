@@ -363,7 +363,7 @@ data class SyncStrings(
             auditClearConfirmBody = "Записи о прошлых сетевых запросах будут удалены с устройства.",
             auditEmptyTitle = "Сетевых запросов не было",
             auditEmptyDescription = "Здесь будут отображаться все исходящие обращения синхронизации.",
-            auditBlockedBadge = "BLOCKED",
+            auditBlockedBadge = "ЗАБЛОКИРОВАНО",
             auditDurationSuffix = "мс",
             auditRequestPrefix = "↑",
             auditResponsePrefix = "↓"

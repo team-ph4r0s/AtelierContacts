@@ -93,7 +93,7 @@ private const val HIGHLIGHTER_WIDTH_MULTIPLIER = 3.2f
 private const val ERASER_WIDTH_MULTIPLIER = 3.0f
 private const val MIN_POINT_DELTA_NORM = 0.002f
 private val HairlineWidth = 0.5.dp
-private val EmptyHintColor = Color(0xFF9CA3AF)
+private val EmptyHintColor = Color(0xFF6B7280)
 private val SwatchVisualSize = 26.dp
 private val SwatchRingSize = 34.dp
 

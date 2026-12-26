@@ -152,8 +152,8 @@
     <string name="clock_settings_audit_log">Network audit log</string>
     <string name="clock_settings_audit_log_desc">Inspect recorded outbound requests</string>
     <string name="clock_settings_cloud_sync">Encrypted sync</string>
-    <string name="clock_settings_cloud_sync_desc">Sync via local SAF folder or configured provider</string>
-    <string name="clock_settings_cloud_sync_offline_desc">Offline edition uses local SAF folder sync only</string>
+    <string name="clock_settings_cloud_sync_desc">Sync via local folder or configured provider</string>
+    <string name="clock_settings_cloud_sync_offline_desc">Offline edition uses local folder sync only</string>
     <string name="clock_settings_default_snooze">Default snooze</string>
     <string name="clock_settings_dynamic_color">Dynamic color</string>
     <string name="clock_settings_edition">Edition</string>

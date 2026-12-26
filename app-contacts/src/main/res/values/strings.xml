@@ -63,6 +63,7 @@
     <string name="delete_selected_message">Selected contacts will be removed from your address book. You can undo this right away.</string>
     <string name="editor_coming_next_wave">Contact editor will be available in an upcoming update.</string>
     <string name="phone_copied">Phone number copied</string>
+    <string name="copied_to_clipboard">Copied</string>
 
     <!-- Cleanup and birthdays -->
     <string name="hygiene_section_summary">Summary</string>
@@ -233,7 +234,7 @@
     <string name="vault_offline_sync_title">Network sync disabled</string>
     <string name="vault_offline_sync_subtitle">This offline edition stores backups only in local files you choose.</string>
     <string name="vault_cloud_sync_title">Cloud and folder sync</string>
-    <string name="vault_cloud_sync_subtitle">Configure SAF folder bridge, WebDAV, or cloud storage</string>
+    <string name="vault_cloud_sync_subtitle">Configure a sync folder, WebDAV, or cloud storage</string>
     <string name="vault_audit_log_title">Network log</string>
     <string name="vault_audit_log_subtitle">Review outbound requests without tokens or payloads</string>
     <string name="vault_dialog_export_title">Encrypt backup</string>
@@ -262,7 +263,7 @@
     <string name="vault_imported">Encrypted backup imported</string>
     <string name="sync_completed">Sync completed</string>
     <string name="sync_failed">Sync failed</string>
-    <string name="oauth_not_configured">OAuth client ID is not configured in this build</string>
+    <string name="oauth_not_configured">Cloud sign-in is not configured in this build</string>
     <string name="saf_folder_saved">Sync folder saved</string>
     <string name="settings_backup_sync">Backup and encrypted sync</string>
     <string name="settings_backup_sync_desc">Encrypted vault, vCard files, sync folder, and network log</string>

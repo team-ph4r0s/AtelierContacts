@@ -617,7 +617,7 @@ private fun ConnectedIndicator(label: String) {
     ) {
         Icon(
             imageVector = Icons.Rounded.Check,
-            contentDescription = label,
+            contentDescription = null,
             tint = extended.accentInk,
             modifier = Modifier.size(18.dp)
         )

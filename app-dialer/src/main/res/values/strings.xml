@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">PharosDialer</string>
-    <string name="app_tagline">Fast, quiet calling with smart T9 lookup.</string>
+    <string name="app_tagline">Fast, quiet calling with T9 lookup.</string>
     <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
@@ -276,7 +276,7 @@
     <string name="rec_diag_format_hint_m4a">Compact AAC audio with wide player compatibility.</string>
     <string name="rec_diag_format_hint_opus">Small speech-optimized files on Android 10 and newer.</string>
     <string name="rec_diag_format_hint_wav">Uncompressed PCM audio for maximum fidelity and larger files.</string>
-    <string name="rec_diag_format_opus_fallback_note">This Android version falls back to M4A when Opus encoding is unavailable.</string>
+    <string name="rec_diag_format_opus_fallback_note">This Android version uses M4A when Opus encoding is unavailable.</string>
     <string name="rec_diag_section_capture">Capture options</string>
     <string name="rec_diag_speakerphone_title">Speakerphone assist</string>
     <string name="rec_diag_speakerphone_desc">Switch to speaker during native recording to improve far-end pickup.</string>
@@ -331,7 +331,7 @@
     <string name="support_banner_dismiss_forever">Don\'t show again</string>
 
     <!-- Integration feedback -->
-    <string name="oauth_not_configured">Cloud OAuth is not configured in this build. Use a local encrypted folder instead.</string>
+    <string name="oauth_not_configured">Cloud sign-in is not configured in this build. Use a local encrypted folder instead.</string>
     <string name="saf_folder_saved">Encrypted sync folder saved</string>
     <string name="sync_completed">Encrypted sync completed</string>
     <string name="sync_failed">Encrypted sync failed</string>
