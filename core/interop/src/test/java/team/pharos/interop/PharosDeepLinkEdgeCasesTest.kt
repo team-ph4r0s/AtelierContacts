@@ -244,6 +244,10 @@ class PharosDeepLinkEdgeCasesTest {
 
         assertEquals(
             PharosDeepLink.CreateNote(title = "C# Notes"),
+            PharosDeepLinkParser.parse("pharos://notes/new?title=C%23%20Notes")
+        )
+        assertEquals(
+            PharosDeepLink.CreateNote(title = "C#+Notes"),
             PharosDeepLinkParser.parse("pharos://notes/new?title=C%23+Notes")
         )
     }
@@ -263,9 +267,18 @@ class PharosDeepLinkEdgeCasesTest {
         // 100 Cyrillic chars < MAX_PARAM_LENGTH (256), but UTF-8 percent-encoded exceeds MAX_URI_LENGTH (512).
         val cyrillicTitle = "Я".repeat(100)
         assertTrue(cyrillicTitle.length < MAX_PARAM_LENGTH)
-        val encoded = PharosDeepLinkParser.toUnifiedUri(PharosDeepLink.CreateNote(title = cyrillicTitle))
-        assertTrue("Expected encoded URI > $MAX_URI_LENGTH chars, got ${encoded.length}", encoded.length > MAX_URI_LENGTH)
-        assertNull(PharosDeepLinkParser.parse(encoded))
+        assertIllegalArgument("toUnifiedUri exceeding MAX_URI_LENGTH") {
+            PharosDeepLinkParser.toUnifiedUri(PharosDeepLink.CreateNote(title = cyrillicTitle))
+        }
+        assertIllegalArgument("toAppUri exceeding MAX_URI_LENGTH") {
+            PharosDeepLinkParser.toAppUri(PharosDeepLink.CreateNote(title = cyrillicTitle))
+        }
+        val overlongEncoded = "pharos://notes/new?title=" + "%D0%AF".repeat(100)
+        assertTrue(
+            "Expected encoded URI > $MAX_URI_LENGTH chars, got ${overlongEncoded.length}",
+            overlongEncoded.length > MAX_URI_LENGTH
+        )
+        assertNull(PharosDeepLinkParser.parse(overlongEncoded))
     }
 
     // ---- PharosDeepLinkParser: OpenFilesPath adversarial inputs ----
@@ -305,10 +318,88 @@ class PharosDeepLinkEdgeCasesTest {
             PharosDeepLink.OpenFilesPath(relativePath = "docs/report..v2.pdf"),
             PharosDeepLinkParser.parse("pharos://files/browse?path=docs/report..v2.pdf")
         )
-        assertEquals(
-            PharosDeepLink.OpenFilesPath(relativePath = "docs/.../file.txt"),
-            PharosDeepLinkParser.parse("pharos://files/browse?path=docs/.../file.txt")
+        // Segments ending with '.' (including "...") are rejected for cross-platform safety.
+        assertNull(PharosDeepLinkParser.parse("pharos://files/browse?path=docs/.../file.txt"))
+    }
+
+    @Test
+    fun openFilesPathRejectsDotEmptySegmentTrailingSpaceOrDotControlCharsAndOverlongSegment() {
+        val rejected = listOf(
+            "pharos://files/browse?path=.",
+            "pharos://files/browse?path=docs/.",
+            "pharos://files/browse?path=docs/./file.txt",
+            "pharos://files/browse?path=docs//file.txt",
+            "pharos://files/browse?path=docs/sub/",
+            "pharos://files/browse?path=//",
+            "pharos://files/browse?path=docs/file%20",
+            "pharos://files/browse?path=docs/sub%20/file.txt",
+            "pharos://files/browse?path=docs/file.",
+            "pharos://files/browse?path=docs/sub./file.txt",
+            "pharos://files/browse?path=docs/file%09.txt",
+            "pharos://files/browse?path=docs/file%1F.txt",
+            "pharos://files/browse?path=docs/file%7F.txt",
+            "pharos://files/browse?path=docs/${"a".repeat(121)}"
         )
+        for (uri in rejected) {
+            assertNull("Expected rejection for '$uri'", PharosDeepLinkParser.parse(uri))
+        }
+
+        val maxSegment = "a".repeat(120)
+        assertEquals(
+            PharosDeepLink.OpenFilesPath(relativePath = "docs/$maxSegment"),
+            PharosDeepLinkParser.parse("pharos://files/browse?path=docs/$maxSegment")
+        )
+    }
+
+    @Test
+    fun openFilesPathRejectsWindowsReservedNamesAndAllowsLookalikes() {
+        val reserved = listOf(
+            "CON", "con", "Con.txt", "prn.tar.gz", "AUX", "nul",
+            "COM1", "com5.log", "COM9.txt", "LPT1", "lpt9.dat"
+        )
+        for (name in reserved) {
+            assertNull(
+                "Expected Windows reserved name rejection for '$name'",
+                PharosDeepLinkParser.parse("pharos://files/browse?path=docs/$name")
+            )
+            assertNull(
+                "Expected Windows reserved dir rejection for '$name'",
+                PharosDeepLinkParser.parse("pharos://files/browse?path=$name/file.txt")
+            )
+        }
+
+        val allowed = listOf("console.txt", "COM10.txt", "null.txt", ".gitignore")
+        for (name in allowed) {
+            assertEquals(
+                PharosDeepLink.OpenFilesPath(relativePath = "docs/$name"),
+                PharosDeepLinkParser.parse("pharos://files/browse?path=docs/$name")
+            )
+        }
+    }
+
+    @Test
+    fun parsePreservesLiteralPlusInPhoneAndQueryValues() {
+        assertEquals(
+            PharosDeepLink.DialNumber(phone = "+79991234567"),
+            PharosDeepLinkParser.parse("pharos://dialer/dial?phone=+79991234567")
+        )
+        assertEquals(
+            PharosDeepLink.DialNumber(phone = "+79991234567"),
+            PharosDeepLinkParser.parse("pharos-dialer://dial?phone=+79991234567")
+        )
+        assertEquals(
+            PharosDeepLink.DialNumber(phone = "+79991234567"),
+            PharosDeepLinkParser.parse("pharos://dialer/dial?phone=%2B79991234567")
+        )
+        assertEquals(
+            PharosDeepLink.CreateContact(phone = "+79991234567", name = "Alice Smith"),
+            PharosDeepLinkParser.parse("pharos://contacts/new?phone=+79991234567&name=Alice%20Smith")
+        )
+        assertEquals(
+            PharosDeepLink.OpenRecordings(filterPhone = "+79991234567"),
+            PharosDeepLinkParser.parse("pharos://dialer/recordings?phone=+79991234567")
+        )
+        assertNull(PharosDeepLinkParser.parse("pharos://notes/new?title=%C3%28"))
     }
 
     // ---- PharosDeepLinkParser: calendar epochDay boundaries ----

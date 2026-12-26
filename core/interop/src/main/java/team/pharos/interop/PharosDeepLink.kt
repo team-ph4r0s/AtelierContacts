@@ -1,8 +1,12 @@
 package team.pharos.interop
 
-import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 const val UNIFIED_SCHEME = "pharos"
 const val MAX_URI_LENGTH = 512
@@ -52,20 +56,46 @@ sealed interface PharosDeepLink {
     }
 }
 
+data class DeepLinkEvent<out T : PharosDeepLink>(
+    val id: Long,
+    val link: T
+) {
+    companion object {
+        private val seq = AtomicLong(0L)
+
+        fun <T : PharosDeepLink> next(link: T): DeepLinkEvent<T> =
+            DeepLinkEvent(seq.incrementAndGet(), link)
+    }
+}
+
 object PharosDeepLinkParser {
     private const val UTF8 = "UTF-8"
     private const val SCHEME_SEPARATOR = "://"
     private const val APP_SCHEME_PREFIX = "pharos-"
     private const val DEFAULT_CLOCK_TAB = "alarms"
+    private const val MAX_PATH_SEGMENT_LENGTH = 120
+    private val WINDOWS_RESERVED_NAMES = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    )
 
     fun toUnifiedUri(link: PharosDeepLink): String {
         val (path, query) = encodeTarget(link)
-        return "$UNIFIED_SCHEME://${link.app.id}/$path$query"
+        val uri = "$UNIFIED_SCHEME://${link.app.id}/$path$query"
+        require(uri.length <= MAX_URI_LENGTH) {
+            "Deep link URI exceeds max length $MAX_URI_LENGTH"
+        }
+        return uri
     }
 
     fun toAppUri(link: PharosDeepLink): String {
         val (path, query) = encodeTarget(link)
-        return "${link.app.deepLinkScheme}://$path$query"
+        val uri = "${link.app.deepLinkScheme}://$path$query"
+        require(uri.length <= MAX_URI_LENGTH) {
+            "Deep link URI exceeds max length $MAX_URI_LENGTH"
+        }
+        return uri
     }
 
     fun parse(rawUri: String): PharosDeepLink? {
@@ -114,12 +144,47 @@ object PharosDeepLinkParser {
         return if (encoded.isEmpty()) "" else "?${encoded.joinToString("&")}"
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, UTF8)
+    // Emit RFC 3986 percent-encoding for spaces so literal '+' stays unambiguous.
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, UTF8).replace("+", "%20")
 
-    private fun decode(value: String): String? = try {
-        URLDecoder.decode(value, UTF8)
-    } catch (_: IllegalArgumentException) {
-        null
+    // Strict RFC 3986 percent-decoder: preserves literal '+' (e.g. phone numbers like +79991234567)
+    // while decoding %2B -> '+' and %20 -> ' '.
+    private fun decode(value: String): String? {
+        if (!value.contains('%')) return value
+        val out = ByteArrayOutputStream(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '%') {
+                if (i + 2 >= value.length) return null
+                val hi = hexValue(value[i + 1])
+                val lo = hexValue(value[i + 2])
+                if (hi < 0 || lo < 0) return null
+                out.write((hi shl 4) or lo)
+                i += 3
+            } else {
+                val nextPct = value.indexOf('%', i).let { if (it < 0) value.length else it }
+                out.write(value.substring(i, nextPct).toByteArray(Charsets.UTF_8))
+                i = nextPct
+            }
+        }
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(out.toByteArray()))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
+    }
+
+    private fun hexValue(ch: Char): Int = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
     }
 
     private fun resolveAppAndPath(scheme: String, authorityAndPath: String): Pair<PharosSuiteApp, String>? {
@@ -231,10 +296,20 @@ object PharosDeepLinkParser {
         return OptionalLong(parsed)
     }
 
+    // Literal '?' inside a decoded segment is permitted because parse() splits the query string first.
     private fun isSafeRelativePath(path: String): Boolean {
+        if (path.isEmpty() || hasControlChars(path)) return false
         if (path.startsWith('/') || path.startsWith('\\')) return false
         if (path.contains('\\') || path.contains(':')) return false
-        return path.split('/').none { it == ".." }
+        for (segment in path.split('/')) {
+            if (segment.isEmpty() || segment.length > MAX_PATH_SEGMENT_LENGTH) return false
+            if (segment == "." || segment == "..") return false
+            if (segment.endsWith(' ') || segment.endsWith('.')) return false
+            val dotIdx = segment.indexOf('.')
+            val baseName = if (dotIdx >= 0) segment.substring(0, dotIdx) else segment
+            if (baseName.uppercase(Locale.ROOT) in WINDOWS_RESERVED_NAMES) return false
+        }
+        return true
     }
 
     private fun hasControlChars(text: String): Boolean =

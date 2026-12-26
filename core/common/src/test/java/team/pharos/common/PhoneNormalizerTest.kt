@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class PhoneNormalizerTest {
     @Test fun normalizesRussianAndKazakhNumbers() {
@@ -124,6 +125,19 @@ class PhoneNormalizerTest {
         assertEquals("+79991234567", PhoneNormalizer.canonicalComparisonKey("8 (999) 123-45-67"))
         assertEquals("7890123456", PhoneNormalizer.canonicalComparisonKey("1234567890123456"))
         assertNull(PhoneNormalizer.canonicalComparisonKey("12345"))
+    }
+
+    @Test fun normalizesLowercaseRegionsWithTurkishDefaultLocale() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            assertEquals("+35891234567", PhoneNormalizer.normalize("09 123 4567", "fi"))
+            assertEquals("+390612345678", PhoneNormalizer.normalize("06 1234 5678", "it"))
+            assertEquals("+393201234567", PhoneNormalizer.normalize("320 123 4567", "it"))
+            assertEquals("+35891234567", PhoneNormalizer.canonicalDialString("09 123 4567", "fi"))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test fun supportLinksContainsAllOfficialHandles() {

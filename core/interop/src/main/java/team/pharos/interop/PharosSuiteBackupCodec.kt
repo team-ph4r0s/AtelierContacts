@@ -1,5 +1,7 @@
 package team.pharos.interop
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.CharBuffer
@@ -69,6 +71,14 @@ object PharosSuiteBackupCodec {
     private const val HEADER_FIXED_BYTES = 6 + 2 + 2 + 8 + 2 + 4
     private const val MODULE_FIXED_BYTES = 2 + 4 + 4 + SHA256_BYTES
     private const val UNSIGNED_SHORT_MAX = 0xFFFF
+    private const val MAX_DECRYPTED_SUITE_BYTES = MAX_TOTAL_PAYLOAD_BYTES.toLong() + 1024L * 1024L
+
+    private class WipeableByteArrayOutputStream : ByteArrayOutputStream() {
+        fun wipe() {
+            buf.fill(0)
+            reset()
+        }
+    }
 
     private val MAGIC_BYTES = MAGIC_TEXT.toByteArray(Charsets.US_ASCII)
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
@@ -88,6 +98,7 @@ object PharosSuiteBackupCodec {
             "Module count ${backup.modules.size} exceeds max $MAX_MODULES"
         }
 
+        requireNoControlChars(backup.suiteVersion, "suiteVersion")
         val suiteVersionBytes = encodeUtf8Strict(backup.suiteVersion, "suiteVersion")
         require(suiteVersionBytes.size <= MAX_SUITE_VERSION_BYTES) {
             "suiteVersion exceeds max length $MAX_SUITE_VERSION_BYTES bytes"
@@ -100,7 +111,7 @@ object PharosSuiteBackupCodec {
         var totalEncodedBytes = HEADER_FIXED_BYTES.toLong() + suiteVersionBytes.size.toLong()
 
         for (module in sortedModules) {
-            require(module.appId.isNotBlank()) { "Module appId must not be blank" }
+            validateAppId(module.appId)
             require(seenIds.add(module.appId)) { "Duplicate module appId: '${module.appId}'" }
             require(module.schemaVersion >= 0) {
                 "Negative schemaVersion for module '${module.appId}': ${module.schemaVersion}"
@@ -181,6 +192,7 @@ object PharosSuiteBackupCodec {
         val suiteVersionBytes = ByteArray(suiteVersionLen)
         buffer.get(suiteVersionBytes)
         val suiteVersion = decodeUtf8Strict(suiteVersionBytes, "suiteVersion")
+        requireNoControlChars(suiteVersion, "suiteVersion")
 
         requireRemaining(buffer, 4, "moduleCount")
         val moduleCount = buffer.int
@@ -191,58 +203,69 @@ object PharosSuiteBackupCodec {
         val modules = ArrayList<SuiteModuleSnapshot>(moduleCount)
         val seenIds = HashSet<String>(moduleCount)
         var totalPayloadBytes = 0L
+        var currentPayload: ByteArray? = null
 
-        for (index in 0 until moduleCount) {
-            requireRemaining(buffer, 2, "module[$index].appIdLen")
-            val appIdLen = buffer.short.toInt() and UNSIGNED_SHORT_MAX
-            require(appIdLen in 1..MAX_APP_ID_BYTES) {
-                "Invalid module appId length: $appIdLen"
-            }
+        try {
+            for (index in 0 until moduleCount) {
+                requireRemaining(buffer, 2, "module[$index].appIdLen")
+                val appIdLen = buffer.short.toInt() and UNSIGNED_SHORT_MAX
+                require(appIdLen in 1..MAX_APP_ID_BYTES) {
+                    "Invalid module appId length: $appIdLen"
+                }
 
-            requireRemaining(buffer, appIdLen, "module[$index].appId")
-            val appIdBytes = ByteArray(appIdLen)
-            buffer.get(appIdBytes)
-            val appId = decodeUtf8Strict(appIdBytes, "module[$index].appId")
-            require(appId.isNotBlank()) { "Module appId must not be blank" }
-            require(seenIds.add(appId)) { "Duplicate module appId: '$appId'" }
+                requireRemaining(buffer, appIdLen, "module[$index].appId")
+                val appIdBytes = ByteArray(appIdLen)
+                buffer.get(appIdBytes)
+                val appId = decodeUtf8Strict(appIdBytes, "module[$index].appId")
+                validateAppId(appId)
+                require(seenIds.add(appId)) { "Duplicate module appId: '$appId'" }
 
-            requireRemaining(buffer, 4 + 4 + SHA256_BYTES, "module[$index].metadata")
-            val schemaVersion = buffer.int
-            require(schemaVersion >= 0) {
-                "Negative schemaVersion for module '$appId': $schemaVersion"
-            }
+                requireRemaining(buffer, 4 + 4 + SHA256_BYTES, "module[$index].metadata")
+                val schemaVersion = buffer.int
+                require(schemaVersion >= 0) {
+                    "Negative schemaVersion for module '$appId': $schemaVersion"
+                }
 
-            val payloadLen = buffer.int
-            require(payloadLen >= 0) { "Negative payload length for module '$appId'" }
-            totalPayloadBytes += payloadLen.toLong()
-            require(totalPayloadBytes <= MAX_TOTAL_PAYLOAD_BYTES.toLong()) {
-                "Total payload size exceeds max $MAX_TOTAL_PAYLOAD_BYTES bytes"
-            }
+                val payloadLen = buffer.int
+                require(payloadLen >= 0) { "Negative payload length for module '$appId'" }
+                totalPayloadBytes += payloadLen.toLong()
+                require(totalPayloadBytes <= MAX_TOTAL_PAYLOAD_BYTES.toLong()) {
+                    "Total payload size exceeds max $MAX_TOTAL_PAYLOAD_BYTES bytes"
+                }
 
-            val expectedDigest = ByteArray(SHA256_BYTES)
-            buffer.get(expectedDigest)
+                val expectedDigest = ByteArray(SHA256_BYTES)
+                buffer.get(expectedDigest)
 
-            requireRemaining(buffer, payloadLen, "module[$index].payload")
-            val payload = ByteArray(payloadLen)
-            buffer.get(payload)
+                requireRemaining(buffer, payloadLen, "module[$index].payload")
+                val payload = ByteArray(payloadLen)
+                currentPayload = payload
+                buffer.get(payload)
 
-            val actualDigest = sha256Bytes(payload)
-            require(MessageDigest.isEqual(expectedDigest, actualDigest)) {
-                "SHA-256 integrity check failed for module '$appId'"
-            }
+                val actualDigest = sha256Bytes(payload)
+                require(MessageDigest.isEqual(expectedDigest, actualDigest)) {
+                    "SHA-256 integrity check failed for module '$appId'"
+                }
 
-            modules.add(
-                SuiteModuleSnapshot(
-                    appId = appId,
-                    schemaVersion = schemaVersion,
-                    payload = payload,
-                    sha256Hex = bytesToHex(actualDigest)
+                modules.add(
+                    SuiteModuleSnapshot(
+                        appId = appId,
+                        schemaVersion = schemaVersion,
+                        payload = payload,
+                        sha256Hex = bytesToHex(actualDigest)
+                    )
                 )
-            )
-        }
+                currentPayload = null
+            }
 
-        require(!buffer.hasRemaining()) {
-            "Unexpected trailing bytes in suite backup (${buffer.remaining()} extra)"
+            require(!buffer.hasRemaining()) {
+                "Unexpected trailing bytes in suite backup (${buffer.remaining()} extra)"
+            }
+        } catch (error: Throwable) {
+            currentPayload?.fill(0)
+            for (module in modules) {
+                module.payload.fill(0)
+            }
+            throw error
         }
 
         return PharosSuiteBackup(
@@ -269,16 +292,38 @@ object PharosSuiteBackupCodec {
 
     fun decryptSuiteVault(vaultBytes: ByteArray, passphrase: CharArray): PharosSuiteBackup {
         val passphraseCopy = passphrase.copyOf()
+        val output = WipeableByteArrayOutputStream()
         var plainBytes = ByteArray(0)
         return try {
             if (!CryptoVaultEngine.isPhar02(vaultBytes)) {
                 throw DecryptionAuthException("Unsupported suite vault format")
             }
-            plainBytes = PharosVaultStream.decryptBytes(vaultBytes, passphraseCopy)
+            PharosVaultStream.decryptStream(
+                input = ByteArrayInputStream(vaultBytes),
+                output = output,
+                password = passphraseCopy,
+                maxPlaintextBytes = MAX_DECRYPTED_SUITE_BYTES
+            )
+            plainBytes = output.toByteArray()
             decodePlain(plainBytes)
         } finally {
             passphraseCopy.fill('\u0000')
+            output.wipe()
             plainBytes.fill(0)
+        }
+    }
+
+    private fun requireNoControlChars(value: String, field: String) {
+        require(value.none { it in '\u0000'..'\u001F' || it == '\u007F' }) {
+            "$field must not contain control characters"
+        }
+    }
+
+    private fun validateAppId(appId: String) {
+        require(appId.isNotBlank()) { "Module appId must not be blank" }
+        requireNoControlChars(appId, "appId")
+        require(appId == appId.trim()) {
+            "Module appId must not have leading or trailing whitespace"
         }
     }
 

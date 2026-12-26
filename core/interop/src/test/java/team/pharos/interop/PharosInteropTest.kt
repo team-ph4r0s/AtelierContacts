@@ -460,4 +460,80 @@ class PharosInteropTest {
         assertNull(PharosSuiteApps.byId("nonexistent"))
         assertNull(PharosSuiteApps.byPackageId("team.pharos.nonexistent"))
     }
+
+    @Test
+    fun deepLinkEventGeneratesStrictlyIncreasingDistinctIdsForSameLink() {
+        val contactLink = PharosDeepLink.OpenContact(contactLookupOrId = "lookup-42")
+        val first = DeepLinkEvent.next(contactLink)
+        val second = DeepLinkEvent.next(contactLink)
+        val third = DeepLinkEvent.next(PharosDeepLink.OpenNote(noteUid = "note-1"))
+
+        assertEquals(contactLink, first.link)
+        assertEquals(contactLink, second.link)
+        assertTrue("Expected first id > 0", first.id > 0L)
+        assertTrue("Expected strictly increasing ids", second.id > first.id && third.id > second.id)
+        assertFalse("Identical links must produce distinct events", first == second)
+    }
+
+    @Test
+    fun suiteBackupCodecRejectsControlCharsAndUntrimmedAppId() {
+        val controlValues = listOf("1.0\n0", "1.0\u0000", "1.0\u001F", "1.0\u007F")
+        for (bad in controlValues) {
+            assertIllegalArgument("encode suiteVersion control char") {
+                PharosSuiteBackupCodec.encodePlain(PharosSuiteBackup(100L, bad, emptyList()))
+            }
+            assertIllegalArgument("decode suiteVersion control char") {
+                PharosSuiteBackupCodec.decodePlain(buildRawPlainContainer(suiteVersion = bad))
+            }
+            assertIllegalArgument("encode appId control char") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(module(bad, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode appId control char") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawPlainContainer(modules = listOf(module(bad, 1, "x")))
+                )
+            }
+        }
+
+        for (untrimmed in listOf(" notes", "notes ", "\tnotes")) {
+            assertIllegalArgument("encode untrimmed appId '$untrimmed'") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(module(untrimmed, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode untrimmed appId '$untrimmed'") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawPlainContainer(modules = listOf(module(untrimmed, 1, "x")))
+                )
+            }
+        }
+    }
+
+    @Test
+    fun decodePlainFailsCleanlyOnLaterModuleIntegrityErrorAndDecryptUsesBoundedStream() {
+        val first = module("calendar", 1, "calendar-payload")
+        val second = module("notes", 1, "notes-payload")
+        val encoded = PharosSuiteBackupCodec.encodePlain(
+            PharosSuiteBackup(1_735_000_000_000L, "1.0.0", listOf(first, second))
+        )
+        val tamperedSecond = encoded.copyOf().also {
+            it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x01).toByte()
+        }
+        assertIllegalArgument("tampered second module payload") {
+            PharosSuiteBackupCodec.decodePlain(tamperedSecond)
+        }
+
+        val passphrase = "bounded-stream-passphrase".toCharArray()
+        val backup = PharosSuiteBackup(1_735_000_000_000L, "1.0.0", listOf(first, second))
+        val vault = PharosSuiteBackupCodec.encryptSuiteVault(backup, passphrase)
+        val decrypted = PharosSuiteBackupCodec.decryptSuiteVault(vault, passphrase)
+        assertEquals(backup.modules, decrypted.modules)
+
+        val truncatedVault = vault.copyOfRange(0, vault.size - 16)
+        assertDecryptionFailure("truncated PHAR02 vault") {
+            PharosSuiteBackupCodec.decryptSuiteVault(truncatedVault, passphrase)
+        }
+    }
 }

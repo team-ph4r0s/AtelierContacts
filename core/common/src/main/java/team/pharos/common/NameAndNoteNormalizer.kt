@@ -86,9 +86,10 @@ object NameAndNoteNormalizer {
     }
 
     private const val TOKEN_FUZZY_MATCH_THRESHOLD = 0.85
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun suggest(raw: String): ContactSuggestion {
-        val tokens = raw.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+        val tokens = raw.trim().split(WHITESPACE_REGEX).filter(String::isNotBlank)
         if (tokens.isEmpty()) return ContactSuggestion("Без имени", "", 0)
         val cleaned = tokens.map { it.trim { c -> !c.isLetterOrDigit() } }.filter(String::isNotBlank)
         if (cleaned.isEmpty()) return ContactSuggestion("Без имени", "", 0)
@@ -246,13 +247,14 @@ object NameAndNoteNormalizer {
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) return true
 
-        val phoneDigitsList = contact.phones.map(PhoneNormalizer::searchableDigits)
+        val effectivePhones = contact.effectivePhones()
+        val phoneDigitsList = effectivePhones.map { PhoneNormalizer.searchableDigits(it.number) }
         val haystack = buildString {
             appendField(contact.displayName)
             appendField(contact.note)
             appendField(contact.organization)
             appendField(contact.title)
-            contact.emails.forEach { append(it.lowercase(Locale.ROOT)).append(' ') }
+            contact.effectiveEmails().forEach { append(it.address.lowercase(Locale.ROOT)).append(' ') }
             phoneDigitsList.forEach { append(it).append(' ') }
             contact.tags.forEach { appendField(it) }
         }
@@ -280,7 +282,7 @@ object NameAndNoteNormalizer {
             val qNormalized = PhoneNormalizer.normalize(q)
             if (qNormalized != null) {
                 val normalizedDigits = qNormalized.filter(Char::isDigit)
-                if (contact.phones.any { PhoneNormalizer.normalize(it)?.filter(Char::isDigit) == normalizedDigits }) {
+                if (effectivePhones.any { PhoneNormalizer.normalize(it.number)?.filter(Char::isDigit) == normalizedDigits }) {
                     return true
                 }
             }

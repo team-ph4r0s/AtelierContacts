@@ -263,4 +263,227 @@ class PharosVaultV2SecurityTest {
         assertTrue(failed)
         assertTrue(pw.all { it == '\u0000' })
     }
+
+    private fun testMasterKey(seed: Byte = 0x42): ByteArray =
+        ByteArray(PharosVaultStream.KEY_BYTES) { index -> (seed + index * 7).toByte() }
+
+    private fun encryptPhrk01(
+        payload: ByteArray,
+        masterKey: ByteArray,
+        chunkSize: Int = smallChunkSize,
+        associatedContext: ByteArray? = null
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        PharosVaultStream.encryptStreamWithKey(
+            input = ByteArrayInputStream(payload),
+            output = out,
+            masterKey = masterKey,
+            chunkSize = chunkSize,
+            associatedContext = associatedContext
+        )
+        return out.toByteArray()
+    }
+
+    private fun decryptPhrk01(
+        envelope: ByteArray,
+        masterKey: ByteArray,
+        associatedContext: ByteArray? = null,
+        maxPlaintextBytes: Long = Long.MAX_VALUE
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        PharosVaultStream.decryptStreamWithKey(
+            input = ByteArrayInputStream(envelope),
+            output = out,
+            masterKey = masterKey,
+            associatedContext = associatedContext,
+            maxPlaintextBytes = maxPlaintextBytes
+        )
+        return out.toByteArray()
+    }
+
+    private fun splitPhrk01Chunks(envelope: ByteArray): Pair<ByteArray, List<ByteArray>> {
+        val header = envelope.copyOfRange(0, PharosVaultStream.PHRK01_HEADER_BYTES)
+        val chunks = mutableListOf<ByteArray>()
+        var offset = PharosVaultStream.PHRK01_HEADER_BYTES
+        while (offset < envelope.size) {
+            val chunkLen = ByteBuffer.wrap(envelope, offset, 4).int
+            val end = offset + 4 + chunkLen
+            chunks += envelope.copyOfRange(offset, end)
+            offset = end
+        }
+        assertEquals(envelope.size, offset)
+        return header to chunks
+    }
+
+    private fun assertPhrk01AuthFailure(
+        envelope: ByteArray,
+        masterKey: ByteArray,
+        associatedContext: ByteArray? = null,
+        maxPlaintextBytes: Long = Long.MAX_VALUE
+    ) {
+        var failed = false
+        try {
+            decryptPhrk01(envelope, masterKey, associatedContext, maxPlaintextBytes)
+        } catch (_: DecryptionAuthException) {
+            failed = true
+        }
+        assertTrue("expected DecryptionAuthException", failed)
+    }
+
+    @Test fun phrk01RoundTripEmptySingleByteMultiChunkAndExactBoundary() {
+        val key = testMasterKey()
+        val keySnapshot = key.copyOf()
+        val cases = listOf(
+            ByteArray(0) to 1,
+            byteArrayOf(0x7F) to 1,
+            ByteArray(smallChunkSize) { index -> (index and 0xFF).toByte() } to 1,
+            ByteArray(smallChunkSize * 2) { index -> (index xor 0x3C).toByte() } to 2,
+            ByteArray(smallChunkSize * 3 + 317) { index -> (index * 19 + 5).toByte() } to 4
+        )
+        cases.forEach { (payload, expectedChunks) ->
+            val encrypted = encryptPhrk01(payload, key, chunkSize = smallChunkSize)
+            assertTrue(PharosVaultStream.isPhrk01(encrypted))
+            assertFalse(CryptoVaultEngine.isPhar02(encrypted))
+            assertFalse(CryptoVaultEngine.isAtel01(encrypted))
+            assertEquals(PharosVaultStream.PHRK01_HEADER_BYTES, splitPhrk01Chunks(encrypted).first.size)
+            assertEquals(expectedChunks, splitPhrk01Chunks(encrypted).second.size)
+
+            val decrypted = decryptPhrk01(encrypted, key)
+            assertArrayEquals(payload, decrypted)
+            assertArrayEquals("caller master key must not be wiped", keySnapshot, key)
+        }
+    }
+
+    @Test fun phrk01WrongMasterKeyRejected() {
+        val rightKey = testMasterKey(0x11)
+        val wrongKey = testMasterKey(0x22)
+        val encrypted = encryptPhrk01("raw-key-secret".toByteArray(), rightKey)
+        assertPhrk01AuthFailure(encrypted, wrongKey)
+    }
+
+    @Test fun phrk01TamperedHeaderAndChunkRejected() {
+        val key = testMasterKey(0x33)
+        val payload = ByteArray(smallChunkSize * 2 + 123) { index -> (index * 11).toByte() }
+        val encrypted = encryptPhrk01(payload, key)
+
+        listOf(0, 6, 10, 11, 42, 43, 54).forEach { index ->
+            val tampered = encrypted.copyOf().also { it[index] = (it[index].toInt() xor 0x01).toByte() }
+            assertPhrk01AuthFailure(tampered, key)
+        }
+
+        val (header, chunks) = splitPhrk01Chunks(encrypted)
+        chunks.indices.forEach { chunkIdx ->
+            val modified = chunks.toMutableList()
+            val copy = modified[chunkIdx].copyOf()
+            copy[copy.lastIndex] = (copy.last().toInt() xor 0x01).toByte()
+            modified[chunkIdx] = copy
+            assertPhrk01AuthFailure(joinChunks(header, modified), key)
+        }
+    }
+
+    @Test fun phrk01AssociatedContextBindingMismatchRejected() {
+        val key = testMasterKey(0x55)
+        val ctx = "photo-id:abc-123".toByteArray(Charsets.UTF_8)
+        val otherCtx = "photo-id:abc-124".toByteArray(Charsets.UTF_8)
+        val payload = "bound-media-bytes".toByteArray(Charsets.UTF_8)
+        val encrypted = encryptPhrk01(payload, key, associatedContext = ctx)
+
+        assertArrayEquals(payload, decryptPhrk01(encrypted, key, associatedContext = ctx))
+        assertPhrk01AuthFailure(encrypted, key, associatedContext = otherCtx)
+        assertPhrk01AuthFailure(encrypted, key, associatedContext = null)
+
+        val encryptedNull = encryptPhrk01(payload, key, associatedContext = null)
+        assertPhrk01AuthFailure(encryptedNull, key, associatedContext = ByteArray(0))
+    }
+
+    @Test fun isPhrk01Detection() {
+        val key = testMasterKey()
+        val phrk = encryptPhrk01("x".toByteArray(), key)
+        val phar = PharosVaultStream.encryptBytes("x".toByteArray(), "pw".toCharArray(), smallChunkSize, fastIterations)
+        val atel = CryptoVaultEngine.encrypt("x".toByteArray(), "pw".toCharArray())
+
+        assertTrue(PharosVaultStream.isPhrk01(phrk))
+        assertFalse(PharosVaultStream.isPhrk01(phar))
+        assertFalse(PharosVaultStream.isPhrk01(atel))
+        assertFalse(PharosVaultStream.isPhrk01("PHRK0".toByteArray(Charsets.US_ASCII)))
+        assertFalse(PharosVaultStream.isPhrk01(ByteArray(0)))
+    }
+
+    @Test fun passphrasePathsRejectPhrk01AndRawPathRejectsPhar02() {
+        val key = testMasterKey()
+        val phrk = encryptPhrk01("raw-only".toByteArray(), key)
+
+        val pwStream = "pw".toCharArray()
+        var streamRejected = false
+        try {
+            PharosVaultStream.decryptStream(ByteArrayInputStream(phrk), ByteArrayOutputStream(), pwStream)
+        } catch (_: DecryptionAuthException) {
+            streamRejected = true
+        }
+        assertTrue(streamRejected)
+        assertTrue(pwStream.all { it == '\u0000' })
+
+        val pwAny = "pw".toCharArray()
+        var anyRejected = false
+        try {
+            CryptoVaultEngine.decryptAny(phrk, pwAny)
+        } catch (_: DecryptionAuthException) {
+            anyRejected = true
+        }
+        assertTrue(anyRejected)
+        assertTrue(pwAny.all { it == '\u0000' })
+
+        val phar = PharosVaultStream.encryptBytes("pw-only".toByteArray(), "pw".toCharArray(), smallChunkSize, fastIterations)
+        assertPhrk01AuthFailure(phar, key)
+    }
+
+    @Test fun maxPlaintextBytesCapEnforcedOnPhar02AndPhrk01() {
+        val payload = ByteArray(smallChunkSize * 2 + 50) { index -> (index and 0xFF).toByte() }
+        val phar = PharosVaultStream.encryptBytes(payload, "cap-pass".toCharArray(), smallChunkSize, fastIterations)
+
+        val exactOut = ByteArrayOutputStream()
+        PharosVaultStream.decryptStream(
+            ByteArrayInputStream(phar),
+            exactOut,
+            "cap-pass".toCharArray(),
+            maxPlaintextBytes = payload.size.toLong()
+        )
+        assertArrayEquals(payload, exactOut.toByteArray())
+
+        val cappedOut = ByteArrayOutputStream()
+        val cappedPw = "cap-pass".toCharArray()
+        var pharRejected = false
+        try {
+            PharosVaultStream.decryptStream(
+                ByteArrayInputStream(phar),
+                cappedOut,
+                cappedPw,
+                maxPlaintextBytes = (payload.size - 1).toLong()
+            )
+        } catch (_: DecryptionAuthException) {
+            pharRejected = true
+        }
+        assertTrue(pharRejected)
+        assertTrue(cappedPw.all { it == '\u0000' })
+        assertTrue("exceeding chunk must not be written", cappedOut.size() < payload.size)
+
+        val key = testMasterKey(0x77)
+        val phrk = encryptPhrk01(payload, key, chunkSize = smallChunkSize)
+        assertArrayEquals(payload, decryptPhrk01(phrk, key, maxPlaintextBytes = payload.size.toLong()))
+
+        val phrkCappedOut = ByteArrayOutputStream()
+        var phrkRejected = false
+        try {
+            PharosVaultStream.decryptStreamWithKey(
+                ByteArrayInputStream(phrk),
+                phrkCappedOut,
+                key,
+                maxPlaintextBytes = (smallChunkSize * 2).toLong()
+            )
+        } catch (_: DecryptionAuthException) {
+            phrkRejected = true
+        }
+        assertTrue(phrkRejected)
+        assertEquals(smallChunkSize * 2, phrkCappedOut.size())
+    }
 }

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class T9AndNormalizerTest {
 
@@ -255,5 +256,41 @@ class T9AndNormalizerTest {
         // Non-matches
         assertFalse(NameAndNoteNormalizer.matches("елена", contact))
         assertFalse(NameAndNoteNormalizer.matches("000111", contact))
+    }
+
+    @Test fun matchesUsesEffectivePhonesAndEmailsAndRootLocale() {
+        val entriesOnly = ContactRecord(
+            id = 43L,
+            displayName = "Elena Ivanova",
+            phones = emptyList(),
+            emails = emptyList(),
+            phoneEntries = listOf(PhoneEntry("+7 (901) 555-01-23")),
+            emailEntries = listOf(EmailEntry("elena@clinic.example"))
+        )
+
+        assertTrue(NameAndNoteNormalizer.matches("901555", entriesOnly))
+        assertTrue(NameAndNoteNormalizer.matches("8 (901) 555-01-23", entriesOnly))
+        assertTrue(NameAndNoteNormalizer.matches("clinic.example", entriesOnly))
+
+        val entriesOverride = entriesOnly.copy(
+            phones = listOf("+7 (999) 000-00-00"),
+            emails = listOf("legacy@old.example")
+        )
+        assertTrue(NameAndNoteNormalizer.matches("901555", entriesOverride))
+        assertFalse(NameAndNoteNormalizer.matches("000000", entriesOverride))
+        assertTrue(NameAndNoteNormalizer.matches("clinic.example", entriesOverride))
+        assertFalse(NameAndNoteNormalizer.matches("legacy@old.example", entriesOverride))
+
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            val suggestion = NameAndNoteNormalizer.suggest("Ivan CLINIC")
+            assertEquals("Ivan", suggestion.cleanName)
+            assertEquals("Clinic", suggestion.note)
+            assertTrue(NameAndNoteNormalizer.matches("CLINIC", entriesOnly))
+            assertTrue(NameAndNoteNormalizer.matches("ivanova", entriesOnly))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

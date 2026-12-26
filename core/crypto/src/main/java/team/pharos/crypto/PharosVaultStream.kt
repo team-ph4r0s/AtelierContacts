@@ -8,31 +8,50 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+internal class WipableByteArrayOutputStream(
+    initialCapacity: Int = 32
+) : ByteArrayOutputStream(initialCapacity) {
+    @Synchronized
+    fun wipe() {
+        buf.fill(0)
+        count = 0
+    }
+}
+
 /**
- * Streaming chunked AES-256-GCM AEAD container (`PHAR02`) with transparent
- * read compatibility for legacy buffered `ATEL01` vaults.
+ * Streaming chunked AES-256-GCM AEAD containers (`PHAR02` passphrase-derived and
+ * `PHRK01` raw master-key derived) with transparent read compatibility for legacy
+ * buffered `ATEL01` vaults on passphrase paths.
  *
- * Header layout (60 bytes):
+ * `PHAR02` header layout (60 bytes):
  * `MAGIC("PHAR02", 6B) | VERSION(0x02, 1B) | KDF_ID(0x01, 1B) | ITERATIONS(4B BE) |`
  * `CHUNK_SIZE(4B BE) | SALT(32B) | BASE_NONCE(12B)`.
  *
+ * `PHRK01` header layout (55 bytes):
+ * `MAGIC("PHRK01", 6B) | VERSION(0x01, 1B) | CHUNK_SIZE(4B BE) | SALT(32B) | BASE_NONCE(12B)`.
+ *
  * Each chunk is encoded as `length(4B BE) || ciphertextWith16ByteTag`, authenticated
  * with nonce `baseNonce XOR bigEndian(chunkIndex)` (bytes 4..11) and AAD
- * `headerBytes(60B) || chunkIndex(8B BE) || isFinal(1B)`.
+ * `headerBytes || chunkIndex(8B BE) || isFinal(1B)`.
  */
 object PharosVaultStream {
     internal val MAGIC = "PHAR02".toByteArray(Charsets.US_ASCII)
     internal const val VERSION: Byte = 0x02
     internal const val HEADER_BYTES = 60
+    internal val PHRK01_MAGIC = "PHRK01".toByteArray(Charsets.US_ASCII)
+    internal const val PHRK01_VERSION: Byte = 0x01
+    internal const val PHRK01_HEADER_BYTES = 55
+    internal const val KEY_BYTES = CryptoVaultEngine.KEY_BITS / 8
     internal const val DEFAULT_CHUNK_SIZE = 65_536
     internal const val MIN_CHUNK_SIZE = 1_024
     internal const val MAX_CHUNK_SIZE = 4 * 1024 * 1024
     internal const val DEFAULT_ITERATIONS = CryptoVaultEngine.DEFAULT_ITERATIONS
-    private const val AAD_BYTES = HEADER_BYTES + Long.SIZE_BYTES + 1
-    private const val MAX_LEGACY_ATEL01_BYTES = 128 * 1024 * 1024
+    private val PHRK01_KDF_INFO = "pharos-raw-v1".toByteArray(Charsets.US_ASCII)
+    private const val MAX_LEGACY_ATEL01_BYTES = 64L * 1024L * 1024L
     private const val LEGACY_IO_BUFFER_BYTES = 8 * 1024
     private val random = SecureRandom()
 
@@ -43,6 +62,15 @@ object PharosVaultStream {
         val salt: ByteArray,
         val baseNonce: ByteArray
     )
+
+    private data class ParsedPhrk01Header(
+        val rawHeader: ByteArray,
+        val chunkSize: Int,
+        val salt: ByteArray,
+        val baseNonce: ByteArray
+    )
+
+    fun isPhrk01(bytes: ByteArray): Boolean = CryptoVaultEngine.hasPrefix(bytes, PHRK01_MAGIC)
 
     fun encryptStream(
         input: InputStream,
@@ -83,6 +111,110 @@ object PharosVaultStream {
     }
 
     /**
+     * Encrypts a stream using a caller-provided 32-byte raw master key in `PHRK01` format.
+     *
+     * A per-file subkey is derived via HMAC-SHA256 from [masterKey], a random 32-byte salt,
+     * the domain label `pharos-raw-v1`, and optional [associatedContext]. The caller's
+     * [masterKey] array is copied and not mutated.
+     */
+    fun encryptStreamWithKey(
+        input: InputStream,
+        output: OutputStream,
+        masterKey: ByteArray,
+        chunkSize: Int = DEFAULT_CHUNK_SIZE,
+        associatedContext: ByteArray? = null
+    ) {
+        require(masterKey.size == KEY_BYTES) { "Invalid master key length" }
+        require(chunkSize in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) { "Invalid chunk size" }
+        val keyCopy = masterKey.copyOf()
+        val salt = ByteArray(CryptoVaultEngine.SALT_BYTES)
+        val baseNonce = ByteArray(CryptoVaultEngine.IV_BYTES)
+        var headerBytes = ByteArray(0)
+        var subkey = ByteArray(0)
+        var plainBuf = ByteArray(0)
+        try {
+            random.nextBytes(salt)
+            random.nextBytes(baseNonce)
+            headerBytes = buildPhrk01Header(chunkSize, salt, baseNonce)
+            subkey = deriveRawSubkey(keyCopy, salt, associatedContext)
+            val keySpec = SecretKeySpec(subkey, "AES")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            plainBuf = ByteArray(chunkSize)
+
+            output.write(headerBytes)
+            writeEncryptedChunks(input, output, cipher, keySpec, headerBytes, baseNonce, plainBuf, chunkSize)
+            output.flush()
+        } finally {
+            keyCopy.fill(0)
+            subkey.fill(0)
+            salt.fill(0)
+            baseNonce.fill(0)
+            headerBytes.fill(0)
+            plainBuf.fill(0)
+        }
+    }
+
+    /**
+     * Decrypts a `PHRK01` stream using a caller-provided 32-byte raw master key and optional
+     * [associatedContext]. The caller's [masterKey] array is copied and not mutated.
+     *
+     * Because chunks are authenticated incrementally as they are read, callers must write output
+     * to a temporary sink and discard it if [DecryptionAuthException] is thrown.
+     */
+    fun decryptStreamWithKey(
+        input: InputStream,
+        output: OutputStream,
+        masterKey: ByteArray,
+        associatedContext: ByteArray? = null,
+        maxPlaintextBytes: Long = Long.MAX_VALUE
+    ) {
+        require(masterKey.size == KEY_BYTES) { "Invalid master key length" }
+        require(maxPlaintextBytes >= 0L) { "Invalid plaintext size limit" }
+        val keyCopy = masterKey.copyOf()
+        var subkey = ByteArray(0)
+        var headerBytes = ByteArray(0)
+        var salt = ByteArray(0)
+        var baseNonce = ByteArray(0)
+        try {
+            val magic = ByteArray(PHRK01_MAGIC.size)
+            if (!readExact(input, magic, 0, magic.size)) {
+                throw DecryptionAuthException("Vault is truncated")
+            }
+            if (!CryptoVaultEngine.hasPrefix(magic, PHRK01_MAGIC)) {
+                throw DecryptionAuthException("Unsupported vault format")
+            }
+            val header = readAndValidatePhrk01Header(input, magic)
+            headerBytes = header.rawHeader
+            salt = header.salt
+            baseNonce = header.baseNonce
+            subkey = deriveRawSubkey(keyCopy, salt, associatedContext)
+            val keySpec = SecretKeySpec(subkey, "AES")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            readAndDecryptChunks(
+                input = input,
+                output = output,
+                cipher = cipher,
+                keySpec = keySpec,
+                rawHeader = headerBytes,
+                baseNonce = baseNonce,
+                chunkSize = header.chunkSize,
+                maxPlaintextBytes = maxPlaintextBytes
+            )
+            output.flush()
+        } catch (error: DecryptionAuthException) {
+            throw error
+        } catch (error: Exception) {
+            throw DecryptionAuthException("Vault cannot be opened", error)
+        } finally {
+            keyCopy.fill(0)
+            subkey.fill(0)
+            salt.fill(0)
+            baseNonce.fill(0)
+            headerBytes.fill(0)
+        }
+    }
+
+    /**
      * Decrypts a `PHAR02` stream (or falls back to buffered decryption for legacy `ATEL01` blobs).
      *
      * Because chunks are authenticated incrementally as they are read, callers must write output
@@ -91,17 +223,22 @@ object PharosVaultStream {
     fun decryptStream(
         input: InputStream,
         output: OutputStream,
-        password: CharArray
+        password: CharArray,
+        maxPlaintextBytes: Long = Long.MAX_VALUE
     ) {
         try {
+            if (maxPlaintextBytes < 0L) {
+                throw DecryptionAuthException("Invalid plaintext size limit")
+            }
             val magic = ByteArray(MAGIC.size)
             if (!readExact(input, magic, 0, magic.size)) {
                 throw DecryptionAuthException("Vault is truncated")
             }
             when {
-                CryptoVaultEngine.hasPrefix(magic, MAGIC) -> decryptPhar02(input, output, magic, password)
+                CryptoVaultEngine.hasPrefix(magic, MAGIC) ->
+                    decryptPhar02(input, output, magic, password, maxPlaintextBytes)
                 CryptoVaultEngine.hasPrefix(magic, CryptoVaultEngine.MAGIC) ->
-                    decryptLegacyAtel01(input, output, magic, password)
+                    decryptLegacyAtel01(input, output, magic, password, maxPlaintextBytes)
                 else -> throw DecryptionAuthException("Unsupported vault format")
             }
             output.flush()
@@ -120,15 +257,26 @@ object PharosVaultStream {
         chunkSize: Int = DEFAULT_CHUNK_SIZE,
         iterations: Int = DEFAULT_ITERATIONS
     ): ByteArray {
-        val output = ByteArrayOutputStream(plaintext.size + HEADER_BYTES + 64)
-        encryptStream(ByteArrayInputStream(plaintext), output, password, chunkSize, iterations)
-        return output.toByteArray()
+        val initialCapacity = (plaintext.size.toLong() + HEADER_BYTES + 64L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val output = WipableByteArrayOutputStream(initialCapacity)
+        return try {
+            encryptStream(ByteArrayInputStream(plaintext), output, password, chunkSize, iterations)
+            output.toByteArray()
+        } finally {
+            output.wipe()
+        }
     }
 
     fun decryptBytes(envelopeBytes: ByteArray, password: CharArray): ByteArray {
-        val output = ByteArrayOutputStream()
-        decryptStream(ByteArrayInputStream(envelopeBytes), output, password)
-        return output.toByteArray()
+        val output = WipableByteArrayOutputStream()
+        return try {
+            decryptStream(ByteArrayInputStream(envelopeBytes), output, password)
+            output.toByteArray()
+        } finally {
+            output.wipe()
+        }
     }
 
     internal fun buildHeader(
@@ -148,6 +296,45 @@ object PharosVaultStream {
         return buffer.array()
     }
 
+    internal fun buildPhrk01Header(
+        chunkSize: Int,
+        salt: ByteArray,
+        baseNonce: ByteArray
+    ): ByteArray {
+        val buffer = ByteBuffer.allocate(PHRK01_HEADER_BYTES)
+        buffer.put(PHRK01_MAGIC)
+        buffer.put(PHRK01_VERSION)
+        buffer.putInt(chunkSize)
+        buffer.put(salt)
+        buffer.put(baseNonce)
+        return buffer.array()
+    }
+
+    private fun deriveRawSubkey(
+        masterKey: ByteArray,
+        salt: ByteArray,
+        associatedContext: ByteArray?
+    ): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        val lenBuf = ByteArray(Int.SIZE_BYTES)
+        try {
+            mac.init(SecretKeySpec(masterKey, "HmacSHA256"))
+            mac.update(salt)
+            mac.update(PHRK01_KDF_INFO)
+            if (associatedContext != null) {
+                mac.update(0x01.toByte())
+                ByteBuffer.wrap(lenBuf).putInt(associatedContext.size)
+                mac.update(lenBuf)
+                mac.update(associatedContext)
+            } else {
+                mac.update(0x00.toByte())
+            }
+            return mac.doFinal()
+        } finally {
+            lenBuf.fill(0)
+        }
+    }
+
     internal fun deriveChunkNonce(baseNonce: ByteArray, chunkIndex: Long): ByteArray {
         val nonce = baseNonce.copyOf()
         for (i in 0 until Long.SIZE_BYTES) {
@@ -159,7 +346,7 @@ object PharosVaultStream {
     }
 
     internal fun buildChunkAad(headerBytes: ByteArray, chunkIndex: Long, isFinal: Boolean): ByteArray {
-        val buffer = ByteBuffer.allocate(AAD_BYTES)
+        val buffer = ByteBuffer.allocate(headerBytes.size + Long.SIZE_BYTES + 1)
         buffer.put(headerBytes)
         buffer.putLong(chunkIndex)
         buffer.put(if (isFinal) 0x01.toByte() else 0x00.toByte())
@@ -233,7 +420,8 @@ object PharosVaultStream {
         input: InputStream,
         output: OutputStream,
         magic: ByteArray,
-        password: CharArray
+        password: CharArray,
+        maxPlaintextBytes: Long
     ) {
         val header = readAndValidateHeader(input, magic)
         var keyBytes = ByteArray(0)
@@ -241,13 +429,40 @@ object PharosVaultStream {
             keyBytes = CryptoVaultEngine.deriveKeyPbkdf2(password, header.salt, header.iterations)
             val keySpec = SecretKeySpec(keyBytes, "AES")
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            readAndDecryptChunks(input, output, cipher, keySpec, header)
+            readAndDecryptChunks(
+                input = input,
+                output = output,
+                cipher = cipher,
+                keySpec = keySpec,
+                rawHeader = header.rawHeader,
+                baseNonce = header.baseNonce,
+                chunkSize = header.chunkSize,
+                maxPlaintextBytes = maxPlaintextBytes
+            )
         } finally {
             keyBytes.fill(0)
             header.salt.fill(0)
             header.baseNonce.fill(0)
             header.rawHeader.fill(0)
         }
+    }
+
+    private fun readAndValidatePhrk01Header(input: InputStream, magic: ByteArray): ParsedPhrk01Header {
+        val headerBytes = ByteArray(PHRK01_HEADER_BYTES)
+        System.arraycopy(magic, 0, headerBytes, 0, magic.size)
+        if (!readExact(input, headerBytes, magic.size, PHRK01_HEADER_BYTES - magic.size)) {
+            throw DecryptionAuthException("Vault header is truncated")
+        }
+        if (headerBytes[6] != PHRK01_VERSION) {
+            throw DecryptionAuthException("Unsupported vault version")
+        }
+        val chunkSize = ByteBuffer.wrap(headerBytes, 7, 4).int
+        if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
+            throw DecryptionAuthException("Invalid chunk size")
+        }
+        val salt = headerBytes.copyOfRange(11, 43)
+        val baseNonce = headerBytes.copyOfRange(43, 55)
+        return ParsedPhrk01Header(headerBytes, chunkSize, salt, baseNonce)
     }
 
     private fun readAndValidateHeader(input: InputStream, magic: ByteArray): ParsedHeader {
@@ -280,13 +495,17 @@ object PharosVaultStream {
         output: OutputStream,
         cipher: Cipher,
         keySpec: SecretKeySpec,
-        header: ParsedHeader
+        rawHeader: ByteArray,
+        baseNonce: ByteArray,
+        chunkSize: Int,
+        maxPlaintextBytes: Long
     ) {
         val lenBuf = ByteArray(Int.SIZE_BYTES)
-        val maxCiphertextLen = header.chunkSize + CryptoVaultEngine.TAG_BYTES
+        val maxCiphertextLen = chunkSize + CryptoVaultEngine.TAG_BYTES
         var chunkIndex = 0L
         var firstChunk = true
         var pendingLenByte = -1
+        var totalPlaintextBytes = 0L
 
         while (true) {
             val chunkLen = readChunkLength(input, lenBuf, firstChunk, pendingLenByte)
@@ -310,8 +529,8 @@ object PharosVaultStream {
                     pendingLenByte = nextByte
                 }
 
-                nonce = deriveChunkNonce(header.baseNonce, chunkIndex)
-                aad = buildChunkAad(header.rawHeader, chunkIndex, isFinal)
+                nonce = deriveChunkNonce(baseNonce, chunkIndex)
+                aad = buildChunkAad(rawHeader, chunkIndex, isFinal)
                 cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(CryptoVaultEngine.TAG_BITS, nonce))
                 cipher.updateAAD(aad)
                 plaintext = try {
@@ -319,6 +538,11 @@ object PharosVaultStream {
                 } catch (error: AEADBadTagException) {
                     throw DecryptionAuthException("Vault authentication failed", error)
                 }
+                val remaining = maxPlaintextBytes - totalPlaintextBytes
+                if (plaintext.size.toLong() > remaining) {
+                    throw DecryptionAuthException("Vault plaintext exceeds size limit")
+                }
+                totalPlaintextBytes += plaintext.size.toLong()
                 output.write(plaintext)
 
                 if (isFinal) return
@@ -359,33 +583,34 @@ object PharosVaultStream {
         input: InputStream,
         output: OutputStream,
         magic: ByteArray,
-        password: CharArray
+        password: CharArray,
+        maxPlaintextBytes: Long
     ) {
-        val collector = ByteArrayOutputStream()
-        collector.write(magic)
+        val collector = WipableByteArrayOutputStream()
         val buffer = ByteArray(LEGACY_IO_BUFFER_BYTES)
+        var envelopeBytes = ByteArray(0)
+        var plaintext = ByteArray(0)
         try {
-            var total = magic.size
+            collector.write(magic)
+            var total = magic.size.toLong()
             while (true) {
                 val read = input.read(buffer)
                 if (read == -1) break
-                total += read
+                total += read.toLong()
                 if (total > MAX_LEGACY_ATEL01_BYTES) {
                     throw DecryptionAuthException("Legacy vault exceeds size limit")
                 }
                 collector.write(buffer, 0, read)
             }
-        } finally {
-            buffer.fill(0)
-        }
-
-        var envelopeBytes = ByteArray(0)
-        var plaintext = ByteArray(0)
-        try {
             envelopeBytes = collector.toByteArray()
             plaintext = CryptoVaultEngine.decrypt(envelopeBytes, password)
+            if (plaintext.size.toLong() > maxPlaintextBytes) {
+                throw DecryptionAuthException("Vault plaintext exceeds size limit")
+            }
             output.write(plaintext)
         } finally {
+            buffer.fill(0)
+            collector.wipe()
             plaintext.fill(0)
             envelopeBytes.fill(0)
         }

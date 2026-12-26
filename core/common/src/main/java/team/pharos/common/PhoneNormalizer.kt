@@ -1,5 +1,6 @@
 package team.pharos.common
 
+import java.util.Locale
 import java.util.regex.Pattern
 
 object PhoneNormalizer {
@@ -66,7 +67,7 @@ object PhoneNormalizer {
             return if (digits.startsWith('0')) null else "+$digits"
         }
 
-        val region = defaultRegion.trim().uppercase()
+        val region = defaultRegion.trim().uppercase(Locale.ROOT)
         normalizeInternationalPrefix(digits, region)?.let { return it }
 
         val regional = when {
@@ -257,21 +258,13 @@ object PhoneNormalizer {
             } else {
                 "+33 ${groupBySize(nsn, 2)}"
             }
-            "34", "48" -> if (nsn.length == 9) {
-                "+$cc ${groupBySize(nsn, 3)}"
-            } else {
-                "+$cc ${groupBySize(nsn, 3)}"
-            }
+            "34", "48" -> "+$cc ${groupBySize(nsn, 3)}"
             "41" -> if (nsn.length == 9) {
                 "+41 ${nsn.substring(0, 2)} ${nsn.substring(2, 5)} ${nsn.substring(5, 7)} ${nsn.substring(7, 9)}"
             } else {
                 "+41 ${groupBySize(nsn, 3)}"
             }
-            "47" -> if (nsn.length == 8) {
-                "+47 ${groupBySize(nsn, 2)}"
-            } else {
-                "+47 ${groupBySize(nsn, 2)}"
-            }
+            "47" -> "+47 ${groupBySize(nsn, 2)}"
             else -> "+$cc ${groupBySize(nsn, 3)}"
         }
     }

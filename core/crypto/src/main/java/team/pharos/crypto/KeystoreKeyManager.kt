@@ -1,13 +1,16 @@
 package team.pharos.crypto
 
+import android.annotation.TargetApi
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
-import android.annotation.TargetApi
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -42,14 +45,17 @@ class KeystoreKeyManager(
      */
     fun encrypt(plaintext: ByteArray, associatedData: ByteArray? = null): ByteArray {
         return try {
-            val key = getOrCreateKey()
-            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val cipher = synchronized(keyLock) {
+                val key = getOrCreateKeyLocked()
+                Cipher.getInstance(CIPHER_TRANSFORMATION).apply {
+                    init(Cipher.ENCRYPT_MODE, key)
+                }
+            }
             if (associatedData != null && associatedData.isNotEmpty()) {
                 cipher.updateAAD(associatedData)
             }
-            val iv = cipher.iv
-            require(iv != null && iv.size in 1..MAX_IV_LENGTH) { "Invalid cipher IV length" }
+            val iv = cipher.iv ?: throw KeystoreCryptoException("Cipher returned null IV")
+            validateGcmIv(iv)
             val ciphertext = cipher.doFinal(plaintext)
 
             val output = ByteArray(HEADER_BYTES + iv.size + ciphertext.size)
@@ -58,6 +64,16 @@ class KeystoreKeyManager(
             System.arraycopy(iv, 0, output, HEADER_BYTES, iv.size)
             System.arraycopy(ciphertext, 0, output, HEADER_BYTES + iv.size, ciphertext.size)
             output
+        } catch (error: KeystoreKeyInvalidatedException) {
+            throw error
+        } catch (error: KeystoreCryptoException) {
+            throw error
+        } catch (error: KeyPermanentlyInvalidatedException) {
+            throw KeystoreKeyInvalidatedException("Keystore key has been permanently invalidated", error)
+        } catch (error: UnrecoverableKeyException) {
+            throw KeystoreKeyInvalidatedException("Keystore key cannot be recovered", error)
+        } catch (error: KeyStoreException) {
+            throw KeystoreKeyInvalidatedException("Keystore alias entry is unreadable or corrupted", error)
         } catch (error: Exception) {
             throw KeystoreCryptoException("Failed to encrypt payload", error)
         }
@@ -66,7 +82,9 @@ class KeystoreKeyManager(
     /**
      * Decrypts a blob produced by [encrypt].
      *
-     * Throws [DecryptionAuthException] on any format error, tampering, or key mismatch.
+     * Throws [KeystoreKeyInvalidatedException] when the backing Keystore key has been
+     * invalidated or its alias entry is unreadable/corrupted.
+     * Throws [DecryptionAuthException] on any format error, tampering, or authentication failure.
      */
     fun decrypt(blob: ByteArray, associatedData: ByteArray? = null): ByteArray {
         try {
@@ -78,16 +96,20 @@ class KeystoreKeyManager(
                 throw DecryptionAuthException("Unsupported keystore payload version")
             }
             val ivLength = blob[1].toInt() and 0xFF
-            if (ivLength == 0 || blob.size < HEADER_BYTES + ivLength + MIN_TAG_BYTES) {
+            if (ivLength != GCM_IV_BYTES || blob.size < HEADER_BYTES + ivLength + MIN_TAG_BYTES) {
                 throw DecryptionAuthException("Encrypted payload is malformed")
             }
-            val key = getExistingKey()
-                ?: throw DecryptionAuthException("Keystore key not found")
 
             val iv = blob.copyOfRange(HEADER_BYTES, HEADER_BYTES + ivLength)
+            validateGcmIv(iv)
             val ciphertext = blob.copyOfRange(HEADER_BYTES + ivLength, blob.size)
-            val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val cipher = synchronized(keyLock) {
+                val key = getExistingKeyLocked()
+                    ?: throw DecryptionAuthException("Keystore key not found")
+                Cipher.getInstance(CIPHER_TRANSFORMATION).apply {
+                    init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                }
+            }
             if (associatedData != null && associatedData.isNotEmpty()) {
                 cipher.updateAAD(associatedData)
             }
@@ -98,6 +120,14 @@ class KeystoreKeyManager(
             }
         } catch (error: DecryptionAuthException) {
             throw error
+        } catch (error: KeystoreKeyInvalidatedException) {
+            throw error
+        } catch (error: KeyPermanentlyInvalidatedException) {
+            throw KeystoreKeyInvalidatedException("Keystore key has been permanently invalidated", error)
+        } catch (error: UnrecoverableKeyException) {
+            throw KeystoreKeyInvalidatedException("Keystore key cannot be recovered", error)
+        } catch (error: KeyStoreException) {
+            throw KeystoreKeyInvalidatedException("Keystore alias entry is unreadable or corrupted", error)
         } catch (error: Exception) {
             throw DecryptionAuthException("Encrypted payload cannot be opened", error)
         }
@@ -132,16 +162,24 @@ class KeystoreKeyManager(
         }
     }
 
-    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
-        getExistingKey() ?: generateKey()
+    private fun getOrCreateKeyLocked(): SecretKey {
+        return getExistingKeyLocked() ?: generateKey()
     }
 
-    private fun getExistingKey(): SecretKey? = synchronized(keyLock) {
+    private fun getExistingKeyLocked(): SecretKey? {
         val keyStore = loadKeyStore()
-        if (!keyStore.containsAlias(keyAlias)) {
-            return null
+        return try {
+            if (!keyStore.containsAlias(keyAlias)) {
+                return null
+            }
+            keyStore.getKey(keyAlias, null) as? SecretKey
+        } catch (error: KeyPermanentlyInvalidatedException) {
+            throw KeystoreKeyInvalidatedException("Keystore key has been permanently invalidated", error)
+        } catch (error: UnrecoverableKeyException) {
+            throw KeystoreKeyInvalidatedException("Keystore key cannot be recovered", error)
+        } catch (error: KeyStoreException) {
+            throw KeystoreKeyInvalidatedException("Keystore alias entry is unreadable or corrupted", error)
         }
-        return keyStore.getKey(keyAlias, null) as? SecretKey
     }
 
     private fun generateKey(): SecretKey {
@@ -158,6 +196,8 @@ class KeystoreKeyManager(
         } catch (_: StrongBoxUnavailableException) {
             null
         } catch (_: ProviderException) {
+            null
+        } catch (_: KeyStoreException) {
             null
         }
     }
@@ -198,6 +238,7 @@ class KeystoreKeyManager(
     companion object {
         const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val DEFAULT_KEY_ALIAS = "team.pharos.vault.master_key"
+        const val GCM_IV_BYTES = 12
 
         private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_SIZE_BITS = 256
@@ -205,8 +246,18 @@ class KeystoreKeyManager(
         private const val MIN_TAG_BYTES = GCM_TAG_BITS / 8
         private const val FORMAT_VERSION: Byte = 0x01
         private const val HEADER_BYTES = 2
-        private const val MAX_IV_LENGTH = 255
+
+        internal fun validateGcmIv(iv: ByteArray) {
+            require(iv.size == GCM_IV_BYTES) {
+                "Invalid GCM IV length: expected $GCM_IV_BYTES bytes, got ${iv.size}"
+            }
+        }
     }
 }
 
-class KeystoreCryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class KeystoreCryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+class KeystoreKeyInvalidatedException(
+    message: String,
+    cause: Throwable? = null
+) : KeystoreCryptoException(message, cause)

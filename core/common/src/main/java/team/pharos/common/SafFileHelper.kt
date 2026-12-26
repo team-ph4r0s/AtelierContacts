@@ -3,9 +3,12 @@ package team.pharos.common
 import android.content.ContentResolver
 import android.net.Uri
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -13,10 +16,10 @@ import java.util.Locale
 
 object SafFileHelper {
     const val DEFAULT_MAX_BYTES: Long = 50L * 1024L * 1024L
+    const val MAX_FILE_NAME_LENGTH: Int = 120
 
     private const val DEFAULT_FALLBACK_NAME = "pharos_export"
     private const val COPY_BUFFER_SIZE = 16 * 1024
-    private const val MAX_FILE_NAME_LENGTH = 120
     private const val MAX_EXTENSION_LENGTH = 16
     private const val BYTES_PER_UNIT = 1024.0
     private const val RESERVED_NAME_PREFIX = "_"
@@ -108,12 +111,167 @@ object SafFileHelper {
         }
     }
 
+    /**
+     * Opens an [OutputStream] for [uri] in truncate mode (`"wt"`), falling back to `"w"` only
+     * if `"wt"` returns `null` or throws [IllegalArgumentException] or
+     * [UnsupportedOperationException]. Throws [IOException] if no stream can be opened.
+     */
+    fun openTruncatedOutputStream(resolver: ContentResolver, uri: Uri): OutputStream {
+        val truncated = try {
+            resolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+        return truncated
+            ?: resolver.openOutputStream(uri, "w")
+            ?: throw IOException("Unable to open output stream for URI")
+    }
+
+    /**
+     * Runs [prepare] to produce the payload before opening or truncating [uri], so failures
+     * during preparation never clobber existing destination content. Returns bytes written.
+     */
+    inline fun writeBytesAfterPrepare(
+        resolver: ContentResolver,
+        uri: Uri,
+        prepare: () -> ByteArray
+    ): Long {
+        val bytes = prepare()
+        return openTruncatedOutputStream(resolver, uri).use { output ->
+            output.write(bytes)
+            output.flush()
+            bytes.size.toLong()
+        }
+    }
+
+    /**
+     * Validates a single file or archive entry name and returns it unchanged if safe.
+     * Throws [IllegalArgumentException] when [raw] violates path, control, reserved-name,
+     * trailing-character, or [maxLength] constraints.
+     */
+    fun validateEntryName(raw: String, maxLength: Int = MAX_FILE_NAME_LENGTH): String {
+        val violation = entryNameViolation(raw, maxLength)
+        require(violation == null) { violation ?: "Invalid entry name" }
+        return raw
+    }
+
+    /**
+     * Returns `true` if [raw] satisfies all constraints enforced by [validateEntryName].
+     */
+    fun isValidEntryName(raw: String, maxLength: Int = MAX_FILE_NAME_LENGTH): Boolean =
+        entryNameViolation(raw, maxLength) == null
+
+    /**
+     * Deletes stale files and empty subdirectories inside [cacheDir] without deleting
+     * [cacheDir] itself. Enforces canonical-root containment, skips symlinks, and continues
+     * past individual delete failures. Returns the number of deleted entries.
+     */
+    fun cleanupSharedCache(
+        cacheDir: File,
+        maxAgeMs: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        require(maxAgeMs >= 0L) { "maxAgeMs must be non-negative, was $maxAgeMs" }
+        if (!cacheDir.exists() || !cacheDir.isDirectory) return 0
+        val rootPath = try {
+            cacheDir.canonicalFile.toPath()
+        } catch (_: IOException) {
+            return 0
+        }
+        return cleanupDirectory(cacheDir, rootPath, maxAgeMs, nowMillis)
+    }
+
+    private fun cleanupDirectory(
+        dir: File,
+        rootPath: Path,
+        maxAgeMs: Long,
+        nowMillis: Long
+    ): Int {
+        val children = dir.listFiles() ?: return 0
+        var deleted = 0
+        for (child in children) {
+            val childPath = child.toPath()
+            if (Files.isSymbolicLink(childPath)) continue
+            if (!isContainedInRoot(child, rootPath)) continue
+
+            if (child.isDirectory) {
+                deleted += cleanupDirectory(child, rootPath, maxAgeMs, nowMillis)
+                val remaining = child.listFiles()
+                if (remaining != null && remaining.isEmpty() && deleteQuietly(child)) {
+                    deleted++
+                }
+            } else if (child.isFile && isStale(child.lastModified(), maxAgeMs, nowMillis)) {
+                if (deleteQuietly(child)) {
+                    deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
+    private fun isContainedInRoot(entry: File, rootPath: Path): Boolean {
+        return try {
+            entry.canonicalFile.toPath().startsWith(rootPath)
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun isStale(lastModified: Long, maxAgeMs: Long, nowMillis: Long): Boolean {
+        if (lastModified < 0L || lastModified > nowMillis) return false
+        return (nowMillis - lastModified) >= maxAgeMs
+    }
+
+    private fun deleteQuietly(target: File): Boolean {
+        return try {
+            target.delete()
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun entryNameViolation(raw: String, maxLength: Int): String? {
+        if (maxLength <= 0) return "maxLength must be positive, was $maxLength"
+        if (raw.isBlank()) return "Entry name must not be blank"
+        if (raw == "." || raw == "..") return "Entry name must not be '.' or '..'"
+        if (raw.length > maxLength) return "Entry name exceeds maximum length of $maxLength"
+        if (raw.endsWith(' ') || raw.endsWith('.')) {
+            return "Entry name must not end with a space or '.'"
+        }
+        for (ch in raw) {
+            if (isControlOrBidiChar(ch)) {
+                return "Entry name contains disallowed control or bidi character"
+            }
+            if (ch in RESERVED_CHARS) {
+                return "Entry name contains disallowed character '$ch'"
+            }
+        }
+        val baseName = raw.substringBefore('.').trim().uppercase(Locale.ROOT)
+        if (baseName in WINDOWS_RESERVED_NAMES) {
+            return "Entry name uses reserved Windows name '$baseName'"
+        }
+        return null
+    }
+
+    private fun isControlOrBidiChar(ch: Char): Boolean {
+        val code = ch.code
+        return code < 0x20 ||
+            code == 0x7F ||
+            code in 0x80..0x9F ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069 ||
+            code == 0x200E ||
+            code == 0x200F
+    }
+
     private fun cleanRawName(raw: String): String {
         val filtered = buildString(raw.length) {
             for (ch in raw) {
                 when {
                     ch.isWhitespace() -> append(' ')
-                    ch.code < 0x20 || ch.code == 0x7F -> Unit
+                    isControlOrBidiChar(ch) -> Unit
                     ch in RESERVED_CHARS -> Unit
                     else -> append(ch)
                 }

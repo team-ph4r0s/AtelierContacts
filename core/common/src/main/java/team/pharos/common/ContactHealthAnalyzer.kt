@@ -1,5 +1,7 @@
 package team.pharos.common
 
+import java.util.Locale
+
 data class ContactHealth(val score: Int, val issues: List<String>)
 
 object ContactHealthAnalyzer {
@@ -10,7 +12,7 @@ object ContactHealthAnalyzer {
             if (needsNameCleanup(contact.displayName)) {
                 add("Display name needs cleanup")
             }
-            if (contact.phones.any { PhoneNormalizer.normalize(it) == null }) {
+            if (contact.effectivePhones().any { PhoneNormalizer.normalize(it.number) == null }) {
                 add("Phone number is not normalized")
             }
             if (contact.birthday.isNullOrBlank()) {
@@ -30,7 +32,7 @@ object ContactHealthAnalyzer {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return true
         return name != trimmed ||
-            trimmed == trimmed.lowercase() ||
-            trimmed == trimmed.uppercase()
+            trimmed == trimmed.lowercase(Locale.ROOT) ||
+            trimmed == trimmed.uppercase(Locale.ROOT)
     }
 }

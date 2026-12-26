@@ -136,7 +136,7 @@ class CommonUtilitiesTest {
     }
 
     @Test
-    fun healthAnalyzerFlagsUnnormalizedPhoneNumbersOnlyInPhonesField() {
+    fun healthAnalyzerFlagsUnnormalizedPhoneNumbersInEffectivePhones() {
         val badPhoneLists = listOf(
             listOf("12345"),
             listOf("+79991234567", "*100#"),
@@ -156,7 +156,7 @@ class CommonUtilitiesTest {
             assertEquals(listOf("Phone number is not normalized"), health.issues)
         }
 
-        // Only contact.phones is inspected; invalid phoneEntries alone are not flagged.
+        // Structured phoneEntries alone are also inspected via effectivePhones().
         val entriesOnlyHealth = ContactHealthAnalyzer.analyze(
             ContactRecord(
                 id = 6L,
@@ -167,8 +167,55 @@ class CommonUtilitiesTest {
                 note = "ok"
             )
         )
-        assertEquals(100, entriesOnlyHealth.score)
-        assertTrue(entriesOnlyHealth.issues.isEmpty())
+        assertEquals(80, entriesOnlyHealth.score)
+        assertEquals(listOf("Phone number is not normalized"), entriesOnlyHealth.issues)
+
+        // When structured phoneEntries are present, they take precedence over legacy phones.
+        val validEntriesOverride = ContactHealthAnalyzer.analyze(
+            ContactRecord(
+                id = 11L,
+                displayName = "Alice Smith",
+                phones = listOf("invalid"),
+                phoneEntries = listOf(PhoneEntry("+79991234567")),
+                birthday = "1990-01-01",
+                note = "ok"
+            )
+        )
+        assertEquals(100, validEntriesOverride.score)
+        assertTrue(validEntriesOverride.issues.isEmpty())
+    }
+
+    @Test
+    fun healthAnalyzerUsesRootLocaleForCaseChecks() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            val mixed = ContactHealthAnalyzer.analyze(
+                ContactRecord(
+                    id = 12L,
+                    displayName = "Istanbul Guide",
+                    phones = listOf("+79991234567"),
+                    birthday = "1990-01-01",
+                    note = "ok"
+                )
+            )
+            assertEquals(100, mixed.score)
+            assertTrue(mixed.issues.isEmpty())
+
+            val allUpper = ContactHealthAnalyzer.analyze(
+                ContactRecord(
+                    id = 13L,
+                    displayName = "ISTANBUL",
+                    phones = listOf("+79991234567"),
+                    birthday = "1990-01-01",
+                    note = "ok"
+                )
+            )
+            assertEquals(80, allUpper.score)
+            assertEquals(listOf("Display name needs cleanup"), allUpper.issues)
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test
