@@ -54,6 +54,14 @@ sealed interface PharosDeepLink {
     data class OpenFilesPath(val relativePath: String? = null) : PharosDeepLink {
         override val app: PharosSuiteApp = PharosSuiteApps.FILES
     }
+
+    data class OpenSmsThread(val phoneOrThreadId: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.MESSAGES
+    }
+
+    data class ComposeSms(val phone: String? = null, val body: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.MESSAGES
+    }
 }
 
 data class DeepLinkEvent<out T : PharosDeepLink>(
@@ -131,6 +139,8 @@ object PharosDeepLinkParser {
         is PharosDeepLink.CreateNote -> "new" to buildQuery("title" to link.title, "body" to link.body)
         is PharosDeepLink.OpenClockTab -> "tab" to buildQuery("name" to link.tab)
         is PharosDeepLink.OpenFilesPath -> "browse" to buildQuery("path" to link.relativePath)
+        is PharosDeepLink.OpenSmsThread -> "thread" to buildQuery("target" to link.phoneOrThreadId)
+        is PharosDeepLink.ComposeSms -> "compose" to buildQuery("phone" to link.phone, "body" to link.body)
     }
 
     private fun buildQuery(vararg entries: Pair<String, String?>): String {
@@ -280,6 +290,14 @@ object PharosDeepLinkParser {
                     if (relativePath != null && !isSafeRelativePath(relativePath)) return null
                     PharosDeepLink.OpenFilesPath(relativePath = relativePath)
                 }
+                else -> null
+            }
+            PharosSuiteApps.MESSAGES.id -> when (path) {
+                "thread" -> PharosDeepLink.OpenSmsThread(phoneOrThreadId = params.optional("target"))
+                "compose" -> PharosDeepLink.ComposeSms(
+                    phone = params.optional("phone"),
+                    body = params.optional("body")
+                )
                 else -> null
             }
             else -> null

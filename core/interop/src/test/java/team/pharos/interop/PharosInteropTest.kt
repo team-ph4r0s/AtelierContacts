@@ -26,9 +26,10 @@ class PharosInteropTest {
         )
     }
 
-    private fun allSixModules(): List<SuiteModuleSnapshot> = listOf(
+    private fun allSevenModules(): List<SuiteModuleSnapshot> = listOf(
         module("contacts", 3, "contacts-data-vcard-Иван"),
         module("dialer", 2, "dialer-log-+79991234567"),
+        module("messages", 1, "messages-sms-hello-Мир"),
         module("calendar", 4, "calendar-events-2026"),
         module("notes", 1, "notes-markdown-Заметка"),
         module("clock", 1, "clock-alarms-07:30"),
@@ -114,7 +115,11 @@ class PharosInteropTest {
             PharosDeepLink.OpenClockTab(tab = "timers"),
             PharosDeepLink.OpenClockTab(),
             PharosDeepLink.OpenFilesPath(relativePath = "Documents/2026/invoices"),
-            PharosDeepLink.OpenFilesPath(relativePath = null)
+            PharosDeepLink.OpenFilesPath(relativePath = null),
+            PharosDeepLink.OpenSmsThread(phoneOrThreadId = "+79991234567"),
+            PharosDeepLink.OpenSmsThread(phoneOrThreadId = null),
+            PharosDeepLink.ComposeSms(phone = "+79991234567", body = "Hello"),
+            PharosDeepLink.ComposeSms(phone = null, body = null)
         )
 
         val coveredApps = links.map { it.app.id }.toSet()
@@ -244,8 +249,8 @@ class PharosInteropTest {
     // ---- PharosSuiteBackupCodec ----
 
     @Test
-    fun encodeAndDecodePlainRoundTripAllSixModules() {
-        val modules = allSixModules()
+    fun encodeAndDecodePlainRoundTripAllSevenModules() {
+        val modules = allSevenModules()
         val backup = PharosSuiteBackup(
             createdAtEpochMillis = 1_735_123_456_789L,
             suiteVersion = "2.4.0",
@@ -275,7 +280,7 @@ class PharosInteropTest {
 
     @Test
     fun encodePlainIsDeterministicRegardlessOfModuleOrder() {
-        val modules = allSixModules()
+        val modules = allSevenModules()
         val forward = PharosSuiteBackup(
             createdAtEpochMillis = 1_735_000_000_000L,
             suiteVersion = "1.5.0",
@@ -289,7 +294,7 @@ class PharosInteropTest {
         val shuffled = PharosSuiteBackup(
             createdAtEpochMillis = 1_735_000_000_000L,
             suiteVersion = "1.5.0",
-            modules = listOf(modules[4], modules[1], modules[5], modules[0], modules[3], modules[2])
+            modules = listOf(modules[4], modules[1], modules[6], modules[5], modules[0], modules[3], modules[2])
         )
 
         val encodedForward = PharosSuiteBackupCodec.encodePlain(forward)
@@ -400,7 +405,7 @@ class PharosInteropTest {
         val backup = PharosSuiteBackup(
             createdAtEpochMillis = 1_735_500_000_000L,
             suiteVersion = "3.0.0",
-            modules = allSixModules()
+            modules = allSevenModules()
         )
         val originalPassphrase = "strong-suite-passphrase".toCharArray()
         val expectedPassphrase = originalPassphrase.copyOf()
@@ -445,10 +450,10 @@ class PharosInteropTest {
     @Test
     fun suiteAppsHaveUniqueIdsPackageIdsAndDeepLinkSchemes() {
         val apps = PharosSuiteApps.all
-        assertEquals(6, apps.size)
-        assertEquals(6, apps.map { it.id }.toSet().size)
-        assertEquals(6, apps.map { it.packageId }.toSet().size)
-        assertEquals(6, apps.map { it.deepLinkScheme }.toSet().size)
+        assertEquals(7, apps.size)
+        assertEquals(7, apps.map { it.id }.toSet().size)
+        assertEquals(7, apps.map { it.packageId }.toSet().size)
+        assertEquals(7, apps.map { it.deepLinkScheme }.toSet().size)
         assertEquals(PharosSuiteBackupCodec.KNOWN_MODULE_IDS, apps.map { it.id }.toSet())
 
         for (app in apps) {

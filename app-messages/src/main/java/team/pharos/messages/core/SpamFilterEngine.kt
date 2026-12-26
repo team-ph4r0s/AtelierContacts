@@ -1,0 +1,182 @@
+package team.pharos.messages.core
+
+import java.util.Locale
+
+sealed interface SpamVerdict {
+    val matchedRule: SpamRule?
+
+    val isBlocked: Boolean
+        get() = this is Blocked
+
+    val isAllowed: Boolean
+        get() = this is Allowed
+
+    data object Pass : SpamVerdict {
+        override val matchedRule: SpamRule? = null
+    }
+
+    data class Allowed(
+        override val matchedRule: SpamRule,
+    ) : SpamVerdict
+
+    data class Blocked(
+        override val matchedRule: SpamRule,
+        val reason: String,
+    ) : SpamVerdict
+}
+
+/**
+ * Pure-Kotlin rule-based SMS spam filter.
+ *
+ * Allow rules always take precedence over block rules regardless of ordering.
+ * Phone numbers are normalized across Russian `+7`, `8`, and 10-digit national formats.
+ */
+object SpamFilterEngine {
+    private const val MAX_BODY_LENGTH = 16_384
+    private const val RU_COUNTRY_CODE = "7"
+    private const val RU_TRUNK_PREFIX = "8"
+    private const val RU_NATIONAL_LENGTH = 10
+    private const val RU_FULL_LENGTH = 11
+
+    fun evaluate(
+        sender: String,
+        body: String,
+        rules: List<SpamRule>,
+    ): SpamVerdict {
+        if (rules.isEmpty()) return SpamVerdict.Pass
+
+        val normalizedSender = normalizeAddress(sender)
+        val senderLower = sender.trim().lowercase(Locale.ROOT)
+        val senderDigits = normalizePhoneDigitsForPrefix(sender)
+        val boundedBody = if (body.length > MAX_BODY_LENGTH) body.substring(0, MAX_BODY_LENGTH) else body
+        val bodyLower = boundedBody.lowercase(Locale.ROOT)
+
+        val allowMatch = rules.firstOrNull { rule ->
+            rule.action == SpamRuleAction.ALLOW &&
+                matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
+        }
+        if (allowMatch != null) {
+            return SpamVerdict.Allowed(allowMatch)
+        }
+
+        val blockMatch = rules.firstOrNull { rule ->
+            rule.action == SpamRuleAction.BLOCK &&
+                matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
+        }
+        if (blockMatch != null) {
+            val reason = blockMatch.note.ifBlank { "${blockMatch.type.name}: ${blockMatch.pattern.trim()}" }
+            return SpamVerdict.Blocked(matchedRule = blockMatch, reason = reason)
+        }
+
+        return SpamVerdict.Pass
+    }
+
+    /**
+     * Normalizes phone numbers (including RU `+7`, `8`, and 10-digit national formats)
+     * and lowercases alphanumeric sender IDs.
+     */
+    fun normalizeAddress(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (!isPhoneLike(trimmed)) {
+            return trimmed.lowercase(Locale.ROOT)
+        }
+
+        val digits = extractDigits(trimmed)
+        if (digits.isEmpty()) return trimmed.lowercase(Locale.ROOT)
+
+        return when {
+            digits.length == RU_FULL_LENGTH &&
+                (digits.startsWith(RU_COUNTRY_CODE) || digits.startsWith(RU_TRUNK_PREFIX)) -> {
+                "+$RU_COUNTRY_CODE${digits.substring(1)}"
+            }
+            digits.length == RU_NATIONAL_LENGTH && !trimmed.startsWith("+") -> {
+                "+$RU_COUNTRY_CODE$digits"
+            }
+            trimmed.startsWith("+") -> "+$digits"
+            else -> digits
+        }
+    }
+
+    private fun matchesRule(
+        rule: SpamRule,
+        normalizedSender: String,
+        senderLower: String,
+        senderDigits: String,
+        bodyLower: String,
+    ): Boolean {
+        val pattern = rule.pattern.trim()
+        if (pattern.isEmpty()) return false
+
+        return when (rule.type) {
+            SpamRuleType.EXACT -> normalizeAddress(pattern) == normalizedSender
+            SpamRuleType.PREFIX -> matchesPrefix(pattern, senderLower, senderDigits)
+            SpamRuleType.KEYWORD -> bodyLower.contains(pattern.lowercase(Locale.ROOT))
+        }
+    }
+
+    private fun matchesPrefix(
+        rawPattern: String,
+        senderLower: String,
+        senderDigits: String,
+    ): Boolean {
+        val patternLower = rawPattern.lowercase(Locale.ROOT)
+        if (senderLower.startsWith(patternLower)) return true
+
+        if (!isPhoneLike(rawPattern) || senderDigits.isEmpty()) return false
+        val patternDigits = extractDigits(rawPattern)
+        if (patternDigits.isEmpty()) return false
+
+        if (senderDigits.startsWith(patternDigits)) return true
+
+        // Handle RU trunk prefix equivalence such as "+7999" vs "8999" or "8999" vs "+7999".
+        val normalizedPattern = normalizePrefixDigits(rawPattern, patternDigits)
+        return normalizedPattern.isNotEmpty() && senderDigits.startsWith(normalizedPattern)
+    }
+
+    private fun normalizePhoneDigitsForPrefix(raw: String): String {
+        if (!isPhoneLike(raw)) return ""
+        val digits = extractDigits(raw)
+        if (digits.isEmpty()) return ""
+        return when {
+            digits.length == RU_FULL_LENGTH && digits.startsWith(RU_TRUNK_PREFIX) -> {
+                RU_COUNTRY_CODE + digits.substring(1)
+            }
+            digits.length == RU_NATIONAL_LENGTH && !raw.trim().startsWith("+") -> {
+                RU_COUNTRY_CODE + digits
+            }
+            else -> digits
+        }
+    }
+
+    private fun normalizePrefixDigits(rawPattern: String, digits: String): String {
+        val trimmed = rawPattern.trim()
+        return when {
+            digits.startsWith(RU_TRUNK_PREFIX) && digits.length >= 4 -> {
+                RU_COUNTRY_CODE + digits.substring(1)
+            }
+            digits.length == RU_NATIONAL_LENGTH && !trimmed.startsWith("+") -> {
+                RU_COUNTRY_CODE + digits
+            }
+            else -> digits
+        }
+    }
+
+    private fun isPhoneLike(value: String): Boolean {
+        var hasDigit = false
+        for (ch in value) {
+            when {
+                ch.isDigit() -> hasDigit = true
+                ch == '+' || ch == '-' || ch == '(' || ch == ')' || ch == '.' || ch.isWhitespace() -> Unit
+                else -> return false
+            }
+        }
+        return hasDigit
+    }
+
+    private fun extractDigits(value: String): String = buildString(value.length) {
+        for (ch in value) {
+            if (ch.isDigit()) append(ch)
+        }
+    }
+}

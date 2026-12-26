@@ -62,7 +62,7 @@ object PharosSuiteBackupCodec {
     const val MAX_TOTAL_PAYLOAD_BYTES = 64 * 1024 * 1024
     const val MIN_PASSPHRASE_LENGTH = 8
 
-    val KNOWN_MODULE_IDS = setOf("contacts", "dialer", "calendar", "notes", "clock", "files")
+    val KNOWN_MODULE_IDS = setOf("contacts", "dialer", "messages", "calendar", "notes", "clock", "files")
 
     private const val EXPECTED_FLAGS = 0
     private const val SHA256_BYTES = 32

@@ -58,4 +58,46 @@ object PharosInteropRouter {
             false
         }
     }
+
+    fun openSmsThread(context: Context, phoneOrThreadId: String? = null): Boolean {
+        val target = phoneOrThreadId?.trim()?.takeIf { it.isNotEmpty() }
+        val opened = try {
+            open(context, PharosDeepLink.OpenSmsThread(phoneOrThreadId = target))
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        return if (opened) true else launchSmsFallback(context, phone = target, body = null)
+    }
+
+    fun composeSms(context: Context, phone: String? = null, body: String? = null): Boolean {
+        val cleanPhone = phone?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanBody = body?.takeIf { it.isNotEmpty() }
+        val opened = try {
+            open(context, PharosDeepLink.ComposeSms(phone = cleanPhone, body = cleanBody))
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        return if (opened) true else launchSmsFallback(context, phone = cleanPhone, body = cleanBody)
+    }
+
+    private fun launchSmsFallback(context: Context, phone: String?, body: String?): Boolean {
+        val smsUri = if (phone != null) {
+            Uri.parse("smsto:${Uri.encode(phone, "+")}")
+        } else {
+            Uri.parse("smsto:")
+        }
+        val fallbackIntent = Intent(Intent.ACTION_SENDTO, smsUri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!body.isNullOrEmpty()) {
+            fallbackIntent.putExtra("sms_body", body)
+        }
+        return try {
+            context.startActivity(fallbackIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 }

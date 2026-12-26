@@ -55,13 +55,21 @@ object PharosSuiteApps {
         deepLinkScheme = "pharos-files"
     )
 
+    val MESSAGES = PharosSuiteApp(
+        id = "messages",
+        displayName = "Pharos Messages",
+        packageId = "team.pharos.messages",
+        deepLinkScheme = "pharos-messages"
+    )
+
     val all: List<PharosSuiteApp> = listOf(
         CONTACTS,
         DIALER,
         CALENDAR,
         NOTES,
         CLOCK,
-        FILES
+        FILES,
+        MESSAGES
     )
 
     fun byId(id: String): PharosSuiteApp? = all.firstOrNull { it.id == id }
