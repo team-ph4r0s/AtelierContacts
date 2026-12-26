@@ -431,6 +431,14 @@ private fun ProjectAndSupportSection(
             ?: SUPPORT_DOMAIN_FALLBACK
     }
 
+    val fullStandardLabel = stringResource(R.string.edition_standard)
+    val fullOfflineLabel = stringResource(R.string.edition_offline)
+    val shortEditionLabel = when (editionLabel) {
+        fullStandardLabel -> stringResource(R.string.edition_standard_short)
+        fullOfflineLabel -> stringResource(R.string.edition_offline_short)
+        else -> editionLabel
+    }
+
     PharosGroupedSection(title = stringResource(R.string.settings_project_support_section)) {
         PharosListRow(
             title = stringResource(R.string.settings_help_guide),
@@ -463,7 +471,7 @@ private fun ProjectAndSupportSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_edition_row),
-            meta = "$versionName · $editionLabel"
+            meta = "$versionName · $shortEditionLabel"
         )
     }
 }

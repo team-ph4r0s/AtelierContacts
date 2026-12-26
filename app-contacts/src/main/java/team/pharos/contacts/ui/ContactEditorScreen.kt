@@ -397,9 +397,9 @@ fun ContactEditorScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
                 .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.md),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {

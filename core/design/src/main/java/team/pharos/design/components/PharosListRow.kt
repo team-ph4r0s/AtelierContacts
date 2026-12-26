@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -33,7 +34,8 @@ import team.pharos.design.tokens.PharosSpacing
 
 private val SlotSpacing = 14.dp
 private val HairlineThickness = 0.5.dp
-private val MetaMaxWidth = 148.dp
+private val MetaMaxWidth = 220.dp
+private val MetaMinTitleWidth = 80.dp
 private val SectionActionMaxWidth = 160.dp
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private val TitleColumnArrangement = Arrangement.spacedBy(2.dp)
@@ -113,7 +115,22 @@ fun PharosListRow(
                 maxLines = if (isLargeFontScale) 2 else 1,
                 softWrap = isLargeFontScale,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = MetaMaxWidth)
+                modifier = Modifier.layout { measurable, constraints ->
+                    val maxMetaPx = if (constraints.hasBoundedWidth) {
+                        minOf(
+                            MetaMaxWidth.roundToPx(),
+                            (constraints.maxWidth - MetaMinTitleWidth.roundToPx()).coerceAtLeast(0)
+                        ).coerceAtMost(constraints.maxWidth)
+                    } else {
+                        minOf(MetaMaxWidth.roundToPx(), constraints.maxWidth)
+                    }
+                    val placeable = measurable.measure(
+                        constraints.copy(maxWidth = maxMetaPx.coerceAtLeast(constraints.minWidth))
+                    )
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
             )
         }
 

@@ -230,6 +230,7 @@ fun DialerSettingsScreen(
         ProjectAndSupportSection(
             isRu = isRu,
             editionLabel = editionLabel,
+            isOfflineEdition = isOfflineEdition,
             versionName = versionName,
             onOpenHelpGuide = {
                 haptics.tick()
@@ -523,6 +524,7 @@ private fun SyncAndPrivacySection(
 private fun ProjectAndSupportSection(
     isRu: Boolean,
     editionLabel: String,
+    isOfflineEdition: Boolean,
     versionName: String,
     onOpenHelpGuide: () -> Unit,
     onOpenSupportUrl: () -> Unit,
@@ -575,9 +577,32 @@ private fun ProjectAndSupportSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
-            meta = "$versionName · $editionLabel"
+            meta = compactBuildMeta(
+                versionName = versionName,
+                isRu = isRu,
+                isOfflineEdition = isOfflineEdition,
+                editionLabel = editionLabel
+            )
         )
     }
+}
+
+private fun compactBuildMeta(
+    versionName: String,
+    isRu: Boolean,
+    isOfflineEdition: Boolean,
+    editionLabel: String
+): String {
+    val normalized = editionLabel.trim()
+    val looksOffline = isOfflineEdition ||
+        normalized.contains("offline", ignoreCase = true) ||
+        normalized.contains("офлайн", ignoreCase = true)
+    val shortEdition = if (looksOffline) {
+        settingsText(isRu, "Офлайн", "Offline")
+    } else {
+        settingsText(isRu, "Стандартная", "Standard")
+    }
+    return "$versionName · $shortEdition"
 }
 
 @Composable

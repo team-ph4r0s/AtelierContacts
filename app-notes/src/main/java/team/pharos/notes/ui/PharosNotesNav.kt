@@ -823,8 +823,8 @@ private fun PharosNotesAppImpl(
             }
 
             is UpdateCheckOutcome.Failure -> {
-                updateStatusMessage = updateCheckFailedMsg
                 if (force) {
+                    updateStatusMessage = updateCheckFailedMsg
                     showNotice(updateCheckFailedMsg)
                 }
             }

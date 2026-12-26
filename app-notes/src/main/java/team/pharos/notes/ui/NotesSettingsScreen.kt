@@ -82,6 +82,20 @@ private fun rememberIsRussian(): Boolean {
 private fun settingsText(isRu: Boolean, ru: String, en: String): String =
     if (isRu) ru else en
 
+private fun shortEditionLabel(editionLabel: String): String {
+    val trimmed = editionLabel.trim()
+    val suffix = when {
+        trimmed.endsWith(" версия", ignoreCase = true) -> " версия"
+        trimmed.endsWith("-версия", ignoreCase = true) -> "-версия"
+        trimmed.endsWith(" edition", ignoreCase = true) -> " edition"
+        else -> null
+    }
+    return suffix
+        ?.let { trimmed.dropLast(it.length).trim() }
+        ?.takeIf(String::isNotEmpty)
+        ?: trimmed
+}
+
 @Composable
 fun NotesSettingsScreen(
     editionLabel: String,
@@ -481,7 +495,7 @@ private fun ProjectAndSupportSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
-            meta = "$versionName · $editionLabel"
+            meta = "$versionName · ${shortEditionLabel(editionLabel)}"
         )
     }
 }

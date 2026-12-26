@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">PharosContacts</string>
     <string name="edition_offline">Офлайн-версия</string>
+    <string name="edition_offline_short">Офлайн</string>
     <string name="edition_standard">Стандартная версия</string>
+    <string name="edition_standard_short">Стандартная</string>
 
     <!-- Экран разрешения -->
     <string name="permission_title">Доступ к контактам</string>
@@ -215,9 +217,9 @@
     <string name="vault_screen_title">Резервные копии и синхронизация</string>
     <string name="vault_section_encrypted">Зашифрованный архив</string>
     <string name="vault_section_encrypted_footer">Копия шифруется на устройстве вашей парольной фразой перед сохранением.</string>
-    <string name="vault_export_title">Экспорт зашифрованной копии</string>
+    <string name="vault_export_title">Экспорт копии (.phvault)</string>
     <string name="vault_export_subtitle">Сохранить контакты в защищённый файл .phvault</string>
-    <string name="vault_import_title">Импорт зашифрованной копии</string>
+    <string name="vault_import_title">Импорт копии (.phvault)</string>
     <string name="vault_import_subtitle">Восстановить контакты из файла .phvault</string>
     <string name="vault_section_vcard">Файлы vCard</string>
     <string name="vault_vcard_export_title">Экспорт vCard (.vcf)</string>

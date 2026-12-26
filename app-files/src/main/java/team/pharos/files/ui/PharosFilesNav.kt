@@ -374,8 +374,8 @@ private fun PharosFilesAppImpl(
             }
 
             is UpdateCheckOutcome.Failure -> {
-                updateStatusMessage = updateCheckFailedMsg
                 if (force) {
+                    updateStatusMessage = updateCheckFailedMsg
                     showInfoMessage(updateCheckFailedMsg)
                 }
             }

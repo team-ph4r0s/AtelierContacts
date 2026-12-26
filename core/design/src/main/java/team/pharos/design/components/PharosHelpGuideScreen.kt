@@ -23,12 +23,16 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -303,16 +307,23 @@ fun PharosHelpGuideScreen(
             )
         }
     ) { innerPadding ->
+        val navBarBottom = WindowInsets.navigationBars
+            .asPaddingValues()
+            .calculateBottomPadding()
+        val bottomInset = maxOf(innerPadding.calculateBottomPadding(), navBarBottom)
+        val bottomInsetPadding = PaddingValues(bottom = bottomInset)
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .padding(bottomInsetPadding)
+                .consumeWindowInsets(bottomInsetPadding)
                 .imePadding(),
             contentPadding = PaddingValues(
                 start = PharosSpacing.md,
                 end = PharosSpacing.md,
                 top = innerPadding.calculateTopPadding() + PharosSpacing.sm,
-                bottom = innerPadding.calculateBottomPadding() + PharosSpacing.xl
+                bottom = PharosSpacing.xl
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {

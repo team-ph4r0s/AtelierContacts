@@ -78,6 +78,20 @@ private fun rememberIsRussian(): Boolean {
 private fun settingsText(isRu: Boolean, ru: String, en: String): String =
     if (isRu) ru else en
 
+private fun shortEditionLabel(editionLabel: String): String {
+    val trimmed = editionLabel.trim()
+    val suffix = when {
+        trimmed.endsWith(" версия", ignoreCase = true) -> " версия"
+        trimmed.endsWith("-версия", ignoreCase = true) -> "-версия"
+        trimmed.endsWith(" edition", ignoreCase = true) -> " edition"
+        else -> null
+    }
+    return suffix
+        ?.let { trimmed.dropLast(it.length).trim() }
+        ?.takeIf(String::isNotEmpty)
+        ?: trimmed
+}
+
 @Composable
 fun MessagesSettingsScreen(
     editionLabel: String,
@@ -409,7 +423,7 @@ private fun PrivacyAndMessagingSection(
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
         SettingsToggleRow(
-            title = settingsText(isRu, "Защита от снимков (FLAG_SECURE)", "Screen protection (FLAG_SECURE)"),
+            title = settingsText(isRu, "Защита от скриншотов", "Screen protection"),
             subtitle = settingsText(
                 isRu,
                 "Блокирует скриншоты и превью в меню задач",
@@ -561,7 +575,7 @@ private fun HelpAndAboutSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Версия", "Version"),
-            meta = "$versionName · $editionLabel"
+            meta = "$versionName · ${shortEditionLabel(editionLabel)}"
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(

@@ -59,7 +59,7 @@ private fun buildRussianGuideSections(): List<PharosGuideSection> = listOf(
 
 private fun gettingStartedSectionEn() = PharosGuideSection(
     id = "getting_started",
-    title = "Getting started & default dialer",
+    title = "Getting started",
     summary = "Default phone role, Cyrillic/Latin T9 search, and dual-SIM calling",
     initiallyExpanded = true,
     items = listOf(
@@ -68,7 +68,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
             title = "Default phone app (ROLE_DIALER)",
             body = "Setting PharosDialer as your default phone app lets it handle incoming and outgoing calls, " +
                 "display the full in-call screen, apply call screening rules, and run automatic call recording when enabled. " +
-                "You can grant the role from the button on the Keypad header or in Settings -> Phone & SIM.",
+                "You can grant the role from the button on the Keypad header or in Settings → Phone & SIM.",
             keywords = listOf("default", "dialer", "role", "ROLE_DIALER", "phone", "permission", "calls")
         ),
         PharosGuideItem(
@@ -81,7 +81,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "dual_sim",
             title = "Dual-SIM selection",
-            body = "If your device has two SIM cards, choose your default SIM in Settings -> Phone & SIM or tap the SIM indicator " +
+            body = "If your device has two SIM cards, choose your default SIM in Settings → Phone & SIM or tap the SIM indicator " +
                 "on the keypad. From Recents, you can also pick a specific SIM when calling a number back.",
             keywords = listOf("sim", "dual", "dual-sim", "carrier", "default sim", "switch")
         )
@@ -90,7 +90,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
 
 private fun gettingStartedSectionRu() = PharosGuideSection(
     id = "getting_started",
-    title = "Начало работы и телефон по умолчанию",
+    title = "Начало работы",
     summary = "Роль телефона, поиск T9 на кириллице и латинице, выбор SIM",
     initiallyExpanded = true,
     items = listOf(
@@ -99,7 +99,7 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
             title = "Телефон по умолчанию (ROLE_DIALER)",
             body = "Назначение PharosDialer приложением телефона по умолчанию позволяет принимать и совершать вызовы, " +
                 "показывать экран разговора, фильтровать входящие звонки и включать автозапись. " +
-                "Назначить роль можно кнопкой в верхней части вкладки «Набор» или в «Настройки» -> «Телефон и SIM».",
+                "Назначить роль можно кнопкой в верхней части вкладки «Набор» или в «Настройки» → «Телефон и SIM».",
             keywords = listOf("по умолчанию", "телефон", "роль", "ROLE_DIALER", "разрешение", "звонки")
         ),
         PharosGuideItem(
@@ -112,7 +112,7 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "dual_sim",
             title = "Работа с двумя SIM-картами",
-            body = "Если в устройстве установлены две SIM-карты, выберите основную в «Настройки» -> «Телефон и SIM» " +
+            body = "Если в устройстве установлены две SIM-карты, выберите основную в «Настройки» → «Телефон и SIM» " +
                 "или переключите её прямо на экране набора. В журнале вызовов можно выбрать нужную SIM для обратного звонка.",
             keywords = listOf("sim", "две sim", "dual-sim", "выбор sim", "оператор")
         )
@@ -142,7 +142,7 @@ private fun callRecordingSectionEn() = PharosGuideSection(
                     listOf(
                         "Standard (non-root, neither Root nor Shizuku)",
                         "Microphone permission only. No root, no extra apps.",
-                        "Android blocks direct telephony downlink on modern builds, so recording STILL works via the fallback chain: VOICE_RECOGNITION -> VOICE_COMMUNICATION -> MIC -> DEFAULT, plus optional auto-speakerphone assist.",
+                        "Android blocks direct telephony downlink on modern builds, so recording STILL works via the fallback chain: VOICE_RECOGNITION → VOICE_COMMUNICATION → MIC → DEFAULT, plus optional auto-speakerphone assist.",
                         "Far-end voice loudness depends on device acoustics, microphone placement, and speakerphone volume. Wired or Bluetooth headsets may attenuate or silence the other side. Test with the 10-second audio check first."
                     ),
                     listOf(
@@ -173,7 +173,7 @@ private fun callRecordingSectionEn() = PharosGuideSection(
 
 private fun callRecordingSectionRu() = PharosGuideSection(
     id = "call_recording",
-    title = "Запись разговоров",
+    title = "Запись звонков",
     summary = "Сравнение обычной записи без root, Shizuku и root",
     initiallyExpanded = true,
     items = listOf(
@@ -194,7 +194,7 @@ private fun callRecordingSectionRu() = PharosGuideSection(
                     listOf(
                         "Стандартный без root (нет ни Root, ни Shizuku)",
                         "Только разрешение на микрофон. Без root и дополнительных приложений.",
-                        "Android блокирует прямой захват линии на новых версиях, но запись ВСЁ РАВНО работает через цепочку источников: VOICE_RECOGNITION -> VOICE_COMMUNICATION -> MIC -> DEFAULT, с опциональным автовключением громкой связи.",
+                        "Android блокирует прямой захват линии на новых версиях, но запись ВСЁ РАВНО работает через цепочку источников: VOICE_RECOGNITION → VOICE_COMMUNICATION → MIC → DEFAULT, с опциональным автовключением громкой связи.",
                         "Громкость собеседника зависит от акустики телефона, расположения микрофона и громкой связи. В проводной или Bluetooth-гарнитуре голос собеседника может быть тихим или отсутствовать. Проверьте устройство 10-секундным тестом."
                     ),
                     listOf(
@@ -225,7 +225,7 @@ private fun callRecordingSectionRu() = PharosGuideSection(
 
 private fun rulesAndDiagnosticsSectionEn() = PharosGuideSection(
     id = "rules_and_diagnostics",
-    title = "Recording rules & diagnostics",
+    title = "Rules & diagnostics",
     summary = "Automatic recording filters and the 10-second live audio check",
     initiallyExpanded = true,
     items = listOf(
@@ -233,7 +233,7 @@ private fun rulesAndDiagnosticsSectionEn() = PharosGuideSection(
             id = "recording_rules",
             title = "Automatic recording modes & rules",
             body = "Choose between Manual only, All calls, Unknown numbers only, ALLOWLIST_ONLY (record only numbers you add to the list), " +
-                "and EXCEPT_DENYLIST (record every call except excluded numbers). Open Settings -> Call recording -> Recording rules " +
+                "and EXCEPT_DENYLIST (record every call except excluded numbers). Open Settings → Call recording → Recording rules " +
                 "to manage your allowlist or denylist.",
             keywords = listOf("rules", "auto", "automatic", "ALLOWLIST_ONLY", "EXCEPT_DENYLIST", "allowlist", "denylist", "unknown")
         ),
@@ -250,7 +250,7 @@ private fun rulesAndDiagnosticsSectionEn() = PharosGuideSection(
 
 private fun rulesAndDiagnosticsSectionRu() = PharosGuideSection(
     id = "rules_and_diagnostics",
-    title = "Правила записи и диагностика",
+    title = "Правила и диагностика",
     summary = "Фильтры автозаписи и 10-секундная проверка микрофона",
     initiallyExpanded = true,
     items = listOf(
@@ -258,7 +258,7 @@ private fun rulesAndDiagnosticsSectionRu() = PharosGuideSection(
             id = "recording_rules",
             title = "Режимы автозаписи и списки правил",
             body = "Доступны режимы: вручную, все вызовы, только неизвестные номера, ALLOWLIST_ONLY (записывать только добавленные номера) " +
-                "и EXCEPT_DENYLIST (записывать все вызовы, кроме исключённых). Управлять списками можно в «Настройки» -> «Запись разговоров» -> «Правила записи».",
+                "и EXCEPT_DENYLIST (записывать все вызовы, кроме исключённых). Управлять списками можно в «Настройки» → «Запись разговоров» → «Правила записи».",
             keywords = listOf("правила", "автозапись", "ALLOWLIST_ONLY", "EXCEPT_DENYLIST", "белый список", "чёрный список", "неизвестные")
         ),
         PharosGuideItem(
@@ -274,7 +274,7 @@ private fun rulesAndDiagnosticsSectionRu() = PharosGuideSection(
 
 private fun storageAndRetentionSectionEn() = PharosGuideSection(
     id = "storage_and_retention",
-    title = "Encrypted storage & retention",
+    title = "Storage & retention",
     summary = "On-device encryption, auto-purge periods, notes, and starred calls",
     initiallyExpanded = false,
     items = listOf(
@@ -288,7 +288,7 @@ private fun storageAndRetentionSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "auto_purge_retention",
             title = "Auto-purge retention",
-            body = "In Recording & diagnostics -> Retention, pick Keep forever, 30 days, 90 days, or 180 days. " +
+            body = "In Recording & diagnostics → Retention, pick Keep forever, 30 days, 90 days, or 180 days. " +
                 "Deleting a recording manually wipes and removes the encrypted file permanently from this device.",
             keywords = listOf("retention", "purge", "auto-purge", "delete", "30 days", "90 days", "180 days", "forever")
         ),
@@ -304,7 +304,7 @@ private fun storageAndRetentionSectionEn() = PharosGuideSection(
 
 private fun storageAndRetentionSectionRu() = PharosGuideSection(
     id = "storage_and_retention",
-    title = "Шифрованное хранение и автоочистка",
+    title = "Хранение и очистка",
     summary = "Локальное шифрование, сроки хранения, заметки и избранное",
     initiallyExpanded = false,
     items = listOf(
@@ -318,7 +318,7 @@ private fun storageAndRetentionSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "auto_purge_retention",
             title = "Автоочистка по сроку хранения",
-            body = "В «Запись и диагностика» -> «Хранение записей» выберите бессрочное хранение, 30, 90 или 180 дней. " +
+            body = "В «Запись и диагностика» → «Хранение записей» выберите бессрочное хранение, 30, 90 или 180 дней. " +
                 "Ручное удаление безвозвратно стирает зашифрованный файл с устройства.",
             keywords = listOf("хранение", "автоочистка", "удаление", "30 дней", "90 дней", "180 дней", "бессрочно")
         ),
@@ -349,7 +349,7 @@ private fun blocklistAndSpeedDialSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "speed_dial",
             title = "Speed dial (keys 1–9)",
-            body = "Assign up to 9 contacts to keypad keys 1–9 in Settings -> Phone & SIM -> Speed dial or from the keypad. " +
+            body = "Assign up to 9 contacts to keypad keys 1–9 in Settings → Phone & SIM → Speed dial or from the keypad. " +
                 "Long-press a key to dial the assigned number immediately.",
             keywords = listOf("speed dial", "quick dial", "keys", "long press", "1-9", "shortcut")
         )
@@ -358,7 +358,7 @@ private fun blocklistAndSpeedDialSectionEn() = PharosGuideSection(
 
 private fun blocklistAndSpeedDialSectionRu() = PharosGuideSection(
     id = "blocklist_speed_dial",
-    title = "Чёрный список и быстрый набор",
+    title = "Чёрный список и набор",
     summary = "Фильтрация нежелательных вызовов и клавиши быстрого набора 1–9",
     initiallyExpanded = false,
     items = listOf(
@@ -373,7 +373,7 @@ private fun blocklistAndSpeedDialSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "speed_dial",
             title = "Быстрый набор (клавиши 1–9)",
-            body = "Назначьте до 9 контактов на клавиши 1–9 в «Настройки» -> «Телефон и SIM» -> «Быстрый набор». " +
+            body = "Назначьте до 9 контактов на клавиши 1–9 в «Настройки» → «Телефон и SIM» → «Быстрый набор». " +
                 "Удерживайте клавишу на экране набора, чтобы сразу позвонить.",
             keywords = listOf("быстрый набор", "клавиши", "удержание", "1-9")
         )
@@ -409,7 +409,7 @@ private fun backupAndPrivacySectionEn() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Zero telemetry & network log",
             body = "PharosDialer has no analytics, no ad SDKs, no crash trackers, and no background data collection. " +
-                "In Settings -> Privacy & data -> Network log, you can review every outbound request (such as optional release checks in the standard edition). " +
+                "In Settings → Privacy & data → Network log, you can review every outbound request (such as optional release checks in the standard edition). " +
                 "Log entries never include passwords, tokens, or call contents.",
             keywords = listOf("privacy", "telemetry", "analytics", "ads", "tracking", "network", "log", "audit")
         )
@@ -418,7 +418,7 @@ private fun backupAndPrivacySectionEn() = PharosGuideSection(
 
 private fun backupAndPrivacySectionRu() = PharosGuideSection(
     id = "backup_and_privacy",
-    title = "Резервные копии и приватность",
+    title = "Копии и приватность",
     summary = "Офлайн- и стандартная версии, локальные копии и отсутствие телеметрии",
     initiallyExpanded = false,
     items = listOf(
@@ -445,7 +445,7 @@ private fun backupAndPrivacySectionRu() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Без телеметрии и с журналом сети",
             body = "В PharosDialer нет аналитики, рекламных модулей, трекеров и скрытого сбора данных. " +
-                "В «Настройки» -> «Приватность и данные» -> «Журнал сети» можно проверить исходящие запросы " +
+                "В «Настройки» → «Приватность и данные» → «Журнал сети» можно проверить исходящие запросы " +
                 "(например, проверку релизов в стандартной версии). Пароли, ключи и содержимое вызовов в журнал не попадают.",
             keywords = listOf("приватность", "телеметрия", "аналитика", "реклама", "трекеры", "журнал", "сеть")
         )

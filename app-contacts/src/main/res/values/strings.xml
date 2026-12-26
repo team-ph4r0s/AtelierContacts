@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">PharosContacts</string>
     <string name="edition_offline">Offline edition</string>
+    <string name="edition_offline_short">Offline</string>
     <string name="edition_standard">Standard edition</string>
+    <string name="edition_standard_short">Standard</string>
 
     <!-- Permission screen -->
     <string name="permission_title">Access to contacts</string>
@@ -215,9 +217,9 @@
     <string name="vault_screen_title">Backup and sync</string>
     <string name="vault_section_encrypted">Encrypted vault</string>
     <string name="vault_section_encrypted_footer">Backups are encrypted on this device with your passphrase before saving.</string>
-    <string name="vault_export_title">Export encrypted backup</string>
+    <string name="vault_export_title">Export backup (.phvault)</string>
     <string name="vault_export_subtitle">Save contacts to a passphrase-protected .phvault file</string>
-    <string name="vault_import_title">Import encrypted backup</string>
+    <string name="vault_import_title">Import backup (.phvault)</string>
     <string name="vault_import_subtitle">Restore contacts from a .phvault file</string>
     <string name="vault_section_vcard">vCard files</string>
     <string name="vault_vcard_export_title">Export vCard (.vcf)</string>

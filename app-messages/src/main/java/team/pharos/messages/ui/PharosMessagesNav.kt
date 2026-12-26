@@ -417,8 +417,8 @@ fun PharosMessagesApp(
             }
 
             is UpdateCheckOutcome.Failure -> {
-                updateStatusMessage = updateCheckFailedMsg
                 if (force) {
+                    updateStatusMessage = updateCheckFailedMsg
                     showSnackbar(updateCheckFailedMsg)
                 }
             }
