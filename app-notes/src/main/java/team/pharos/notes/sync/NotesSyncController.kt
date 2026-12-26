@@ -30,6 +30,7 @@ import team.pharos.crypto.PharosVaultStream
 import team.pharos.notes.BuildConfig
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.data.NoteEntity
+import team.pharos.notes.data.NoteLinkColorStore
 import team.pharos.notes.data.NotebookEntity
 import team.pharos.notes.data.PharosNotesDao
 import team.pharos.notes.data.PharosNotesDatabase
@@ -62,7 +63,8 @@ import team.pharos.sync.ui.SyncSetupUiState
  */
 data class NotesSyncSnapshot(
     val notebooks: List<NotebookEntity> = emptyList(),
-    val notes: List<NoteEntity> = emptyList()
+    val notes: List<NoteEntity> = emptyList(),
+    val linkColorsJson: String? = null
 ) {
     val totalItemCount: Int
         get() = notebooks.size + notes.size
@@ -83,6 +85,7 @@ object NotesSyncCodec {
 
     internal const val HEADER_BYTES: Int = 8
     private const val FLAGS_NONE: Byte = 0x00
+    private const val FLAG_HAS_LINK_COLORS: Byte = 0x02
     private const val FLAG_FALSE: Byte = 0x00
     private const val FLAG_TRUE: Byte = 0x01
 
@@ -95,9 +98,12 @@ object NotesSyncCodec {
     private const val MAX_CONTENT_BYTES: Int = 4 * 1024 * 1024
     private const val MAX_TAGS_BYTES: Int = 16 * 1024
     private const val MAX_ENCRYPTED_PAYLOAD_BYTES: Int = 4 * 1024 * 1024
+    private const val MAX_LINK_COLORS_BYTES: Int = 64 * 1024
 
     private const val ENTITY_TYPE_NOTEBOOK: String = "notebook"
     private const val ENTITY_TYPE_NOTE: String = "note"
+    private const val ENTITY_TYPE_LINK_COLORS: String = "meta_link_colors"
+    private const val ENTITY_ID_LINK_COLORS: String = "meta:link_colors"
 
     private val MAGIC_BYTES: ByteArray = MAGIC_TEXT.toByteArray(StandardCharsets.US_ASCII)
 
@@ -148,14 +154,18 @@ object NotesSyncCodec {
         val sortedNotebooks = snapshot.notebooks.sortedWith(NOTEBOOK_COMPARATOR)
         val sortedNotes = snapshot.notes.sortedWith(NOTE_COMPARATOR)
 
+        val linkColorsJson = snapshot.linkColorsJson?.takeIf { it.isNotBlank() }
+        val flags = if (linkColorsJson != null) FLAG_HAS_LINK_COLORS else FLAGS_NONE
+
         val estimatedSize = (HEADER_BYTES + 8 +
             sortedNotebooks.size * 48 +
-            sortedNotes.size * 192).coerceAtMost(MAX_PAYLOAD_BYTES)
+            sortedNotes.size * 192 +
+            (linkColorsJson?.length ?: 0)).coerceAtMost(MAX_PAYLOAD_BYTES)
         val writer = BoundedBinaryWriter(estimatedSize, MAX_PAYLOAD_BYTES)
 
         writer.writeRawBytes(MAGIC_BYTES)
         writer.writeByte(VERSION.toByte())
-        writer.writeByte(FLAGS_NONE)
+        writer.writeByte(flags)
 
         writer.writeInt(sortedNotebooks.size)
         for (notebook in sortedNotebooks) {
@@ -165,6 +175,10 @@ object NotesSyncCodec {
         writer.writeInt(sortedNotes.size)
         for (note in sortedNotes) {
             writeNote(writer, note)
+        }
+
+        if (linkColorsJson != null) {
+            writer.writeString(linkColorsJson, MAX_LINK_COLORS_BYTES)
         }
 
         return writer.toByteArray()
@@ -184,7 +198,9 @@ object NotesSyncCodec {
         require(version == VERSION) { "Unsupported notes snapshot version: $version" }
 
         val flags = reader.readByte()
-        require(flags == FLAGS_NONE) { "Unsupported notes snapshot flags" }
+        require(flags == FLAGS_NONE || flags == FLAG_HAS_LINK_COLORS) {
+            "Unsupported notes snapshot flags"
+        }
 
         val notebookCount = reader.readInt()
         require(notebookCount in 0..MAX_NOTEBOOKS) { "Invalid notebook count: $notebookCount" }
@@ -200,11 +216,18 @@ object NotesSyncCodec {
             notes.add(readNote(reader))
         }
 
+        val linkColorsJson = if (flags == FLAG_HAS_LINK_COLORS) {
+            reader.readString(MAX_LINK_COLORS_BYTES).takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
         require(reader.remaining() == 0) { "Unexpected trailing bytes in notes snapshot" }
 
         return NotesSyncSnapshot(
             notebooks = notebooks,
-            notes = notes
+            notes = notes,
+            linkColorsJson = linkColorsJson
         )
     }
 
@@ -268,24 +291,51 @@ object NotesSyncCodec {
             )
         }
 
+        val linkColorsJson = snapshot.linkColorsJson?.takeIf {
+            it.isNotBlank() && it.toByteArray(StandardCharsets.UTF_8).size <= MAX_LINK_COLORS_BYTES
+        }
+        if (linkColorsJson != null) {
+            val hlc = clock.tick().toString()
+            entities.add(
+                SyncEntity(
+                    entityId = ENTITY_ID_LINK_COLORS,
+                    entityType = ENTITY_TYPE_LINK_COLORS,
+                    fields = mapOf(
+                        "json" to SyncFieldValue(linkColorsJson, hlc)
+                    ),
+                    updatedHlc = hlc
+                )
+            )
+        }
+
         return entities
     }
 
     fun fromSyncEntities(entities: List<SyncEntity>): NotesSyncSnapshot {
         val notebooks = ArrayList<NotebookEntity>()
         val notes = ArrayList<NoteEntity>()
+        var linkColorsJson: String? = null
 
         for (entity in entities) {
             if (entity.deleted) continue
             when (entity.entityType) {
                 ENTITY_TYPE_NOTEBOOK -> decodeNotebookEntity(entity)?.let(notebooks::add)
                 ENTITY_TYPE_NOTE -> decodeNoteEntity(entity)?.let(notes::add)
+                ENTITY_TYPE_LINK_COLORS -> {
+                    val candidate = entity.readField("json")?.takeIf {
+                        it.isNotBlank() && it.toByteArray(StandardCharsets.UTF_8).size <= MAX_LINK_COLORS_BYTES
+                    }
+                    if (candidate != null) {
+                        linkColorsJson = candidate
+                    }
+                }
             }
         }
 
         return NotesSyncSnapshot(
             notebooks = notebooks.sortedWith(NOTEBOOK_COMPARATOR),
-            notes = notes.sortedWith(NOTE_COMPARATOR)
+            notes = notes.sortedWith(NOTE_COMPARATOR),
+            linkColorsJson = linkColorsJson
         )
     }
 
@@ -676,6 +726,7 @@ class NotesSyncController(
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val linkColorStore: NoteLinkColorStore = NoteLinkColorStore.getInstance(appContext)
 
     fun isOfflineFlavor(): Boolean = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
@@ -1146,7 +1197,8 @@ class NotesSyncController(
         val dao = notesDao()
         return NotesSyncSnapshot(
             notebooks = dao.getNotebooks(),
-            notes = dao.getAllNotes()
+            notes = dao.getAllNotes(),
+            linkColorsJson = linkColorStore.exportSnapshotJson().takeIf { it.isNotBlank() }
         )
     }
 
@@ -1156,7 +1208,7 @@ class NotesSyncController(
     ): Int {
         val db = notesDatabaseProvider()
         val dao = db.notesDao()
-        return db.withTransaction {
+        val importedCount = db.withTransaction {
             val existingNotebooks = dao.getNotebooks().toMutableList()
             val claimedLocalNotebookIds = HashSet<Long>(existingNotebooks.size)
             val notebookIdMap = HashMap<Long, Long>(snapshot.notebooks.size)
@@ -1279,6 +1331,10 @@ class NotesSyncController(
 
             importedCount
         }
+        snapshot.linkColorsJson?.takeIf { it.isNotBlank() }?.let { json ->
+            linkColorStore.importSnapshotJson(json)
+        }
+        return importedCount
     }
 
     private fun decryptVaultStream(

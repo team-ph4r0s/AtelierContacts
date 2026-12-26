@@ -164,9 +164,12 @@ import team.pharos.notes.core.MarkdownBlock
 import team.pharos.notes.core.MarkdownBlockParser
 import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteLinkColorState
 import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.core.WikilinkParser
+import team.pharos.notes.core.normalizeLinkTag
+import team.pharos.notes.core.resolveWikilinkColorArgb
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.media.NoteAttachmentHelper
 import team.pharos.notes.media.VoiceMemoPlayer
@@ -250,6 +253,7 @@ fun NoteEditorScreen(
     onError: (String) -> Unit = {},
     onOpenMarkdownCheatSheet: () -> Unit = {},
     onPreviewAttachment: ((NoteAttachment) -> Unit)? = null,
+    linkColorState: NoteLinkColorState = NoteLinkColorState(),
     modifier: Modifier = Modifier
 ) {
     val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
@@ -622,6 +626,35 @@ fun NoteEditorScreen(
             ?: notebooks.firstOrNull { it.isDefault }
             ?: notebooks.firstOrNull()
     }
+    val defaultAccentInk = PharosTheme.colors.accentInk
+    val wikilinkColorResolver = remember(
+        persistedNoteId,
+        draftUid,
+        visibleTags,
+        selectedNotebook?.colorArgb,
+        allNotes,
+        linkColorState,
+        defaultAccentInk,
+    ) {
+        { targetTitle: String ->
+            val argb = resolveWikilinkColorArgb(
+                targetTitle = targetTitle,
+                sourceNoteId = persistedNoteId,
+                sourceUid = draftUid,
+                sourceTags = visibleTags,
+                sourceNotebookColor = selectedNotebook?.colorArgb ?: 0,
+                allNotes = allNotes,
+                linkColorState = linkColorState,
+            )
+            if (argb != 0) Color(argb) else defaultAccentInk
+        }
+    }
+    val tagColorResolver = remember(linkColorState.tagColors, defaultAccentInk) {
+        { tag: String ->
+            val argb = linkColorState.tagColors[normalizeLinkTag(tag)] ?: 0
+            if (argb != 0) Color(argb) else defaultAccentInk
+        }
+    }
     val wordCount = remember(bodyText) { WikilinkParser.countWords(bodyText) }
     val readingMinutes = remember(bodyText) { WikilinkParser.estimateReadingMinutes(bodyText) }
     val checklistStats = remember(bodyText) { WikilinkParser.countChecklist(bodyText) }
@@ -901,6 +934,7 @@ fun NoteEditorScreen(
                     notebookColorArgb = selectedNotebook?.colorArgb ?: 0,
                     colorArgb = colorArgb,
                     tags = visibleTags,
+                    tagColors = linkColorState.tagColors,
                     isLocked = isLocked,
                     onNotebookClick = { if (notebooks.isNotEmpty()) showNotebookDialog = true },
                     onColorClick = { showColorDialog = true },
@@ -931,6 +965,8 @@ fun NoteEditorScreen(
                 if (isPreviewMode) {
                     MarkdownPreviewContent(
                         blocks = parsedBlocks,
+                        resolveWikilinkColor = wikilinkColorResolver,
+                        resolveTagColor = tagColorResolver,
                         onToggleChecklist = { lineIndex ->
                             val updated = MarkdownBlockParser.toggleChecklistAtLine(bodyText, lineIndex)
                             if (updated != bodyText) {
@@ -1096,6 +1132,18 @@ fun NoteEditorScreen(
         }
         WikilinkPickerDialog(
             notes = candidates,
+            resolveNoteColor = { candidate ->
+                val argb = resolveWikilinkColorArgb(
+                    targetTitle = candidate.title,
+                    sourceNoteId = persistedNoteId,
+                    sourceUid = draftUid,
+                    sourceTags = visibleTags,
+                    sourceNotebookColor = selectedNotebook?.colorArgb ?: 0,
+                    allNotes = allNotes,
+                    linkColorState = linkColorState,
+                )
+                if (argb != 0) Color(argb) else null
+            },
             onSelectTitle = { targetTitle ->
                 val (updated, range) = MarkdownBlockParser.insertAroundSelection(
                     text = bodyField.text,
@@ -1642,6 +1690,7 @@ private fun EditorMetadataStrip(
     notebookColorArgb: Int,
     colorArgb: Int,
     tags: List<String>,
+    tagColors: Map<String, Int> = emptyMap(),
     isLocked: Boolean = false,
     onNotebookClick: () -> Unit,
     onColorClick: () -> Unit,
@@ -1768,21 +1817,36 @@ private fun EditorMetadataStrip(
             // Editable tags
             tags.forEach { tag ->
                 val removeDesc = stringResource(R.string.notes_editor_remove_tag, tag)
+                val resolvedTagArgb = tagColors[normalizeLinkTag(tag)] ?: 0
+                val tagTint = if (resolvedTagArgb != 0) Color(resolvedTagArgb) else PharosTheme.colors.accentInk
+                val tagBg = if (resolvedTagArgb != 0) {
+                    tagTint.copy(alpha = 0.14f)
+                } else {
+                    PharosTheme.colors.accentSoft.copy(alpha = 0.72f)
+                }
                 Surface(
                     shape = RoundedCornerShape(PharosCornerRadius.chip),
-                    color = PharosTheme.colors.accentSoft.copy(alpha = 0.72f),
+                    color = tagBg,
                 ) {
                     Row(
                         modifier = Modifier
                             .heightIn(min = 32.dp)
                             .padding(start = 10.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (resolvedTagArgb != 0) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(tagTint)
+                            )
+                        }
                         Text(
                             text = "#$tag",
                             style = MaterialTheme.typography.labelMedium,
-                            color = PharosTheme.colors.accentInk,
+                            color = tagTint,
                             maxLines = 1
                         )
                         Box(
@@ -1796,7 +1860,7 @@ private fun EditorMetadataStrip(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = null,
-                                tint = PharosTheme.colors.accentInk.copy(alpha = 0.8f),
+                                tint = tagTint.copy(alpha = 0.8f),
                                 modifier = Modifier.size(14.dp)
                             )
                         }
@@ -2221,6 +2285,8 @@ private fun MarkdownPreviewContent(
     blocks: List<MarkdownBlock>,
     onToggleChecklist: (Int) -> Unit,
     onWikilinkClick: (String) -> Unit,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     modifier: Modifier = Modifier
 ) {
     if (blocks.isEmpty()) {
@@ -2250,6 +2316,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.Paragraph -> Text(
@@ -2259,6 +2327,8 @@ private fun MarkdownPreviewContent(
                         codeBg = codeBg,
                         codeInk = codeInk,
                         tagColor = tagColor,
+                        resolveWikilinkColor = resolveWikilinkColor,
+                        resolveTagColor = resolveTagColor,
                         onWikilinkClick = onWikilinkClick
                     ),
                     style = MaterialTheme.typography.bodyLarge.copy(lineHeight = BodyEditorialLineHeight),
@@ -2271,6 +2341,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onToggle = { onToggleChecklist(block.lineIndex) },
                     onWikilinkClick = onWikilinkClick
                 )
@@ -2280,6 +2352,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.NumberedItem -> NumberedBlockView(
@@ -2288,6 +2362,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.Quote -> QuoteBlockView(
@@ -2296,6 +2372,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.Callout -> CalloutBlockView(
@@ -2304,6 +2382,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.CodeBlock -> CodeBlockView(block = block)
@@ -2313,6 +2393,8 @@ private fun MarkdownPreviewContent(
                     codeBg = codeBg,
                     codeInk = codeInk,
                     tagColor = tagColor,
+                    resolveWikilinkColor = resolveWikilinkColor,
+                    resolveTagColor = resolveTagColor,
                     onWikilinkClick = onWikilinkClick
                 )
                 is MarkdownBlock.Divider -> HorizontalDivider(
@@ -2332,6 +2414,8 @@ private fun HeadingBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     val style = when (block.level) {
@@ -2357,6 +2441,8 @@ private fun HeadingBlockView(
                 codeBg = codeBg,
                 codeInk = codeInk,
                 tagColor = tagColor,
+                resolveWikilinkColor = resolveWikilinkColor,
+                resolveTagColor = resolveTagColor,
                 onWikilinkClick = onWikilinkClick
             ),
             style = style,
@@ -2379,6 +2465,8 @@ private fun ChecklistBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onToggle: () -> Unit,
     onWikilinkClick: (String) -> Unit
 ) {
@@ -2425,6 +2513,8 @@ private fun ChecklistBlockView(
                 codeBg = codeBg,
                 codeInk = codeInk,
                 tagColor = tagColor,
+                resolveWikilinkColor = resolveWikilinkColor,
+                resolveTagColor = resolveTagColor,
                 onWikilinkClick = onWikilinkClick
             ),
             style = MaterialTheme.typography.bodyLarge.copy(
@@ -2444,6 +2534,8 @@ private fun BulletBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     val indent = (block.indentLevel.coerceIn(0, MaxIndentLevel)) * IndentStepDp.value
@@ -2468,6 +2560,8 @@ private fun BulletBlockView(
                 codeBg = codeBg,
                 codeInk = codeInk,
                 tagColor = tagColor,
+                resolveWikilinkColor = resolveWikilinkColor,
+                resolveTagColor = resolveTagColor,
                 onWikilinkClick = onWikilinkClick
             ),
             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = BodyEditorialLineHeight),
@@ -2484,6 +2578,8 @@ private fun NumberedBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     val indent = (block.indentLevel.coerceIn(0, MaxIndentLevel)) * IndentStepDp.value
@@ -2510,6 +2606,8 @@ private fun NumberedBlockView(
                 codeBg = codeBg,
                 codeInk = codeInk,
                 tagColor = tagColor,
+                resolveWikilinkColor = resolveWikilinkColor,
+                resolveTagColor = resolveTagColor,
                 onWikilinkClick = onWikilinkClick
             ),
             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = BodyEditorialLineHeight),
@@ -2526,6 +2624,8 @@ private fun QuoteBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     Row(
@@ -2550,6 +2650,8 @@ private fun QuoteBlockView(
                 codeBg = codeBg,
                 codeInk = codeInk,
                 tagColor = tagColor,
+                resolveWikilinkColor = resolveWikilinkColor,
+                resolveTagColor = resolveTagColor,
                 onWikilinkClick = onWikilinkClick
             ),
             style = MaterialTheme.typography.bodyLarge.copy(
@@ -2569,6 +2671,8 @@ private fun CalloutBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     val isDark = PharosTheme.colors.isDark
@@ -2639,6 +2743,8 @@ private fun CalloutBlockView(
                             codeBg = codeBg,
                             codeInk = codeInk,
                             tagColor = tagColor,
+                            resolveWikilinkColor = resolveWikilinkColor,
+                            resolveTagColor = resolveTagColor,
                             onWikilinkClick = onWikilinkClick
                         ),
                         style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
@@ -2701,6 +2807,8 @@ private fun TableBlockView(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ) {
     Surface(
@@ -2729,6 +2837,8 @@ private fun TableBlockView(
                             codeBg = codeBg,
                             codeInk = codeInk,
                             tagColor = tagColor,
+                            resolveWikilinkColor = resolveWikilinkColor,
+                            resolveTagColor = resolveTagColor,
                             onWikilinkClick = onWikilinkClick
                         ),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -2766,6 +2876,8 @@ private fun TableBlockView(
                                 codeBg = codeBg,
                                 codeInk = codeInk,
                                 tagColor = tagColor,
+                                resolveWikilinkColor = resolveWikilinkColor,
+                                resolveTagColor = resolveTagColor,
                                 onWikilinkClick = onWikilinkClick
                             ),
                             style = MaterialTheme.typography.bodyMedium,
@@ -2796,14 +2908,27 @@ private fun rememberInlineAnnotatedString(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
-): AnnotatedString = remember(raw, linkColor, codeBg, codeInk, tagColor, onWikilinkClick) {
+): AnnotatedString = remember(
+    raw,
+    linkColor,
+    codeBg,
+    codeInk,
+    tagColor,
+    resolveWikilinkColor,
+    resolveTagColor,
+    onWikilinkClick,
+) {
     buildInlineMarkdownAnnotatedString(
         raw = raw,
         linkColor = linkColor,
         codeBg = codeBg,
         codeInk = codeInk,
         tagColor = tagColor,
+        resolveWikilinkColor = resolveWikilinkColor,
+        resolveTagColor = resolveTagColor,
         onWikilinkClick = onWikilinkClick
     )
 }
@@ -2814,6 +2939,8 @@ private fun buildInlineMarkdownAnnotatedString(
     codeBg: Color,
     codeInk: Color,
     tagColor: Color,
+    resolveWikilinkColor: ((String) -> Color)? = null,
+    resolveTagColor: ((String) -> Color)? = null,
     onWikilinkClick: (String) -> Unit
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
@@ -2843,11 +2970,12 @@ private fun buildInlineMarkdownAnnotatedString(
                         target
                     }
                     if (target.isNotEmpty()) {
+                        val effectiveLinkColor = resolveWikilinkColor?.invoke(target) ?: linkColor
                         val link = LinkAnnotation.Clickable(
                             tag = "wikilink:$target",
                             styles = TextLinkStyles(
                                 style = SpanStyle(
-                                    color = linkColor,
+                                    color = effectiveLinkColor,
                                     fontWeight = FontWeight.Medium,
                                     textDecoration = TextDecoration.Underline
                                 )
@@ -2925,7 +3053,8 @@ private fun buildInlineMarkdownAnnotatedString(
             if (tagEnd > i + 1) {
                 val candidate = raw.substring(i + 1, tagEnd).trimEnd('/', '-')
                 if (candidate.isNotEmpty() && !InlineHexColorRegex.matches(candidate)) {
-                    withStyle(SpanStyle(color = tagColor, fontWeight = FontWeight.Medium)) {
+                    val effectiveTagColor = resolveTagColor?.invoke(candidate) ?: tagColor
+                    withStyle(SpanStyle(color = effectiveTagColor, fontWeight = FontWeight.Medium)) {
                         append('#')
                         append(candidate)
                     }
@@ -3144,7 +3273,8 @@ private fun WikilinkPickerDialog(
     notes: List<NoteItem>,
     onSelectTitle: (String) -> Unit,
     onInsertEmpty: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    resolveNoteColor: (NoteItem) -> Color? = { null },
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(notes, query) {
@@ -3195,7 +3325,7 @@ private fun WikilinkPickerDialog(
                                 Icon(
                                     imageVector = Icons.Rounded.Link,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = resolveNoteColor(note) ?: MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(

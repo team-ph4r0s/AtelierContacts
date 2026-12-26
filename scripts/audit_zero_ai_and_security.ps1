@@ -10,7 +10,7 @@
       [BLOCKING 3] Zero credential/secret patterns in tracked text files.
       [BLOCKING 4] Zero forbidden permissions in src/main/AndroidManifest.xml files.
       [BLOCKING 5] Zero AI-tool or Co-Authored-By traces in git log --all.
-      [REPORT-ONLY] Occurrences of "atelier" outside github.com/team-ph4r0s/AtelierContacts and ATEL01.
+      [REPORT-ONLY] Occurrences of "atelier" outside github.com/team-ph4r0s/AtelierContacts, github.com/team-ph4r0s/PharosSuite, and ATEL01.
 
     Uses pure ASCII script source and explicit UTF-8 I/O so it runs cleanly on
     Windows PowerShell 5.1 even when the repository path contains non-ASCII characters.
@@ -83,11 +83,21 @@ $SecretRules = @(
     }
 )
 
+$ExpectedAppModules = @(
+    'app-contacts',
+    'app-dialer',
+    'app-messages',
+    'app-calendar',
+    'app-notes',
+    'app-clock',
+    'app-files'
+)
+
 $MainManifestRegex = [regex]::new('(^|/)src/main/AndroidManifest\.xml$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $ForbiddenPermRegex = [regex]::new('android\.permission\.INTERNET|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
 $AtelierRegex = [regex]::new('atelier', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
-$AllowedAtelierRegex = [regex]::new('team-ph4r0s/AtelierContacts|ATEL01', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$AllowedAtelierRegex = [regex]::new('(?:github\.com/)?team-ph4r0s/(?:AtelierContacts|PharosSuite)|ATEL01', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
 $Utf8Strict = New-Object System.Text.UTF8Encoding($false, $false)
 
@@ -265,6 +275,7 @@ function Invoke-Audit {
     $scannedTextCount = 0
     $skippedBinaryCount = 0
     $scannedManifestCount = 0
+    $coveredAppManifests = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($relPath in $trackedFiles) {
         # Check 2: Tracked sensitive files (applies to every tracked path)
@@ -295,6 +306,12 @@ function Invoke-Audit {
         $isMainManifest = $MainManifestRegex.IsMatch($relPath)
         if ($isMainManifest) {
             $scannedManifestCount++
+            foreach ($appMod in $ExpectedAppModules) {
+                $expectedRel = "$appMod/src/main/AndroidManifest.xml"
+                if ([string]::Equals($relPath, $expectedRel, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    [void]$coveredAppManifests.Add($appMod)
+                }
+            }
         }
 
         for ($i = 0; $i -lt $lines.Length; $i++) {
@@ -361,8 +378,14 @@ function Invoke-Audit {
         }
     }
 
+    $missingAppManifests = @($ExpectedAppModules | Where-Object { -not $coveredAppManifests.Contains($_) })
+
     Write-Host ("Scanned text files: {0} (skipped binary/unreadable: {1})" -f $scannedTextCount, $skippedBinaryCount)
     Write-Host ("Scanned src/main/AndroidManifest.xml: {0}" -f $scannedManifestCount)
+    Write-Host ("App manifest coverage: {0}/{1}" -f $coveredAppManifests.Count, $ExpectedAppModules.Count)
+    if ($missingAppManifests.Count -gt 0) {
+        Write-Host ("[REPORT] Expected app manifests not in tracked files: {0}" -f ($missingAppManifests -join ', '))
+    }
     Write-Host ("Scanned commits (git log --all): {0}" -f $commitCount)
     Write-Host ''
 

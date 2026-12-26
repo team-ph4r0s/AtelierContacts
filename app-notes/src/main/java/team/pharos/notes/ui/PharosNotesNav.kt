@@ -144,6 +144,7 @@ import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.Notebook
+import team.pharos.notes.core.parseDeepLinkTags
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.export.NoteExportEngine
 import team.pharos.notes.sync.NotesSyncController
@@ -422,6 +423,7 @@ private fun PharosNotesAppImpl(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val linkColorState by viewModel.linkColorState.collectAsStateWithLifecycle()
     val useMasonryGrid by viewModel.useMasonryGrid.collectAsStateWithLifecycle()
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
@@ -999,10 +1001,38 @@ private fun PharosNotesAppImpl(
                 clearAllOverlays()
                 viewModel.selectFilterMode(NoteFilterMode.ALL)
                 viewModel.selectTab(PharosNotesTab.NOTES)
+                val parsedTags = parseDeepLinkTags(rawTags = link.tags, rawLabel = link.label)
+                if (parsedTags.isNotEmpty()) {
+                    viewModel.ensureDefaultLinkTagColors(parsedTags)
+                }
+                val headerParts = buildList {
+                    link.label?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                    link.contactRef?.trim()?.takeIf { it.isNotEmpty() }?.let { ref ->
+                        val refPrefix = navLocalized(ru = "Контакт", en = "Ref")
+                        add("$refPrefix: $ref")
+                    }
+                }
+                val rawBody = link.body.orEmpty().trim()
+                val composedBody = buildString {
+                    if (headerParts.isNotEmpty()) {
+                        append("> ").append(headerParts.joinToString(" · "))
+                        if (rawBody.isNotEmpty()) {
+                            append("\n\n")
+                        }
+                    }
+                    if (rawBody.isNotEmpty()) {
+                        append(rawBody)
+                    } else if (parsedTags.isNotEmpty()) {
+                        if (isNotEmpty()) {
+                            append("\n\n")
+                        }
+                        append(parsedTags.joinToString(" ") { "#$it" })
+                    }
+                }
                 openNewNoteEditor(
                     link.title.orEmpty(),
-                    link.body.orEmpty(),
-                    emptyList(),
+                    composedBody,
+                    parsedTags,
                 )
             }
 
@@ -1454,6 +1484,7 @@ private fun PharosNotesAppImpl(
                         onPreviewAttachment = { attachment ->
                             previewAttachment = attachment
                         },
+                        linkColorState = linkColorState,
                         onError = { message ->
                             scope.launch { snackbarHostState.showSnackbar(message) }
                         },
@@ -1468,6 +1499,13 @@ private fun PharosNotesAppImpl(
                     BacklinksAndGraphScreen(
                         notes = uiState.allNonTrashedNotes,
                         focusNote = graphFocusNote,
+                        notebooks = uiState.notebooks,
+                        linkColorState = linkColorState,
+                        onLinkColorModeChange = viewModel::setLinkColorMode,
+                        onSaveEdgeStyle = viewModel::setEdgeStyle,
+                        onResetEdgeStyle = viewModel::resetEdgeStyle,
+                        onSaveTagColor = viewModel::setTagLinkColor,
+                        onResetTagColor = viewModel::resetTagLinkColor,
                         onOpenNote = { note ->
                             showGraph = false
                             graphFocusNoteId = null

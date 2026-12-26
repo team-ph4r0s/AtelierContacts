@@ -80,6 +80,28 @@ object PharosInteropRouter {
         return if (opened) true else launchSmsFallback(context, phone = cleanPhone, body = cleanBody)
     }
 
+    fun createNote(
+        context: Context,
+        title: String? = null,
+        body: String? = null,
+        tags: String? = null,
+        label: String? = null,
+        contactRef: String? = null
+    ): Boolean {
+        val link = PharosDeepLink.CreateNote(
+            title = PharosDeepLinkParser.sanitizeBoundedParam(title),
+            body = PharosDeepLinkParser.sanitizeBoundedParam(body),
+            tags = PharosDeepLinkParser.sanitizeBoundedParam(tags),
+            label = PharosDeepLinkParser.sanitizeBoundedParam(label),
+            contactRef = PharosDeepLinkParser.sanitizeBoundedParam(contactRef)
+        )
+        return try {
+            open(context, link)
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     private fun launchSmsFallback(context: Context, phone: String?, body: String?): Boolean {
         val smsUri = if (phone != null) {
             Uri.parse("smsto:${Uri.encode(phone, "+")}")

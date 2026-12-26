@@ -43,7 +43,13 @@ sealed interface PharosDeepLink {
         override val app: PharosSuiteApp = PharosSuiteApps.NOTES
     }
 
-    data class CreateNote(val title: String? = null, val body: String? = null) : PharosDeepLink {
+    data class CreateNote(
+        val title: String? = null,
+        val body: String? = null,
+        val tags: String? = null,
+        val label: String? = null,
+        val contactRef: String? = null
+    ) : PharosDeepLink {
         override val app: PharosSuiteApp = PharosSuiteApps.NOTES
     }
 
@@ -136,7 +142,13 @@ object PharosDeepLinkParser {
             "day" to link.epochDay?.toString()
         )
         is PharosDeepLink.OpenNote -> "open" to buildQuery("uid" to link.noteUid, "title" to link.title)
-        is PharosDeepLink.CreateNote -> "new" to buildQuery("title" to link.title, "body" to link.body)
+        is PharosDeepLink.CreateNote -> "new" to buildQuery(
+            "title" to link.title,
+            "body" to link.body,
+            "tags" to link.tags?.takeIf { it.isNotBlank() },
+            "label" to link.label?.takeIf { it.isNotBlank() },
+            "contactRef" to link.contactRef?.takeIf { it.isNotBlank() }
+        )
         is PharosDeepLink.OpenClockTab -> "tab" to buildQuery("name" to link.tab)
         is PharosDeepLink.OpenFilesPath -> "browse" to buildQuery("path" to link.relativePath)
         is PharosDeepLink.OpenSmsThread -> "thread" to buildQuery("target" to link.phoneOrThreadId)
@@ -276,7 +288,10 @@ object PharosDeepLinkParser {
                 )
                 "new" -> PharosDeepLink.CreateNote(
                     title = params.optional("title"),
-                    body = params.optional("body")
+                    body = params.optional("body"),
+                    tags = sanitizeOptionalParam(params["tags"]),
+                    label = sanitizeOptionalParam(params["label"]),
+                    contactRef = sanitizeOptionalParam(params["contactRef"])
                 )
                 else -> null
             }
@@ -305,6 +320,32 @@ object PharosDeepLinkParser {
     }
 
     private fun Map<String, String>.optional(key: String): String? = this[key]?.takeIf { it.isNotEmpty() }
+
+    private fun sanitizeOptionalParam(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        val cleaned = stripControlChars(raw).trim()
+        if (cleaned.isEmpty() || cleaned.length > MAX_PARAM_LENGTH) return null
+        return cleaned
+    }
+
+    internal fun sanitizeBoundedParam(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        val cleaned = stripControlChars(raw).trim()
+        if (cleaned.isEmpty()) return null
+        if (cleaned.length <= MAX_PARAM_LENGTH) return cleaned
+        val end = if (Character.isHighSurrogate(cleaned[MAX_PARAM_LENGTH - 1])) {
+            MAX_PARAM_LENGTH - 1
+        } else {
+            MAX_PARAM_LENGTH
+        }
+        return cleaned.substring(0, end).trimEnd().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun stripControlChars(text: String): String = buildString(text.length) {
+        for (ch in text) {
+            if (ch !in '\u0000'..'\u001F' && ch != '\u007F') append(ch)
+        }
+    }
 
     private data class OptionalLong(val value: Long?)
 

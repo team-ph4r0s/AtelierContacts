@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -107,6 +109,7 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosInteropRouter
 import team.pharos.sync.SyncState
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
@@ -214,6 +217,7 @@ fun PharosContactsApp(
     }
     var showQrContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var createNoteForContact by remember { mutableStateOf<ContactRecord?>(null) }
     var ringtoneTargetContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
@@ -278,6 +282,7 @@ fun PharosContactsApp(
         showSimImportSheet = false
         showQrContactId = null
         showQrForContact = null
+        createNoteForContact = null
         ringtoneTargetContactId = null
         showDuplicates = false
         showTrash = false
@@ -1175,6 +1180,9 @@ fun PharosContactsApp(
                 onDeleteToTrash = {
                     viewModel.deleteContactToTrash(detailContact)
                     detailContactId = null
+                },
+                onCreateNote = {
+                    createNoteForContact = detailContact
                 }
             )
         }
@@ -1310,6 +1318,33 @@ fun PharosContactsApp(
                 }
             )
         }
+    }
+
+    val noteContact = createNoteForContact
+    if (noteContact != null) {
+        val notesNotInstalledMsg = navLocalized(
+            "Установите Pharos Notes, чтобы создавать заметки для контактов",
+            "Install Pharos Notes to create notes for contacts"
+        )
+        CreateContactNoteDialog(
+            contact = noteContact,
+            unnamedLabel = unnamedLabel,
+            onDismiss = { createNoteForContact = null },
+            onCreate = { title, body, tags, label, contactRef ->
+                createNoteForContact = null
+                val opened = PharosInteropRouter.createNote(
+                    context,
+                    title = title,
+                    body = body,
+                    tags = tags,
+                    label = label,
+                    contactRef = contactRef
+                )
+                if (!opened) {
+                    showNotice(notesNotInstalledMsg)
+                }
+            }
+        )
     }
 
     if (showWebDavDialog) {
@@ -1976,4 +2011,109 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun CreateContactNoteDialog(
+    contact: ContactRecord,
+    unnamedLabel: String,
+    onDismiss: () -> Unit,
+    onCreate: (title: String, body: String, tags: String, label: String, contactRef: String?) -> Unit
+) {
+    val defaultTitle = remember(contact.displayName, unnamedLabel) {
+        contact.displayName.trim().ifBlank { unnamedLabel }
+    }
+    val defaultTags = remember(contact.groups) {
+        val firstGroup = contact.groups.firstOrNull { it.isNotBlank() }?.trim()
+        if (firstGroup != null) "contact,$firstGroup" else "contact"
+    }
+    val defaultLabel = remember { navLocalized("Контакт", "Contact") }
+    val contactRef = remember(contact.phoneEntries, contact.phones, contact.emailEntries, contact.emails, defaultTitle) {
+        val phones = contact.effectivePhones().filter { it.number.isNotBlank() }
+        phones.firstOrNull { it.isPrimary }?.number
+            ?: phones.firstOrNull()?.number
+            ?: contact.effectiveEmails().firstOrNull { it.address.isNotBlank() }?.address
+            ?: defaultTitle
+    }
+
+    var titleText by remember(contact.id) { mutableStateOf(defaultTitle) }
+    var tagsText by remember(contact.id) { mutableStateOf(defaultTags) }
+    var labelText by remember(contact.id) { mutableStateOf(defaultLabel) }
+    var bodyText by remember(contact.id) { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = navLocalized("Новая заметка о контакте", "Create note for contact"),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                OutlinedTextField(
+                    value = titleText,
+                    onValueChange = { titleText = it },
+                    label = { Text(navLocalized("Заголовок", "Title")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = tagsText,
+                    onValueChange = { tagsText = it },
+                    label = { Text(navLocalized("Теги", "Tags")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = labelText,
+                    onValueChange = { labelText = it },
+                    label = { Text(navLocalized("Метка", "Label")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = bodyText,
+                    onValueChange = { bodyText = it },
+                    label = { Text(navLocalized("Текст заметки (необязательно)", "Note text (optional)")) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = titleText.isNotBlank(),
+                onClick = {
+                    onCreate(
+                        titleText.trim(),
+                        bodyText.trim(),
+                        tagsText.trim(),
+                        labelText.trim(),
+                        contactRef.trim().takeIf { it.isNotEmpty() }
+                    )
+                }
+            ) {
+                Text(
+                    text = navLocalized("Создать", "Create"),
+                    color = if (titleText.isNotBlank()) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }

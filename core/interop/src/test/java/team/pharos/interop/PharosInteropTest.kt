@@ -246,6 +246,136 @@ class PharosInteropTest {
         }
     }
 
+    @Test
+    fun createNoteRoundTripsAllFieldsUnifiedAndAppUris() {
+        val link = PharosDeepLink.CreateNote(
+            title = "Call notes",
+            body = "Follow up Friday",
+            tags = "work,client",
+            label = "VIP",
+            contactRef = "lookup-99"
+        )
+
+        val unified = PharosDeepLinkParser.toUnifiedUri(link)
+        assertTrue(unified.startsWith("pharos://notes/new?"))
+        assertTrue(unified.contains("tags=work%2Cclient"))
+        assertTrue(unified.contains("label=VIP"))
+        assertTrue(unified.contains("contactRef=lookup-99"))
+        assertEquals(link, PharosDeepLinkParser.parse(unified))
+
+        val appUri = PharosDeepLinkParser.toAppUri(link)
+        assertTrue(appUri.startsWith("pharos-notes://new?"))
+        assertTrue(appUri.contains("tags=work%2Cclient"))
+        assertTrue(appUri.contains("label=VIP"))
+        assertTrue(appUri.contains("contactRef=lookup-99"))
+        assertEquals(link, PharosDeepLinkParser.parse(appUri))
+
+        val withBlanks = PharosDeepLink.CreateNote(
+            title = "Draft",
+            tags = "   ",
+            label = "",
+            contactRef = " \t "
+        )
+        val encodedBlanks = PharosDeepLinkParser.toUnifiedUri(withBlanks)
+        assertFalse(encodedBlanks.contains("tags="))
+        assertFalse(encodedBlanks.contains("label="))
+        assertFalse(encodedBlanks.contains("contactRef="))
+        assertEquals(PharosDeepLink.CreateNote(title = "Draft"), PharosDeepLinkParser.parse(encodedBlanks))
+    }
+
+    @Test
+    fun createNoteBackwardCompatibleWithLegacyTitleBodyUris() {
+        val legacy = PharosDeepLink.CreateNote(title = "Legacy", body = "Only body")
+        val unified = PharosDeepLinkParser.toUnifiedUri(legacy)
+        assertFalse(unified.contains("tags="))
+        assertFalse(unified.contains("label="))
+        assertFalse(unified.contains("contactRef="))
+
+        assertEquals(
+            legacy,
+            PharosDeepLinkParser.parse("pharos://notes/new?title=Legacy&body=Only%20body")
+        )
+        assertEquals(
+            PharosDeepLink.CreateNote(title = "Legacy"),
+            PharosDeepLinkParser.parse("pharos-notes://new?title=Legacy")
+        )
+        assertEquals(
+            PharosDeepLink.CreateNote(),
+            PharosDeepLinkParser.parse("pharos://notes/new")
+        )
+    }
+
+    @Test
+    fun createNoteCyrillicTagsLabelAndContactRefRoundTrip() {
+        val link = PharosDeepLink.CreateNote(
+            title = "Звонок",
+            body = "Итоги встречи",
+            tags = "работа,клиент,важное",
+            label = "Семья",
+            contactRef = "контакт-42"
+        )
+
+        val unified = PharosDeepLinkParser.toUnifiedUri(link)
+        val appUri = PharosDeepLinkParser.toAppUri(link)
+
+        assertTrue("Expected percent-encoded UTF-8 in $unified", unified.contains("%"))
+        assertFalse("Expected no raw Cyrillic in $unified", unified.any { it in '\u0400'..'\u04FF' })
+        assertTrue("Expected percent-encoded UTF-8 in $appUri", appUri.contains("%"))
+        assertFalse("Expected no raw Cyrillic in $appUri", appUri.any { it in '\u0400'..'\u04FF' })
+
+        assertEquals(link, PharosDeepLinkParser.parse(unified))
+        assertEquals(link, PharosDeepLinkParser.parse(appUri))
+    }
+
+    @Test
+    fun createNoteSanitizesAndRejectsControlCharsAndOversizedParams() {
+        assertEquals(
+            PharosDeepLink.CreateNote(title = "Clean"),
+            PharosDeepLinkParser.parse("pharos://notes/new?title=Clean&tags=%20%20&label=%20&contactRef=%20%20")
+        )
+        assertEquals(
+            PharosDeepLink.CreateNote(tags = "work", label = "VIP", contactRef = "ref-1"),
+            PharosDeepLinkParser.parse("pharos://notes/new?tags=%20work%20&label=%20VIP%20&contactRef=%20ref-1%20")
+        )
+
+        for (param in listOf("tags", "label", "contactRef")) {
+            assertNull(PharosDeepLinkParser.parse("pharos://notes/new?$param=a\nb"))
+            assertNull(PharosDeepLinkParser.parse("pharos://notes/new?$param=a%0Ab"))
+            assertNull(PharosDeepLinkParser.parse("pharos://notes/new?$param=a%00b"))
+            assertNull(PharosDeepLinkParser.parse("pharos://notes/new?$param=a%7Fb"))
+
+            val overLimit = "x".repeat(MAX_PARAM_LENGTH + 1)
+            val overLimitUri = "pharos://notes/new?$param=$overLimit"
+            assertTrue(overLimitUri.length <= MAX_URI_LENGTH)
+            assertNull("Expected rejection for oversized $param", PharosDeepLinkParser.parse(overLimitUri))
+
+            val atLimit = "x".repeat(MAX_PARAM_LENGTH)
+            val atLimitUri = "pharos://notes/new?$param=$atLimit"
+            assertTrue(atLimitUri.length <= MAX_URI_LENGTH)
+            val parsedAtLimit = PharosDeepLinkParser.parse(atLimitUri) as PharosDeepLink.CreateNote
+            when (param) {
+                "tags" -> assertEquals(atLimit, parsedAtLimit.tags)
+                "label" -> assertEquals(atLimit, parsedAtLimit.label)
+                "contactRef" -> assertEquals(atLimit, parsedAtLimit.contactRef)
+            }
+        }
+
+        assertEquals(
+            "workclient",
+            PharosDeepLinkParser.sanitizeBoundedParam("  work\u0000\n\u001Fclient\u007F  ")
+        )
+        assertNull(PharosDeepLinkParser.sanitizeBoundedParam("  \u0000\n\t\u007F  "))
+        assertEquals(
+            "z".repeat(MAX_PARAM_LENGTH),
+            PharosDeepLinkParser.sanitizeBoundedParam("z".repeat(MAX_PARAM_LENGTH + 50))
+        )
+        val emojiBoundary = "a".repeat(MAX_PARAM_LENGTH - 1) + "\uD83D\uDE00"
+        assertEquals(
+            "a".repeat(MAX_PARAM_LENGTH - 1),
+            PharosDeepLinkParser.sanitizeBoundedParam(emojiBoundary)
+        )
+    }
+
     // ---- PharosSuiteBackupCodec ----
 
     @Test

@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Repeatable USB ADB smoke and stress test for all 6 Pharos suite apps.
+    Repeatable USB ADB smoke and stress test for all 7 Pharos suite apps.
 
 .DESCRIPTION
     Verifies a connected Android device, clears logcat, then for each of the
-    6 Pharos apps (contacts, dialer, calendar, notes, clock, files):
+    7 Pharos apps (contacts, dialer, messages, calendar, notes, clock, files):
       1. Force-stops and cold-starts team.pharos.<app>/.MainActivity (am start -W)
          and records TotalTime.
       2. Fires valid unified (pharos://<app>/...) and app-scheme
@@ -83,6 +83,13 @@ $AppSpecs = @(
         AppUri = 'pharos-dialer://recordings?phone=%2B79001234567'
         NegativeUri = 'pharos://dialer/dial'
         ScreenshotName = 'dialer_deeplink.png'
+    },
+    @{
+        App = 'messages'
+        UnifiedUri = 'pharos://messages/thread?target=%2B79001234567'
+        AppUri = 'pharos-messages://compose?phone=%2B79001234567&body=Smoke'
+        NegativeUri = 'pharos://messages/invalid?x=%00'
+        ScreenshotName = ''
     },
     @{
         App = 'calendar'

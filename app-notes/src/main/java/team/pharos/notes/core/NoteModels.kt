@@ -83,6 +83,8 @@ data class NoteGraphNode(
 data class NoteGraphEdge(
     val fromNoteId: Long,
     val toNoteId: Long,
+    val colorArgb: Int = 0,
+    val relationLabel: String = "",
 )
 
 data class NoteGraph(

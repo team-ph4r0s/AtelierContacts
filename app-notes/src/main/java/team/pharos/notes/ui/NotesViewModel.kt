@@ -39,10 +39,13 @@ import team.pharos.notes.core.MarkdownBlockParser
 import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteLinkColorMode
+import team.pharos.notes.core.NoteLinkColorState
 import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.crypto.LockedNoteCrypto
+import team.pharos.notes.data.NoteLinkColorStore
 import team.pharos.notes.data.NotesRepository
 import team.pharos.notes.export.NoteExportEngine
 import team.pharos.notes.export.NotePdfExporter
@@ -153,7 +156,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = NotesRepository(appContext)
+    private val linkColorStore = NoteLinkColorStore.getInstance(appContext)
     val syncController = NotesSyncController(appContext)
+
+    val linkColorState: StateFlow<NoteLinkColorState> = linkColorStore.state
 
     private val _uiState = MutableStateFlow(NotesUiState())
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
@@ -219,6 +225,32 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         if (_useMasonryGrid.value == enabled) return
         prefs.edit { putBoolean(KEY_USE_MASONRY_GRID, enabled) }
         _useMasonryGrid.value = enabled
+    }
+
+    fun setLinkColorMode(mode: NoteLinkColorMode) {
+        linkColorStore.setMode(mode)
+    }
+
+    fun setEdgeStyle(edgeKey: String, colorArgb: Int, relationLabel: String) {
+        linkColorStore.setEdgeStyle(edgeKey, colorArgb, relationLabel)
+    }
+
+    fun resetEdgeStyle(edgeKeys: List<String>) {
+        if (edgeKeys.isNotEmpty()) {
+            linkColorStore.resetEdgeStyle(*edgeKeys.toTypedArray())
+        }
+    }
+
+    fun setTagLinkColor(tag: String, colorArgb: Int) {
+        linkColorStore.setTagColor(tag, colorArgb)
+    }
+
+    fun resetTagLinkColor(tag: String) {
+        linkColorStore.resetTagColor(tag)
+    }
+
+    fun ensureDefaultLinkTagColors(tags: Collection<String>) {
+        linkColorStore.ensureDefaultTagColors(tags)
     }
 
     fun selectTab(tab: PharosNotesTab) {
@@ -1187,6 +1219,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     syncController.importFromSaf(uri, passphraseCopy)
                 }.getOrElse { error -> Result.failure(error) }
                 result.onSuccess { count ->
+                    linkColorStore.reloadFromPrefs()
                     refreshSearchIfActive()
                     _uiState.update { it.copy(isLoading = false) }
                     showSnackbar(
@@ -1304,6 +1337,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     }.onSuccess { (result, itemCount) ->
                         when (result) {
                             is SyncResult.Success -> {
+                                linkColorStore.reloadFromPrefs()
                                 val conflictList = result.conflicts
                                 val conflictCount = conflictList.size
                                 _uiState.update { current ->

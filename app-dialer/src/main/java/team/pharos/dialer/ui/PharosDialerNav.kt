@@ -882,7 +882,26 @@ fun PharosDialerApp(
                                     }
                                 },
                                 recordings = recordings,
-                                onMarkMissedRead = viewModel::markMissedRead
+                                onMarkMissedRead = viewModel::markMissedRead,
+                                onCreateNoteClick = { title, body, number ->
+                                    haptics.tick()
+                                    val opened = PharosInteropRouter.createNote(
+                                        context,
+                                        title = title,
+                                        body = body,
+                                        tags = "call",
+                                        label = "Call note",
+                                        contactRef = number.takeIf { it.isNotBlank() }
+                                    )
+                                    if (!opened) {
+                                        showNotice(
+                                            navLocalized(
+                                                "Установите Pharos Notes, чтобы создавать заметки о звонках",
+                                                "Install Pharos Notes to create call notes"
+                                            )
+                                        )
+                                    }
+                                }
                             )
                         }
 

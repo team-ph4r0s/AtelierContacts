@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     Suite-wide i18n EN/RU parity, format specifier, resource reference,
-    manifest permission, and leftover brand/AI word audit for all 11 modules.
+    manifest permission, and leftover brand/AI word audit for all 12 modules.
 
 .DESCRIPTION
     Audits EN (values) vs RU (values-ru) strings.xml and plurals.xml,
@@ -30,6 +30,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Modules = @(
     'app-contacts',
     'app-dialer',
+    'app-messages',
     'app-calendar',
     'app-notes',
     'app-clock',
@@ -353,7 +354,7 @@ function Get-RelativePath {
 }
 
 # ---------------------------------------------------------------------------
-# Phase 1: Parse all resources across all 11 modules
+# Phase 1: Parse all resources across all 12 modules
 # ---------------------------------------------------------------------------
 
 $ModuleData = @{}

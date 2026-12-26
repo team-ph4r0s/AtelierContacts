@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -124,7 +125,8 @@ fun RecentsScreen(
     onOpenRecording: (Long) -> Unit,
     modifier: Modifier = Modifier,
     recordings: List<CallRecordingEntity> = emptyList(),
-    onMarkMissedRead: () -> Unit = {}
+    onMarkMissedRead: () -> Unit = {},
+    onCreateNoteClick: (title: String, body: String, number: String) -> Unit = { _, _, _ -> }
 ) {
     val haptics = rememberPharosHaptics()
     var selectedGroup by remember { mutableStateOf<GroupedCallLogItem?>(null) }
@@ -335,6 +337,12 @@ fun RecentsScreen(
                     selectedGroup = null
                     haptics.tick()
                     onAddContactClick(number)
+                },
+                onCreateNoteClick = { title, body ->
+                    val number = activeGroup.primary.number
+                    selectedGroup = null
+                    haptics.tick()
+                    onCreateNoteClick(title, body, number)
                 },
                 onOpenRecording = { recordingId ->
                     selectedGroup = null
@@ -560,6 +568,7 @@ private fun CallLogActionsSheet(
     onCallClick: (SimAccountInfo?) -> Unit,
     onSmsClick: () -> Unit,
     onAddContactClick: () -> Unit,
+    onCreateNoteClick: (title: String, body: String) -> Unit,
     onOpenRecording: (Long) -> Unit,
     onBlockNumberClick: () -> Unit,
     onDeleteGroup: () -> Unit
@@ -578,6 +587,22 @@ private fun CallLogActionsSheet(
     }
     val timeSummary = remember(entry.timestampMillis, entry.durationSeconds) {
         formatCallTimestampAndDuration(entry.timestampMillis, entry.durationSeconds)
+    }
+    val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
+    val createNoteLabel = remember(isRu) {
+        if (isRu) "Создать заметку" else "Create note"
+    }
+    val noteBody = remember(entry.direction, entry.contactName, formattedPhone, timeSummary, isRu) {
+        val directionLabel = directionContentDescription(entry.direction, isRu)
+        buildList {
+            add(directionLabel)
+            if (entry.contactName.isNotBlank() && formattedPhone.isNotEmpty()) {
+                add(formattedPhone)
+            }
+            if (timeSummary.isNotBlank()) {
+                add(timeSummary)
+            }
+        }.joinToString(" · ")
     }
 
     Column(
@@ -688,6 +713,22 @@ private fun CallLogActionsSheet(
                 )
             }
         }
+
+        if (hasNumber) {
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+        }
+        PharosListRow(
+            title = createNoteLabel,
+            leading = {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(SheetIconSize)
+                )
+            },
+            onClick = { onCreateNoteClick(displayTitle, noteBody) }
+        )
 
         if (groupRecordings.isNotEmpty()) {
             val showTimestamps = groupRecordings.size > 1 || groupRecordings.any { !it.isFromPrimary }

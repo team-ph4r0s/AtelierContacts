@@ -133,7 +133,8 @@ fun ContactDetailScreen(
     onPickRingtone: () -> Unit,
     onToggleBlock: () -> Unit,
     onDeleteToTrash: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCreateNote: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -209,6 +210,7 @@ fun ContactDetailScreen(
                 hasPhone = primaryPhone != null,
                 onCall = { primaryPhone?.let(onCall) },
                 onSms = { primaryPhone?.let(onSms) },
+                onCreateNote = onCreateNote,
                 onShowQr = onShowQr,
                 onShareVCard = onShareVCard,
                 onShareText = onShareText
@@ -477,11 +479,15 @@ private fun DetailQuickActions(
     hasPhone: Boolean,
     onCall: () -> Unit,
     onSms: () -> Unit,
+    onCreateNote: () -> Unit,
     onShowQr: () -> Unit,
     onShareVCard: () -> Unit,
     onShareText: () -> Unit
 ) {
     var shareMenuExpanded by remember { mutableStateOf(false) }
+    val noteLabel = remember {
+        if (Locale.getDefault().language == "ru") "Заметка" else "Note"
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -499,6 +505,13 @@ private fun DetailQuickActions(
             label = stringResource(R.string.action_message),
             enabled = hasPhone,
             onClick = onSms,
+            modifier = Modifier.weight(1f)
+        )
+        DetailActionTile(
+            icon = Icons.Rounded.Description,
+            label = noteLabel,
+            enabled = true,
+            onClick = onCreateNote,
             modifier = Modifier.weight(1f)
         )
         DetailActionTile(

@@ -3,9 +3,11 @@ package team.pharos.notes.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,18 +32,23 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CenterFocusWeak
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -59,10 +67,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -89,12 +99,23 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
+import team.pharos.notes.core.MAX_EDGE_RELATION_LABEL_LENGTH
 import team.pharos.notes.core.NoteBacklink
 import team.pharos.notes.core.NoteGraph
 import team.pharos.notes.core.NoteGraphEdge
 import team.pharos.notes.core.NoteGraphNode
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NoteLinkColorMode
+import team.pharos.notes.core.NoteLinkColorPreset
+import team.pharos.notes.core.NoteLinkColorState
+import team.pharos.notes.core.Notebook
 import team.pharos.notes.core.WikilinkParser
+import team.pharos.notes.core.edgeLookupKeys
+import team.pharos.notes.core.findCustomEdgeStyle
+import team.pharos.notes.core.normalizeLinkTag
+import team.pharos.notes.core.preferredEdgeKey
+import team.pharos.notes.core.resolveEdgeStyle
+import team.pharos.notes.core.sanitizeRelationLabel
 
 private const val MIN_GRAPH_SCALE = 0.6f
 private const val MAX_GRAPH_SCALE = 2.5f
@@ -107,11 +128,14 @@ private const val OUTER_SPLIT_THRESHOLD = 16
 private const val GLOBAL_HUB_CAP = 6
 private const val GLOBAL_DOUBLE_RING_THRESHOLD = 20
 private const val INACTIVE_EDGE_ALPHA = 0.35f
-private const val ACTIVE_EDGE_ALPHA = 0.85f
+private const val FILTERED_OUT_EDGE_ALPHA = 0.14f
+private const val ACTIVE_EDGE_ALPHA = 0.90f
 private const val HALO_ALPHA = 0.22f
 private const val LABEL_BACKDROP_ALPHA = 0.86f
 private const val DOT_GRID_ALPHA = 0.55f
 private const val PREVIEW_BUTTON_ICON_SIZE_DP = 18
+private const val MAX_LEGEND_TAGS = 12
+private const val MAX_LEGEND_NOTEBOOKS = 8
 
 private val HairlineWidth = 0.5.dp
 private val GraphCardShape = RoundedCornerShape(PharosCornerRadius.surface)
@@ -121,9 +145,11 @@ private val CompactGraphHeight = 276.dp
 private val ExpandedGraphHeight = 360.dp
 private val DotGridSpacing = 28.dp
 private val NodeLabelMaxWidth = 104.dp
+private val EdgeLabelMaxWidth = 120.dp
 private val NodeLabelVerticalGap = 6.dp
 private val HitPadding = 12.dp
 private val MinScreenTouchRadius = 24.dp
+private val EdgeHitTolerance = 18.dp
 private val LegendDotSize = 8.dp
 private val LegendLineWidth = 14.dp
 private val LegendLineHeight = 2.dp
@@ -133,6 +159,19 @@ private val LinkRowChevronSize = 18.dp
 private val LinkRowDividerIndent = 60.dp
 private val ArrowHeadLength = 7.dp
 private val ArrowHeadHalfWidth = 3.5.dp
+private val SwatchSize = 36.dp
+private val RowColorDotSize = 14.dp
+
+private data class EditingEdgeTarget(
+    val fromNoteId: Long,
+    val toNoteId: Long,
+    val fromTitle: String,
+    val toTitle: String,
+    val preferredKey: String,
+    val allKeys: List<String>,
+    val initialColorArgb: Int,
+    val initialLabel: String,
+)
 
 private data class PositionedGraphNode(
     val node: NoteGraphNode,
@@ -153,24 +192,134 @@ fun BacklinksAndGraphScreen(
     onOpenNote: (NoteItem) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    notebooks: List<Notebook> = emptyList(),
+    linkColorState: NoteLinkColorState = NoteLinkColorState(),
+    onLinkColorModeChange: (NoteLinkColorMode) -> Unit = {},
+    onSaveEdgeStyle: (edgeKey: String, colorArgb: Int, relationLabel: String) -> Unit = { _, _, _ -> },
+    onResetEdgeStyle: (edgeKeys: List<String>) -> Unit = {},
+    onSaveTagColor: (tag: String, colorArgb: Int) -> Unit = { _, _ -> },
+    onResetTagColor: (tag: String) -> Unit = {},
 ) {
     val haptics = rememberPharosHaptics()
-    val graph = remember(notes) { WikilinkParser.buildLocalGraph(notes) }
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = configuration.locales.get(0) ?: Locale.getDefault()
+        locale.language.equals("ru", ignoreCase = true)
+    }
+    val untitledLabel = stringResource(R.string.notes_graph_untitled)
+
+    val rawGraph = remember(notes) { WikilinkParser.buildLocalGraph(notes) }
     val eligibleNotesById = remember(notes) {
         notes
             .asSequence()
             .filter { !it.isTrashed && !it.isLocked }
             .associateBy { it.id }
     }
+    val notebookColorById = remember(notebooks) {
+        notebooks.associate { it.id to it.colorArgb }
+    }
     val resolvedFocusId = remember(focusNote?.id, eligibleNotesById) {
         focusNote?.id?.takeIf { it in eligibleNotesById }
     }
     var selectedNoteId by remember(resolvedFocusId) { mutableStateOf(resolvedFocusId) }
+    var highlightedPresetColor by remember { mutableStateOf<Int?>(null) }
+    var editingEdge by remember { mutableStateOf<EditingEdgeTarget?>(null) }
+    var editingTag by remember { mutableStateOf<String?>(null) }
 
     val activeNote = remember(selectedNoteId, resolvedFocusId, eligibleNotesById) {
         selectedNoteId?.let { eligibleNotesById[it] } ?: resolvedFocusId?.let { eligibleNotesById[it] }
     }
     val activeNoteId = activeNote?.id
+
+    val edgePairsSet = remember(rawGraph.edges) {
+        rawGraph.edges.mapTo(HashSet()) { it.fromNoteId to it.toNoteId }
+    }
+
+    val graph = remember(
+        rawGraph,
+        eligibleNotesById,
+        notebookColorById,
+        linkColorState,
+        activeNoteId,
+        edgePairsSet,
+    ) {
+        val styledEdges = rawGraph.edges.map { edge ->
+            val fromNote = eligibleNotesById[edge.fromNoteId]
+            val toNote = eligibleNotesById[edge.toNoteId]
+            val directionColor = when {
+                activeNoteId == null -> NoteLinkColorPreset.SLATE.colorArgb
+                edge.fromNoteId == activeNoteId && edge.toNoteId == activeNoteId -> 0
+                edge.fromNoteId == activeNoteId && (edge.toNoteId to edge.fromNoteId) in edgePairsSet ->
+                    NoteLinkColorPreset.TEAL.colorArgb
+                edge.toNoteId == activeNoteId && (edge.toNoteId to edge.fromNoteId) in edgePairsSet ->
+                    NoteLinkColorPreset.TEAL.colorArgb
+                edge.toNoteId == activeNoteId -> NoteLinkColorPreset.COBALT.colorArgb
+                edge.fromNoteId == activeNoteId -> NoteLinkColorPreset.AMBER.colorArgb
+                else -> 0
+            }
+            val resolved = resolveEdgeStyle(
+                edge = edge,
+                sourceTags = fromNote?.tags.orEmpty(),
+                targetTags = toNote?.tags.orEmpty(),
+                sourceNotebookColor = fromNote?.let { notebookColorById[it.notebookId] } ?: 0,
+                customEdgeStyles = linkColorState.edgeStyles,
+                tagColors = linkColorState.tagColors,
+                mode = linkColorState.mode,
+                sourceUid = fromNote?.uid,
+                targetUid = toNote?.uid,
+                directionColorArgb = directionColor,
+            )
+            edge.copy(
+                colorArgb = resolved.colorArgb,
+                relationLabel = resolved.relationLabel,
+            )
+        }
+        rawGraph.copy(edges = styledEdges)
+    }
+
+    val edgeByEndpoints = remember(graph.edges) {
+        graph.edges.associateBy { it.fromNoteId to it.toNoteId }
+    }
+
+    val graphTags = remember(eligibleNotesById, linkColorState.tagColors) {
+        buildList {
+            val seen = LinkedHashSet<String>()
+            for (note in eligibleNotesById.values) {
+                for (tag in note.tags) {
+                    val norm = normalizeLinkTag(tag)
+                    if (norm.isNotEmpty() && seen.add(norm)) add(norm)
+                }
+            }
+            for (tag in linkColorState.tagColors.keys) {
+                val norm = normalizeLinkTag(tag)
+                if (norm.isNotEmpty() && seen.add(norm)) add(norm)
+            }
+        }.sorted().take(MAX_LEGEND_TAGS)
+    }
+
+    val openEdgePicker: (Long, Long) -> Unit = { fromId, toId ->
+        val fromNote = eligibleNotesById[fromId]
+        val toNote = eligibleNotesById[toId]
+        val custom = findCustomEdgeStyle(
+            fromNoteId = fromId,
+            toNoteId = toId,
+            customEdgeStyles = linkColorState.edgeStyles,
+            sourceUid = fromNote?.uid,
+            targetUid = toNote?.uid,
+        )
+        val resolvedEdge = edgeByEndpoints[fromId to toId]
+        haptics.tick()
+        editingEdge = EditingEdgeTarget(
+            fromNoteId = fromId,
+            toNoteId = toId,
+            fromTitle = fromNote?.title?.trim()?.ifEmpty { untitledLabel } ?: untitledLabel,
+            toTitle = toNote?.title?.trim()?.ifEmpty { untitledLabel } ?: untitledLabel,
+            preferredKey = preferredEdgeKey(fromId, toId, fromNote?.uid, toNote?.uid),
+            allKeys = edgeLookupKeys(fromId, toId, fromNote?.uid, toNote?.uid),
+            initialColorArgb = custom?.colorArgb?.takeIf { it != 0 } ?: resolvedEdge?.colorArgb ?: 0,
+            initialLabel = custom?.relationLabel ?: resolvedEdge?.relationLabel.orEmpty(),
+        )
+    }
 
     val incomingBacklinks = remember(notes, activeNote) {
         activeNote?.let { WikilinkParser.buildBacklinks(notes, it) }.orEmpty()
@@ -196,6 +345,28 @@ fun BacklinksAndGraphScreen(
             nodeCount = graph.nodes.size,
             edgeCount = graph.edges.size,
             onClose = onClose,
+        )
+
+        GraphColorModeAndLegend(
+            mode = linkColorState.mode,
+            highlightedPresetColor = highlightedPresetColor,
+            graphTags = graphTags,
+            tagColors = linkColorState.tagColors,
+            notebooks = notebooks,
+            isRussian = isRussian,
+            onSelectMode = { nextMode ->
+                haptics.tick()
+                highlightedPresetColor = null
+                onLinkColorModeChange(nextMode)
+            },
+            onTogglePresetFilter = { colorArgb ->
+                haptics.tick()
+                highlightedPresetColor = if (highlightedPresetColor == colorArgb) null else colorArgb
+            },
+            onTagClick = { tag ->
+                haptics.tick()
+                editingTag = tag
+            },
         )
 
         PharosInsetDivider(startIndent = 0.dp)
@@ -232,6 +403,7 @@ fun BacklinksAndGraphScreen(
             graph = graph,
             focusNoteId = resolvedFocusId,
             selectedNoteId = activeNoteId,
+            highlightedPresetColor = highlightedPresetColor,
             scale = scale,
             panOffset = panOffset,
             showResetButton = isTransformed,
@@ -248,6 +420,9 @@ fun BacklinksAndGraphScreen(
             onNodeSelected = { tappedId ->
                 haptics.tick()
                 selectedNoteId = tappedId ?: resolvedFocusId
+            },
+            onEdgeTapped = { tappedEdge ->
+                openEdgePicker(tappedEdge.fromNoteId, tappedEdge.toNoteId)
             },
             modifier = graphModifier,
         )
@@ -280,11 +455,17 @@ fun BacklinksAndGraphScreen(
                 item(key = "incoming_backlinks") {
                     IncomingBacklinksSection(
                         backlinks = incomingBacklinks,
+                        targetNoteId = activeNote.id,
+                        edgeByEndpoints = edgeByEndpoints,
+                        isRussian = isRussian,
                         onOpenBacklink = { backlink ->
                             eligibleNotesById[backlink.sourceNoteId]?.let { source ->
                                 haptics.tick()
                                 onOpenNote(source)
                             }
+                        },
+                        onEditEdge = { backlink ->
+                            openEdgePicker(backlink.sourceNoteId, activeNote.id)
                         },
                     )
                 }
@@ -292,9 +473,15 @@ fun BacklinksAndGraphScreen(
                 item(key = "outgoing_links") {
                     OutgoingLinksSection(
                         outgoingLinks = outgoingLinks,
+                        sourceNoteId = activeNote.id,
+                        edgeByEndpoints = edgeByEndpoints,
+                        isRussian = isRussian,
                         onOpenLink = { target ->
                             haptics.tick()
                             onOpenNote(target)
+                        },
+                        onEditEdge = { target ->
+                            openEdgePicker(activeNote.id, target.id)
                         },
                     )
                 }
@@ -316,6 +503,246 @@ fun BacklinksAndGraphScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+
+    editingEdge?.let { target ->
+        LinkColorAndLabelDialog(
+            target = target,
+            isRussian = isRussian,
+            onSave = { colorArgb, relationLabel ->
+                onSaveEdgeStyle(target.preferredKey, colorArgb, sanitizeRelationLabel(relationLabel))
+                editingEdge = null
+            },
+            onReset = {
+                onResetEdgeStyle(target.allKeys)
+                editingEdge = null
+            },
+            onDismiss = { editingEdge = null },
+        )
+    }
+
+    editingTag?.let { tag ->
+        TagLinkColorDialog(
+            tag = tag,
+            initialColorArgb = linkColorState.tagColors[tag] ?: 0,
+            isRussian = isRussian,
+            onSave = { colorArgb ->
+                onSaveTagColor(tag, colorArgb)
+                editingTag = null
+            },
+            onReset = {
+                onResetTagColor(tag)
+                editingTag = null
+            },
+            onDismiss = { editingTag = null },
+        )
+    }
+}
+
+@Composable
+private fun GraphColorModeAndLegend(
+    mode: NoteLinkColorMode,
+    highlightedPresetColor: Int?,
+    graphTags: List<String>,
+    tagColors: Map<String, Int>,
+    notebooks: List<Notebook>,
+    isRussian: Boolean,
+    onSelectMode: (NoteLinkColorMode) -> Unit,
+    onTogglePresetFilter: (Int) -> Unit,
+    onTagClick: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = PharosSpacing.md,
+                end = PharosSpacing.md,
+                bottom = PharosSpacing.xs,
+            ),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NoteLinkColorMode.entries.forEach { candidate ->
+                val isSelected = candidate == mode
+                Surface(
+                    modifier = Modifier
+                        .clip(ControlChipShape)
+                        .clickable(role = Role.Tab, onClick = { onSelectMode(candidate) })
+                        .semantics { selected = isSelected },
+                    shape = ControlChipShape,
+                    color = if (isSelected) {
+                        PharosTheme.colors.accentSoft
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = if (isSelected) 1.dp else HairlineWidth,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            PharosTheme.colors.hairline
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = candidate.label(isRussian),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isSelected) {
+                            PharosTheme.colors.accentInk
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        when (mode) {
+            NoteLinkColorMode.DIRECTION -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                ) {
+                    LegendDotPill(
+                        colorArgb = NoteLinkColorPreset.COBALT.colorArgb,
+                        label = if (isRussian) "Входящие" else "Incoming",
+                        isSelected = highlightedPresetColor == NoteLinkColorPreset.COBALT.colorArgb,
+                        onClick = { onTogglePresetFilter(NoteLinkColorPreset.COBALT.colorArgb) },
+                    )
+                    LegendDotPill(
+                        colorArgb = NoteLinkColorPreset.AMBER.colorArgb,
+                        label = if (isRussian) "Исходящие" else "Outgoing",
+                        isSelected = highlightedPresetColor == NoteLinkColorPreset.AMBER.colorArgb,
+                        onClick = { onTogglePresetFilter(NoteLinkColorPreset.AMBER.colorArgb) },
+                    )
+                    LegendDotPill(
+                        colorArgb = NoteLinkColorPreset.TEAL.colorArgb,
+                        label = if (isRussian) "Взаимные" else "Mutual",
+                        isSelected = highlightedPresetColor == NoteLinkColorPreset.TEAL.colorArgb,
+                        onClick = { onTogglePresetFilter(NoteLinkColorPreset.TEAL.colorArgb) },
+                    )
+                }
+            }
+
+            NoteLinkColorMode.BY_NOTEBOOK -> {
+                val visibleNotebooks = notebooks.take(MAX_LEGEND_NOTEBOOKS)
+                if (visibleNotebooks.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    ) {
+                        visibleNotebooks.forEach { notebook ->
+                            LegendDotPill(
+                                colorArgb = notebook.colorArgb,
+                                label = notebook.name,
+                                isSelected = highlightedPresetColor == notebook.colorArgb,
+                                onClick = { onTogglePresetFilter(notebook.colorArgb) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            NoteLinkColorMode.CUSTOM_OR_TAG,
+            NoteLinkColorMode.BY_TAG,
+            -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                ) {
+                    NoteLinkColorPreset.entries.forEach { preset ->
+                        LegendDotPill(
+                            colorArgb = preset.colorArgb,
+                            label = preset.label(isRussian),
+                            isSelected = highlightedPresetColor == preset.colorArgb,
+                            onClick = { onTogglePresetFilter(preset.colorArgb) },
+                        )
+                    }
+                }
+                if (graphTags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    ) {
+                        graphTags.forEach { tag ->
+                            val dotColor = tagColors[tag] ?: 0
+                            LegendDotPill(
+                                colorArgb = dotColor,
+                                label = "#$tag",
+                                isSelected = false,
+                                onClick = { onTagClick(tag) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDotPill(
+    colorArgb: Int,
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val dotColor = if (colorArgb != 0) Color(colorArgb) else MaterialTheme.colorScheme.outline
+    Surface(
+        modifier = Modifier
+            .clip(ControlChipShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { selected = isSelected },
+        shape = ControlChipShape,
+        color = if (isSelected && colorArgb != 0) {
+            dotColor.copy(alpha = 0.16f)
+        } else {
+            PharosTheme.colors.surfaceSubtle.copy(alpha = 0.72f)
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.dp else HairlineWidth,
+            color = if (isSelected) dotColor else PharosTheme.colors.hairline,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(LegendDotSize)
+                    .clip(CircleShape)
+                    .then(
+                        if (colorArgb != 0) {
+                            Modifier.background(dotColor)
+                        } else {
+                            Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        }
+                    ),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -418,6 +845,7 @@ private fun InteractiveNoteGraphViewport(
     graph: NoteGraph,
     focusNoteId: Long?,
     selectedNoteId: Long?,
+    highlightedPresetColor: Int?,
     scale: Float,
     panOffset: Offset,
     showResetButton: Boolean,
@@ -425,6 +853,7 @@ private fun InteractiveNoteGraphViewport(
     onTransform: (newScale: Float, newPan: Offset) -> Unit,
     onResetTransform: () -> Unit,
     onNodeSelected: (Long?) -> Unit,
+    onEdgeTapped: (NoteGraphEdge) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -511,15 +940,43 @@ private fun InteractiveNoteGraphViewport(
         }
     }
 
+    val edgeLabelStyle = remember(labelStyle) {
+        labelStyle.copy(fontWeight = FontWeight.Medium)
+    }
+    val edgeLabelMaxWidthPx = with(density) { EdgeLabelMaxWidth.roundToPx() }
+    val measuredEdgeLabels = remember(graph.edges, edgeLabelStyle, edgeLabelMaxWidthPx, textMeasurer) {
+        val constraints = Constraints(maxWidth = edgeLabelMaxWidthPx)
+        buildMap {
+            for (edge in graph.edges) {
+                if (edge.relationLabel.isNotBlank()) {
+                    put(
+                        edge.fromNoteId to edge.toNoteId,
+                        textMeasurer.measure(
+                            text = edge.relationLabel,
+                            style = edgeLabelStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            constraints = constraints,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     val currentScale by rememberUpdatedState(scale)
     val currentPan by rememberUpdatedState(panOffset)
     val currentViewport by rememberUpdatedState(viewportSize)
     val currentNodes by rememberUpdatedState(positionedNodes)
+    val currentNodeById by rememberUpdatedState(nodeById)
+    val currentEdges by rememberUpdatedState(graph.edges)
     val currentOnTransform by rememberUpdatedState(onTransform)
     val currentOnNodeSelected by rememberUpdatedState(onNodeSelected)
+    val currentOnEdgeTapped by rememberUpdatedState(onEdgeTapped)
 
     val hitPaddingPx = with(density) { HitPadding.toPx() }
     val minTouchRadiusPx = with(density) { MinScreenTouchRadius.toPx() }
+    val edgeHitTolerancePx = with(density) { EdgeHitTolerance.toPx() }
     val dotGridSpacingPx = with(density) { DotGridSpacing.toPx() }
     val labelGapPx = with(density) { NodeLabelVerticalGap.toPx() }
     val arrowLengthPx = with(density) { ArrowHeadLength.toPx() }
@@ -583,7 +1040,24 @@ private fun InteractiveNoteGraphViewport(
                             hitPaddingPx = hitPaddingPx,
                             minScreenTouchRadiusPx = minTouchRadiusPx,
                         )
-                        currentOnNodeSelected(hitNode?.node?.noteId)
+                        if (hitNode != null) {
+                            currentOnNodeSelected(hitNode.node.noteId)
+                        } else {
+                            val hitEdge = findHitEdge(
+                                edges = currentEdges,
+                                nodeById = currentNodeById,
+                                tapScreenOffset = tapOffset,
+                                center = center,
+                                scale = activeScale,
+                                pan = activePan,
+                                tolerancePx = edgeHitTolerancePx,
+                            )
+                            if (hitEdge != null) {
+                                currentOnEdgeTapped(hitEdge)
+                            } else {
+                                currentOnNodeSelected(null)
+                            }
+                        }
                     }
                 },
         ) {
@@ -603,23 +1077,59 @@ private fun InteractiveNoteGraphViewport(
                 val to = nodeById[edge.toNoteId] ?: continue
                 val isHighlighted = selectedNoteId != null &&
                     (edge.fromNoteId == selectedNoteId || edge.toNoteId == selectedNoteId)
+                val matchesFilter = highlightedPresetColor == null ||
+                    edge.colorArgb == highlightedPresetColor
+                val baseEdgeColor = if (edge.colorArgb != 0) Color(edge.colorArgb) else null
                 val edgeColor = when {
-                    isHighlighted -> primaryColor.copy(alpha = ACTIVE_EDGE_ALPHA)
-                    selectedNoteId != null -> outlineColor.copy(alpha = INACTIVE_EDGE_ALPHA)
-                    else -> outlineColor.copy(alpha = 0.72f)
+                    !matchesFilter -> (baseEdgeColor ?: outlineColor).copy(alpha = FILTERED_OUT_EDGE_ALPHA)
+                    highlightedPresetColor != null -> (baseEdgeColor ?: primaryColor).copy(alpha = 0.95f)
+                    isHighlighted -> (baseEdgeColor ?: primaryColor).copy(alpha = ACTIVE_EDGE_ALPHA)
+                    selectedNoteId != null -> (baseEdgeColor ?: outlineColor).copy(
+                        alpha = if (baseEdgeColor != null) 0.52f else INACTIVE_EDGE_ALPHA,
+                    )
+                    else -> (baseEdgeColor ?: outlineColor).copy(
+                        alpha = if (baseEdgeColor != null) 0.84f else 0.72f,
+                    )
                 }
                 val fromScreen = toScreen(from.center)
                 val toScreenPt = toScreen(to.center)
+                val strokeWidth = when {
+                    highlightedPresetColor != null && matchesFilter -> activeEdgeWidthPx * 1.15f
+                    isHighlighted -> activeEdgeWidthPx
+                    else -> edgeWidthPx
+                }
                 drawDirectedEdge(
                     start = fromScreen,
                     end = toScreenPt,
                     startRadiusPx = from.radiusPx * scale,
                     endRadiusPx = to.radiusPx * scale,
                     color = edgeColor,
-                    strokeWidthPx = if (isHighlighted) activeEdgeWidthPx else edgeWidthPx,
-                    drawArrow = isHighlighted,
+                    strokeWidthPx = strokeWidth,
+                    drawArrow = isHighlighted || (highlightedPresetColor != null && matchesFilter),
                     arrowLengthPx = arrowLengthPx,
                     arrowHalfWidthPx = arrowHalfWidthPx,
+                )
+            }
+
+            // Draw relation labels on selected/active edges (subtle pill at midpoint).
+            for (edge in graph.edges) {
+                if (edge.relationLabel.isBlank()) continue
+                val isActiveEdge = selectedNoteId != null &&
+                    (edge.fromNoteId == selectedNoteId || edge.toNoteId == selectedNoteId)
+                val matchesFilter = highlightedPresetColor != null &&
+                    edge.colorArgb == highlightedPresetColor
+                if (!isActiveEdge && !matchesFilter) continue
+                val from = nodeById[edge.fromNoteId] ?: continue
+                val to = nodeById[edge.toNoteId] ?: continue
+                val layout = measuredEdgeLabels[edge.fromNoteId to edge.toNoteId] ?: continue
+                val mid = (toScreen(from.center) + toScreen(to.center)) / 2f
+                val pillAccent = if (edge.colorArgb != 0) Color(edge.colorArgb) else primaryColor
+                drawEdgeRelationLabel(
+                    layoutResult = layout,
+                    midpoint = mid,
+                    textColor = pillAccent,
+                    backdropColor = surfaceColor.copy(alpha = 0.92f),
+                    borderColor = pillAccent.copy(alpha = 0.45f),
                 )
             }
 
@@ -866,7 +1376,11 @@ private fun DegreeCountPill(
 @Composable
 private fun IncomingBacklinksSection(
     backlinks: List<NoteBacklink>,
+    targetNoteId: Long,
+    edgeByEndpoints: Map<Pair<Long, Long>, NoteGraphEdge>,
+    isRussian: Boolean,
     onOpenBacklink: (NoteBacklink) -> Unit,
+    onEditEdge: (NoteBacklink) -> Unit,
 ) {
     val untitled = stringResource(R.string.notes_graph_untitled)
     PharosGroupedSection(
@@ -876,11 +1390,16 @@ private fun IncomingBacklinksSection(
             EmptyLinkSectionRow(message = stringResource(R.string.notes_graph_no_incoming))
         } else {
             backlinks.forEachIndexed { index, backlink ->
+                val edge = edgeByEndpoints[backlink.sourceNoteId to targetNoteId]
                 LinkItemRow(
                     title = backlink.sourceTitle.trim().ifEmpty { untitled },
                     subtitle = backlink.excerpt.takeIf { it.isNotBlank() },
                     isIncoming = true,
+                    edgeColorArgb = edge?.colorArgb ?: 0,
+                    relationLabel = edge?.relationLabel.orEmpty(),
+                    isRussian = isRussian,
                     onClick = { onOpenBacklink(backlink) },
+                    onColorClick = { onEditEdge(backlink) },
                 )
                 if (index < backlinks.lastIndex) {
                     PharosInsetDivider(startIndent = LinkRowDividerIndent)
@@ -893,7 +1412,11 @@ private fun IncomingBacklinksSection(
 @Composable
 private fun OutgoingLinksSection(
     outgoingLinks: List<NoteItem>,
+    sourceNoteId: Long,
+    edgeByEndpoints: Map<Pair<Long, Long>, NoteGraphEdge>,
+    isRussian: Boolean,
     onOpenLink: (NoteItem) -> Unit,
+    onEditEdge: (NoteItem) -> Unit,
 ) {
     val untitled = stringResource(R.string.notes_graph_untitled)
     PharosGroupedSection(
@@ -903,11 +1426,16 @@ private fun OutgoingLinksSection(
             EmptyLinkSectionRow(message = stringResource(R.string.notes_graph_no_outgoing))
         } else {
             outgoingLinks.forEachIndexed { index, target ->
+                val edge = edgeByEndpoints[sourceNoteId to target.id]
                 LinkItemRow(
                     title = target.title.trim().ifEmpty { untitled },
                     subtitle = extractFirstPreviewLine(target.contentMarkdown),
                     isIncoming = false,
+                    edgeColorArgb = edge?.colorArgb ?: 0,
+                    relationLabel = edge?.relationLabel.orEmpty(),
+                    isRussian = isRussian,
                     onClick = { onOpenLink(target) },
+                    onColorClick = { onEditEdge(target) },
                 )
                 if (index < outgoingLinks.lastIndex) {
                     PharosInsetDivider(startIndent = LinkRowDividerIndent)
@@ -922,21 +1450,30 @@ private fun LinkItemRow(
     title: String,
     subtitle: String?,
     isIncoming: Boolean,
+    edgeColorArgb: Int,
+    relationLabel: String,
+    isRussian: Boolean,
     onClick: () -> Unit,
+    onColorClick: () -> Unit,
 ) {
+    val resolvedColor = if (edgeColorArgb != 0) Color(edgeColorArgb) else null
+    val iconPlateColor = resolvedColor?.copy(alpha = 0.14f) ?: PharosTheme.colors.accentSoft
+    val iconTint = resolvedColor ?: PharosTheme.colors.accentInk
+    val colorDotDesc = if (isRussian) "Цвет и подпись связи" else "Link color and label"
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            .padding(start = PharosSpacing.md, end = PharosSpacing.xs, top = PharosSpacing.xs, bottom = PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(LinkRowIconPlateSize)
                 .clip(CircleShape)
-                .background(PharosTheme.colors.accentSoft),
+                .background(iconPlateColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -946,7 +1483,7 @@ private fun LinkItemRow(
                     Icons.AutoMirrored.Rounded.ArrowForward
                 },
                 contentDescription = null,
-                tint = PharosTheme.colors.accentInk,
+                tint = iconTint,
                 modifier = Modifier.size(LinkRowIconSize),
             )
         }
@@ -957,13 +1494,34 @@ private fun LinkItemRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (relationLabel.isNotBlank()) {
+                    Surface(
+                        shape = ControlChipShape,
+                        color = iconPlateColor,
+                    ) {
+                        Text(
+                            text = relationLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = iconTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -975,7 +1533,31 @@ private fun LinkItemRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(PharosSpacing.xs))
+        Box(
+            modifier = Modifier
+                .size(PharosSpacing.minTouchTarget)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onColorClick)
+                .semantics { contentDescription = colorDotDesc },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(RowColorDotSize)
+                    .clip(CircleShape)
+                    .then(
+                        if (resolvedColor != null) {
+                            Modifier.background(resolvedColor)
+                        } else {
+                            Modifier.border(
+                                width = 1.5.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                                shape = CircleShape,
+                            )
+                        }
+                    ),
+            )
+        }
 
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
@@ -983,6 +1565,192 @@ private fun LinkItemRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(LinkRowChevronSize),
         )
+    }
+}
+
+@Composable
+private fun LinkColorAndLabelDialog(
+    target: EditingEdgeTarget,
+    isRussian: Boolean,
+    onSave: (colorArgb: Int, relationLabel: String) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selectedColorArgb by remember(target.preferredKey) {
+        mutableIntStateOf(target.initialColorArgb)
+    }
+    var relationLabel by remember(target.preferredKey) {
+        mutableStateOf(target.initialLabel)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = if (isRussian) "Цвет и подпись связи" else "Link color & label")
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+            ) {
+                Text(
+                    text = "${target.fromTitle} → ${target.toTitle}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                ColorSwatchGrid(
+                    selectedColorArgb = selectedColorArgb,
+                    isRussian = isRussian,
+                    onSelectColor = { selectedColorArgb = it },
+                )
+
+                OutlinedTextField(
+                    value = relationLabel,
+                    onValueChange = { next ->
+                        if (next.length <= MAX_EDGE_RELATION_LABEL_LENGTH) {
+                            relationLabel = next
+                        }
+                    },
+                    singleLine = true,
+                    label = {
+                        Text(text = if (isRussian) "Подпись связи" else "Relation label")
+                    },
+                    placeholder = {
+                        Text(
+                            text = if (isRussian) "Например: проект, ссылка" else "e.g. depends on, source",
+                        )
+                    },
+                    supportingText = {
+                        Text(
+                            text = "${relationLabel.length}/$MAX_EDGE_RELATION_LABEL_LENGTH",
+                            style = PharosTextStyles.tabularNumberCaption,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(selectedColorArgb, relationLabel) }) {
+                Text(text = if (isRussian) "Сохранить" else "Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                TextButton(onClick = onReset) {
+                    Text(text = if (isRussian) "Сброс" else "Reset")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(text = if (isRussian) "Отмена" else "Cancel")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun TagLinkColorDialog(
+    tag: String,
+    initialColorArgb: Int,
+    isRussian: Boolean,
+    onSave: (colorArgb: Int) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selectedColorArgb by remember(tag) { mutableIntStateOf(initialColorArgb) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = if (isRussian) "Цвет тега #$tag" else "Tag color #$tag")
+        },
+        text = {
+            ColorSwatchGrid(
+                selectedColorArgb = selectedColorArgb,
+                isRussian = isRussian,
+                onSelectColor = { selectedColorArgb = it },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(selectedColorArgb) }) {
+                Text(text = if (isRussian) "Сохранить" else "Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                TextButton(onClick = onReset) {
+                    Text(text = if (isRussian) "Сброс" else "Reset")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(text = if (isRussian) "Отмена" else "Cancel")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ColorSwatchGrid(
+    selectedColorArgb: Int,
+    isRussian: Boolean,
+    onSelectColor: (Int) -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+    ) {
+        NoteLinkColorPreset.entries.forEach { preset ->
+            val isSelected = selectedColorArgb == preset.colorArgb
+            val swatchColor = Color(preset.colorArgb)
+            Surface(
+                modifier = Modifier
+                    .clip(ControlChipShape)
+                    .clickable(role = Role.RadioButton, onClick = { onSelectColor(preset.colorArgb) })
+                    .semantics {
+                        selected = isSelected
+                        contentDescription = preset.label(isRussian)
+                    },
+                shape = ControlChipShape,
+                color = if (isSelected) swatchColor.copy(alpha = 0.16f) else Color.Transparent,
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else HairlineWidth,
+                    color = if (isSelected) swatchColor else PharosTheme.colors.hairline,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(SwatchSize - 16.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = preset.label(isRussian),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1062,6 +1830,43 @@ private fun DrawScope.drawDirectedEdge(
         }
         drawPath(path = arrowPath, color = color)
     }
+}
+
+private fun DrawScope.drawEdgeRelationLabel(
+    layoutResult: TextLayoutResult,
+    midpoint: Offset,
+    textColor: Color,
+    backdropColor: Color,
+    borderColor: Color,
+) {
+    val textWidth = layoutResult.size.width.toFloat()
+    val textHeight = layoutResult.size.height.toFloat()
+    val padH = 5.dp.toPx()
+    val padV = 2.dp.toPx()
+    val pillTopLeft = Offset(
+        x = midpoint.x - textWidth / 2f - padH,
+        y = midpoint.y - textHeight / 2f - padV,
+    )
+    val pillSize = Size(textWidth + padH * 2f, textHeight + padV * 2f)
+    val radius = CornerRadius(pillSize.height / 2f, pillSize.height / 2f)
+    drawRoundRect(
+        color = backdropColor,
+        topLeft = pillTopLeft,
+        size = pillSize,
+        cornerRadius = radius,
+    )
+    drawRoundRect(
+        color = borderColor,
+        topLeft = pillTopLeft,
+        size = pillSize,
+        cornerRadius = radius,
+        style = Stroke(width = 0.75.dp.toPx()),
+    )
+    drawText(
+        textLayoutResult = layoutResult,
+        color = textColor,
+        topLeft = Offset(pillTopLeft.x + padH, pillTopLeft.y + padV),
+    )
 }
 
 private fun DrawScope.drawNodeLabel(
@@ -1258,6 +2063,42 @@ private fun findHitNode(
     }
 
     return bestMatch
+}
+
+private fun findHitEdge(
+    edges: List<NoteGraphEdge>,
+    nodeById: Map<Long, PositionedGraphNode>,
+    tapScreenOffset: Offset,
+    center: Offset,
+    scale: Float,
+    pan: Offset,
+    tolerancePx: Float,
+): NoteGraphEdge? {
+    var bestEdge: NoteGraphEdge? = null
+    var bestDistance = tolerancePx
+    for (edge in edges) {
+        val from = nodeById[edge.fromNoteId] ?: continue
+        val to = nodeById[edge.toNoteId] ?: continue
+        val a = center + (from.center - center) * scale + pan
+        val b = center + (to.center - center) * scale + pan
+        val dist = pointToSegmentDistance(tapScreenOffset, a, b)
+        if (dist <= bestDistance) {
+            bestDistance = dist
+            bestEdge = edge
+        }
+    }
+    return bestEdge
+}
+
+private fun pointToSegmentDistance(p: Offset, a: Offset, b: Offset): Float {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val lenSq = dx * dx + dy * dy
+    if (lenSq <= 0.0001f) return hypot(p.x - a.x, p.y - a.y)
+    val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).coerceIn(0f, 1f)
+    val projX = a.x + t * dx
+    val projY = a.y + t * dy
+    return hypot(p.x - projX, p.y - projY)
 }
 
 private fun extractFirstPreviewLine(markdown: String): String? {

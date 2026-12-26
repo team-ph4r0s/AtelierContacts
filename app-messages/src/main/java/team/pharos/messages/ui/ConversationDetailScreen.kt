@@ -3,6 +3,7 @@ package team.pharos.messages.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -309,6 +311,35 @@ fun ConversationDetailScreen(
                             haptics.tick()
                             onToggleArchive()
                         },
+                        onSaveAsNote = {
+                            overflowExpanded = false
+                            haptics.tick()
+                            val noteBody = uiState.activeMessages
+                                .asReversed()
+                                .asSequence()
+                                .map { it.body.trim() }
+                                .filter { it.isNotEmpty() }
+                                .take(5)
+                                .toList()
+                                .asReversed()
+                                .joinToString("\n")
+                                .take(1000)
+                            val opened = PharosInteropRouter.createNote(
+                                context,
+                                title = threadTitle,
+                                body = noteBody,
+                                tags = "sms",
+                                label = "Message",
+                                contactRef = threadAddress.takeIf { it.isNotBlank() }
+                            )
+                            if (!opened) {
+                                Toast.makeText(
+                                    context,
+                                    strings.notesNotInstalled,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onRequestBlock = {
                             overflowExpanded = false
                             haptics.warning()
@@ -507,6 +538,7 @@ private fun ConversationOverflowMenu(
     onTogglePin: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleArchive: () -> Unit,
+    onSaveAsNote: () -> Unit,
     onRequestBlock: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -545,6 +577,16 @@ private fun ConversationOverflowMenu(
                 )
             },
             onClick = onToggleArchive
+        )
+        DropdownMenuItem(
+            text = { Text(strings.saveAsNote) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null
+                )
+            },
+            onClick = onSaveAsNote
         )
         HorizontalDivider(
             thickness = HairlineWidth,
@@ -1396,6 +1438,12 @@ private class ConversationStrings(private val isRu: Boolean) {
     val unmute: String = if (isRu) "Включить звук" else "Unmute"
     val archive: String = if (isRu) "В архив" else "Archive"
     val unarchive: String = if (isRu) "Из архива" else "Unarchive"
+    val saveAsNote: String = if (isRu) "Сохранить как заметку" else "Save as note"
+    val notesNotInstalled: String = if (isRu) {
+        "Установите Pharos Notes, чтобы сохранять заметки"
+    } else {
+        "Install Pharos Notes to save notes"
+    }
     val blockSender: String = if (isRu) "Заблокировать" else "Block sender"
     val deleteConversation: String = if (isRu) "Удалить диалог" else "Delete conversation"
     val blockConfirmTitle: String = if (isRu) "Заблокировать отправителя?" else "Block sender?"

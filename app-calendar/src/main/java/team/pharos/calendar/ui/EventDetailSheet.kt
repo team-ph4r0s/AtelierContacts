@@ -105,6 +105,7 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.interop.PharosInteropRouter
 
 private const val SHARED_DIR_NAME = "shared"
 private const val FALLBACK_ICS_BASE_NAME = "event"
@@ -180,6 +181,16 @@ fun EventDetailSheetContent(
     val noMapsMessage = stringResource(R.string.event_detail_no_maps_app)
     val shareChooserTitle = stringResource(R.string.event_detail_share_chooser)
     val shareFailedMessage = stringResource(R.string.event_detail_share_failed)
+    val createNoteLabel = remember(isRu) {
+        if (isRu) "Создать заметку" else "Create note"
+    }
+    val notesNotInstalledMessage = remember(isRu) {
+        if (isRu) {
+            "Установите Pharos Notes, чтобы создавать заметки к событиям"
+        } else {
+            "Install Pharos Notes to create event notes"
+        }
+    }
 
     val schedule = remember(occurrence, displayZone, locale, use24Hour, allDayLabel) {
         formatEventSchedule(occurrence, displayZone, locale, use24Hour, allDayLabel)
@@ -259,6 +270,27 @@ fun EventDetailSheetContent(
         EventActionBar(
             isLocal = isLocal,
             isSharing = isSharing,
+            createNoteLabel = createNoteLabel,
+            onCreateNote = {
+                haptics.tick()
+                val noteBody = buildList {
+                    add(schedule.primaryLine)
+                    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
+                    if (trimmedLocation.isNotEmpty()) add(trimmedLocation)
+                    if (trimmedDescription.isNotEmpty()) add(trimmedDescription)
+                }.joinToString("\n")
+                val opened = PharosInteropRouter.createNote(
+                    context,
+                    title = titleText,
+                    body = noteBody,
+                    tags = "event",
+                    label = "Event",
+                    contactRef = null
+                )
+                if (!opened) {
+                    onShowMessage(notesNotInstalledMessage)
+                }
+            },
             onShare = {
                 if (isSharing) return@EventActionBar
                 haptics.tick()
@@ -759,6 +791,8 @@ private fun AttendeesDetailRow(attendees: List<String>) {
 private fun EventActionBar(
     isLocal: Boolean,
     isSharing: Boolean,
+    createNoteLabel: String,
+    onCreateNote: () -> Unit,
     onShare: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -768,17 +802,45 @@ private fun EventActionBar(
     val buttonPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
     val stackVertically = LocalDensity.current.fontScale >= 1.5f
 
-    if (!isLocal) {
+    val createNoteButton: @Composable (Modifier) -> Unit = { btnModifier ->
         OutlinedButton(
-            onClick = onShare,
-            enabled = !isSharing,
+            onClick = onCreateNote,
             shape = buttonShape,
             contentPadding = buttonPadding,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = ActionButtonMinHeight)
+            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
         ) {
-            ShareButtonContent(isSharing = isSharing)
+            Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                modifier = Modifier.size(ActionIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = createNoteLabel,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    if (!isLocal) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            OutlinedButton(
+                onClick = onShare,
+                enabled = !isSharing,
+                shape = buttonShape,
+                contentPadding = buttonPadding,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ActionButtonMinHeight)
+            ) {
+                ShareButtonContent(isSharing = isSharing)
+            }
+            createNoteButton(Modifier.fillMaxWidth())
         }
         return
     }
@@ -894,6 +956,7 @@ private fun EventActionBar(
                 deleteButton(Modifier.weight(1f))
             }
         }
+        createNoteButton(Modifier.fillMaxWidth())
     }
 }
 
