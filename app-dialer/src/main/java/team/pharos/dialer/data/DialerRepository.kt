@@ -2,31 +2,95 @@ package team.pharos.dialer.data
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.provider.CallLog
 import android.provider.ContactsContract.CommonDataKinds.Note
 import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Data
-import kotlinx.coroutines.CancellationException
+import androidx.core.content.edit
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
-import kotlin.math.abs
+import team.pharos.common.runCatchingCancellable
 
-class DialerRepository(private val resolver: ContentResolver?) {
+class DialerRepository(
+    private val resolver: ContentResolver?,
+    private val dao: PharosDialerDao? = null,
+    private val prefs: SharedPreferences? = null
+) {
+
+    fun getSelectedSimIndex(): Int =
+        (prefs?.getInt(KEY_SELECTED_SIM_INDEX, 0) ?: 0).coerceAtLeast(0)
+
+    fun setSelectedSimIndex(index: Int) {
+        val safeIndex = index.coerceAtLeast(0)
+        prefs?.edit { putInt(KEY_SELECTED_SIM_INDEX, safeIndex) }
+    }
+
+    fun observeRecordingRules(): Flow<List<RecordingRuleEntity>> =
+        dao?.observeRecordingRules() ?: flowOf(emptyList())
+
+    suspend fun getRecordingRules(): List<RecordingRuleEntity> = withContext(Dispatchers.IO) {
+        val dialerDao = dao ?: return@withContext emptyList()
+        runCatchingCancellable { dialerDao.getAllRecordingRules() }.getOrDefault(emptyList())
+    }
+
+    suspend fun upsertRecordingRule(
+        targetNumber: String,
+        action: String,
+        label: String = "",
+        id: Long = 0L
+    ): Long? = withContext(Dispatchers.IO) {
+        val dialerDao = dao ?: return@withContext null
+        val trimmedNumber = targetNumber.trim()
+        if (trimmedNumber.isEmpty() || trimmedNumber.length > MAX_RULE_PHONE_LENGTH) {
+            return@withContext null
+        }
+        val normalizedAction = normalizeRecordingRuleAction(action) ?: return@withContext null
+        val canonicalNumber = CallLogGrouper.phoneGroupKey(trimmedNumber).ifEmpty { trimmedNumber }
+        val cleanLabel = label.trim().take(MAX_RULE_LABEL_LENGTH)
+
+        runCatchingCancellable {
+            val resolvedId = if (id > 0L) {
+                id
+            } else {
+                dialerDao.getAllRecordingRules()
+                    .firstOrNull { CallLogGrouper.phoneGroupKey(it.targetNumber) == canonicalNumber }
+                    ?.id
+                    ?: 0L
+            }
+            dialerDao.upsertRecordingRule(
+                RecordingRuleEntity(
+                    id = resolvedId,
+                    targetNumber = canonicalNumber,
+                    action = normalizedAction,
+                    label = cleanLabel
+                )
+            )
+        }.getOrNull()
+    }
+
+    suspend fun deleteRecordingRule(id: Long): Boolean = withContext(Dispatchers.IO) {
+        val dialerDao = dao ?: return@withContext false
+        if (id <= 0L) return@withContext false
+        runCatchingCancellable { dialerDao.deleteRecordingRule(id) > 0 }.getOrDefault(false)
+    }
+
+    suspend fun clearRecordingRules(): Int = withContext(Dispatchers.IO) {
+        val dialerDao = dao ?: return@withContext 0
+        runCatchingCancellable { dialerDao.clearRecordingRules() }.getOrDefault(0)
+    }
 
     suspend fun loadContactsForDialer(): List<DialerContactInfo> = withContext(Dispatchers.IO) {
         val contentResolver = resolver ?: return@withContext emptyList()
-        try {
+        runCatchingCancellable {
             loadContactsBulk(contentResolver)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            emptyList()
-        } catch (_: Exception) {
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun loadCallLog(
@@ -36,17 +100,11 @@ class DialerRepository(private val resolver: ContentResolver?) {
         val contentResolver = resolver ?: return@withContext emptyList()
         if (limit <= 0) return@withContext emptyList()
 
-        try {
+        runCatchingCancellable {
             val contactLookup = buildContactLookup(loadContactsSafely(contentResolver))
             val recordingIndex = RecordingMatchIndex.from(recordedNumbersOrTimes)
             queryCallLog(contentResolver, limit, contactLookup, recordingIndex)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            emptyList()
-        } catch (_: Exception) {
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun deleteCallLogEntries(ids: List<Long>): Int = withContext(Dispatchers.IO) {
@@ -54,7 +112,7 @@ class DialerRepository(private val resolver: ContentResolver?) {
         val validIds = ids.filter { it > 0L }.distinct()
         if (validIds.isEmpty()) return@withContext 0
 
-        try {
+        runCatchingCancellable {
             var totalDeleted = 0
             for (chunk in validIds.chunked(MAX_SQL_IN_PARAMS)) {
                 val placeholders = chunk.joinToString(",") { "?" }
@@ -67,50 +125,38 @@ class DialerRepository(private val resolver: ContentResolver?) {
                 )
             }
             totalDeleted
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            0
-        } catch (_: Exception) {
-            0
-        }
+        }.getOrDefault(0)
     }
 
-    suspend fun markMissedCallsRead(): Int = withContext(Dispatchers.IO) {
+    suspend fun markMissedCallsRead(): Int =
+        markCallLogTypeRead(CallLog.Calls.MISSED_TYPE)
+
+    suspend fun clearUnreadRejected(): Int =
+        markCallLogTypeRead(CallLog.Calls.REJECTED_TYPE)
+
+    private suspend fun markCallLogTypeRead(callType: Int): Int = withContext(Dispatchers.IO) {
         val contentResolver = resolver ?: return@withContext 0
-        try {
+        runCatchingCancellable {
             val values = ContentValues().apply {
                 put(CallLog.Calls.IS_READ, 1)
                 put(CallLog.Calls.NEW, 0)
             }
             val selection =
                 "${CallLog.Calls.TYPE} = ? AND (${CallLog.Calls.IS_READ} = 0 OR ${CallLog.Calls.NEW} = 1)"
-            val selectionArgs = arrayOf(CallLog.Calls.MISSED_TYPE.toString())
+            val selectionArgs = arrayOf(callType.toString())
             contentResolver.update(
                 CallLog.Calls.CONTENT_URI,
                 values,
                 selection,
                 selectionArgs
             )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            0
-        } catch (_: Exception) {
-            0
-        }
+        }.getOrDefault(0)
     }
 
     private fun loadContactsSafely(contentResolver: ContentResolver): List<DialerContactInfo> =
-        try {
+        runCatchingCancellable {
             loadContactsBulk(contentResolver)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            emptyList()
-        } catch (_: Exception) {
-            emptyList()
-        }
+        }.getOrDefault(emptyList())
 
     private fun loadContactsBulk(contentResolver: ContentResolver): List<DialerContactInfo> {
         val builders = LinkedHashMap<Long, MutableContactBuilder>()
@@ -391,7 +437,19 @@ class DialerRepository(private val resolver: ContentResolver?) {
     companion object {
         const val DEFAULT_CALL_LOG_LIMIT = 300
         const val RECORDING_MATCH_TOLERANCE_MILLIS = 120_000L
+        const val KEY_SELECTED_SIM_INDEX = "selected_sim_index"
+        const val RECORDING_RULE_ACTION_ALLOW = "ALLOW"
+        const val RECORDING_RULE_ACTION_DENY = "DENY"
+        private const val MAX_RULE_PHONE_LENGTH = 64
+        private const val MAX_RULE_LABEL_LENGTH = 80
         private const val MAX_SQL_IN_PARAMS = 400
+
+        fun normalizeRecordingRuleAction(action: String): String? =
+            when (action.trim().uppercase()) {
+                RECORDING_RULE_ACTION_ALLOW -> RECORDING_RULE_ACTION_ALLOW
+                RECORDING_RULE_ACTION_DENY -> RECORDING_RULE_ACTION_DENY
+                else -> null
+            }
 
         private val PHONE_PROJECTION = arrayOf(
             Phone.CONTACT_ID,

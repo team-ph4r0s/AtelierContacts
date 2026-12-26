@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.media.MediaCodecList
 import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -106,23 +108,32 @@ import team.pharos.dialer.R
 import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.recording.PrivilegedTierDetector
 import team.pharos.dialer.recording.RecordingConfig
+import team.pharos.dialer.recording.RecordingFallbackPolicy
 import team.pharos.dialer.recording.RecordingFormat
+import team.pharos.dialer.recording.RecordingSilenceDetector
 import team.pharos.dialer.recording.RecordingTier
+import team.pharos.dialer.recording.RootCaptureStatus
+import team.pharos.dialer.recording.ShizukuBridgeStatus
 import team.pharos.dialer.recording.TierCapabilities
 
-private const val PROBE_SAMPLE_RATE_HZ = 16_000
 private const val PROBE_BYTES_PER_SAMPLE = 2
-private const val PROBE_MIN_BUFFER_BYTES = (PROBE_SAMPLE_RATE_HZ / 5) * PROBE_BYTES_PER_SAMPLE
-private const val PROBE_READ_CHUNK_SHORTS = 800
+private const val PROBE_CHUNKS_PER_SECOND = 20
+private const val PROBE_MIN_CHUNK_SHORTS = 400
 private const val PROBE_TOTAL_DURATION_MS = 10_000L
 private const val PROBE_BAR_COUNT = 28
 private const val PROBE_UI_EMIT_INTERVAL_MS = 100L
 private const val PROBE_POLL_IDLE_DELAY_MS = 15L
+private const val PROBE_MIN_RMS_THRESHOLD = 0.012f
+private const val PROBE_MIN_PEAK_THRESHOLD = 0.035f
+private const val MIME_OPUS = "audio/opus"
+private const val MIME_AAC = "audio/mp4a-latm"
 private const val PCM_MAX_FLOAT = 32_768f
 private const val PCM_MAX_DOUBLE = 32_768.0
 private const val PCM_MIN_SHORT_ABS = 32_768
 private const val DISABLED_SEGMENT_ALPHA = 0.45f
 private const val BASELINE_ALPHA = 0.28f
+private const val WARNING_CONTAINER_ALPHA = 0.12f
+private const val SUCCESS_CONTAINER_ALPHA = 0.12f
 private const val SILENT_TICK_HEIGHT_PX = 3f
 
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
@@ -136,16 +147,18 @@ private val ProbeBarStripHeight = 28.dp
 
 private val RETENTION_OPTIONS_DAYS = listOf(0, 30, 90, 180)
 
+// Ordered to match RecordingFallbackPolicy.DEFAULT_SOURCE_PRIORITY for mic-capable sources.
 private enum class ProbeSource(val audioSource: Int, val durationMs: Long) {
-    VOICE_COMMUNICATION(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 3_334L),
-    VOICE_RECOGNITION(MediaRecorder.AudioSource.VOICE_RECOGNITION, 3_333L),
-    MIC(MediaRecorder.AudioSource.MIC, 3_333L)
+    VOICE_RECOGNITION(RecordingFallbackPolicy.AUDIO_SOURCE_VOICE_RECOGNITION, 3_334L),
+    VOICE_COMMUNICATION(RecordingFallbackPolicy.AUDIO_SOURCE_VOICE_COMMUNICATION, 3_333L),
+    MIC(RecordingFallbackPolicy.AUDIO_SOURCE_MIC, 3_333L)
 }
 
 private enum class ProbeSourceStatus {
     IDLE,
     TESTING,
     DONE,
+    LOW_SIGNAL,
     UNAVAILABLE,
     ERROR,
     CANCELLED
@@ -156,9 +169,28 @@ private data class SourceProbeResult(
     val status: ProbeSourceStatus = ProbeSourceStatus.IDLE,
     val rms: Float = 0f,
     val peak: Float = 0f,
+    val sampleRateHz: Int = 0,
     val totalSamples: Long = 0L,
     val rmsBars: List<Float> = List(PROBE_BAR_COUNT) { 0f },
     val sampledBarCount: Int = 0
+)
+
+private data class FormatProbeOutcome(
+    val requestedFormat: RecordingFormat,
+    val resolvedFormat: RecordingFormat,
+    val fallbackApplied: Boolean
+)
+
+private data class ProbeWinner(
+    val source: ProbeSource,
+    val format: RecordingFormat,
+    val requestedFormat: RecordingFormat,
+    val sampleRateHz: Int,
+    val rms: Float,
+    val peak: Float,
+    val isFallbackSource: Boolean,
+    val isFallbackFormat: Boolean,
+    val isFallbackSampleRate: Boolean
 )
 
 private data class AudioProbeUiState(
@@ -167,7 +199,10 @@ private data class AudioProbeUiState(
     val elapsedMs: Long = 0L,
     val results: Map<ProbeSource, SourceProbeResult> = ProbeSource.entries.associateWith { source ->
         SourceProbeResult(source = source)
-    }
+    },
+    val hasCompletedRun: Boolean = false,
+    val formatOutcome: FormatProbeOutcome? = null,
+    val winner: ProbeWinner? = null
 ) {
     val overallProgress: Float
         get() = (elapsedMs.toFloat() / PROBE_TOTAL_DURATION_MS.toFloat()).coerceIn(0f, 1f)
@@ -210,16 +245,23 @@ fun RecordingDiagnosticScreen(
     val haptics = rememberPharosHaptics()
 
     var capabilities by remember(context) { mutableStateOf(PrivilegedTierDetector.detect(context)) }
+    val isRu = remember(context) { isRussianLocale(context) }
+    val latestPreferredFormat by rememberUpdatedState(config.preferredFormat)
     var probeState by remember { mutableStateOf(AudioProbeUiState()) }
     var permissionDeniedForProbe by remember { mutableStateOf(false) }
     var pendingProbeAfterPermission by remember { mutableStateOf(false) }
-    var probeJob by remember { mutableStateOf<Job?>(null) }
-    val activeAudioRecordRef = remember { AtomicReference<AudioRecord?>(null) }
+    val probeJobRef = remember { AtomicReference<Job?>(null) }
+    val runCounter = remember { AtomicLong(0L) }
+    val recorderGuard = remember { ProbeRecorderGuard() }
 
-    val stopProbe = remember(activeAudioRecordRef) {
+    val stopProbe = remember(recorderGuard, coroutineScope, runCounter, probeJobRef) {
         {
-            probeJob?.cancel()
-            stopAudioRecordSafely(activeAudioRecordRef.get())
+            runCounter.incrementAndGet()
+            recorderGuard.requestCancelCurrent()
+            probeJobRef.getAndSet(null)?.cancel()
+            coroutineScope.launch(Dispatchers.IO) {
+                recorderGuard.stopActiveIfCancelled()
+            }
             probeState = probeState.copy(
                 isRunning = false,
                 activeSource = null,
@@ -234,29 +276,48 @@ fun RecordingDiagnosticScreen(
         }
     }
 
-    val startProbeExecution = remember(context, coroutineScope, activeAudioRecordRef) {
+    val startProbeExecution = remember(context, coroutineScope, recorderGuard, runCounter, probeJobRef) {
         {
-            val previousJob = probeJob
-            stopAudioRecordSafely(activeAudioRecordRef.get())
+            val runId = runCounter.incrementAndGet()
+            recorderGuard.beginRun(runId)
+            val previousJob = probeJobRef.get()
+            previousJob?.cancel()
             permissionDeniedForProbe = false
             val initialResults = ProbeSource.entries.associateWith { source ->
                 SourceProbeResult(source = source)
             }
+            val preferredFormatSnapshot = latestPreferredFormat
             probeState = AudioProbeUiState(
                 isRunning = true,
                 activeSource = ProbeSource.entries.first(),
                 elapsedMs = 0L,
-                results = initialResults
+                results = initialResults,
+                hasCompletedRun = false,
+                formatOutcome = null,
+                winner = null
             )
-            probeJob = coroutineScope.launch {
+            val job = coroutineScope.launch {
+                withContext(Dispatchers.IO) {
+                    recorderGuard.stopActiveIfCancelled()
+                }
                 previousJob?.cancelAndJoin()
-                if (!currentCoroutineContext().isActive) return@launch
+                if (!currentCoroutineContext().isActive || runCounter.get() != runId) {
+                    return@launch
+                }
                 runFullAudioProbe(
                     context = context.applicationContext,
-                    activeAudioRecordRef = activeAudioRecordRef,
-                    onStateUpdate = { next -> probeState = next }
+                    runId = runId,
+                    preferredFormat = preferredFormatSnapshot,
+                    recorderGuard = recorderGuard,
+                    isCurrentRun = { runCounter.get() == runId },
+                    onStateUpdate = { next ->
+                        if (runCounter.get() == runId) {
+                            probeState = next
+                        }
+                    }
                 )
             }
+            probeJobRef.set(job)
         }
     }
 
@@ -308,8 +369,9 @@ fun RecordingDiagnosticScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            probeJob?.cancel()
-            stopAudioRecordSafely(activeAudioRecordRef.get())
+            runCounter.incrementAndGet()
+            recorderGuard.requestCancelCurrent()
+            probeJobRef.getAndSet(null)?.cancel()
         }
     }
 
@@ -344,6 +406,7 @@ fun RecordingDiagnosticScreen(
             item(key = "capabilities") {
                 CapabilitiesSection(
                     capabilities = capabilities,
+                    isRu = isRu,
                     onRequestMicPermission = {
                         haptics.tick()
                         pendingProbeAfterPermission = false
@@ -355,6 +418,7 @@ fun RecordingDiagnosticScreen(
             item(key = "audio_probe") {
                 AudioSourceProbeSection(
                     probeState = probeState,
+                    isRu = isRu,
                     permissionDenied = permissionDeniedForProbe,
                     onStartProbe = {
                         haptics.confirm()
@@ -371,6 +435,7 @@ fun RecordingDiagnosticScreen(
                 EngineAndFormatSection(
                     config = config,
                     capabilities = capabilities,
+                    isRu = isRu,
                     onSelectTier = { tier ->
                         haptics.tick()
                         onUpdateConfig(config.copy(preferredTier = tier))
@@ -422,8 +487,16 @@ fun RecordingDiagnosticScreen(
 @Composable
 private fun CapabilitiesSection(
     capabilities: TierCapabilities,
+    isRu: Boolean,
     onRequestMicPermission: () -> Unit
 ) {
+    val tier2Ready = capabilities.tier2BridgeBundled &&
+        capabilities.tier2ShizukuInstalled &&
+        capabilities.tier2ShizukuPermissionGranted
+    val tier2InstalledNoBridge = capabilities.shizukuStatus == ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED
+    val rootGranted = capabilities.rootCaptureStatus == RootCaptureStatus.CAPTURE_PERMISSION_GRANTED
+    val rootBinaryPresent = capabilities.rootCaptureStatus == RootCaptureStatus.ROOT_BINARY_NO_PERMISSION
+
     val rows = listOf(
         CapabilityRowUi(
             icon = if (capabilities.tier1NativeAvailable) {
@@ -454,76 +527,60 @@ private fun CapabilitiesSection(
             onClick = if (!capabilities.tier1NativeAvailable) onRequestMicPermission else null
         ),
         CapabilityRowUi(
-            icon = if (capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted) {
-                Icons.Rounded.CheckCircleOutline
-            } else if (capabilities.tier2ShizukuInstalled) {
-                Icons.Rounded.WarningAmber
-            } else {
-                Icons.Rounded.ErrorOutline
+            icon = when {
+                tier2Ready -> Icons.Rounded.CheckCircleOutline
+                tier2InstalledNoBridge -> Icons.Rounded.WarningAmber
+                else -> Icons.Rounded.ErrorOutline
             },
-            tint = if (capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted) {
-                PharosTheme.colors.success
-            } else if (capabilities.tier2ShizukuInstalled) {
-                PharosTheme.colors.warning
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+            tint = when {
+                tier2Ready -> PharosTheme.colors.success
+                tier2InstalledNoBridge -> PharosTheme.colors.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             title = stringResource(R.string.rec_diag_tier2_title),
-            subtitle = stringResource(
-                when {
-                    capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted ->
-                        R.string.rec_diag_tier2_authorized
-                    capabilities.tier2ShizukuInstalled ->
-                        R.string.rec_diag_tier2_installed_no_bridge
-                    else ->
-                        R.string.rec_diag_tier2_not_installed
+            subtitle = when {
+                tier2Ready -> stringResource(R.string.rec_diag_tier2_authorized)
+                tier2InstalledNoBridge -> if (isRu) {
+                    "Установлен (опциональный помощник), мост не включён в стандартную сборку"
+                } else {
+                    "Installed (optional helper), bridge not bundled in standard build"
                 }
-            ),
-            statusLabel = stringResource(
-                when {
-                    capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted ->
-                        R.string.rec_diag_status_ready
-                    capabilities.tier2ShizukuInstalled ->
-                        R.string.rec_diag_status_limited
-                    else ->
-                        R.string.rec_diag_status_unavailable
+                else -> if (isRu) {
+                    "Не установлен (опциональный помощник; мост не включён в стандартную сборку)"
+                } else {
+                    "Not installed (optional helper; bridge not bundled in standard build)"
                 }
-            )
+            },
+            statusLabel = when {
+                tier2Ready -> stringResource(R.string.rec_diag_status_ready)
+                tier2InstalledNoBridge -> if (isRu) "Нет моста" else "No bridge"
+                else -> stringResource(R.string.rec_diag_status_unavailable)
+            }
         ),
         CapabilityRowUi(
-            icon = if (capabilities.tier3CaptureAudioOutputGranted) {
-                Icons.Rounded.CheckCircleOutline
-            } else if (capabilities.tier3RootBinaryPresent) {
-                Icons.Rounded.WarningAmber
-            } else {
-                Icons.Rounded.ErrorOutline
+            icon = when {
+                rootGranted -> Icons.Rounded.CheckCircleOutline
+                rootBinaryPresent -> Icons.Rounded.WarningAmber
+                else -> Icons.Rounded.ErrorOutline
             },
-            tint = if (capabilities.tier3CaptureAudioOutputGranted) {
-                PharosTheme.colors.success
-            } else if (capabilities.tier3RootBinaryPresent) {
-                PharosTheme.colors.warning
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+            tint = when {
+                rootGranted -> PharosTheme.colors.success
+                rootBinaryPresent -> PharosTheme.colors.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             title = stringResource(R.string.rec_diag_tier3_title),
             subtitle = stringResource(
                 when {
-                    capabilities.tier3CaptureAudioOutputGranted ->
-                        R.string.rec_diag_tier3_granted
-                    capabilities.tier3RootBinaryPresent ->
-                        R.string.rec_diag_tier3_su_present_no_grant
-                    else ->
-                        R.string.rec_diag_tier3_unavailable
+                    rootGranted -> R.string.rec_diag_tier3_granted
+                    rootBinaryPresent -> R.string.rec_diag_tier3_su_present_no_grant
+                    else -> R.string.rec_diag_tier3_unavailable
                 }
             ),
             statusLabel = stringResource(
                 when {
-                    capabilities.tier3CaptureAudioOutputGranted ->
-                        R.string.rec_diag_status_ready
-                    capabilities.tier3RootBinaryPresent ->
-                        R.string.rec_diag_status_no_grant
-                    else ->
-                        R.string.rec_diag_status_unavailable
+                    rootGranted -> R.string.rec_diag_status_ready
+                    rootBinaryPresent -> R.string.rec_diag_status_no_grant
+                    else -> R.string.rec_diag_status_unavailable
                 }
             )
         )
@@ -558,6 +615,7 @@ private fun CapabilitiesSection(
 @Composable
 private fun AudioSourceProbeSection(
     probeState: AudioProbeUiState,
+    isRu: Boolean,
     permissionDenied: Boolean,
     onStartProbe: () -> Unit,
     onStopProbe: () -> Unit
@@ -577,6 +635,8 @@ private fun AudioSourceProbeSection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            IdleVsInCallLimitationNotice(isRu = isRu)
 
             if (probeState.isRunning) {
                 val activeLabel = probeState.activeSource?.let { sourceLabel(it) }.orEmpty()
@@ -690,9 +750,18 @@ private fun AudioSourceProbeSection(
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
 
+        if (probeState.hasCompletedRun && !probeState.isRunning) {
+            ProbeOutcomeSummaryCard(
+                winner = probeState.winner,
+                formatOutcome = probeState.formatOutcome,
+                isRu = isRu
+            )
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+        }
+
         ProbeSource.entries.forEachIndexed { index, source ->
             val result = probeState.results[source] ?: SourceProbeResult(source = source)
-            ProbeSourceRow(result = result)
+            ProbeSourceRow(result = result, isRu = isRu)
             if (index < ProbeSource.entries.lastIndex) {
                 PharosInsetDivider(startIndent = PharosSpacing.md)
             }
@@ -701,14 +770,190 @@ private fun AudioSourceProbeSection(
 }
 
 @Composable
-private fun ProbeSourceRow(result: SourceProbeResult) {
+private fun IdleVsInCallLimitationNotice(isRu: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ControlShape)
+            .background(PharosTheme.colors.warning.copy(alpha = WARNING_CONTAINER_ALPHA))
+            .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = PharosTheme.colors.warning,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(ButtonIconSize)
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = if (isRu) {
+                    "Тест микрофона в простое — не запись линии вызова"
+                } else {
+                    "Idle microphone test is not call-line capture"
+                },
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (isRu) {
+                    "Эта проверка измеряет только вход микрофона вне звонка. Во время вызова Android и прошивки OEM часто глушат удалённый канал без CAPTURE_AUDIO_OUTPUT — убедитесь коротким тестовым звонком."
+                } else {
+                    "This check measures idle microphone input only. During an active call, Android and OEM firmware often mute the far-end path without CAPTURE_AUDIO_OUTPUT — verify with a short test call."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProbeOutcomeSummaryCard(
+    winner: ProbeWinner?,
+    formatOutcome: FormatProbeOutcome?,
+    isRu: Boolean
+) {
+    val containerColor = if (winner != null) {
+        PharosTheme.colors.success.copy(alpha = SUCCESS_CONTAINER_ALPHA)
+    } else {
+        PharosTheme.colors.warning.copy(alpha = WARNING_CONTAINER_ALPHA)
+    }
+    val accentTint = if (winner != null) {
+        PharosTheme.colors.success
+    } else {
+        PharosTheme.colors.warning
+    }
+    val icon = if (winner != null) {
+        Icons.Rounded.CheckCircleOutline
+    } else {
+        Icons.Rounded.WarningAmber
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
+            .clip(ControlShape)
+            .background(containerColor)
+            .padding(PharosSpacing.sm)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentTint,
+                modifier = Modifier.size(ButtonIconSize)
+            )
+            Text(
+                text = if (winner != null) {
+                    if (isRu) "Выбранная конфигурация (тест в простое)" else "Winning fallback config (idle test)"
+                } else {
+                    if (isRu) "Рабочий сигнал не обнаружен" else "No usable signal detected"
+                },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        if (winner != null) {
+            val sourceText = sourceLabel(winner.source) + if (winner.isFallbackSource) {
+                if (isRu) " (резервный)" else " (fallback)"
+            } else {
+                ""
+            }
+            val formatText = formatDisplayLabel(winner.format) + if (winner.isFallbackFormat) {
+                if (isRu) {
+                    " (вместо ${formatDisplayLabel(winner.requestedFormat)})"
+                } else {
+                    " (fallback from ${formatDisplayLabel(winner.requestedFormat)})"
+                }
+            } else {
+                ""
+            }
+            val sampleRateText = formatSampleRate(winner.sampleRateHz, isRu) + if (winner.isFallbackSampleRate) {
+                if (isRu) " (резервная)" else " (fallback)"
+            } else {
+                ""
+            }
+            Text(
+                text = if (isRu) "Источник: $sourceText" else "Source: $sourceText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (isRu) "Кодек/формат: $formatText" else "Codec/format: $formatText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (isRu) "Частота дискретизации: $sampleRateText" else "Sample rate: $sampleRateText",
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stringResource(
+                    R.string.rec_diag_probe_metrics,
+                    formatLevel(winner.rms),
+                    formatLevel(winner.peak)
+                ),
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Text(
+                text = if (isRu) {
+                    "Ни один источник не превысил порог сигнала (RMS ≥ ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}, пик ≥ ${formatLevel(PROBE_MIN_PEAK_THRESHOLD)}). Говорите громче рядом с микрофоном и повторите проверку."
+                } else {
+                    "No source exceeded the signal threshold (RMS ≥ ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}, Peak ≥ ${formatLevel(PROBE_MIN_PEAK_THRESHOLD)}). Speak closer to the microphone and retry."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (formatOutcome != null) {
+                val codecText = formatDisplayLabel(formatOutcome.resolvedFormat) + if (formatOutcome.fallbackApplied) {
+                    if (isRu) {
+                        " (вместо ${formatDisplayLabel(formatOutcome.requestedFormat)})"
+                    } else {
+                        " (fallback from ${formatDisplayLabel(formatOutcome.requestedFormat)})"
+                    }
+                } else {
+                    ""
+                }
+                Text(
+                    text = if (isRu) "Цепочка кодеков: $codecText" else "Codec fallback: $codecText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProbeSourceRow(
+    result: SourceProbeResult,
+    isRu: Boolean
+) {
+    val isSilent = result.totalSamples == 0L || result.peak <= 0f
     val statusText = when (result.status) {
         ProbeSourceStatus.IDLE -> stringResource(R.string.rec_diag_probe_status_idle)
         ProbeSourceStatus.TESTING -> stringResource(R.string.rec_diag_probe_status_testing)
-        ProbeSourceStatus.DONE -> if (result.totalSamples == 0L || result.peak <= 0f) {
+        ProbeSourceStatus.DONE -> stringResource(R.string.rec_diag_probe_status_done)
+        ProbeSourceStatus.LOW_SIGNAL -> if (isSilent) {
             stringResource(R.string.rec_diag_probe_status_silent)
+        } else if (isRu) {
+            "Шум/тихо"
         } else {
-            stringResource(R.string.rec_diag_probe_status_done)
+            "Noise floor"
         }
         ProbeSourceStatus.UNAVAILABLE -> stringResource(R.string.rec_diag_probe_status_unavailable)
         ProbeSourceStatus.ERROR -> stringResource(R.string.rec_diag_probe_status_error)
@@ -717,11 +962,8 @@ private fun ProbeSourceRow(result: SourceProbeResult) {
 
     val statusColor = when (result.status) {
         ProbeSourceStatus.TESTING -> PharosTheme.colors.accentInk
-        ProbeSourceStatus.DONE -> if (result.totalSamples == 0L || result.peak <= 0f) {
-            PharosTheme.colors.warning
-        } else {
-            PharosTheme.colors.success
-        }
+        ProbeSourceStatus.DONE -> PharosTheme.colors.success
+        ProbeSourceStatus.LOW_SIGNAL -> PharosTheme.colors.warning
         ProbeSourceStatus.UNAVAILABLE,
         ProbeSourceStatus.ERROR -> PharosTheme.colors.danger
         ProbeSourceStatus.IDLE,
@@ -731,17 +973,34 @@ private fun ProbeSourceRow(result: SourceProbeResult) {
     val barColor = when (result.status) {
         ProbeSourceStatus.TESTING -> MaterialTheme.colorScheme.primary
         ProbeSourceStatus.DONE -> PharosTheme.colors.success
+        ProbeSourceStatus.LOW_SIGNAL -> PharosTheme.colors.warning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val rateSuffix = if (result.sampleRateHz > 0) {
+        " · ${formatSampleRate(result.sampleRateHz, isRu)}"
+    } else {
+        ""
+    }
     val metricsText = when {
-        result.totalSamples > 0L -> stringResource(
-            R.string.rec_diag_probe_metrics,
-            formatLevel(result.rms),
-            formatLevel(result.peak)
-        )
-        result.status == ProbeSourceStatus.DONE ->
-            stringResource(R.string.rec_diag_probe_no_samples)
+        result.totalSamples > 0L -> {
+            val base = stringResource(
+                R.string.rec_diag_probe_metrics,
+                formatLevel(result.rms),
+                formatLevel(result.peak)
+            )
+            val floorNote = if (result.status == ProbeSourceStatus.LOW_SIGNAL) {
+                if (isRu) " · ниже порога ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}"
+                else " · below ${formatLevel(PROBE_MIN_RMS_THRESHOLD)} floor"
+            } else {
+                ""
+            }
+            base + rateSuffix + floorNote
+        }
+        result.status == ProbeSourceStatus.LOW_SIGNAL ->
+            stringResource(R.string.rec_diag_probe_no_samples) + rateSuffix
+        result.status == ProbeSourceStatus.TESTING && result.sampleRateHz > 0 ->
+            formatSampleRate(result.sampleRateHz, isRu)
         else ->
             stringResource(R.string.rec_diag_probe_no_signal_yet)
     }
@@ -859,10 +1118,13 @@ private fun MeasuredRmsBarStrip(
 private fun EngineAndFormatSection(
     config: RecordingConfig,
     capabilities: TierCapabilities,
+    isRu: Boolean,
     onSelectTier: (RecordingTier) -> Unit,
     onSelectFormat: (RecordingFormat) -> Unit
 ) {
-    val tier2Supported = capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted
+    val tier2Supported = capabilities.tier2BridgeBundled &&
+        capabilities.tier2ShizukuInstalled &&
+        capabilities.tier2ShizukuPermissionGranted
     val tier3Supported = capabilities.tier3CaptureAudioOutputGranted
     val effectiveTier = remember(config.preferredTier, capabilities) {
         PrivilegedTierDetector.resolveEffectiveTier(config.preferredTier, capabilities)
@@ -907,7 +1169,11 @@ private fun EngineAndFormatSection(
     val tierNote = if (config.preferredTier != effectiveTier) {
         stringResource(R.string.rec_diag_tier_fallback_note, tierShortLabel(effectiveTier))
     } else if (!tier2Supported || !tier3Supported) {
-        stringResource(R.string.rec_diag_tier_restricted_note)
+        if (isRu) {
+            "Мост Shizuku не включён в стандартную сборку; запись линии требует системного разрешения CAPTURE_AUDIO_OUTPUT."
+        } else {
+            "Shizuku bridge is not bundled in the standard build; call-line capture requires system CAPTURE_AUDIO_OUTPUT permission."
+        }
     } else {
         null
     }
@@ -1214,19 +1480,199 @@ private fun tierShortLabel(tier: RecordingTier): String = when (tier) {
 private fun formatLevel(value: Float): String =
     String.format(Locale.ROOT, "%.3f", value.coerceIn(0f, 1f))
 
+private fun formatSampleRate(sampleRateHz: Int, isRu: Boolean): String =
+    if (isRu) "$sampleRateHz Гц" else "$sampleRateHz Hz"
+
+private fun formatDisplayLabel(format: RecordingFormat): String = when (format) {
+    RecordingFormat.OPUS -> "Opus (OGG)"
+    RecordingFormat.M4A -> "M4A (AAC)"
+    RecordingFormat.WAV -> "WAV (PCM)"
+}
+
+private fun isRussianLocale(context: Context): Boolean {
+    val locale: Locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        context.resources.configuration.locales.get(0) ?: Locale.getDefault()
+    } else {
+        @Suppress("DEPRECATION")
+        context.resources.configuration.locale ?: Locale.getDefault()
+    }
+    return locale.language.equals("ru", ignoreCase = true)
+}
+
+private fun hasUsableSignal(
+    totalSamples: Long,
+    rms: Float,
+    peak: Float
+): Boolean {
+    val minRms = maxOf(PROBE_MIN_RMS_THRESHOLD, RecordingSilenceDetector.DEFAULT_SILENCE_THRESHOLD)
+    return totalSamples > 0L &&
+        rms.isFinite() &&
+        peak.isFinite() &&
+        rms >= minRms &&
+        peak >= PROBE_MIN_PEAK_THRESHOLD
+}
+
+private fun isEncoderAvailable(mimeType: String, minApi: Int): Boolean = runCatching {
+    if (Build.VERSION.SDK_INT < minApi) return@runCatching false
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+        info.isEncoder && info.supportedTypes.any { type ->
+            type.equals(mimeType, ignoreCase = true)
+        }
+    }
+}.getOrDefault(false)
+
+private fun resolveFormatProbeOutcome(preferredFormat: RecordingFormat): FormatProbeOutcome {
+    val opusSupported = isEncoderAvailable(MIME_OPUS, minApi = Build.VERSION_CODES.Q)
+    val aacSupported = isEncoderAvailable(MIME_AAC, minApi = Build.VERSION_CODES.BASE)
+    val chain = RecordingFallbackPolicy.buildFormatFallbackChain(
+        preferred = preferredFormat,
+        sdkInt = Build.VERSION.SDK_INT,
+        opusSupported = opusSupported
+    )
+    val resolved = chain.firstOrNull { candidate ->
+        when (candidate) {
+            RecordingFormat.OPUS -> opusSupported
+            RecordingFormat.M4A -> aacSupported
+            RecordingFormat.WAV -> true
+        }
+    } ?: RecordingFormat.WAV
+    return FormatProbeOutcome(
+        requestedFormat = preferredFormat,
+        resolvedFormat = resolved,
+        fallbackApplied = resolved != preferredFormat
+    )
+}
+
+private fun selectWinningSource(results: Collection<SourceProbeResult>): SourceProbeResult? =
+    results
+        .filter { result ->
+            result.status == ProbeSourceStatus.DONE &&
+                hasUsableSignal(result.totalSamples, result.rms, result.peak)
+        }
+        .maxWithOrNull(
+            compareBy<SourceProbeResult> { it.rms }
+                .thenBy { it.peak }
+                .thenByDescending { ProbeSource.entries.indexOf(it.source) }
+        )
+
+private class ProbeRecorderGuard {
+    private val lock = Any()
+    private var currentRunId: Long = 0L
+    private var cancelledUpToRunId: Long = 0L
+    private var guardedRecord: GuardedRecord? = null
+
+    private class GuardedRecord(
+        val runId: Long,
+        val record: AudioRecord,
+        var released: Boolean = false
+    )
+
+    fun beginRun(runId: Long) {
+        synchronized(lock) {
+            if (runId > currentRunId) {
+                cancelledUpToRunId = maxOf(cancelledUpToRunId, currentRunId)
+                currentRunId = runId
+            }
+        }
+    }
+
+    fun requestCancelCurrent() {
+        synchronized(lock) {
+            cancelledUpToRunId = maxOf(cancelledUpToRunId, currentRunId)
+        }
+    }
+
+    fun isCancelled(runId: Long): Boolean = synchronized(lock) {
+        runId <= cancelledUpToRunId
+    }
+
+    fun attach(runId: Long, record: AudioRecord): AudioRecord? {
+        val accepted = synchronized(lock) {
+            if (runId <= cancelledUpToRunId) {
+                false
+            } else {
+                guardedRecord = GuardedRecord(runId = runId, record = record)
+                true
+            }
+        }
+        if (!accepted) {
+            releaseRecordQuietly(record)
+            return null
+        }
+        return record
+    }
+
+    fun stopActiveIfCancelled() {
+        synchronized(lock) {
+            val active = guardedRecord ?: return
+            if (!active.released && active.runId <= cancelledUpToRunId) {
+                stopRecordQuietly(active.record)
+            }
+        }
+    }
+
+    fun detachAndRelease(record: AudioRecord) {
+        synchronized(lock) {
+            val active = guardedRecord
+            if (active != null && active.record === record) {
+                if (!active.released) {
+                    active.released = true
+                    stopRecordQuietly(active.record)
+                    runCatching { active.record.release() }
+                }
+                guardedRecord = null
+            }
+        }
+    }
+
+    fun releaseUnattached(record: AudioRecord) {
+        releaseRecordQuietly(record)
+    }
+
+    private fun stopRecordQuietly(record: AudioRecord) {
+        runCatching {
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                record.stop()
+            }
+        }
+    }
+
+    private fun releaseRecordQuietly(record: AudioRecord) {
+        stopRecordQuietly(record)
+        runCatching { record.release() }
+    }
+}
+
 private suspend fun runFullAudioProbe(
     context: Context,
-    activeAudioRecordRef: AtomicReference<AudioRecord?>,
+    runId: Long,
+    preferredFormat: RecordingFormat,
+    recorderGuard: ProbeRecorderGuard,
+    isCurrentRun: () -> Boolean,
     onStateUpdate: (AudioProbeUiState) -> Unit
 ) {
     val resultsMap = ProbeSource.entries.associateWith { source ->
         SourceProbeResult(source = source)
     }.toMutableMap()
     val probeStartMs = SystemClock.elapsedRealtime()
+    val supportedRates = withContext(Dispatchers.IO) {
+        RecordingFallbackPolicy.selectSupportedSampleRates(
+            candidates = RecordingFallbackPolicy.SAMPLE_RATE_PRIORITY
+        ) { candidateRate ->
+            AudioRecord.getMinBufferSize(
+                candidateRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+        }
+    }
+    val formatOutcome = withContext(Dispatchers.IO) {
+        resolveFormatProbeOutcome(preferredFormat)
+    }
 
     try {
         for (source in ProbeSource.entries) {
-            if (!currentCoroutineContext().isActive) break
+            if (!currentCoroutineContext().isActive || recorderGuard.isCancelled(runId)) break
 
             val elapsedBefore = (SystemClock.elapsedRealtime() - probeStartMs)
                 .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
@@ -1234,32 +1680,38 @@ private suspend fun runFullAudioProbe(
                 source = source,
                 status = ProbeSourceStatus.TESTING
             )
-            onStateUpdate(
-                AudioProbeUiState(
-                    isRunning = true,
-                    activeSource = source,
-                    elapsedMs = elapsedBefore,
-                    results = resultsMap.toMap()
+            if (isCurrentRun()) {
+                onStateUpdate(
+                    AudioProbeUiState(
+                        isRunning = true,
+                        activeSource = source,
+                        elapsedMs = elapsedBefore,
+                        results = resultsMap.toMap()
+                    )
                 )
-            )
+            }
 
             val sourceResult = withContext(Dispatchers.IO) {
                 measureAudioSource(
                     context = context,
                     source = source,
-                    activeAudioRecordRef = activeAudioRecordRef,
+                    runId = runId,
+                    supportedSampleRates = supportedRates,
+                    recorderGuard = recorderGuard,
                     onProgress = { partial ->
-                        val totalElapsed = (SystemClock.elapsedRealtime() - probeStartMs)
-                            .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
-                        resultsMap[source] = partial
-                        onStateUpdate(
-                            AudioProbeUiState(
-                                isRunning = true,
-                                activeSource = source,
-                                elapsedMs = totalElapsed,
-                                results = resultsMap.toMap()
+                        if (isCurrentRun()) {
+                            val totalElapsed = (SystemClock.elapsedRealtime() - probeStartMs)
+                                .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
+                            resultsMap[source] = partial
+                            onStateUpdate(
+                                AudioProbeUiState(
+                                    isRunning = true,
+                                    activeSource = source,
+                                    elapsedMs = totalElapsed,
+                                    results = resultsMap.toMap()
+                                )
                             )
-                        )
+                        }
                     }
                 )
             }
@@ -1267,44 +1719,76 @@ private suspend fun runFullAudioProbe(
             resultsMap[source] = sourceResult
             val elapsedAfter = (SystemClock.elapsedRealtime() - probeStartMs)
                 .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
-            onStateUpdate(
-                AudioProbeUiState(
-                    isRunning = true,
-                    activeSource = source,
-                    elapsedMs = elapsedAfter,
-                    results = resultsMap.toMap()
+            if (isCurrentRun()) {
+                onStateUpdate(
+                    AudioProbeUiState(
+                        isRunning = true,
+                        activeSource = source,
+                        elapsedMs = elapsedAfter,
+                        results = resultsMap.toMap()
+                    )
                 )
-            )
+            }
+        }
+
+        if (!currentCoroutineContext().isActive || recorderGuard.isCancelled(runId)) {
+            throw CancellationException("Audio probe cancelled")
         }
 
         val finalElapsed = (SystemClock.elapsedRealtime() - probeStartMs)
             .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
-        onStateUpdate(
-            AudioProbeUiState(
-                isRunning = false,
-                activeSource = null,
-                elapsedMs = finalElapsed,
-                results = resultsMap.toMap()
+        val winningSourceResult = selectWinningSource(resultsMap.values)
+        val topPrioritySource = ProbeSource.entries.first()
+        val topPriorityRate = RecordingFallbackPolicy.SAMPLE_RATE_PRIORITY.first()
+        val winner = winningSourceResult?.let { result ->
+            ProbeWinner(
+                source = result.source,
+                format = formatOutcome.resolvedFormat,
+                requestedFormat = formatOutcome.requestedFormat,
+                sampleRateHz = result.sampleRateHz,
+                rms = result.rms,
+                peak = result.peak,
+                isFallbackSource = result.source != topPrioritySource,
+                isFallbackFormat = formatOutcome.fallbackApplied,
+                isFallbackSampleRate = result.sampleRateHz != topPriorityRate
             )
-        )
-    } catch (ce: CancellationException) {
-        val cancelledElapsed = (SystemClock.elapsedRealtime() - probeStartMs)
-            .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
-        val cancelledMap = resultsMap.mapValues { (_, result) ->
-            if (result.status == ProbeSourceStatus.TESTING) {
-                result.copy(status = ProbeSourceStatus.CANCELLED)
-            } else {
-                result
-            }
         }
-        onStateUpdate(
-            AudioProbeUiState(
-                isRunning = false,
-                activeSource = null,
-                elapsedMs = cancelledElapsed,
-                results = cancelledMap
+        if (isCurrentRun()) {
+            onStateUpdate(
+                AudioProbeUiState(
+                    isRunning = false,
+                    activeSource = null,
+                    elapsedMs = finalElapsed,
+                    results = resultsMap.toMap(),
+                    hasCompletedRun = true,
+                    formatOutcome = formatOutcome,
+                    winner = winner
+                )
             )
-        )
+        }
+    } catch (ce: CancellationException) {
+        if (isCurrentRun()) {
+            val cancelledElapsed = (SystemClock.elapsedRealtime() - probeStartMs)
+                .coerceIn(0L, PROBE_TOTAL_DURATION_MS)
+            val cancelledMap = resultsMap.mapValues { (_, result) ->
+                if (result.status == ProbeSourceStatus.TESTING) {
+                    result.copy(status = ProbeSourceStatus.CANCELLED)
+                } else {
+                    result
+                }
+            }
+            onStateUpdate(
+                AudioProbeUiState(
+                    isRunning = false,
+                    activeSource = null,
+                    elapsedMs = cancelledElapsed,
+                    results = cancelledMap,
+                    hasCompletedRun = false,
+                    formatOutcome = null,
+                    winner = null
+                )
+            )
+        }
         throw ce
     }
 }
@@ -1313,7 +1797,9 @@ private suspend fun runFullAudioProbe(
 private suspend fun measureAudioSource(
     context: Context,
     source: ProbeSource,
-    activeAudioRecordRef: AtomicReference<AudioRecord?>,
+    runId: Long,
+    supportedSampleRates: List<Int>,
+    recorderGuard: ProbeRecorderGuard,
     onProgress: suspend (SourceProbeResult) -> Unit
 ): SourceProbeResult {
     val hasPermission = ContextCompat.checkSelfPermission(
@@ -1324,38 +1810,67 @@ private suspend fun measureAudioSource(
         return SourceProbeResult(source = source, status = ProbeSourceStatus.UNAVAILABLE)
     }
 
-    val minBufferBytes = AudioRecord.getMinBufferSize(
-        PROBE_SAMPLE_RATE_HZ,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT
-    )
-    if (minBufferBytes <= 0) {
+    if (supportedSampleRates.isEmpty()) {
         return SourceProbeResult(source = source, status = ProbeSourceStatus.UNAVAILABLE)
     }
 
-    val rawBufferBytes = maxOf(minBufferBytes * 2, PROBE_MIN_BUFFER_BYTES)
-    val alignedBufferBytes = if (rawBufferBytes % 2 == 0) rawBufferBytes else rawBufferBytes + 1
+    var audioRecord: AudioRecord? = null
+    var actualSampleRateHz = 0
+    for (candidateRate in supportedSampleRates) {
+        if (!currentCoroutineContext().isActive || recorderGuard.isCancelled(runId)) {
+            return SourceProbeResult(source = source, status = ProbeSourceStatus.CANCELLED)
+        }
 
-    val audioRecord = runCatching {
-        AudioRecord(
-            source.audioSource,
-            PROBE_SAMPLE_RATE_HZ,
+        val minBufferBytes = AudioRecord.getMinBufferSize(
+            candidateRate,
             AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            alignedBufferBytes
+            AudioFormat.ENCODING_PCM_16BIT
         )
-    }.getOrNull() ?: return SourceProbeResult(
-        source = source,
-        status = ProbeSourceStatus.UNAVAILABLE
-    )
+        if (minBufferBytes <= 0) continue
 
-    if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-        releaseAudioRecordSafely(audioRecord)
-        return SourceProbeResult(source = source, status = ProbeSourceStatus.UNAVAILABLE)
+        val minTargetBytes = (candidateRate / 5) * PROBE_BYTES_PER_SAMPLE
+        val rawBufferBytes = maxOf(minBufferBytes * 2, minTargetBytes)
+        val alignedBufferBytes = if (rawBufferBytes % 2 == 0) rawBufferBytes else rawBufferBytes + 1
+
+        val candidate = runCatching {
+            AudioRecord(
+                source.audioSource,
+                candidateRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                alignedBufferBytes
+            )
+        }.getOrNull() ?: continue
+
+        if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+            recorderGuard.releaseUnattached(candidate)
+            continue
+        }
+
+        val attached = recorderGuard.attach(runId, candidate)
+            ?: return SourceProbeResult(source = source, status = ProbeSourceStatus.CANCELLED)
+
+        val started = runCatching {
+            attached.startRecording()
+            attached.recordingState == AudioRecord.RECORDSTATE_RECORDING
+        }.getOrDefault(false)
+
+        if (!started) {
+            recorderGuard.detachAndRelease(attached)
+            continue
+        }
+
+        audioRecord = attached
+        actualSampleRateHz = attached.sampleRate.takeIf { it > 0 } ?: candidateRate
+        break
     }
 
-    activeAudioRecordRef.set(audioRecord)
-    val shortBuffer = ShortArray(PROBE_READ_CHUNK_SHORTS)
+    val activeRecord = audioRecord
+        ?: return SourceProbeResult(source = source, status = ProbeSourceStatus.UNAVAILABLE)
+
+    val chunkShorts = (actualSampleRateHz / PROBE_CHUNKS_PER_SECOND)
+        .coerceAtLeast(PROBE_MIN_CHUNK_SHORTS)
+    val shortBuffer = ShortArray(chunkShorts)
     val barPeaks = FloatArray(PROBE_BAR_COUNT)
     var sampledBarCount = 0
     var totalSamples = 0L
@@ -1364,27 +1879,22 @@ private suspend fun measureAudioSource(
     var encounteredReadError = false
 
     try {
-        if (!currentCoroutineContext().isActive) {
-            return SourceProbeResult(source = source, status = ProbeSourceStatus.CANCELLED)
-        }
-
-        val started = runCatching {
-            audioRecord.startRecording()
-            audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        }.getOrDefault(false)
-
-        if (!started) {
-            return SourceProbeResult(source = source, status = ProbeSourceStatus.UNAVAILABLE)
+        if (!currentCoroutineContext().isActive || recorderGuard.isCancelled(runId)) {
+            return SourceProbeResult(
+                source = source,
+                status = ProbeSourceStatus.CANCELLED,
+                sampleRateHz = actualSampleRateHz
+            )
         }
 
         val startMs = SystemClock.elapsedRealtime()
         var lastEmitMs = startMs
 
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && !recorderGuard.isCancelled(runId)) {
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             if (elapsedMs >= source.durationMs) break
 
-            val readCount = audioRecord.read(
+            val readCount = activeRecord.read(
                 shortBuffer,
                 0,
                 shortBuffer.size,
@@ -1441,6 +1951,7 @@ private suspend fun measureAudioSource(
                     status = ProbeSourceStatus.TESTING,
                     rms = currentRms,
                     peak = overallPeak.coerceIn(0f, 1f),
+                    sampleRateHz = actualSampleRateHz,
                     totalSamples = totalSamples,
                     rmsBars = barPeaks.toList(),
                     sampledBarCount = sampledBarCount
@@ -1451,17 +1962,32 @@ private suspend fun measureAudioSource(
             }
         }
 
+        if (!currentCoroutineContext().isActive || recorderGuard.isCancelled(runId)) {
+            return SourceProbeResult(
+                source = source,
+                status = ProbeSourceStatus.CANCELLED,
+                rms = computeCumulativeRms(totalSumSquares, totalSamples),
+                peak = overallPeak.coerceIn(0f, 1f),
+                sampleRateHz = actualSampleRateHz,
+                totalSamples = totalSamples,
+                rmsBars = barPeaks.toList(),
+                sampledBarCount = sampledBarCount
+            )
+        }
+
         val finalRms = computeCumulativeRms(totalSumSquares, totalSamples)
-        val finalStatus = if (encounteredReadError) {
-            ProbeSourceStatus.ERROR
-        } else {
-            ProbeSourceStatus.DONE
+        val finalPeak = overallPeak.coerceIn(0f, 1f)
+        val finalStatus = when {
+            encounteredReadError -> ProbeSourceStatus.ERROR
+            hasUsableSignal(totalSamples, finalRms, finalPeak) -> ProbeSourceStatus.DONE
+            else -> ProbeSourceStatus.LOW_SIGNAL
         }
         return SourceProbeResult(
             source = source,
             status = finalStatus,
             rms = finalRms,
-            peak = overallPeak.coerceIn(0f, 1f),
+            peak = finalPeak,
+            sampleRateHz = actualSampleRateHz,
             totalSamples = totalSamples,
             rmsBars = barPeaks.toList(),
             sampledBarCount = sampledBarCount
@@ -1474,13 +2000,13 @@ private suspend fun measureAudioSource(
             status = ProbeSourceStatus.ERROR,
             rms = computeCumulativeRms(totalSumSquares, totalSamples),
             peak = overallPeak.coerceIn(0f, 1f),
+            sampleRateHz = actualSampleRateHz,
             totalSamples = totalSamples,
             rmsBars = barPeaks.toList(),
             sampledBarCount = sampledBarCount
         )
     } finally {
-        activeAudioRecordRef.compareAndSet(audioRecord, null)
-        releaseAudioRecordSafely(audioRecord)
+        recorderGuard.detachAndRelease(activeRecord)
     }
 }
 
@@ -1489,21 +2015,4 @@ private fun computeCumulativeRms(sumSquares: Double, sampleCount: Long): Float {
     return (sqrt(sumSquares / sampleCount) / PCM_MAX_DOUBLE)
         .toFloat()
         .coerceIn(0f, 1f)
-}
-
-private fun stopAudioRecordSafely(audioRecord: AudioRecord?) {
-    if (audioRecord == null) return
-    runCatching {
-        if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-            audioRecord.stop()
-        }
-    }
-}
-
-private fun releaseAudioRecordSafely(audioRecord: AudioRecord?) {
-    if (audioRecord == null) return
-    stopAudioRecordSafely(audioRecord)
-    runCatching {
-        audioRecord.release()
-    }
 }

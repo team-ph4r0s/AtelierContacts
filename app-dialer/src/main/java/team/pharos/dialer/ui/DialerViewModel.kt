@@ -11,6 +11,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,9 +20,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import team.pharos.common.PhoneNormalizer
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.dialer.R
 import team.pharos.dialer.data.BlocklistCodec
 import team.pharos.dialer.data.BlocklistRuleEntity
@@ -33,6 +39,7 @@ import team.pharos.dialer.data.DialerBackupPayload
 import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.data.DialerSyncController
 import team.pharos.dialer.data.PharosDialerDatabase
+import team.pharos.dialer.data.RecordingRuleEntity
 import team.pharos.dialer.data.SpeedDialEntity
 import team.pharos.dialer.recording.CallRecordingManager
 import team.pharos.dialer.recording.EncryptedRecordingStore
@@ -49,22 +56,35 @@ import team.pharos.sync.ui.SyncSetupUiState
 
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
-    private val repository = DialerRepository(appContext.contentResolver)
     private val dao = PharosDialerDatabase.getInstance(appContext).dialerDao()
-    private val recordingManager = CallRecordingManager.getInstance(application)
-    private val recordingStore = EncryptedRecordingStore(application)
-    val syncController = DialerSyncController(application)
     private val prefs = appContext.getSharedPreferences(
         PharosCallScreeningService.PREFS_NAME,
         Context.MODE_PRIVATE
     )
+    private val repository = DialerRepository(appContext.contentResolver, dao, prefs)
+    private val recordingManager = CallRecordingManager.getInstance(application)
+    private val recordingStore = EncryptedRecordingStore(application)
+    val syncController = DialerSyncController(application)
     private val supportPrefs = appContext.getSharedPreferences(
         SUPPORT_PREFS_NAME,
         Context.MODE_PRIVATE
     )
 
+    private val placeCallGuard = IdempotentActionGuard()
+    private val lastCallLaunchedAtNs = AtomicLong(0L)
+    private val blocklistMutationGuard = KeyedActionGuard<String>()
+    private val deleteCallLogGuard = KeyedActionGuard<String>()
+    private val clearRejectedGuard = IdempotentActionGuard()
+    private val toggleRecordingStarGuard = KeyedActionGuard<Long>()
+    private val syncGuard = IdempotentActionGuard()
+    private val recordingConfigGuard = IdempotentActionGuard()
+    private val purgeExpiredGuard = IdempotentActionGuard()
+    private val pendingPurgeAfterCurrent = AtomicBoolean(false)
+    private val recordingRuleGuard = KeyedActionGuard<String>()
+
     private val _uiState = MutableStateFlow(
         DialerUiState(
+            selectedSimIndex = repository.getSelectedSimIndex(),
             hasContactsPermission = hasPermission(Manifest.permission.READ_CONTACTS),
             hasCallLogPermission = hasPermission(Manifest.permission.READ_CALL_LOG)
         )
@@ -73,6 +93,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _blocklistRules = MutableStateFlow<List<BlocklistRuleEntity>>(emptyList())
     val blocklistRules: StateFlow<List<BlocklistRuleEntity>> = _blocklistRules.asStateFlow()
+
+    private val _recordingRules = MutableStateFlow<List<RecordingRuleEntity>>(emptyList())
+    val recordingRules: StateFlow<List<RecordingRuleEntity>> = _recordingRules.asStateFlow()
 
     private val _blockHiddenNumbers = MutableStateFlow(
         prefs.getBoolean(PharosCallScreeningService.KEY_BLOCK_HIDDEN_NUMBERS, false)
@@ -100,12 +123,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var refreshJob: Job? = null
     private var t9Job: Job? = null
     private var recordingsReloadJob: Job? = null
+    private var purgeExpiredJob: Job? = null
 
     init {
         recordLaunchAndEvaluateSupportBanner()
         observeSpeedDials()
         observeRecordings()
         observeBlocklistRules()
+        observeRecordingRules()
         observeAuditEntries()
         refreshSyncSetupState()
         refreshAll()
@@ -113,6 +138,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectTab(tab: PharosDialerTab) {
         _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun setRecordingsFilterPhone(phone: String?) {
+        val normalized = phone?.trim()?.takeIf { it.isNotEmpty() }
+        _uiState.update { it.copy(recordingsFilterPhone = normalized) }
+    }
+
+    fun clearRecordingsFilterPhone() {
+        _uiState.update { it.copy(recordingsFilterPhone = null) }
     }
 
     fun updatePermissions(hasContacts: Boolean, hasCallLog: Boolean) {
@@ -156,14 +190,15 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             val latestInput = _uiState.value.dialInput
             val latestFilter = _uiState.value.callLogFilter
             val latestQuery = _uiState.value.callLogQuery
-            val (grouped, missedCount, t9Matches) = withContext(Dispatchers.Default) {
-                Triple(
+            val (grouped, missedCount, rejectedCount, t9Matches) = withContext(Dispatchers.Default) {
+                Quadruple(
                     CallLogGrouper.group(
                         entries = callLog,
                         filter = latestFilter,
                         query = latestQuery
                     ),
                     countUnreadMissed(callLog),
+                    countUnreadRejected(callLog),
                     if (latestInput.isBlank()) {
                         emptyList()
                     } else {
@@ -176,7 +211,12 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val boundedSimIndex = if (simAccounts.isEmpty()) {
                     0
                 } else {
-                    state.selectedSimIndex.coerceIn(0, simAccounts.lastIndex)
+                    val candidate = if (state.simAccounts.isEmpty()) {
+                        repository.getSelectedSimIndex()
+                    } else {
+                        state.selectedSimIndex
+                    }
+                    candidate.coerceIn(0, simAccounts.lastIndex)
                 }
                 state.copy(
                     isDefaultDialer = isDefault,
@@ -186,6 +226,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     callLog = callLog,
                     groupedCallLog = grouped,
                     missedCount = missedCount,
+                    unreadRejectedCount = rejectedCount,
                     t9Matches = t9Matches,
                     isLoading = false
                 )
@@ -221,14 +262,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectSimIndex(index: Int) {
-        _uiState.update { state ->
-            val bounded = if (state.simAccounts.isEmpty()) {
-                0
-            } else {
-                index.coerceIn(0, state.simAccounts.lastIndex)
-            }
-            state.copy(selectedSimIndex = bounded)
+        val state = _uiState.value
+        val bounded = if (state.simAccounts.isEmpty()) {
+            0
+        } else {
+            index.coerceIn(0, state.simAccounts.lastIndex)
         }
+        repository.setSelectedSimIndex(bounded)
+        _uiState.update { it.copy(selectedSimIndex = bounded) }
     }
 
     fun selectCallLogFilter(filter: CallLogFilter) {
@@ -266,17 +307,26 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
             return
         }
-        val state = _uiState.value
-        val selectedSim = simOverride ?: state.simAccounts.getOrNull(state.selectedSimIndex)
-        val launched = DefaultDialerHelper.placeCall(
-            context = appContext,
-            rawNumber = number,
-            phoneAccountHandle = selectedSim?.handle
-        )
-        if (!launched) {
-            postSnackbar(
-                if (isRussianLocale()) "Не удалось совершить вызов" else "Unable to place call"
+        placeCallGuard.runOrSkip {
+            val nowNs = System.nanoTime()
+            val lastNs = lastCallLaunchedAtNs.get()
+            if (lastNs != 0L && (nowNs - lastNs) in 0L until PLACE_CALL_DEBOUNCE_NS) {
+                return@runOrSkip
+            }
+            val state = _uiState.value
+            val selectedSim = simOverride ?: state.simAccounts.getOrNull(state.selectedSimIndex)
+            val launched = DefaultDialerHelper.placeCall(
+                context = appContext,
+                rawNumber = number,
+                phoneAccountHandle = selectedSim?.handle
             )
+            if (launched) {
+                lastCallLaunchedAtNs.set(nowNs)
+            } else {
+                postSnackbar(
+                    if (isRussianLocale()) "Не удалось совершить вызов" else "Unable to place call"
+                )
+            }
         }
     }
 
@@ -350,39 +400,42 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             )
             return
         }
-        val pattern = PhoneNormalizer.normalize(trimmed) ?: trimmed
+        val pattern = CallLogGrouper.phoneGroupKey(trimmed).ifEmpty { trimmed }
         val cleanLabel = label.trim().take(MAX_LABEL_LENGTH)
+        val guardKey = "false:${BlockMatchType.EXACT.name}:$pattern"
         viewModelScope.launch {
-            val added = withContext(Dispatchers.IO) {
-                val existing = dao.getAllBlocklistRules()
-                val alreadyBlocked = existing.any { rule ->
-                    !rule.isAllowlist &&
-                        rule.matchType == BlockMatchType.EXACT.name &&
-                        rule.pattern == pattern
-                }
-                if (alreadyBlocked) {
-                    false
-                } else {
-                    dao.upsertBlocklistRule(
-                        BlocklistRuleEntity(
-                            pattern = pattern,
-                            matchType = BlockMatchType.EXACT.name,
-                            label = cleanLabel,
-                            isAllowlist = false,
-                            createdAtMillis = System.currentTimeMillis()
+            blocklistMutationGuard.runOrSkip(guardKey) {
+                val added = withContext(Dispatchers.IO) {
+                    val existing = dao.getAllBlocklistRules()
+                    val alreadyBlocked = existing.any { rule ->
+                        !rule.isAllowlist &&
+                            rule.matchType == BlockMatchType.EXACT.name &&
+                            CallLogGrouper.phoneGroupKey(rule.pattern).ifEmpty { rule.pattern } == pattern
+                    }
+                    if (alreadyBlocked) {
+                        false
+                    } else {
+                        dao.upsertBlocklistRule(
+                            BlocklistRuleEntity(
+                                pattern = pattern,
+                                matchType = BlockMatchType.EXACT.name,
+                                label = cleanLabel,
+                                isAllowlist = false,
+                                createdAtMillis = System.currentTimeMillis()
+                            )
                         )
-                    )
-                    true
+                        true
+                    }
                 }
+                postSnackbar(
+                    when {
+                        added && isRussianLocale() -> "Номер заблокирован"
+                        added -> "Number blocked"
+                        isRussianLocale() -> "Номер уже в чёрном списке"
+                        else -> "Number is already blocked"
+                    }
+                )
             }
-            postSnackbar(
-                when {
-                    added && isRussianLocale() -> "Номер заблокирован"
-                    added -> "Number blocked"
-                    isRussianLocale() -> "Номер уже в чёрном списке"
-                    else -> "Number is already blocked"
-                }
-            )
         }
     }
 
@@ -405,38 +458,47 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val storedPattern = if (matchType == BlockMatchType.EXACT) {
-            PhoneNormalizer.normalize(trimmed) ?: trimmed
+            CallLogGrouper.phoneGroupKey(trimmed).ifEmpty { trimmed }
         } else {
             trimmed
         }
         val cleanLabel = label.trim().take(MAX_LABEL_LENGTH)
+        val guardKey = "$isAllowlist:${matchType.name}:$storedPattern"
         viewModelScope.launch {
-            val added = withContext(Dispatchers.IO) {
-                val existing = dao.getAllBlocklistRules()
-                val duplicate = existing.any { rule ->
-                    rule.isAllowlist == isAllowlist &&
-                        rule.matchType == matchType.name &&
-                        rule.pattern == storedPattern
-                }
-                if (duplicate) {
-                    false
-                } else {
-                    dao.upsertBlocklistRule(
-                        BlocklistRuleEntity(
-                            pattern = storedPattern,
-                            matchType = matchType.name,
-                            label = cleanLabel,
-                            isAllowlist = isAllowlist,
-                            createdAtMillis = System.currentTimeMillis()
+            blocklistMutationGuard.runOrSkip(guardKey) {
+                val added = withContext(Dispatchers.IO) {
+                    val existing = dao.getAllBlocklistRules()
+                    val duplicate = existing.any { rule ->
+                        rule.isAllowlist == isAllowlist &&
+                            rule.matchType == matchType.name &&
+                            (
+                                if (matchType == BlockMatchType.EXACT) {
+                                    CallLogGrouper.phoneGroupKey(rule.pattern).ifEmpty { rule.pattern }
+                                } else {
+                                    rule.pattern
+                                }
+                            ) == storedPattern
+                    }
+                    if (duplicate) {
+                        false
+                    } else {
+                        dao.upsertBlocklistRule(
+                            BlocklistRuleEntity(
+                                pattern = storedPattern,
+                                matchType = matchType.name,
+                                label = cleanLabel,
+                                isAllowlist = isAllowlist,
+                                createdAtMillis = System.currentTimeMillis()
+                            )
                         )
-                    )
-                    true
+                        true
+                    }
                 }
-            }
-            if (!added) {
-                postSnackbar(
-                    if (isRussianLocale()) "Такое правило уже существует" else "Rule already exists"
-                )
+                if (!added) {
+                    postSnackbar(
+                        if (isRussianLocale()) "Такое правило уже существует" else "Rule already exists"
+                    )
+                }
             }
         }
     }
@@ -453,7 +515,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun exportBlocklistToUri(uri: Uri) {
         viewModelScope.launch {
             val succeeded = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val rules = dao.getAllBlocklistRules().mapNotNull { entity ->
                         val type = BlockMatchType.entries.firstOrNull {
                             it.name.equals(entity.matchType, ignoreCase = true)
@@ -466,12 +528,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                             isAllowlist = entity.isAllowlist
                         )
                     }
-                    val json = BlocklistCodec.encodeJson(rules)
-                    val stream = appContext.contentResolver.openOutputStream(uri)
-                        ?: error("Unable to open output stream")
-                    stream.use { output ->
-                        output.write(json.toByteArray(Charsets.UTF_8))
-                        output.flush()
+                    val payloadBytes = BlocklistCodec.encodeJson(rules).toByteArray(Charsets.UTF_8)
+                    SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
+                        payloadBytes
                     }
                     true
                 }.getOrDefault(false)
@@ -491,11 +550,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun importBlocklistFromUri(uri: Uri) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatchingCancellable {
                     val stream = appContext.contentResolver.openInputStream(uri)
-                        ?: return@runCatching ImportResult.ERROR
+                        ?: return@runCatchingCancellable ImportResult.ERROR
                     val bytes = stream.use { readBoundedBytes(it, BlocklistCodec.MAX_PAYLOAD_BYTES) }
-                        ?: return@runCatching ImportResult.TOO_LARGE
+                        ?: return@runCatchingCancellable ImportResult.TOO_LARGE
                     val raw = bytes.toString(Charsets.UTF_8)
                     val trimmed = raw.removePrefix("\uFEFF").trimStart()
                     val parsed = if (trimmed.startsWith('[')) {
@@ -504,7 +563,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         BlocklistCodec.decodePlainLines(raw)
                     }
                     if (parsed.isEmpty()) {
-                        return@runCatching ImportResult.EMPTY
+                        return@runCatchingCancellable ImportResult.EMPTY
                     }
                     val existingKeys = dao.getAllBlocklistRules()
                         .map { Triple(it.isAllowlist, it.matchType, it.pattern) }
@@ -555,31 +614,35 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (entryIds.isEmpty()) return
         val idsToRemove = entryIds.filter { it > 0L }.distinct()
         if (idsToRemove.isEmpty()) return
+        val guardKey = idsToRemove.sorted().joinToString(",")
 
         viewModelScope.launch {
-            val deleted = repository.deleteCallLogEntries(idsToRemove)
-            if (deleted > 0) {
-                val idSet = idsToRemove.toSet()
-                _uiState.update { state ->
-                    val updatedLog = state.callLog.filterNot { it.id in idSet }
-                    state.copy(
-                        callLog = updatedLog,
-                        groupedCallLog = CallLogGrouper.group(
-                            entries = updatedLog,
-                            filter = state.callLogFilter,
-                            query = state.callLogQuery
-                        ),
-                        missedCount = countUnreadMissed(updatedLog)
+            deleteCallLogGuard.runOrSkip(guardKey) {
+                val deleted = repository.deleteCallLogEntries(idsToRemove)
+                if (deleted > 0) {
+                    val idSet = idsToRemove.toSet()
+                    _uiState.update { state ->
+                        val updatedLog = state.callLog.filterNot { it.id in idSet }
+                        state.copy(
+                            callLog = updatedLog,
+                            groupedCallLog = CallLogGrouper.group(
+                                entries = updatedLog,
+                                filter = state.callLogFilter,
+                                query = state.callLogQuery
+                            ),
+                            missedCount = countUnreadMissed(updatedLog),
+                            unreadRejectedCount = countUnreadRejected(updatedLog)
+                        )
+                    }
+                } else {
+                    postSnackbar(
+                        if (isRussianLocale()) {
+                            "Не удалось удалить запись из журнала"
+                        } else {
+                            "Could not delete call log entry"
+                        }
                     )
                 }
-            } else {
-                postSnackbar(
-                    if (isRussianLocale()) {
-                        "Не удалось удалить запись из журнала"
-                    } else {
-                        "Could not delete call log entry"
-                    }
-                )
             }
         }
     }
@@ -603,17 +666,126 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                         filter = state.callLogFilter,
                         query = state.callLogQuery
                     ),
-                    missedCount = countUnreadMissed(updatedLog)
+                    missedCount = countUnreadMissed(updatedLog),
+                    unreadRejectedCount = countUnreadRejected(updatedLog)
                 )
             }
         }
     }
 
+    fun clearUnreadRejected() {
+        if (!_uiState.value.hasCallLogPermission) return
+        viewModelScope.launch {
+            clearRejectedGuard.runOrSkip {
+                repository.clearUnreadRejected()
+                _uiState.update { state ->
+                    val updatedLog = state.callLog.map { entry ->
+                        if (entry.direction == CallDirection.REJECTED && !entry.isRead) {
+                            entry.copy(isRead = true)
+                        } else {
+                            entry
+                        }
+                    }
+                    state.copy(
+                        callLog = updatedLog,
+                        groupedCallLog = CallLogGrouper.group(
+                            entries = updatedLog,
+                            filter = state.callLogFilter,
+                            query = state.callLogQuery
+                        ),
+                        missedCount = countUnreadMissed(updatedLog),
+                        unreadRejectedCount = countUnreadRejected(updatedLog)
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveRecordingRule(
+        targetNumber: String,
+        action: String,
+        label: String = "",
+        id: Long = 0L
+    ) {
+        val trimmed = targetNumber.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_PHONE_LENGTH) {
+            postSnackbar(
+                if (isRussianLocale()) "Некорректный номер телефона" else "Invalid phone number"
+            )
+            return
+        }
+        val normalizedAction = DialerRepository.normalizeRecordingRuleAction(action)
+        if (normalizedAction == null) {
+            postSnackbar(
+                if (isRussianLocale()) "Некорректное действие правила" else "Invalid rule action"
+            )
+            return
+        }
+        val canonicalKey = CallLogGrouper.phoneGroupKey(trimmed).ifEmpty { trimmed }
+        val guardKey = if (id > 0L) "id:$id" else "num:$canonicalKey"
+        viewModelScope.launch {
+            recordingRuleGuard.runOrSkip(guardKey) {
+                val savedId = repository.upsertRecordingRule(
+                    targetNumber = trimmed,
+                    action = normalizedAction,
+                    label = label,
+                    id = id
+                )
+                if (savedId == null) {
+                    postSnackbar(
+                        if (isRussianLocale()) {
+                            "Не удалось сохранить правило записи"
+                        } else {
+                            "Could not save recording rule"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteRecordingRule(id: Long) {
+        if (id <= 0L) return
+        viewModelScope.launch {
+            recordingRuleGuard.runOrSkip("id:$id") {
+                repository.deleteRecordingRule(id)
+            }
+        }
+    }
+
+    fun clearRecordingRules() {
+        viewModelScope.launch {
+            recordingRuleGuard.runOrSkip("clear_all") {
+                repository.clearRecordingRules()
+            }
+        }
+    }
+
     fun updateRecordingConfig(next: RecordingConfig) {
-        recordingManager.updateConfig(next)
-        if (next.retentionDays > 0) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { recordingStore.purgeExpired(next.retentionDays) }
+        recordingConfigGuard.runOrSkip {
+            recordingManager.updateConfig(next)
+        } ?: return
+        if (next.retentionDays <= 0) {
+            pendingPurgeAfterCurrent.set(false)
+            purgeExpiredJob?.cancel()
+            return
+        }
+        if (purgeExpiredGuard.isRunning && purgeExpiredJob?.isActive == true) {
+            pendingPurgeAfterCurrent.set(true)
+            return
+        }
+        purgeExpiredJob = viewModelScope.launch(Dispatchers.IO) {
+            val executed = purgeExpiredGuard.runOrSkip {
+                do {
+                    pendingPurgeAfterCurrent.set(false)
+                    val effectiveRetention = recordingManager.config.value.retentionDays
+                    if (effectiveRetention > 0) {
+                        runCatchingCancellable { recordingStore.purgeExpired(effectiveRetention) }
+                    }
+                } while (pendingPurgeAfterCurrent.get() && isActive)
+            }
+            if (executed == null) {
+                pendingPurgeAfterCurrent.set(true)
             }
         }
     }
@@ -622,7 +794,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (recording.id <= 0L) return
         val nextStarred = !recording.isStarred
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { dao.setRecordingStarred(recording.id, nextStarred) }
+            toggleRecordingStarGuard.runOrSkip(recording.id) {
+                runCatchingCancellable { dao.setRecordingStarred(recording.id, nextStarred) }
+            }
         }
     }
 
@@ -630,7 +804,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (recordingId <= 0L) return
         val trimmedNote = note.trim().take(MAX_RECORDING_NOTE_LENGTH)
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { dao.updateRecordingNote(recordingId, trimmedNote) }
+            runCatchingCancellable { dao.updateRecordingNote(recordingId, trimmedNote) }
                 .onSuccess {
                     postSnackbar(appContext.getString(R.string.recording_note_saved))
                 }
@@ -640,7 +814,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteRecording(recording: CallRecordingEntity) {
         if (recording.id <= 0L) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { recordingStore.deleteRecording(recording) }
+            runCatchingCancellable { recordingStore.deleteRecording(recording) }
                 .onSuccess {
                     postSnackbar(appContext.getString(R.string.recording_deleted))
                 }
@@ -684,67 +858,76 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             postSnackbar(message)
             return
         }
+        if (syncGuard.isRunning) {
+            passphraseCopy.fill('\u0000')
+            return
+        }
         sessionPassphraseConfigured = true
         viewModelScope.launch {
-            _syncSetupState.update { it.copy(isBusy = true, inlineError = null) }
-            try {
-                val (speedDials, blocklist, recordingRules) = withContext(Dispatchers.IO) {
-                    Triple(
-                        dao.getSpeedDials(),
-                        dao.getAllBlocklistRules(),
-                        dao.getAllRecordingRules()
+            val executed = syncGuard.runOrSkip {
+                _syncSetupState.update { it.copy(isBusy = true, inlineError = null) }
+                try {
+                    val (speedDials, blocklist, recordingRules) = withContext(Dispatchers.IO) {
+                        Triple(
+                            dao.getSpeedDials(),
+                            dao.getAllBlocklistRules(),
+                            dao.getAllRecordingRules()
+                        )
+                    }
+                    val (result, mergedPayload) = syncController.syncWithSafBridge(
+                        speedDials = speedDials,
+                        blocklist = blocklist,
+                        recordingRules = recordingRules,
+                        passphrase = passphraseCopy
                     )
-                }
-                val (result, mergedPayload) = syncController.syncWithSafBridge(
-                    speedDials = speedDials,
-                    blocklist = blocklist,
-                    recordingRules = recordingRules,
-                    passphrase = passphraseCopy
-                )
-                when (result) {
-                    is SyncResult.Success -> {
-                        applyMergedBackupPayload(mergedPayload)
-                        postSnackbar(appContext.getString(R.string.sync_completed))
-                        _syncSetupState.value = syncController.buildSyncSetupUiState(
-                            passphraseConfigured = sessionPassphraseConfigured,
-                            isBusy = false,
-                            inlineError = null
-                        )
-                    }
-                    is SyncResult.Skipped -> {
-                        val message = result.reason.ifBlank {
-                            appContext.getString(R.string.sync_failed)
+                    when (result) {
+                        is SyncResult.Success -> {
+                            applyMergedBackupPayload(mergedPayload)
+                            postSnackbar(appContext.getString(R.string.sync_completed))
+                            _syncSetupState.value = syncController.buildSyncSetupUiState(
+                                passphraseConfigured = sessionPassphraseConfigured,
+                                isBusy = false,
+                                inlineError = null
+                            )
                         }
-                        _syncSetupState.value = syncController.buildSyncSetupUiState(
-                            passphraseConfigured = sessionPassphraseConfigured,
-                            isBusy = false,
-                            inlineError = message
-                        )
-                        postSnackbar(message)
-                    }
-                    is SyncResult.Failure -> {
-                        val message = result.message.ifBlank {
-                            appContext.getString(R.string.sync_failed)
+                        is SyncResult.Skipped -> {
+                            val message = result.reason.ifBlank {
+                                appContext.getString(R.string.sync_failed)
+                            }
+                            _syncSetupState.value = syncController.buildSyncSetupUiState(
+                                passphraseConfigured = sessionPassphraseConfigured,
+                                isBusy = false,
+                                inlineError = message
+                            )
+                            postSnackbar(message)
                         }
-                        _syncSetupState.value = syncController.buildSyncSetupUiState(
-                            passphraseConfigured = sessionPassphraseConfigured,
-                            isBusy = false,
-                            inlineError = message
-                        )
-                        postSnackbar(message)
+                        is SyncResult.Failure -> {
+                            val message = result.message.ifBlank {
+                                appContext.getString(R.string.sync_failed)
+                            }
+                            _syncSetupState.value = syncController.buildSyncSetupUiState(
+                                passphraseConfigured = sessionPassphraseConfigured,
+                                isBusy = false,
+                                inlineError = message
+                            )
+                            postSnackbar(message)
+                        }
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    val message = appContext.getString(R.string.sync_failed)
+                    _syncSetupState.value = syncController.buildSyncSetupUiState(
+                        passphraseConfigured = sessionPassphraseConfigured,
+                        isBusy = false,
+                        inlineError = message
+                    )
+                    postSnackbar(message)
+                } finally {
+                    passphraseCopy.fill('\u0000')
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                val message = appContext.getString(R.string.sync_failed)
-                _syncSetupState.value = syncController.buildSyncSetupUiState(
-                    passphraseConfigured = sessionPassphraseConfigured,
-                    isBusy = false,
-                    inlineError = message
-                )
-                postSnackbar(message)
-            } finally {
+            }
+            if (executed == null) {
                 passphraseCopy.fill('\u0000')
             }
         }
@@ -773,7 +956,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearAuditLog() {
         viewModelScope.launch {
-            runCatching { syncController.clearAuditLog() }
+            runCatchingCancellable { syncController.clearAuditLog() }
         }
     }
 
@@ -781,7 +964,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _syncSetupState.value = syncController.buildSyncSetupUiState(
                 passphraseConfigured = sessionPassphraseConfigured,
-                isBusy = false,
+                isBusy = syncGuard.isRunning,
                 inlineError = inlineError
             )
         }
@@ -820,6 +1003,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             dao.observeBlocklistRules().collect { rules ->
                 _blocklistRules.value = rules
+            }
+        }
+    }
+
+    private fun observeRecordingRules() {
+        viewModelScope.launch {
+            repository.observeRecordingRules().collect { rules ->
+                _recordingRules.value = rules
             }
         }
     }
@@ -916,18 +1107,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         recordingsReloadJob = viewModelScope.launch {
             val callLog = repository.loadCallLog(recordedNumbersOrTimes = recordings)
             val state = _uiState.value
-            val (grouped, missedCount) = withContext(Dispatchers.Default) {
-                CallLogGrouper.group(
-                    entries = callLog,
-                    filter = state.callLogFilter,
-                    query = state.callLogQuery
-                ) to countUnreadMissed(callLog)
+            val (grouped, missedCount, rejectedCount) = withContext(Dispatchers.Default) {
+                Triple(
+                    CallLogGrouper.group(
+                        entries = callLog,
+                        filter = state.callLogFilter,
+                        query = state.callLogQuery
+                    ),
+                    countUnreadMissed(callLog),
+                    countUnreadRejected(callLog)
+                )
             }
             _uiState.update { current ->
                 current.copy(
                     callLog = callLog,
                     groupedCallLog = grouped,
-                    missedCount = missedCount
+                    missedCount = missedCount,
+                    unreadRejectedCount = rejectedCount
                 )
             }
         }
@@ -979,14 +1175,25 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
 
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
+
     private fun countUnreadMissed(entries: List<CallLogEntry>): Int =
         entries.count { it.direction == CallDirection.MISSED && !it.isRead }
+
+    private fun countUnreadRejected(entries: List<CallLogEntry>): Int =
+        entries.count { it.direction == CallDirection.REJECTED && !it.isRead }
 
     private fun isRussianLocale(): Boolean =
         Locale.getDefault().language == "ru"
 
     companion object {
         const val MAX_DIAL_INPUT_LENGTH = 32
+        private const val PLACE_CALL_DEBOUNCE_NS = 800_000_000L
         private const val MAX_QUERY_LENGTH = 64
         private const val MAX_PHONE_LENGTH = 64
         private const val MAX_LABEL_LENGTH = 80

@@ -1,11 +1,18 @@
 package team.pharos.dialer.ui
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
@@ -88,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -96,13 +104,18 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
+import team.pharos.crypto.KeystoreKeyInvalidatedException
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -138,10 +151,98 @@ private val SpinnerStroke = 2.5.dp
 private val ScrubberCursorWidth = 2.dp
 private val SpeedChipMinHeight = 40.dp
 
+private val PlaybackAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_MEDIA)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+
+private val SharedCacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 private sealed interface PlayerLoadState {
     data object Decrypting : PlayerLoadState
     data class Ready(val file: File) : PlayerLoadState
-    data object Error : PlayerLoadState
+    data class Error(val keyInvalidated: Boolean = false) : PlayerLoadState
+}
+
+private class PlaybackAudioFocusController(
+    context: Context,
+    private val onFocusLost: (transient: Boolean) -> Unit,
+    private val onFocusGained: () -> Unit
+) {
+    private val audioManager: AudioManager? =
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasFocus: Boolean = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        val dispatch = {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasFocus = true
+                    onFocusGained()
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasFocus = false
+                    onFocusLost(false)
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    hasFocus = false
+                    onFocusLost(true)
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dispatch()
+        } else {
+            mainHandler.post(dispatch)
+        }
+    }
+
+    fun requestFocus(): Boolean {
+        val manager = audioManager ?: return true
+        if (hasFocus) return true
+        val result = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = focusRequest ?: AudioFocusRequest.Builder(
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+                    .setAudioAttributes(PlaybackAudioAttributes)
+                    .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                    .build()
+                    .also { focusRequest = it }
+                manager.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    focusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasFocus
+    }
+
+    fun abandonFocus() {
+        val manager = audioManager
+        val request = focusRequest
+        focusRequest = null
+        hasFocus = false
+        if (manager == null) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (request != null) {
+                    manager.abandonAudioFocusRequest(request)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(focusChangeListener)
+            }
+        }
+    }
 }
 
 @Composable
@@ -181,27 +282,105 @@ fun RecordingPlayerSheetContent(
 
     val activeFileRef = remember(recording.id) { arrayOfNulls<File>(1) }
     val activePlayerRef = remember(recording.id) { arrayOfNulls<MediaPlayer>(1) }
+    val resumeOnFocusGainRef = remember(recording.id) { booleanArrayOf(false) }
     val currentSpeed by rememberUpdatedState(playbackSpeed)
+    val currentIsPlaying by rememberUpdatedState(isPlaying)
+    val currentIsPrepared by rememberUpdatedState(isPlayerPrepared)
     val playbackErrorMessage = stringResource(R.string.recording_player_playback_error)
     val shareErrorMessage = stringResource(R.string.recording_player_share_error)
     val shareChooserTitle = stringResource(R.string.recording_player_share_chooser)
 
-    DisposableEffect(recording.id, store) {
+    val onFocusLostCallback: (Boolean) -> Unit = { transient ->
+        val wasPlaying = currentIsPlaying
+        resumeOnFocusGainRef[0] = transient && wasPlaying
+        activePlayerRef[0]?.let { player ->
+            if (wasPlaying) {
+                runCatching { player.pause() }
+            }
+        }
+        isPlaying = false
+    }
+    val handleFocusLost by rememberUpdatedState(onFocusLostCallback)
+
+    val onFocusGainedCallback: () -> Unit = {
+        val shouldResume = resumeOnFocusGainRef[0]
+        resumeOnFocusGainRef[0] = false
+        val player = activePlayerRef[0]
+        if (shouldResume && player != null && currentIsPrepared && !currentIsPlaying) {
+            val started = runCatching {
+                player.start()
+                applyPlaybackSpeed(player, currentSpeed)
+            }.isSuccess
+            if (started) {
+                isPlaying = true
+            } else {
+                playbackError = playbackErrorMessage
+            }
+        }
+    }
+    val handleFocusGained by rememberUpdatedState(onFocusGainedCallback)
+
+    val audioFocusController = remember(appContext, recording.id) {
+        PlaybackAudioFocusController(
+            context = appContext,
+            onFocusLost = { transient -> handleFocusLost(transient) },
+            onFocusGained = { handleFocusGained() }
+        )
+    }
+
+    DisposableEffect(appContext, recording.id, isPlaying) {
+        if (!isPlaying) return@DisposableEffect onDispose {}
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+                resumeOnFocusGainRef[0] = false
+                activePlayerRef[0]?.let { player ->
+                    runCatching { player.pause() }
+                }
+                isPlaying = false
+                audioFocusController.abandonFocus()
+            }
+        }
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                noisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
         onDispose {
+            if (registered) {
+                runCatching { appContext.unregisterReceiver(noisyReceiver) }
+            }
+        }
+    }
+
+    DisposableEffect(recording.id, store, audioFocusController) {
+        onDispose {
+            resumeOnFocusGainRef[0] = false
+            audioFocusController.abandonFocus()
             releasePlayer(activePlayerRef[0])
             activePlayerRef[0] = null
             val fileToWipe = activeFileRef[0]
             activeFileRef[0] = null
             store.wipeTempFile(fileToWipe)
+            scheduleSharedCacheCleanup(File(appContext.cacheDir, SHARED_DIR_NAME))
         }
     }
 
     LaunchedEffect(recording.id, decryptAttempt) {
+        resumeOnFocusGainRef[0] = false
+        audioFocusController.abandonFocus()
         releasePlayer(activePlayerRef[0])
         activePlayerRef[0] = null
         activeFileRef[0]?.let { previous ->
             activeFileRef[0] = null
-            store.wipeTempFile(previous)
+            withContext(NonCancellable + Dispatchers.IO) {
+                store.wipeTempFile(previous)
+            }
         }
 
         isPlayerPrepared = false
@@ -215,13 +394,17 @@ fun RecordingPlayerSheetContent(
         val playbackDir = File(appContext.cacheDir, EncryptedRecordingStore.DEFAULT_PLAYBACK_DIR_NAME)
         val result = store.decryptToTempFile(recording, playbackDir)
         if (result.isFailure) {
-            loadState = PlayerLoadState.Error
+            loadState = PlayerLoadState.Error(
+                keyInvalidated = result.exceptionOrNull() is KeystoreKeyInvalidatedException
+            )
             return@LaunchedEffect
         }
 
         val decryptedFile = result.getOrThrow()
         if (!coroutineContext.isActive) {
-            store.wipeTempFile(decryptedFile)
+            withContext(NonCancellable + Dispatchers.IO) {
+                store.wipeTempFile(decryptedFile)
+            }
             return@LaunchedEffect
         }
 
@@ -246,15 +429,19 @@ fun RecordingPlayerSheetContent(
             },
             onCompletion = { completed ->
                 if (activePlayerRef[0] === completed) {
+                    resumeOnFocusGainRef[0] = false
                     isPlaying = false
                     positionMs = durationMs
+                    audioFocusController.abandonFocus()
                 }
             },
             onError = { errored ->
                 if (activePlayerRef[0] === errored) {
+                    resumeOnFocusGainRef[0] = false
                     isPlaying = false
                     isPlayerPrepared = false
                     playbackError = playbackErrorMessage
+                    audioFocusController.abandonFocus()
                 }
             }
         )
@@ -312,22 +499,27 @@ fun RecordingPlayerSheetContent(
         val player = activePlayerRef[0]
         if (player != null && isPlayerPrepared) {
             if (isPlaying) {
+                resumeOnFocusGainRef[0] = false
                 runCatching { player.pause() }
                 isPlaying = false
+                audioFocusController.abandonFocus()
             } else {
                 playbackError = null
-                if (effectiveDurationMs > 0L && positionMs >= effectiveDurationMs) {
-                    runCatching { player.seekTo(0) }
-                    positionMs = 0L
-                }
-                val started = runCatching {
-                    player.start()
-                    applyPlaybackSpeed(player, currentSpeed)
-                }.isSuccess
-                if (started) {
-                    isPlaying = true
-                } else {
-                    playbackError = playbackErrorMessage
+                if (audioFocusController.requestFocus()) {
+                    if (effectiveDurationMs > 0L && positionMs >= effectiveDurationMs) {
+                        runCatching { player.seekTo(0) }
+                        positionMs = 0L
+                    }
+                    val started = runCatching {
+                        player.start()
+                        applyPlaybackSpeed(player, currentSpeed)
+                    }.isSuccess
+                    if (started) {
+                        isPlaying = true
+                    } else {
+                        audioFocusController.abandonFocus()
+                        playbackError = playbackErrorMessage
+                    }
                 }
             }
             haptics.tick()
@@ -637,7 +829,7 @@ private fun PlayerCard(
     ) {
         when (loadState) {
             PlayerLoadState.Decrypting -> DecryptingContent()
-            PlayerLoadState.Error -> DecryptErrorContent(onRetry = onRetryDecrypt)
+            is PlayerLoadState.Error -> DecryptErrorContent(onRetry = onRetryDecrypt)
             is PlayerLoadState.Ready -> ReadyPlayerContent(
                 peaks = peaks,
                 progress = progress,
@@ -1176,12 +1368,7 @@ private fun configureAndPrepareMediaPlayer(
     onError: (MediaPlayer) -> Unit
 ): Boolean {
     return try {
-        player.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
+        player.setAudioAttributes(PlaybackAudioAttributes)
         player.setDataSource(file.absolutePath)
         player.setOnPreparedListener(onPrepared)
         player.setOnCompletionListener(onCompletion)
@@ -1228,7 +1415,7 @@ private suspend fun shareDecryptedRecording(
         if (!sharedDir.exists() && !sharedDir.mkdirs() && !sharedDir.isDirectory) {
             error("Unable to create shared cache directory")
         }
-        cleanupStaleSharedFiles(sharedDir)
+        SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CLEANUP_AGE_MS)
 
         val target = File(sharedDir, "pharos_recording_${recording.id}.${format.extension}")
         try {
@@ -1260,15 +1447,22 @@ private suspend fun shareDecryptedRecording(
     val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(chooser)
+    try {
+        context.startActivity(chooser)
+    } catch (error: Exception) {
+        withContext(Dispatchers.IO) {
+            if (shareFile.exists()) {
+                runCatching { shareFile.delete() }
+            }
+        }
+        throw error
+    }
 }
 
-private fun cleanupStaleSharedFiles(sharedDir: File) {
-    val cutoff = System.currentTimeMillis() - SHARED_CLEANUP_AGE_MS
-    val children = sharedDir.listFiles() ?: return
-    for (child in children) {
-        if (child.isFile && child.lastModified() < cutoff) {
-            runCatching { child.delete() }
+private fun scheduleSharedCacheCleanup(sharedDir: File) {
+    SharedCacheCleanupScope.launch {
+        runCatching {
+            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CLEANUP_AGE_MS)
         }
     }
 }

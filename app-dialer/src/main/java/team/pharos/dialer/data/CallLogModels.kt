@@ -1,5 +1,7 @@
 package team.pharos.dialer.data
 
+import java.time.Instant
+import java.time.ZoneId
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.T9Matcher
 
@@ -52,10 +54,13 @@ data class GroupedCallLogItem(
 )
 
 object CallLogGrouper {
-    private const val MILLIS_PER_DAY = 86_400_000L
+    private val RU_NSN_FIRST_DIGITS = charArrayOf('3', '4', '6', '7', '8', '9')
 
     fun defaultDayKey(timestampMillis: Long): Long =
-        Math.floorDiv(timestampMillis, MILLIS_PER_DAY)
+        localDayKey(timestampMillis, ZoneId.systemDefault())
+
+    fun localDayKey(timestampMillis: Long, zoneId: ZoneId): Long =
+        Instant.ofEpochMilli(timestampMillis).atZone(zoneId).toLocalDate().toEpochDay()
 
     fun group(
         entries: List<CallLogEntry>,
@@ -93,7 +98,7 @@ object CallLogGrouper {
 
         for (entry in entries) {
             if (!matchesFilter(entry, filter)) continue
-            if (trimmedQuery.isNotEmpty() && !matchesQuery(entry, lowercaseQuery, queryDigits, useT9)) {
+            if (trimmedQuery.isNotEmpty() && !matchesQuery(entry, trimmedQuery, lowercaseQuery, queryDigits, useT9)) {
                 continue
             }
 
@@ -124,7 +129,61 @@ object CallLogGrouper {
     internal fun phoneGroupKey(number: String): String {
         val trimmed = number.trim()
         if (trimmed.isEmpty()) return ""
-        return PhoneNormalizer.normalize(trimmed) ?: trimmed
+        val base = PhoneNormalizer.stripExtension(trimmed)
+        val digits = PhoneNormalizer.searchableDigits(base)
+        val canonicalRu = canonicalRuPrefixDigits(base, digits)
+        val normalized = PhoneNormalizer.normalize(trimmed)
+        if (normalized != null) {
+            return if (
+                canonicalRu != null &&
+                !base.trimStart().startsWith('+') &&
+                digits.startsWith('8') &&
+                normalized == "+$digits"
+            ) {
+                "+$canonicalRu"
+            } else {
+                normalized
+            }
+        }
+        return if (canonicalRu != null) "+$canonicalRu" else trimmed
+    }
+
+    internal fun canonicalRuPrefixDigits(
+        raw: String,
+        digits: String = PhoneNormalizer.searchableDigits(PhoneNormalizer.stripExtension(raw))
+    ): String? {
+        val trimmed = PhoneNormalizer.stripExtension(raw).trim()
+        if (!isSimplePhoneText(trimmed) || digits.length !in 2..11) return null
+        val hasLeadingPlus = trimmed.startsWith('+')
+        val first = digits[0]
+        val second = digits[1]
+        if (second !in RU_NSN_FIRST_DIGITS) return null
+        return when {
+            first == '7' -> digits
+            first == '8' && !hasLeadingPlus -> "7${digits.substring(1)}"
+            else -> null
+        }
+    }
+
+    internal fun matchesRuPhonePrefix(
+        phone: String,
+        rawQuery: String,
+        queryDigits: String
+    ): Boolean {
+        val canonicalQuery = canonicalRuPrefixDigits(rawQuery, queryDigits) ?: return false
+        val canonicalPhone = canonicalRuPrefixDigits(phone) ?: return false
+        return canonicalPhone.startsWith(canonicalQuery)
+    }
+
+    private fun isSimplePhoneText(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.contains('*') || trimmed.contains('#')) {
+            return false
+        }
+        return trimmed.all { ch ->
+            ch.isDigit() || ch.isWhitespace() || ch == '+' || ch == '-' ||
+                ch == '(' || ch == ')' || ch == '.' || ch == '\u00A0'
+        }
     }
 
     private fun matchesFilter(entry: CallLogEntry, filter: CallLogFilter): Boolean = when (filter) {
@@ -138,6 +197,7 @@ object CallLogGrouper {
 
     private fun matchesQuery(
         entry: CallLogEntry,
+        trimmedQuery: String,
         lowercaseQuery: String,
         queryDigits: String,
         useT9: Boolean
@@ -149,6 +209,7 @@ object CallLogGrouper {
         if (queryDigits.isNotEmpty()) {
             val numberDigits = PhoneNormalizer.searchableDigits(entry.number)
             if (numberDigits.contains(queryDigits)) return true
+            if (matchesRuPhonePrefix(entry.number, trimmedQuery, queryDigits)) return true
 
             if (useT9) {
                 val t9 = T9Matcher.match(

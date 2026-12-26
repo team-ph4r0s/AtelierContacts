@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -146,22 +147,24 @@ fun SpeedDialSheetContent(
 
     val activeSlot = editingSlot
     if (activeSlot != null) {
-        SpeedDialSlotEditorDialog(
-            slot = activeSlot,
-            existing = slotsByNumber[activeSlot],
-            contacts = contacts,
-            onSave = { phoneNumber, displayName ->
-                haptics.confirm()
-                onSaveSlot(activeSlot, phoneNumber, displayName)
-                editingSlot = null
-            },
-            onClear = {
-                haptics.warning()
-                onClearSlot(activeSlot)
-                editingSlot = null
-            },
-            onDismiss = { editingSlot = null }
-        )
+        key(activeSlot) {
+            SpeedDialSlotEditorDialog(
+                slot = activeSlot,
+                existing = slotsByNumber[activeSlot],
+                contacts = contacts,
+                onSave = { phoneNumber, displayName ->
+                    haptics.confirm()
+                    onSaveSlot(activeSlot, phoneNumber, displayName)
+                    editingSlot = null
+                },
+                onClear = {
+                    haptics.warning()
+                    onClearSlot(activeSlot)
+                    editingSlot = null
+                },
+                onDismiss = { editingSlot = null }
+            )
+        }
     }
 }
 
@@ -286,9 +289,9 @@ private fun SpeedDialSlotEditorDialog(
     onClear: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var phoneInput by remember(slot, existing) { mutableStateOf(existing?.phoneNumber.orEmpty()) }
-    var nameInput by remember(slot, existing) { mutableStateOf(existing?.displayName.orEmpty()) }
-    var showContactPicker by remember { mutableStateOf(false) }
+    var phoneInput by remember(slot) { mutableStateOf(existing?.phoneNumber.orEmpty()) }
+    var nameInput by remember(slot) { mutableStateOf(existing?.displayName.orEmpty()) }
+    var showContactPicker by remember(slot) { mutableStateOf(false) }
 
     val canSave = phoneInput.isNotBlank()
     val hasExisting = existing != null && existing.phoneNumber.isNotBlank()

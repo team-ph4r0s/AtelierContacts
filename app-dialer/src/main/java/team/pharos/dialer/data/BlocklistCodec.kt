@@ -1,5 +1,9 @@
 package team.pharos.dialer.data
 
+import android.content.ContentResolver
+import android.net.Uri
+import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
 import team.pharos.dialer.telecom.BlockMatchType
 import team.pharos.dialer.telecom.BlockRule
 import team.pharos.dialer.telecom.BlocklistMatcher
@@ -17,10 +21,18 @@ object BlocklistCodec {
     private const val MAX_DEPTH: Int = 16
     private const val HEX_CHARS: String = "0123456789abcdef"
     private const val UTF8_BOM: Char = '\uFEFF'
+    private val FORMATTING_CHARS: Set<Char> = setOf(
+        ' ', '\t', '(', ')', '-', '.', '/',
+        '\u00A0', '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212'
+    )
 
     /**
      * Serializes [rules] into a clean JSON array containing
      * `pattern`, `matchType`, `label`, and `isAllowlist`.
+     *
+     * Callers writing the returned JSON to a SAF [Uri] should open the destination
+     * stream in truncate mode (`"wt"`) via [SafFileHelper.openTruncatedOutputStream]
+     * (or call [exportJsonToUri]) so shorter exports do not leave stale trailing bytes.
      */
     fun encodeJson(rules: List<BlockRule>): String {
         if (rules.isEmpty()) return "[]"
@@ -48,9 +60,23 @@ object BlocklistCodec {
     }
 
     /**
+     * Serializes [rules] to UTF-8 JSON and writes the payload to [uri] using
+     * truncate mode (`"wt"`) via [SafFileHelper.openTruncatedOutputStream].
+     * Encoding completes before opening or truncating [uri].
+     */
+    fun exportJsonToUri(
+        resolver: ContentResolver,
+        uri: Uri,
+        rules: List<BlockRule>
+    ): Long = SafFileHelper.writeBytesAfterPrepare(resolver, uri) {
+        encodeJson(rules).toByteArray(Charsets.UTF_8)
+    }
+
+    /**
      * Parses a JSON array of block rules.
      * Enforces payload size (1 MiB UTF-8), rule count (5,000), and pattern length (64).
-     * Control characters are stripped from decoded text, invalid entries are skipped,
+     * Control characters are stripped from decoded text, [BlockMatchType.EXACT] numbers are
+     * normalized via [PhoneNormalizer], invalid or non-phone entries are skipped,
      * and malformed or oversized payloads safely return an empty list.
      */
     fun decodeJson(raw: String): List<BlockRule> {
@@ -69,8 +95,9 @@ object BlocklistCodec {
 
     /**
      * Parses a plain-text blocklist with one number or wildcard mask per line.
-     * Ignores blank lines and `#` comment lines, strips control characters,
-     * auto-detects `*` / `?` as [BlockMatchType.MASK], otherwise [BlockMatchType.EXACT].
+     * Ignores blank lines, `#` comment lines, and arbitrary non-phone garbage lines,
+     * strips control characters, auto-detects `*` / `?` as [BlockMatchType.MASK],
+     * otherwise [BlockMatchType.EXACT] normalized via [PhoneNormalizer].
      */
     fun decodePlainLines(raw: String): List<BlockRule> {
         if (raw.isBlank() || exceedsMaxBytes(raw)) return emptyList()
@@ -86,10 +113,11 @@ object BlocklistCodec {
             } else {
                 BlockMatchType.EXACT
             }
+            val normalizedPattern = normalizeAndValidatePattern(cleaned, matchType) ?: continue
             results.add(
                 BlockRule(
                     id = 0L,
-                    pattern = cleaned,
+                    pattern = normalizedPattern,
                     matchType = matchType,
                     label = "",
                     isAllowlist = false
@@ -97,6 +125,47 @@ object BlocklistCodec {
             )
         }
         return results
+    }
+
+    private fun normalizeAndValidatePattern(
+        cleaned: String,
+        matchType: BlockMatchType
+    ): String? = when (matchType) {
+        BlockMatchType.EXACT -> normalizeExactPattern(cleaned)
+        BlockMatchType.PREFIX -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = false) }
+        BlockMatchType.MASK -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = true) }
+    }
+
+    private fun normalizeExactPattern(cleaned: String): String? {
+        if (cleaned.isEmpty() || cleaned.length > MAX_PATTERN_LENGTH) return null
+        PhoneNormalizer.normalize(cleaned)?.let { return it }
+        if (!cleaned.startsWith('+') &&
+            !cleaned.contains('*') &&
+            !cleaned.contains('#') &&
+            PhoneNormalizer.isShortOrServiceCode(cleaned)
+        ) {
+            return PhoneNormalizer.searchableDigits(cleaned).takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    private fun isValidPatternSyntax(cleaned: String, allowWildcards: Boolean): Boolean {
+        if (cleaned.isEmpty() || cleaned.length > MAX_PATTERN_LENGTH) return false
+        var hasDigit = false
+        var plusCount = 0
+        for ((index, ch) in cleaned.withIndex()) {
+            when {
+                ch.isDigit() -> hasDigit = true
+                ch == '+' -> {
+                    plusCount++
+                    if (plusCount > 1 || index != 0) return false
+                }
+                ch in FORMATTING_CHARS -> Unit
+                allowWildcards && (ch == '*' || ch == '?') -> Unit
+                else -> return false
+            }
+        }
+        return hasDigit
     }
 
     private fun stripLeadingBom(value: String): String =
@@ -298,10 +367,12 @@ object BlocklistCodec {
             if (cleanPattern.isEmpty() || cleanPattern.length > MAX_PATTERN_LENGTH) {
                 return null
             }
+            val normalizedPattern = normalizeAndValidatePattern(cleanPattern, resolvedType)
+                ?: return null
             val cleanLabel = stripControlChars(label).take(MAX_LABEL_LENGTH)
             return BlockRule(
                 id = 0L,
-                pattern = cleanPattern,
+                pattern = normalizedPattern,
                 matchType = resolvedType,
                 label = cleanLabel,
                 isAllowlist = isAllowlist

@@ -8,6 +8,17 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import java.io.File
 
+enum class ShizukuBridgeStatus {
+    NOT_INSTALLED,
+    INSTALLED_BRIDGE_NOT_BUNDLED
+}
+
+enum class RootCaptureStatus {
+    CAPTURE_PERMISSION_GRANTED,
+    ROOT_BINARY_NO_PERMISSION,
+    UNAVAILABLE
+}
+
 data class TierCapabilities(
     val tier1NativeAvailable: Boolean,
     val tier2ShizukuInstalled: Boolean,
@@ -15,11 +26,23 @@ data class TierCapabilities(
     val tier3CaptureAudioOutputGranted: Boolean,
     val tier3RootBinaryPresent: Boolean,
     val bestAvailableTier: RecordingTier,
-    val detailSummary: String
+    val detailSummary: String,
+    val tier2BridgeBundled: Boolean = false,
+    val shizukuStatus: ShizukuBridgeStatus = if (tier2ShizukuInstalled) {
+        ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED
+    } else {
+        ShizukuBridgeStatus.NOT_INSTALLED
+    },
+    val rootCaptureStatus: RootCaptureStatus = when {
+        tier3CaptureAudioOutputGranted -> RootCaptureStatus.CAPTURE_PERMISSION_GRANTED
+        tier3RootBinaryPresent -> RootCaptureStatus.ROOT_BINARY_NO_PERMISSION
+        else -> RootCaptureStatus.UNAVAILABLE
+    }
 )
 
 object PrivilegedTierDetector {
     const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
+    const val SHIZUKU_BRIDGE_BUNDLED = false
     private const val PERMISSION_CAPTURE_AUDIO_OUTPUT = "android.permission.CAPTURE_AUDIO_OUTPUT"
 
     private val STANDARD_SU_PATHS = listOf(
@@ -32,12 +55,23 @@ object PrivilegedTierDetector {
         val appContext = context.applicationContext
         val tier1Native = hasPermission(appContext, Manifest.permission.RECORD_AUDIO)
         val tier2Installed = isPackageInstalled(appContext, SHIZUKU_PACKAGE_NAME)
-        // Honest status reporting without bundling a third-party Shizuku SDK dependency.
+        val tier2BridgeBundled = SHIZUKU_BRIDGE_BUNDLED
+        // Standard build does not bundle a Shizuku SDK/binder bridge, so permission cannot be requested or granted.
         val tier2PermissionGranted = false
         val tier3CaptureGranted = hasPermission(appContext, PERMISSION_CAPTURE_AUDIO_OUTPUT)
         val tier3RootPresent = hasStandardSuBinary()
 
+        val shizukuStatus = resolveShizukuStatus(
+            tier2Installed = tier2Installed,
+            tier2BridgeBundled = tier2BridgeBundled
+        )
+        val rootCaptureStatus = resolveRootCaptureStatus(
+            tier3CaptureGranted = tier3CaptureGranted,
+            tier3RootPresent = tier3RootPresent
+        )
+
         val bestTier = resolveBestTier(
+            tier2BridgeBundled = tier2BridgeBundled,
             tier2ShizukuInstalled = tier2Installed,
             tier2ShizukuPermissionGranted = tier2PermissionGranted,
             tier3CaptureAudioOutputGranted = tier3CaptureGranted
@@ -45,10 +79,8 @@ object PrivilegedTierDetector {
 
         val summary = buildSummary(
             tier1Native = tier1Native,
-            tier2Installed = tier2Installed,
-            tier2PermissionGranted = tier2PermissionGranted,
-            tier3CaptureGranted = tier3CaptureGranted,
-            tier3RootPresent = tier3RootPresent
+            shizukuStatus = shizukuStatus,
+            rootCaptureStatus = rootCaptureStatus
         )
 
         return TierCapabilities(
@@ -58,7 +90,10 @@ object PrivilegedTierDetector {
             tier3CaptureAudioOutputGranted = tier3CaptureGranted,
             tier3RootBinaryPresent = tier3RootPresent,
             bestAvailableTier = bestTier,
-            detailSummary = summary
+            detailSummary = summary,
+            tier2BridgeBundled = tier2BridgeBundled,
+            shizukuStatus = shizukuStatus,
+            rootCaptureStatus = rootCaptureStatus
         )
     }
 
@@ -80,7 +115,10 @@ object PrivilegedTierDetector {
             }
         }
         RecordingTier.TIER_2_SHIZUKU -> {
-            if (capabilities.tier2ShizukuInstalled && capabilities.tier2ShizukuPermissionGranted) {
+            if (capabilities.tier2BridgeBundled &&
+                capabilities.tier2ShizukuInstalled &&
+                capabilities.tier2ShizukuPermissionGranted
+            ) {
                 RecordingTier.TIER_2_SHIZUKU
             } else {
                 capabilities.bestAvailableTier
@@ -89,13 +127,33 @@ object PrivilegedTierDetector {
         RecordingTier.TIER_1_NATIVE -> RecordingTier.TIER_1_NATIVE
     }
 
+    internal fun resolveShizukuStatus(
+        tier2Installed: Boolean,
+        tier2BridgeBundled: Boolean = SHIZUKU_BRIDGE_BUNDLED
+    ): ShizukuBridgeStatus = when {
+        !tier2Installed -> ShizukuBridgeStatus.NOT_INSTALLED
+        !tier2BridgeBundled -> ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED
+        else -> ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED
+    }
+
+    internal fun resolveRootCaptureStatus(
+        tier3CaptureGranted: Boolean,
+        tier3RootPresent: Boolean
+    ): RootCaptureStatus = when {
+        tier3CaptureGranted -> RootCaptureStatus.CAPTURE_PERMISSION_GRANTED
+        tier3RootPresent -> RootCaptureStatus.ROOT_BINARY_NO_PERMISSION
+        else -> RootCaptureStatus.UNAVAILABLE
+    }
+
     private fun resolveBestTier(
+        tier2BridgeBundled: Boolean,
         tier2ShizukuInstalled: Boolean,
         tier2ShizukuPermissionGranted: Boolean,
         tier3CaptureAudioOutputGranted: Boolean
     ): RecordingTier = when {
         tier3CaptureAudioOutputGranted -> RecordingTier.TIER_3_ROOT_VOICE_CALL
-        tier2ShizukuInstalled && tier2ShizukuPermissionGranted -> RecordingTier.TIER_2_SHIZUKU
+        tier2BridgeBundled && tier2ShizukuInstalled && tier2ShizukuPermissionGranted ->
+            RecordingTier.TIER_2_SHIZUKU
         else -> RecordingTier.TIER_1_NATIVE
     }
 
@@ -127,10 +185,8 @@ object PrivilegedTierDetector {
 
     private fun buildSummary(
         tier1Native: Boolean,
-        tier2Installed: Boolean,
-        tier2PermissionGranted: Boolean,
-        tier3CaptureGranted: Boolean,
-        tier3RootPresent: Boolean
+        shizukuStatus: ShizukuBridgeStatus,
+        rootCaptureStatus: RootCaptureStatus
     ): String {
         val parts = ArrayList<String>(3)
         parts.add(
@@ -138,17 +194,21 @@ object PrivilegedTierDetector {
             else "Tier 1 (native mic): microphone permission required"
         )
         parts.add(
-            when {
-                tier2Installed && tier2PermissionGranted -> "Tier 2 (Shizuku): authorized"
-                tier2Installed -> "Tier 2 (Shizuku): installed, bridge authorization unavailable"
-                else -> "Tier 2 (Shizuku): not installed"
+            when (shizukuStatus) {
+                ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED ->
+                    "Tier 2 (Shizuku): installed (optional helper); bridge not bundled in standard build"
+                ShizukuBridgeStatus.NOT_INSTALLED ->
+                    "Tier 2 (Shizuku): not installed (optional helper; bridge not bundled in standard build)"
             }
         )
         parts.add(
-            when {
-                tier3CaptureGranted -> "Tier 3 (VOICE_CALL): CAPTURE_AUDIO_OUTPUT granted"
-                tier3RootPresent -> "Tier 3 (VOICE_CALL): su binary detected, privilege not granted"
-                else -> "Tier 3 (VOICE_CALL): unavailable"
+            when (rootCaptureStatus) {
+                RootCaptureStatus.CAPTURE_PERMISSION_GRANTED ->
+                    "Tier 3 (VOICE_CALL): CAPTURE_AUDIO_OUTPUT granted"
+                RootCaptureStatus.ROOT_BINARY_NO_PERMISSION ->
+                    "Tier 3 (VOICE_CALL): su binary detected, CAPTURE_AUDIO_OUTPUT not granted"
+                RootCaptureStatus.UNAVAILABLE ->
+                    "Tier 3 (VOICE_CALL): unavailable"
             }
         )
         return parts.joinToString("; ")

@@ -2,6 +2,7 @@ package team.pharos.dialer.recording
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import android.util.Base64
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -10,17 +11,32 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.SecureRandom
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.crypto.DecryptionAuthException
+import team.pharos.crypto.KeystoreKeyInvalidatedException
 import team.pharos.crypto.KeystoreKeyManager
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.dialer.data.CallRecordingEntity
 import team.pharos.dialer.data.PharosDialerDatabase
+
+/**
+ * Structured error categories for recording vault operations.
+ */
+sealed interface RecordingStoreError {
+    data class KeyInvalidated(val cause: KeystoreKeyInvalidatedException) : RecordingStoreError
+    data class AuthFailed(val cause: DecryptionAuthException) : RecordingStoreError
+    data class MissingFile(val cause: FileNotFoundException) : RecordingStoreError
+    data class IoError(val cause: Throwable) : RecordingStoreError
+}
 
 /**
  * Pure-Kotlin helper delegating to [PharosVaultStream] (`PHAR02`) for streaming
@@ -39,10 +55,10 @@ internal fun decryptStreamBytes(cipher: ByteArray, passphrase: CharArray): ByteA
 /**
  * Encrypted local vault for completed call recordings.
  *
- * Recordings are sealed as `PHAR02` chunked AES-256-GCM containers under
+ * New recordings are sealed as `PHRK01` chunked AES-256-GCM containers under
  * `filesDir/recordings/<uuid>.phrec` using a 32-byte random master key wrapped
- * by Android Keystore (`AES/GCM/NoPadding`). Raw key material is never persisted
- * in plaintext preferences.
+ * by Android Keystore (`AES/GCM/NoPadding`). Legacy `PHAR02` recordings remain
+ * transparently readable. Raw key material is never persisted in plaintext preferences.
  */
 class EncryptedRecordingStore(
     context: Context,
@@ -54,6 +70,10 @@ class EncryptedRecordingStore(
 
     private val preferences: SharedPreferences by lazy {
         appContext.getSharedPreferences(KEY_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val dialerPreferences: SharedPreferences by lazy {
+        appContext.getSharedPreferences(CallRecordingManager.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     private val recordingsDir: File
@@ -93,15 +113,20 @@ class EncryptedRecordingStore(
                 destFile = it
             }
 
-            val passphrase = loadOrCreateMasterKeyPassphrase()
+            val masterKey = loadOrCreateMasterKey()
             try {
                 BufferedInputStream(FileInputStream(tempFile), IO_BUFFER_BYTES).use { input ->
                     BufferedOutputStream(FileOutputStream(staging), IO_BUFFER_BYTES).use { output ->
-                        PharosVaultStream.encryptStream(input, output, passphrase)
+                        PharosVaultStream.encryptStreamWithKey(
+                            input = input,
+                            output = output,
+                            masterKey = masterKey,
+                            associatedContext = RECORDING_CONTEXT_BYTES
+                        )
                     }
                 }
             } finally {
-                passphrase.fill('\u0000')
+                masterKey.fill(0)
             }
 
             if (!staging.renameTo(target)) {
@@ -124,17 +149,28 @@ class EncryptedRecordingStore(
             val insertedId = PharosDialerDatabase.getInstance(appContext)
                 .dialerDao()
                 .insertRecording(entity)
+            try {
+                purgeExpiredIfConfigured()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Retention cleanup must not fail saving the newly sealed recording.
+            }
             Result.success(entity.copy(id = insertedId))
         } catch (cancelled: CancellationException) {
-            stagingFile?.let(::wipeTempFile)
-            destFile?.let(::wipeTempFile)
+            stagingFile?.let(::wipeTempFileBlocking)
+            destFile?.let(::wipeTempFileBlocking)
             throw cancelled
+        } catch (error: KeystoreKeyInvalidatedException) {
+            stagingFile?.let(::wipeTempFileBlocking)
+            destFile?.let(::wipeTempFileBlocking)
+            Result.failure(error)
         } catch (error: Exception) {
-            stagingFile?.let(::wipeTempFile)
-            destFile?.let(::wipeTempFile)
+            stagingFile?.let(::wipeTempFileBlocking)
+            destFile?.let(::wipeTempFileBlocking)
             Result.failure(error)
         } finally {
-            wipeTempFile(tempFile)
+            wipeTempFileBlocking(tempFile)
         }
     }
 
@@ -160,26 +196,48 @@ class EncryptedRecordingStore(
                 outputFile = it
             }
 
-            val passphrase = loadMasterKeyPassphrase()
+            val masterKey = loadMasterKey()
                 ?: return@withContext Result.failure(
                     DecryptionAuthException("Recording vault master key is unavailable")
                 )
             try {
                 BufferedInputStream(FileInputStream(sourceFile), IO_BUFFER_BYTES).use { input ->
+                    val headerMagic = ByteArray(FORMAT_MAGIC_BYTES)
+                    input.mark(FORMAT_MAGIC_BYTES)
+                    val peekedBytes = readPrefixBytes(input, headerMagic)
+                    input.reset()
+
                     BufferedOutputStream(FileOutputStream(target), IO_BUFFER_BYTES).use { output ->
-                        PharosVaultStream.decryptStream(input, output, passphrase)
+                        if (peekedBytes == FORMAT_MAGIC_BYTES && PharosVaultStream.isPhrk01(headerMagic)) {
+                            PharosVaultStream.decryptStreamWithKey(
+                                input = input,
+                                output = output,
+                                masterKey = masterKey,
+                                associatedContext = RECORDING_CONTEXT_BYTES
+                            )
+                        } else {
+                            val legacyPassphrase = encodeHexChars(masterKey)
+                            try {
+                                PharosVaultStream.decryptStream(input, output, legacyPassphrase)
+                            } finally {
+                                legacyPassphrase.fill('\u0000')
+                            }
+                        }
                     }
                 }
             } finally {
-                passphrase.fill('\u0000')
+                masterKey.fill(0)
             }
 
             Result.success(target)
         } catch (cancelled: CancellationException) {
-            outputFile?.let(::wipeTempFile)
+            outputFile?.let(::wipeTempFileBlocking)
             throw cancelled
+        } catch (error: KeystoreKeyInvalidatedException) {
+            outputFile?.let(::wipeTempFileBlocking)
+            Result.failure(error)
         } catch (error: Exception) {
-            outputFile?.let(::wipeTempFile)
+            outputFile?.let(::wipeTempFileBlocking)
             Result.failure(error)
         }
     }
@@ -227,12 +285,28 @@ class EncryptedRecordingStore(
         }
     }
 
+    suspend fun purgeExpiredIfConfigured(): Int = withContext(Dispatchers.IO) {
+        val retentionDays = dialerPreferences.getInt(RETENTION_DAYS_PREF, 0)
+        purgeExpired(retentionDays)
+    }
+
     fun wipeTempFile(file: File?) {
+        if (file == null) return
+        if (isOnMainThread()) {
+            WIPE_SCOPE.launch {
+                wipeTempFileBlocking(file)
+            }
+        } else {
+            wipeTempFileBlocking(file)
+        }
+    }
+
+    private fun wipeTempFileBlocking(file: File?) {
         if (file == null) return
         try {
             if (!file.exists()) return
             if (file.isFile) {
-                overwriteLeadingBytesWithZeros(file)
+                overwriteFileWithZeros(file)
             }
         } catch (_: Exception) {
             // Best-effort overwrite; proceed to delete below.
@@ -248,7 +322,7 @@ class EncryptedRecordingStore(
     }
 
     private fun wipeAndDelete(file: File): Boolean {
-        wipeTempFile(file)
+        wipeTempFileBlocking(file)
         return try {
             !file.exists()
         } catch (_: Exception) {
@@ -256,8 +330,8 @@ class EncryptedRecordingStore(
         }
     }
 
-    private fun overwriteLeadingBytesWithZeros(file: File) {
-        val targetBytes = file.length().coerceAtMost(MAX_WIPE_BYTES)
+    private fun overwriteFileWithZeros(file: File) {
+        val targetBytes = file.length()
         if (targetBytes <= 0L) return
 
         val zeros = ByteArray(WIPE_BUFFER_BYTES)
@@ -277,15 +351,32 @@ class EncryptedRecordingStore(
         }
     }
 
-    private fun loadOrCreateMasterKeyPassphrase(): CharArray = synchronized(keyLock) {
-        loadMasterKeyPassphraseLocked() ?: createAndPersistMasterKeyPassphraseLocked()
+    private fun isOnMainThread(): Boolean = try {
+        val mainLooper = Looper.getMainLooper()
+        mainLooper != null && Looper.myLooper() == mainLooper
+    } catch (_: RuntimeException) {
+        false
     }
 
-    private fun loadMasterKeyPassphrase(): CharArray? = synchronized(keyLock) {
-        loadMasterKeyPassphraseLocked()
+    private fun readPrefixBytes(input: InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val read = input.read(buffer, total, buffer.size - total)
+            if (read == -1) break
+            total += read
+        }
+        return total
     }
 
-    private fun loadMasterKeyPassphraseLocked(): CharArray? {
+    private fun loadOrCreateMasterKey(): ByteArray = synchronized(keyLock) {
+        loadMasterKeyLocked() ?: createAndPersistMasterKeyLocked()
+    }
+
+    private fun loadMasterKey(): ByteArray? = synchronized(keyLock) {
+        loadMasterKeyLocked()
+    }
+
+    private fun loadMasterKeyLocked(): ByteArray? {
         val encoded = preferences.getString(WRAPPED_KEY_PREF, null) ?: return null
         val wrappedBlob = try {
             Base64.decode(encoded, Base64.NO_WRAP)
@@ -293,22 +384,22 @@ class EncryptedRecordingStore(
             throw DecryptionAuthException("Stored recording master key is malformed", error)
         }
 
-        var rawKey = ByteArray(0)
         return try {
-            rawKey = keyManager.decrypt(wrappedBlob, KEY_AAD_BYTES)
+            val rawKey = keyManager.decrypt(wrappedBlob, KEY_AAD_BYTES)
             if (rawKey.size != MASTER_KEY_BYTES) {
+                rawKey.fill(0)
                 throw DecryptionAuthException("Stored recording master key has unexpected length")
             }
-            encodeHexChars(rawKey)
+            rawKey
         } finally {
-            rawKey.fill(0)
             wrappedBlob.fill(0)
         }
     }
 
-    private fun createAndPersistMasterKeyPassphraseLocked(): CharArray {
+    private fun createAndPersistMasterKeyLocked(): ByteArray {
         val rawKey = ByteArray(MASTER_KEY_BYTES)
         var wrappedBlob = ByteArray(0)
+        var persisted = false
         return try {
             secureRandom.nextBytes(rawKey)
             wrappedBlob = keyManager.encrypt(rawKey, KEY_AAD_BYTES)
@@ -319,9 +410,12 @@ class EncryptedRecordingStore(
             if (!committed) {
                 throw IOException("Failed to persist wrapped recording master key")
             }
-            encodeHexChars(rawKey)
+            persisted = true
+            rawKey
         } finally {
-            rawKey.fill(0)
+            if (!persisted) {
+                rawKey.fill(0)
+            }
             wrappedBlob.fill(0)
         }
     }
@@ -388,17 +482,28 @@ class EncryptedRecordingStore(
 
         private const val KEY_PREFS_NAME = "pharos_recording_keys"
         private const val WRAPPED_KEY_PREF = "wrapped_master_key"
+        private const val RETENTION_DAYS_PREF = "rec_retention_days"
         private const val STAGING_SUFFIX = ".tmp"
+        private const val FORMAT_MAGIC_BYTES = 6
         private const val MASTER_KEY_BYTES = 32
         private const val IO_BUFFER_BYTES = 64 * 1024
         private const val WIPE_BUFFER_BYTES = 64 * 1024
-        private const val MAX_WIPE_BYTES = 1024L * 1024L
         private const val MILLIS_PER_DAY = 86_400_000L
+        private val WIPE_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val KEY_AAD_BYTES = "team.pharos.dialer.recordings.master_key.v1"
+            .toByteArray(Charsets.UTF_8)
+        private val RECORDING_CONTEXT_BYTES = "team.pharos.dialer.recordings.phrk01.v1"
             .toByteArray(Charsets.UTF_8)
         private val HEX_DIGITS = charArrayOf(
             '0', '1', '2', '3', '4', '5', '6', '7',
             '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
         )
+
+        fun classifyError(error: Throwable): RecordingStoreError = when (error) {
+            is KeystoreKeyInvalidatedException -> RecordingStoreError.KeyInvalidated(error)
+            is DecryptionAuthException -> RecordingStoreError.AuthFailed(error)
+            is FileNotFoundException -> RecordingStoreError.MissingFile(error)
+            else -> RecordingStoreError.IoError(error)
+        }
     }
 }

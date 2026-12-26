@@ -44,6 +44,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
 import team.pharos.design.chrome.PharosSearchBar
@@ -80,6 +82,8 @@ import team.pharos.dialer.R
 import team.pharos.dialer.data.CallDirection
 import team.pharos.dialer.data.CallLogEntry
 import team.pharos.dialer.data.CallLogFilter
+import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.data.GroupedCallLogItem
 import team.pharos.dialer.telecom.SimAccountInfo
 
@@ -92,6 +96,13 @@ private val SheetIconSize = 22.dp
 private val CallRowMinHeight = 64.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val MILLIS_PER_SECOND = 1000L
+
+private data class GroupRecordingRef(
+    val recordingId: Long,
+    val timestampMillis: Long,
+    val durationSeconds: Long,
+    val isFromPrimary: Boolean
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,10 +117,49 @@ fun RecentsScreen(
     onDeleteGroup: (List<Long>) -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenRecording: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recordings: List<CallRecordingEntity> = emptyList(),
+    onMarkMissedRead: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     var selectedGroup by remember { mutableStateOf<GroupedCallLogItem?>(null) }
+    var clearedRejectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    val hasUnreadMissedOrRejected = remember(uiState.callLog) {
+        uiState.callLog.any { entry ->
+            (entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED) &&
+                !entry.isRead
+        }
+    }
+
+    LaunchedEffect(uiState.hasCallLogPermission, uiState.callLogFilter, hasUnreadMissedOrRejected) {
+        if (!uiState.hasCallLogPermission || !hasUnreadMissedOrRejected) return@LaunchedEffect
+        onMarkMissedRead()
+        val unreadRejected = uiState.callLog
+            .asSequence()
+            .filter { it.direction == CallDirection.REJECTED && !it.isRead }
+            .map { it.id }
+            .toSet()
+        if (unreadRejected.isNotEmpty()) {
+            clearedRejectedIds = clearedRejectedIds + unreadRejected
+        }
+    }
+
+    val callLogById = remember(uiState.callLog) {
+        uiState.callLog.associateBy { it.id }
+    }
+    val recordingLookup = remember(recordings) {
+        GroupRecordingLookup.from(recordings)
+    }
+    val groupRecordingsByKey = remember(uiState.groupedCallLog, callLogById, recordingLookup) {
+        uiState.groupedCallLog.associate { item ->
+            item.key to resolveGroupRecordings(
+                item = item,
+                callLogById = callLogById,
+                recordingLookup = recordingLookup
+            )
+        }
+    }
 
     if (!uiState.hasCallLogPermission) {
         Box(
@@ -226,8 +276,11 @@ fun RecentsScreen(
                             items = items,
                             key = { _, item -> item.key }
                         ) { index, item ->
+                            val groupRecordings = groupRecordingsByKey[item.key].orEmpty()
                             RecentCallRow(
                                 item = item,
+                                groupRecordings = groupRecordings,
+                                isRejectedCleared = item.primary.id in clearedRejectedIds,
                                 onRowClick = {
                                     haptics.tick()
                                     selectedGroup = item
@@ -259,8 +312,15 @@ fun RecentsScreen(
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
+            val activeGroupRecordings = groupRecordingsByKey[activeGroup.key]
+                ?: resolveGroupRecordings(
+                    item = activeGroup,
+                    callLogById = callLogById,
+                    recordingLookup = recordingLookup
+                )
             CallLogActionsSheet(
                 item = activeGroup,
+                groupRecordings = activeGroupRecordings,
                 simAccounts = uiState.simAccounts,
                 onCallClick = { sim ->
                     val number = activeGroup.primary.number
@@ -359,6 +419,8 @@ private fun CallLogFilterChipRow(
 @Composable
 private fun RecentCallRow(
     item: GroupedCallLogItem,
+    groupRecordings: List<GroupRecordingRef>,
+    isRejectedCleared: Boolean,
     onRowClick: () -> Unit,
     onCallClick: () -> Unit,
     onOpenRecording: (Long) -> Unit
@@ -376,7 +438,9 @@ private fun RecentCallRow(
     }
     val isMissedOrRejected = entry.direction == CallDirection.MISSED ||
         entry.direction == CallDirection.REJECTED
-    val isUnreadMissed = isMissedOrRejected && !entry.isRead
+    val isUnreadMissed = isMissedOrRejected &&
+        !entry.isRead &&
+        !(entry.direction == CallDirection.REJECTED && isRejectedCleared)
     val titleColor = if (isMissedOrRejected) {
         PharosTheme.colors.danger
     } else {
@@ -460,8 +524,8 @@ private fun RecentCallRow(
             }
         }
 
-        val recordingId = entry.recordingId
-        if (entry.hasRecording && recordingId != null) {
+        val recordingId = groupRecordings.firstOrNull()?.recordingId
+        if (recordingId != null) {
             IconButton(
                 onClick = { onOpenRecording(recordingId) },
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
@@ -494,6 +558,7 @@ private fun RecentCallRow(
 @Composable
 private fun CallLogActionsSheet(
     item: GroupedCallLogItem,
+    groupRecordings: List<GroupRecordingRef>,
     simAccounts: List<SimAccountInfo>,
     onCallClick: (SimAccountInfo?) -> Unit,
     onSmsClick: () -> Unit,
@@ -625,21 +690,30 @@ private fun CallLogActionsSheet(
             }
         }
 
-        val recordingId = entry.recordingId
-        if (entry.hasRecording && recordingId != null) {
-            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-            PharosListRow(
-                title = stringResource(R.string.recents_open_recording),
-                leading = {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = null,
-                        tint = PharosTheme.colors.accentInk,
-                        modifier = Modifier.size(SheetIconSize)
-                    )
-                },
-                onClick = { onOpenRecording(recordingId) }
-            )
+        if (groupRecordings.isNotEmpty()) {
+            val showTimestamps = groupRecordings.size > 1 || groupRecordings.any { !it.isFromPrimary }
+            groupRecordings.forEach { rec ->
+                val subtitle = if (showTimestamps) {
+                    formatCallTimestampAndDuration(rec.timestampMillis, rec.durationSeconds)
+                        .takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                PharosListRow(
+                    title = stringResource(R.string.recents_open_recording),
+                    subtitle = subtitle,
+                    leading = {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = PharosTheme.colors.accentInk,
+                            modifier = Modifier.size(SheetIconSize)
+                        )
+                    },
+                    onClick = { onOpenRecording(rec.recordingId) }
+                )
+            }
         }
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -709,6 +783,102 @@ private fun formatCallTimestampAndDuration(
     if (durationSeconds <= 0L) return timePart
     val durationPart = DateTimeFormatters.formatDuration(durationSeconds * MILLIS_PER_SECOND)
     return "$timePart · $durationPart"
+}
+
+private fun resolveGroupRecordings(
+    item: GroupedCallLogItem,
+    callLogById: Map<Long, CallLogEntry>,
+    recordingLookup: GroupRecordingLookup
+): List<GroupRecordingRef> {
+    val entries = buildList {
+        val seenEntryIds = HashSet<Long>(item.entryIds.size + 1)
+        if (seenEntryIds.add(item.primary.id)) {
+            add(item.primary)
+        }
+        for (id in item.entryIds) {
+            if (!seenEntryIds.add(id)) continue
+            callLogById[id]?.let(::add)
+        }
+    }.sortedByDescending { it.timestampMillis }
+
+    val resolved = ArrayList<GroupRecordingRef>()
+    val seenRecordingIds = HashSet<Long>()
+    for (entry in entries) {
+        val directId = entry.recordingId
+        val matchedId = if (entry.hasRecording && directId != null && directId > 0L) {
+            directId
+        } else {
+            recordingLookup.findBestMatchId(
+                number = entry.number,
+                callTimestampMillis = entry.timestampMillis,
+                usedRecordingIds = seenRecordingIds
+            )
+        }
+        if (matchedId != null && matchedId > 0L && seenRecordingIds.add(matchedId)) {
+            resolved.add(
+                GroupRecordingRef(
+                    recordingId = matchedId,
+                    timestampMillis = entry.timestampMillis,
+                    durationSeconds = entry.durationSeconds,
+                    isFromPrimary = entry.id == item.primary.id
+                )
+            )
+        }
+    }
+    return resolved
+}
+
+private class GroupRecordingLookup(
+    private val byCanonicalKey: Map<String, List<CallRecordingEntity>>,
+    private val bySuffix10: Map<String, List<CallRecordingEntity>>
+) {
+    fun findBestMatchId(
+        number: String,
+        callTimestampMillis: Long,
+        usedRecordingIds: Set<Long>
+    ): Long? {
+        if (number.isBlank() || (byCanonicalKey.isEmpty() && bySuffix10.isEmpty())) return null
+        val trimmed = number.trim()
+        val key = PhoneNormalizer.normalize(trimmed) ?: trimmed
+        val candidates = (if (key.isNotEmpty()) byCanonicalKey[key] else null)
+            ?: PhoneNormalizer.suffix10(trimmed)?.let { bySuffix10[it] }
+            ?: return null
+
+        var bestId: Long? = null
+        var bestDelta = Long.MAX_VALUE
+        for (candidate in candidates) {
+            if (candidate.id <= 0L || candidate.id in usedRecordingIds) continue
+            val delta = abs(candidate.startedAtMillis - callTimestampMillis)
+            if (delta <= DialerRepository.RECORDING_MATCH_TOLERANCE_MILLIS && delta < bestDelta) {
+                bestDelta = delta
+                bestId = candidate.id
+            }
+        }
+        return bestId
+    }
+
+    companion object {
+        private val EMPTY = GroupRecordingLookup(emptyMap(), emptyMap())
+
+        fun from(recordings: List<CallRecordingEntity>): GroupRecordingLookup {
+            if (recordings.isEmpty()) return EMPTY
+            val byCanonical = HashMap<String, MutableList<CallRecordingEntity>>()
+            val bySuffix10 = HashMap<String, MutableList<CallRecordingEntity>>()
+            for (recording in recordings) {
+                val trimmed = recording.phoneNumber.trim()
+                if (trimmed.isEmpty()) continue
+                val key = PhoneNormalizer.normalize(trimmed) ?: trimmed
+                if (key.isNotEmpty()) {
+                    byCanonical.getOrPut(key) { ArrayList(2) }.add(recording)
+                }
+                val suffix = PhoneNormalizer.suffix10(trimmed)
+                if (!suffix.isNullOrEmpty()) {
+                    bySuffix10.getOrPut(suffix) { ArrayList(2) }.add(recording)
+                }
+            }
+            return GroupRecordingLookup(byCanonicalKey = byCanonical, bySuffix10 = bySuffix10)
+        }
+    }
 }
 
 private fun formatCallTimestamp(timestampMillis: Long): String {

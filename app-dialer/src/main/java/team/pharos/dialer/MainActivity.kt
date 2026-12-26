@@ -14,6 +14,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import team.pharos.common.PharosStrictMode
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.dialer.ui.DialerViewModel
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = dynamicColor,
                 hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 PharosDialerApp(
                     viewModel = dialerViewModel,
                     themeMode = themeMode,

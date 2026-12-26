@@ -77,6 +77,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
@@ -92,8 +93,13 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.dialer.BuildConfig
 import team.pharos.dialer.R
+import team.pharos.dialer.data.CallDirection
+import team.pharos.dialer.data.CallLogFilter
 import team.pharos.dialer.data.CallRecordingEntity
 import team.pharos.dialer.data.DialerSyncController
+import team.pharos.dialer.data.PharosDialerDatabase
+import team.pharos.dialer.data.RecordingRuleEntity
+import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.telecom.DefaultDialerHelper
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
@@ -106,6 +112,9 @@ import team.pharos.sync.ui.WebDavTestState
 
 private const val PERMISSION_PREFS_NAME = "pharos_dialer_permissions"
 private const val KEY_RUNTIME_PERMISSIONS_REQUESTED = "runtime_permissions_requested"
+private const val RECORDING_RULE_ACTION_ALLOW = "ALLOW"
+private const val RECORDING_RULE_ACTION_DENY = "DENY"
+private const val MAX_RECORDING_RULE_LABEL_LENGTH = 80
 private val SetDefaultChipMaxWidth = 180.dp
 
 private val DIALER_RUNTIME_PERMISSIONS = arrayOf(
@@ -140,6 +149,12 @@ fun PharosDialerApp(
     val blocklistRules by viewModel.blocklistRules.collectAsStateWithLifecycle()
     val blockHiddenNumbers by viewModel.blockHiddenNumbers.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
+    val dialerDao = remember(context) {
+        PharosDialerDatabase.getInstance(context.applicationContext ?: context).dialerDao()
+    }
+    val recordingRules by remember(dialerDao) {
+        dialerDao.observeRecordingRules()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val recordingConfig by viewModel.recordingConfig.collectAsStateWithLifecycle()
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
@@ -149,6 +164,7 @@ fun PharosDialerApp(
     var showSpeedDialSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showBlocklist by rememberSaveable { mutableStateOf(false) }
+    var showRecordingRules by rememberSaveable { mutableStateOf(false) }
     var showDiagnostic by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
@@ -160,12 +176,14 @@ fun PharosDialerApp(
     var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var activePlayerRecordingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var recordingsFilterPhone by rememberSaveable { mutableStateOf<String?>(null) }
+    var dismissedStateFilterPhone by rememberSaveable { mutableStateOf<String?>(null) }
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
 
     val clearAllOverlays = {
         showSpeedDialSheet = false
         showAboutSheet = false
         showBlocklist = false
+        showRecordingRules = false
         showDiagnostic = false
         showCloudSync = false
         showAuditLog = false
@@ -177,8 +195,18 @@ fun PharosDialerApp(
         activePlayerRecordingId = null
     }
 
-    val visibleRecordings = remember(recordings, recordingsFilterPhone) {
-        val target = recordingsFilterPhone?.trim().orEmpty()
+    val stateFilterPhone = uiState.recordingsFilterPhone?.trim()?.takeIf { it.isNotEmpty() }
+    val effectiveRecordingsFilterPhone = remember(
+        recordingsFilterPhone,
+        stateFilterPhone,
+        dismissedStateFilterPhone
+    ) {
+        recordingsFilterPhone?.trim()?.takeIf { it.isNotEmpty() }
+            ?: stateFilterPhone?.takeIf { it != dismissedStateFilterPhone }
+    }
+
+    val visibleRecordings = remember(recordings, effectiveRecordingsFilterPhone) {
+        val target = effectiveRecordingsFilterPhone.orEmpty()
         if (target.isEmpty()) {
             recordings
         } else {
@@ -205,27 +233,61 @@ fun PharosDialerApp(
         }
     }
 
+    var safFolderLaunchInFlight by remember { mutableStateOf(false) }
     val safFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
+        safFolderLaunchInFlight = false
         if (uri != null) {
             viewModel.saveSafFolder(uri)
         }
     }
+    val launchSafFolderPicker = remember(safFolderLauncher) {
+        {
+            if (!safFolderLaunchInFlight) {
+                safFolderLaunchInFlight = true
+                runCatching { safFolderLauncher.launch(null) }
+                    .onFailure { safFolderLaunchInFlight = false }
+            }
+        }
+    }
 
+    var exportBlocklistLaunchInFlight by remember { mutableStateOf(false) }
     val exportBlocklistLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        exportBlocklistLaunchInFlight = false
         if (uri != null) {
             viewModel.exportBlocklistToUri(uri)
         }
     }
+    val launchExportBlocklist = remember(exportBlocklistLauncher) {
+        {
+            if (!exportBlocklistLaunchInFlight) {
+                exportBlocklistLaunchInFlight = true
+                runCatching { exportBlocklistLauncher.launch("pharos-blocklist.json") }
+                    .onFailure { exportBlocklistLaunchInFlight = false }
+            }
+        }
+    }
 
+    var importBlocklistLaunchInFlight by remember { mutableStateOf(false) }
     val importBlocklistLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        importBlocklistLaunchInFlight = false
         if (uri != null) {
             viewModel.importBlocklistFromUri(uri)
+        }
+    }
+    val launchImportBlocklist = remember(importBlocklistLauncher) {
+        {
+            if (!importBlocklistLaunchInFlight) {
+                importBlocklistLaunchInFlight = true
+                runCatching {
+                    importBlocklistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }.onFailure { importBlocklistLaunchInFlight = false }
+            }
         }
     }
 
@@ -243,33 +305,45 @@ fun PharosDialerApp(
         }
     }
 
+    var permissionLaunchInFlight by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
+        permissionLaunchInFlight = false
         permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
         refreshPermissions()
     }
 
+    var defaultDialerLaunchInFlight by remember { mutableStateOf(false) }
     val defaultDialerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { _ ->
+        defaultDialerLaunchInFlight = false
         refreshPermissions()
         viewModel.refreshAll()
     }
 
     val requestDefaultDialer = remember(context, defaultDialerLauncher) {
         {
-            val intent = DefaultDialerHelper.createDefaultDialerIntent(context)
-            if (intent != null) {
-                runCatching { defaultDialerLauncher.launch(intent) }
+            if (!defaultDialerLaunchInFlight) {
+                val intent = DefaultDialerHelper.createDefaultDialerIntent(context)
+                if (intent != null) {
+                    defaultDialerLaunchInFlight = true
+                    runCatching { defaultDialerLauncher.launch(intent) }
+                        .onFailure { defaultDialerLaunchInFlight = false }
+                }
             }
         }
     }
 
     val requestRuntimePermissions = remember(permissionPrefs, permissionLauncher) {
         {
-            permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
-            permissionLauncher.launch(DIALER_RUNTIME_PERMISSIONS)
+            if (!permissionLaunchInFlight) {
+                permissionLaunchInFlight = true
+                permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
+                runCatching { permissionLauncher.launch(DIALER_RUNTIME_PERMISSIONS) }
+                    .onFailure { permissionLaunchInFlight = false }
+            }
         }
     }
 
@@ -277,9 +351,11 @@ fun PharosDialerApp(
         refreshPermissions()
         val alreadyRequested = permissionPrefs.getBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, false)
         val hasMissingPermission = DIALER_RUNTIME_PERMISSIONS.any { !context.hasPermission(it) }
-        if (!alreadyRequested && hasMissingPermission) {
+        if (!alreadyRequested && hasMissingPermission && !permissionLaunchInFlight) {
+            permissionLaunchInFlight = true
             permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
-            permissionLauncher.launch(DIALER_RUNTIME_PERMISSIONS)
+            runCatching { permissionLauncher.launch(DIALER_RUNTIME_PERMISSIONS) }
+                .onFailure { permissionLaunchInFlight = false }
         }
     }
 
@@ -317,6 +393,7 @@ fun PharosDialerApp(
 
             is PharosDeepLink.OpenRecordings -> {
                 recordingsFilterPhone = link.filterPhone?.trim()?.takeIf { it.isNotEmpty() }
+                dismissedStateFilterPhone = null
                 viewModel.selectTab(PharosDialerTab.RECORDINGS)
             }
 
@@ -418,7 +495,7 @@ fun PharosDialerApp(
                     },
                     onPickSafFolder = {
                         haptics.tick()
-                        safFolderLauncher.launch(null)
+                        launchSafFolderPicker()
                     },
                     onDisconnect = {
                         haptics.warning()
@@ -429,7 +506,7 @@ fun PharosDialerApp(
                     onSyncNow = {
                         haptics.tick()
                         if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
-                            safFolderLauncher.launch(null)
+                            launchSafFolderPicker()
                         } else {
                             val currentPassphrase = syncPassphrase
                             if (currentPassphrase == null || currentPassphrase.isEmpty()) {
@@ -455,6 +532,62 @@ fun PharosDialerApp(
                         haptics.tick()
                         showAuditLog = true
                     }
+                )
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                )
+            }
+        }
+
+        showRecordingRules -> {
+            BackHandler { showRecordingRules = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                RecordingRulesScreen(
+                    mode = recordingConfig.autoRecordMode,
+                    rules = recordingRules,
+                    onModeChange = { nextMode ->
+                        viewModel.updateRecordingConfig(recordingConfig.copy(autoRecordMode = nextMode))
+                    },
+                    onAddRule = { phoneNumber, label ->
+                        val trimmedNumber = phoneNumber.trim()
+                        if (trimmedNumber.isNotEmpty()) {
+                            val action = if (recordingConfig.autoRecordMode == AutoRecordMode.EXCEPT_DENYLIST) {
+                                RECORDING_RULE_ACTION_DENY
+                            } else {
+                                RECORDING_RULE_ACTION_ALLOW
+                            }
+                            val normalizedNumber = PhoneNormalizer.normalize(trimmedNumber) ?: trimmedNumber
+                            val cleanLabel = label?.trim().orEmpty().take(MAX_RECORDING_RULE_LABEL_LENGTH)
+                            scope.launch(Dispatchers.IO) {
+                                val existing = dialerDao.getAllRecordingRules().firstOrNull { rule ->
+                                    rule.action.equals(action, ignoreCase = true) &&
+                                        (PhoneNormalizer.normalize(rule.targetNumber) ?: rule.targetNumber) == normalizedNumber
+                                }
+                                if (existing == null) {
+                                    dialerDao.upsertRecordingRule(
+                                        RecordingRuleEntity(
+                                            targetNumber = normalizedNumber,
+                                            action = action,
+                                            label = cleanLabel
+                                        )
+                                    )
+                                } else if (existing.label != cleanLabel) {
+                                    dialerDao.upsertRecordingRule(existing.copy(label = cleanLabel))
+                                }
+                            }
+                        }
+                    },
+                    onDeleteRule = { ruleId ->
+                        if (ruleId > 0L) {
+                            scope.launch(Dispatchers.IO) {
+                                dialerDao.deleteRecordingRule(ruleId)
+                            }
+                        }
+                    },
+                    onBack = { showRecordingRules = false }
                 )
                 SnackbarHost(
                     hostState = snackbarHostState,
@@ -499,10 +632,10 @@ fun PharosDialerApp(
                         viewModel.deleteBlocklistRule(id)
                     },
                     onExportRules = {
-                        exportBlocklistLauncher.launch("pharos-blocklist.json")
+                        launchExportBlocklist()
                     },
                     onImportRules = {
-                        importBlocklistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        launchImportBlocklist()
                     }
                 )
                 SnackbarHost(
@@ -538,7 +671,7 @@ fun PharosDialerApp(
                             recordingsFilterPhone = null
                         }
                         viewModel.selectTab(nextTab)
-                        if (nextTab == PharosDialerTab.RECENTS && uiState.missedCount > 0) {
+                        if (nextTab == PharosDialerTab.RECENTS && hasUnreadMissedOrRejected(uiState)) {
                             viewModel.markMissedRead()
                         }
                     }
@@ -592,6 +725,9 @@ fun PharosDialerApp(
                                 onSelectFilter = { filter ->
                                     haptics.tick()
                                     viewModel.selectCallLogFilter(filter)
+                                    if (filter == CallLogFilter.MISSED && hasUnreadMissedOrRejected(uiState)) {
+                                        viewModel.markMissedRead()
+                                    }
                                 },
                                 onQueryChange = viewModel::onCallLogQueryChange,
                                 onCallClick = { number, simOverride ->
@@ -616,13 +752,15 @@ fun PharosDialerApp(
                                     } else {
                                         viewModel.selectTab(PharosDialerTab.RECORDINGS)
                                     }
-                                }
+                                },
+                                recordings = recordings,
+                                onMarkMissedRead = viewModel::markMissedRead
                             )
                         }
 
                         PharosDialerTab.RECORDINGS -> {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                val activePhoneFilter = recordingsFilterPhone?.takeIf { it.isNotBlank() }
+                                val activePhoneFilter = effectiveRecordingsFilterPhone
                                 if (activePhoneFilter != null) {
                                     ActivePhoneFilterBanner(
                                         phone = activePhoneFilter,
@@ -630,6 +768,7 @@ fun PharosDialerApp(
                                         onClear = {
                                             haptics.tick()
                                             recordingsFilterPhone = null
+                                            dismissedStateFilterPhone = stateFilterPhone
                                         }
                                     )
                                 }
@@ -1109,6 +1248,12 @@ private fun filterRecordingsByPhone(
         recPhone.lowercase(Locale.getDefault()).contains(lowerTarget)
     }
 }
+
+private fun hasUnreadMissedOrRejected(state: DialerUiState): Boolean =
+    state.missedCount > 0 || state.callLog.any { entry ->
+        (entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED) &&
+            !entry.isRead
+    }
 
 private fun Context.hasPermission(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED

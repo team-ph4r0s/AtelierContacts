@@ -4,6 +4,7 @@ import team.pharos.common.PhoneNormalizer
 import team.pharos.common.T9Matcher
 import team.pharos.dialer.data.CallLogEntry
 import team.pharos.dialer.data.CallLogFilter
+import team.pharos.dialer.data.CallLogGrouper
 import team.pharos.dialer.data.DialerContactInfo
 import team.pharos.dialer.data.GroupedCallLogItem
 import team.pharos.dialer.data.SpeedDialEntity
@@ -38,6 +39,7 @@ data class DialerUiState(
     val recordingsCount: Int = 0,
     val recordingsFilterPhone: String? = null,
     val missedCount: Int = 0,
+    val unreadRejectedCount: Int = 0,
     val isDefaultDialer: Boolean = false,
     val hasCallLogPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
@@ -58,6 +60,9 @@ object DialerT9Engine {
     private const val SCORE_PHONE_LITERAL_EXACT = 950
     private const val SCORE_PHONE_LITERAL_PREFIX = 500
     private const val SCORE_PHONE_LITERAL_SUBSTRING = 350
+    private const val SCORE_PHONE_RU_EXACT = 900
+    private const val SCORE_PHONE_RU_PREFIX = 450
+    private const val MAX_PHONE_RU_PREFIX_BONUS = 30
 
     private val RESULT_COMPARATOR = compareByDescending<T9ContactResult> { it.score }
         .thenBy(String.CASE_INSENSITIVE_ORDER) { it.contact.displayName }
@@ -98,17 +103,34 @@ object DialerT9Engine {
                 phones = contact.phones,
                 organization = contact.organization
             )
-            if (!match.matched) continue
-
-            val matchedPhone = pickBestDigitPhone(digitQuery, contact.phones)
-            results.add(
-                T9ContactResult(
-                    contact = contact,
-                    matchedPhone = matchedPhone,
-                    score = match.score,
-                    highlightRanges = match.highlightRanges
-                )
+            val ruPhoneMatch = pickBestRuPhoneMatch(
+                rawQuery = digitQuery,
+                queryDigits = digitQuery,
+                phones = contact.phones
             )
+            val useRuPhone = ruPhoneMatch.score > 0 && (!match.matched || ruPhoneMatch.score > match.score)
+            if (!match.matched && !useRuPhone) continue
+
+            if (useRuPhone) {
+                results.add(
+                    T9ContactResult(
+                        contact = contact,
+                        matchedPhone = ruPhoneMatch.phone,
+                        score = ruPhoneMatch.score,
+                        highlightRanges = emptyList()
+                    )
+                )
+            } else {
+                val matchedPhone = pickBestDigitPhone(digitQuery, contact.phones)
+                results.add(
+                    T9ContactResult(
+                        contact = contact,
+                        matchedPhone = matchedPhone,
+                        score = match.score,
+                        highlightRanges = match.highlightRanges
+                    )
+                )
+            }
         }
         return results
     }
@@ -156,6 +178,7 @@ object DialerT9Engine {
 
             val bestPhoneMatch = pickBestTextPhone(
                 phones = contact.phones,
+                rawQuery = trimmedQuery,
                 lowerQuery = lowerQuery,
                 compactQuery = compactQuery,
                 digitQuery = if (!hasLetters) digitQuery else "",
@@ -194,16 +217,56 @@ object DialerT9Engine {
                 phones = listOf(phone),
                 organization = ""
             )
-            if (match.matched && match.score > bestScore) {
-                bestScore = match.score
+            val ruScore = ruPhonePrefixMatchScore(phone, digitQuery, digitQuery)
+            val candidateScore = maxOf(if (match.matched) match.score else 0, ruScore)
+            if (candidateScore > bestScore) {
+                bestScore = candidateScore
                 bestPhone = phone
             }
         }
         return bestPhone
     }
 
+    private fun pickBestRuPhoneMatch(
+        rawQuery: String,
+        queryDigits: String,
+        phones: List<String>
+    ): PhoneScore {
+        if (phones.isEmpty() || queryDigits.isEmpty()) return PhoneScore.NONE
+        var bestPhone = ""
+        var bestScore = 0
+        for (phone in phones) {
+            val score = ruPhonePrefixMatchScore(phone, rawQuery, queryDigits)
+            if (score > bestScore) {
+                bestScore = score
+                bestPhone = phone
+            }
+        }
+        return if (bestScore > 0) PhoneScore(bestPhone, bestScore) else PhoneScore.NONE
+    }
+
+    private fun ruPhonePrefixMatchScore(
+        phone: String,
+        rawQuery: String,
+        queryDigits: String
+    ): Int {
+        val canonicalQuery = CallLogGrouper.canonicalRuPrefixDigits(rawQuery, queryDigits) ?: return 0
+        val canonicalPhone = CallLogGrouper.canonicalRuPrefixDigits(phone) ?: return 0
+        if (!canonicalPhone.startsWith(canonicalQuery)) return 0
+        return if (canonicalQuery.length == canonicalPhone.length) {
+            SCORE_PHONE_RU_EXACT
+        } else {
+            val bonus = minOf(
+                MAX_PHONE_RU_PREFIX_BONUS,
+                (canonicalQuery.length * MAX_PHONE_RU_PREFIX_BONUS) / canonicalPhone.length
+            )
+            SCORE_PHONE_RU_PREFIX + bonus
+        }
+    }
+
     private fun pickBestTextPhone(
         phones: List<String>,
+        rawQuery: String,
         lowerQuery: String,
         compactQuery: String,
         digitQuery: String,
@@ -214,7 +277,14 @@ object DialerT9Engine {
         var bestPhone = ""
         var bestScore = 0
         for (phone in phones) {
-            val score = scoreSinglePhoneText(phone, lowerQuery, compactQuery, digitQuery, normalizedQuery)
+            val score = scoreSinglePhoneText(
+                phone = phone,
+                rawQuery = rawQuery,
+                lowerQuery = lowerQuery,
+                compactQuery = compactQuery,
+                digitQuery = digitQuery,
+                normalizedQuery = normalizedQuery
+            )
             if (score > bestScore) {
                 bestScore = score
                 bestPhone = phone
@@ -225,6 +295,7 @@ object DialerT9Engine {
 
     private fun scoreSinglePhoneText(
         phone: String,
+        rawQuery: String,
         lowerQuery: String,
         compactQuery: String,
         digitQuery: String,
@@ -270,6 +341,7 @@ object DialerT9Engine {
             if (digitMatch.matched) {
                 best = maxOf(best, digitMatch.score)
             }
+            best = maxOf(best, ruPhonePrefixMatchScore(phone, rawQuery, digitQuery))
         }
 
         return best

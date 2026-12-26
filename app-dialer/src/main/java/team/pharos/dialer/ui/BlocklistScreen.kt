@@ -49,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,8 @@ private const val MAX_LABEL_LENGTH = 64
 private const val BADGE_BACKGROUND_ALPHA = 0.12f
 private const val REASON_HIDDEN = "hidden"
 private const val REASON_ALLOWLIST = "allowlist"
+private const val ACTION_DEBOUNCE_MS = 600L
+private const val NANOS_PER_MS = 1_000_000L
 
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
@@ -113,6 +116,22 @@ fun BlocklistScreen(
     val haptics = rememberPharosHaptics()
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var testInput by rememberSaveable { mutableStateOf("") }
+    val lastDeleteAtMs = remember { HashMap<Long, Long>() }
+
+    LaunchedEffect(rules) {
+        val validIds = rules.mapTo(HashSet(rules.size)) { it.id }
+        lastDeleteAtMs.keys.retainAll(validIds)
+    }
+
+    val handleDeleteRule: (Long) -> Unit = { id ->
+        val nowMs = System.nanoTime() / NANOS_PER_MS
+        val lastMs = lastDeleteAtMs[id]
+        if (lastMs == null || nowMs - lastMs >= ACTION_DEBOUNCE_MS) {
+            lastDeleteAtMs[id] = nowMs
+            haptics.warning()
+            onDeleteRule(id)
+        }
+    }
 
     val blockRules = remember(rules) { rules.filter { !it.isAllowlist } }
     val allowRules = remember(rules) { rules.filter { it.isAllowlist } }
@@ -159,8 +178,10 @@ fun BlocklistScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    haptics.tick()
-                    showAddDialog = true
+                    if (!showAddDialog) {
+                        haptics.tick()
+                        showAddDialog = true
+                    }
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -236,10 +257,7 @@ fun BlocklistScreen(
                         RuleListSection(
                             title = stringResource(R.string.blocklist_section_blocked),
                             rules = blockRules,
-                            onDeleteRule = { id ->
-                                haptics.warning()
-                                onDeleteRule(id)
-                            }
+                            onDeleteRule = handleDeleteRule
                         )
                     }
                 }
@@ -249,10 +267,7 @@ fun BlocklistScreen(
                         RuleListSection(
                             title = stringResource(R.string.blocklist_section_allowed),
                             rules = allowRules,
-                            onDeleteRule = { id ->
-                                haptics.warning()
-                                onDeleteRule(id)
-                            }
+                            onDeleteRule = handleDeleteRule
                         )
                     }
                 }
@@ -263,11 +278,17 @@ fun BlocklistScreen(
     if (showAddDialog) {
         AddBlocklistRuleDialog(
             onAdd = { pattern, matchType, label, isAllowlist ->
-                haptics.confirm()
-                onAddRule(pattern, matchType, label, isAllowlist)
-                showAddDialog = false
+                if (showAddDialog) {
+                    showAddDialog = false
+                    haptics.confirm()
+                    onAddRule(pattern, matchType, label, isAllowlist)
+                }
             },
-            onDismiss = { showAddDialog = false }
+            onDismiss = {
+                if (showAddDialog) {
+                    showAddDialog = false
+                }
+            }
         )
     }
 }
@@ -555,6 +576,7 @@ private fun AddBlocklistRuleDialog(
     var labelInput by rememberSaveable { mutableStateOf("") }
     var selectedMatchType by rememberSaveable { mutableStateOf(BlockMatchType.EXACT) }
     var isAllowlist by rememberSaveable { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
 
     val trimmedPattern = patternInput.trim()
     val isPatternValid = trimmedPattern.isNotEmpty() &&
@@ -685,11 +707,12 @@ private fun AddBlocklistRuleDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isPatternValid) {
+                    if (isPatternValid && !submitted) {
+                        submitted = true
                         onAdd(trimmedPattern, selectedMatchType, labelInput.trim(), isAllowlist)
                     }
                 },
-                enabled = isPatternValid,
+                enabled = isPatternValid && !submitted,
                 shape = ControlShape
             ) {
                 Text(stringResource(R.string.action_save))

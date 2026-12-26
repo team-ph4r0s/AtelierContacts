@@ -191,13 +191,13 @@ class BlocklistCodecTest {
         """.trimIndent().replace("\\u0000", "\u0000")
 
         val decoded = BlocklistCodec.decodePlainLines(raw)
-        assertEquals(5, decoded.size)
+        assertEquals(4, decoded.size)
 
         assertEquals("+79991234567", decoded[0].pattern)
         assertEquals(BlockMatchType.EXACT, decoded[0].matchType)
         assertFalse(decoded[0].isAllowlist)
 
-        assertEquals("8 (495) 000-11-22", decoded[1].pattern)
+        assertEquals("+74950001122", decoded[1].pattern)
         assertEquals(BlockMatchType.EXACT, decoded[1].matchType)
 
         assertEquals("+7999*42", decoded[2].pattern)
@@ -205,9 +205,6 @@ class BlocklistCodecTest {
 
         assertEquals("+799912300??", decoded[3].pattern)
         assertEquals(BlockMatchType.MASK, decoded[3].matchType)
-
-        assertEquals("+7812", decoded[4].pattern)
-        assertEquals(BlockMatchType.EXACT, decoded[4].matchType)
     }
 
     @Test
