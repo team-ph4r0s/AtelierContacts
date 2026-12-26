@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import team.pharos.design.theme.PharosTheme
@@ -17,6 +18,7 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 
 private val GroupedSectionBorderWidth = 0.5.dp
+private val GroupedSectionShape = RoundedCornerShape(PharosCornerRadius.surface)
 
 @Composable
 fun PharosGroupedSection(
@@ -25,12 +27,15 @@ fun PharosGroupedSection(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val isDark = PharosTheme.colors.isDark
-    val shape = RoundedCornerShape(PharosCornerRadius.surface)
-    val border = if (!isDark) {
-        BorderStroke(GroupedSectionBorderWidth, PharosTheme.colors.hairline)
-    } else {
-        null
+    val colors = PharosTheme.colors
+    val isDark = colors.isDark
+    val hairline = colors.hairline
+    val border = remember(isDark, hairline) {
+        if (!isDark) {
+            BorderStroke(GroupedSectionBorderWidth, hairline)
+        } else {
+            null
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -40,7 +45,7 @@ fun PharosGroupedSection(
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = shape,
+            shape = GroupedSectionShape,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,

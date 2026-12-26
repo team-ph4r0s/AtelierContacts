@@ -1,6 +1,8 @@
 package team.pharos.design.chrome
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,9 +65,20 @@ private val BadgeMinSize = 16.dp
 private val BadgeHorizontalPadding = 4.dp
 private val BadgeOffsetX = 11.dp
 private val BadgeOffsetY = (-3).dp
-private const val NAV_ANIMATION_DURATION_MS = 180
+private const val NAV_ANIMATION_DURATION_MS = 140
+private const val NAV_SPRING_DAMPING = 0.78f
+private const val NAV_SPRING_STIFFNESS = 520f
+private const val PILL_MIN_SCALE_X = 0.55f
+private const val ICON_DEFAULT_SCALE = 1.0f
+private const val ICON_SELECTED_SCALE = 1.06f
 private const val BADGE_OVERFLOW_THRESHOLD = 99
 private const val TABULAR_NUMBERS = "tnum"
+
+private val NavSpringSpec = spring<Float>(
+    dampingRatio = NAV_SPRING_DAMPING,
+    stiffness = NAV_SPRING_STIFFNESS
+)
+private val NavTintTweenSpec = tween<Color>(durationMillis = NAV_ANIMATION_DURATION_MS)
 
 /**
  * Compact bottom navigation bar with a top 0.5dp hairline divider, pill selection indicator,
@@ -183,10 +197,15 @@ private fun PharosNavDestination(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pillColor by animateColorAsState(
-        targetValue = if (selected) PharosTheme.colors.accentSoft else Color.Transparent,
-        animationSpec = tween(durationMillis = NAV_ANIMATION_DURATION_MS),
-        label = "navPillColor"
+    val pillProgress = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = NavSpringSpec,
+        label = "navPillProgress"
+    )
+    val iconScale = animateFloatAsState(
+        targetValue = if (selected) ICON_SELECTED_SCALE else ICON_DEFAULT_SCALE,
+        animationSpec = NavSpringSpec,
+        label = "navIconScale"
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
@@ -194,7 +213,7 @@ private fun PharosNavDestination(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(durationMillis = NAV_ANIMATION_DURATION_MS),
+        animationSpec = NavTintTweenSpec,
         label = "navContentColor"
     )
 
@@ -219,14 +238,26 @@ private fun PharosNavDestination(
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .graphicsLayer {
+                        val progress = pillProgress.value
+                        scaleX = (PILL_MIN_SCALE_X + (1f - PILL_MIN_SCALE_X) * progress)
+                            .coerceAtLeast(0f)
+                        alpha = progress.coerceIn(0f, 1f)
+                    }
                     .clip(RoundedCornerShape(PharosCornerRadius.pill))
-                    .background(pillColor)
+                    .background(PharosTheme.colors.accentSoft)
             )
             Icon(
                 imageVector = if (selected) item.selectedIcon else item.icon,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(NavIconSize)
+                modifier = Modifier
+                    .size(NavIconSize)
+                    .graphicsLayer {
+                        val scale = iconScale.value
+                        scaleX = scale
+                        scaleY = scale
+                    }
             )
             if (item.badgeCount > 0) {
                 PharosNavBadge(

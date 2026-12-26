@@ -48,6 +48,11 @@ private val FocusedBorderWidth = 1.dp
 private val SearchIconSize = 20.dp
 private val ClearIconSize = 18.dp
 private const val FOCUS_ANIMATION_DURATION_MS = 160
+private val SearchBarShape = RoundedCornerShape(PharosCornerRadius.control)
+private val FocusColorAnimationSpec = tween<Color>(durationMillis = FOCUS_ANIMATION_DURATION_MS)
+private val ClearButtonEnterTransition = fadeIn(tween(durationMillis = FOCUS_ANIMATION_DURATION_MS))
+private val ClearButtonExitTransition = fadeOut(tween(durationMillis = FOCUS_ANIMATION_DURATION_MS))
+private val SearchKeyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
 
 /**
  * Flat rounded search well using `surfaceVariant` with no default border,
@@ -67,19 +72,47 @@ fun PharosSearchBar(
     val focusManager = LocalFocusManager.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val shape = RoundedCornerShape(PharosCornerRadius.control)
+    val colorScheme = MaterialTheme.colorScheme
+    val primaryColor = colorScheme.primary
+    val onSurfaceColor = colorScheme.onSurface
+    val onSurfaceVariantColor = colorScheme.onSurfaceVariant
+    val bodyLarge = MaterialTheme.typography.bodyLarge
+
+    val textStyle = remember(bodyLarge, onSurfaceColor) {
+        bodyLarge.copy(color = onSurfaceColor)
+    }
+    val cursorBrush = remember(primaryColor) {
+        SolidColor(primaryColor)
+    }
+    val keyboardActions = remember(onSearch, focusManager) {
+        KeyboardActions(
+            onSearch = {
+                if (onSearch != null) {
+                    onSearch()
+                } else {
+                    focusManager.clearFocus()
+                }
+            }
+        )
+    }
+    val handleClear = remember(onClear, onQueryChange) {
+        {
+            if (onClear != null) {
+                onClear()
+            } else {
+                onQueryChange("")
+            }
+        }
+    }
+
     val borderColor by animateColorAsState(
-        targetValue = if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = tween(durationMillis = FOCUS_ANIMATION_DURATION_MS),
+        targetValue = if (isFocused) primaryColor else Color.Transparent,
+        animationSpec = FocusColorAnimationSpec,
         label = "searchBorderColor"
     )
     val leadingIconTint by animateColorAsState(
-        targetValue = if (isFocused) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = tween(durationMillis = FOCUS_ANIMATION_DURATION_MS),
+        targetValue = if (isFocused) primaryColor else onSurfaceVariantColor,
+        animationSpec = FocusColorAnimationSpec,
         label = "searchIconTint"
     )
 
@@ -89,9 +122,9 @@ fun PharosSearchBar(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = PharosSpacing.minTouchTarget)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(width = FocusedBorderWidth, color = borderColor, shape = shape)
+            .clip(SearchBarShape)
+            .background(colorScheme.surfaceVariant)
+            .border(width = FocusedBorderWidth, color = borderColor, shape = SearchBarShape)
             .padding(start = PharosSpacing.sm, end = endPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -110,20 +143,10 @@ fun PharosSearchBar(
                 .weight(1f)
                 .onFocusChanged { isFocused = it.isFocused },
             singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                color = MaterialTheme.colorScheme.onSurface
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = {
-                    if (onSearch != null) {
-                        onSearch()
-                    } else {
-                        focusManager.clearFocus()
-                    }
-                }
-            ),
+            textStyle = textStyle,
+            cursorBrush = cursorBrush,
+            keyboardOptions = SearchKeyboardOptions,
+            keyboardActions = keyboardActions,
             decorationBox = { innerTextField ->
                 Box(
                     modifier = Modifier
@@ -135,8 +158,8 @@ fun PharosSearchBar(
                     if (query.isEmpty()) {
                         Text(
                             text = placeholder,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = bodyLarge,
+                            color = onSurfaceVariantColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -148,23 +171,17 @@ fun PharosSearchBar(
 
         AnimatedVisibility(
             visible = query.isNotEmpty(),
-            enter = fadeIn(tween(durationMillis = FOCUS_ANIMATION_DURATION_MS)),
-            exit = fadeOut(tween(durationMillis = FOCUS_ANIMATION_DURATION_MS))
+            enter = ClearButtonEnterTransition,
+            exit = ClearButtonExitTransition
         ) {
             IconButton(
-                onClick = {
-                    if (onClear != null) {
-                        onClear()
-                    } else {
-                        onQueryChange("")
-                    }
-                },
+                onClick = handleClear,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = clearContentDescription,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = onSurfaceVariantColor,
                     modifier = Modifier.size(ClearIconSize)
                 )
             }

@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +36,9 @@ private val HairlineThickness = 0.5.dp
 private val MetaMaxWidth = 148.dp
 private val SectionActionMaxWidth = 160.dp
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private val TitleColumnArrangement = Arrangement.spacedBy(2.dp)
+private val StackedHeaderArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+private val SectionHeadingModifier = Modifier.semantics { heading() }
 
 @Composable
 fun PharosListRow(
@@ -76,7 +80,7 @@ fun PharosListRow(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = TitleColumnArrangement
         ) {
             Text(
                 text = title,
@@ -143,6 +147,10 @@ fun PharosSectionHeader(
     modifier: Modifier = Modifier
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val titleSmall = MaterialTheme.typography.titleSmall
+    val headerTextStyle = remember(titleSmall) {
+        titleSmall.copy(fontWeight = FontWeight.Medium)
+    }
 
     if (isLargeFontScale && !actionLabel.isNullOrBlank() && onAction != null) {
         Column(
@@ -154,16 +162,16 @@ fun PharosSectionHeader(
                     top = PharosSpacing.xs,
                     bottom = PharosSpacing.xxs
                 ),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            verticalArrangement = StackedHeaderArrangement
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                style = headerTextStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(end = PharosSpacing.xs)
-                    .semantics { heading() }
+                    .then(SectionHeadingModifier)
             )
             TextButton(
                 onClick = onAction,
@@ -195,13 +203,13 @@ fun PharosSectionHeader(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                style = headerTextStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = if (isLargeFontScale) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .semantics { heading() }
+                    .then(SectionHeadingModifier)
             )
             if (!actionLabel.isNullOrBlank() && onAction != null) {
                 TextButton(

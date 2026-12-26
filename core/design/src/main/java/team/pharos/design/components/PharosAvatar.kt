@@ -96,13 +96,17 @@ fun PharosAvatar(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleMedium.copy(
+                val titleMedium = MaterialTheme.typography.titleMedium
+                val initialsTextStyle = remember(titleMedium, fontSize) {
+                    titleMedium.copy(
                         fontSize = fontSize,
                         lineHeight = fontSize,
                         fontWeight = FontWeight.Medium
-                    ),
+                    )
+                }
+                Text(
+                    text = initials,
+                    style = initialsTextStyle,
                     color = tone.content,
                     maxLines = 1,
                     softWrap = false
@@ -118,8 +122,8 @@ fun PharosAvatar(
                     .size(badgeSize)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(width = 1.dp, color = MaterialTheme.colorScheme.surface, shape = CircleShape)
-                    .padding(1.5.dp),
+                    .border(width = StarBadgeBorderWidth, color = MaterialTheme.colorScheme.surface, shape = CircleShape)
+                    .padding(StarBadgePadding),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -134,6 +138,9 @@ fun PharosAvatar(
 }
 
 private const val MAX_AVATAR_FONT_SCALE = 1.15f
+private val StarBadgeBorderWidth = 1.dp
+private val StarBadgePadding = 1.5.dp
+private val AvatarTokenSplitRegex = Regex("[\\s\\-_]+")
 
 private fun stableAvatarBucket(name: String, bucketCount: Int): Int {
     val normalized = name.trim().lowercase(Locale.ROOT)
@@ -150,7 +157,7 @@ internal fun extractAvatarInitials(rawName: String): String {
     val cleaned = rawName.trim()
     if (cleaned.isEmpty()) return "?"
     val tokens = cleaned
-        .split(Regex("[\\s\\-_]+"))
+        .split(AvatarTokenSplitRegex)
         .mapNotNull { token -> firstAlphanumericCodePoint(token) }
 
     return when {

@@ -1,6 +1,6 @@
 package team.pharos.design.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,12 +28,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -49,6 +48,12 @@ private val StateIconSize = 26.dp
 private val StateVerticalPadding = 40.dp
 private val StateActionShape = RoundedCornerShape(PharosCornerRadius.control)
 private val SkeletonBarShape = RoundedCornerShape(6.dp)
+private val SkeletonTextSpacing = Arrangement.spacedBy(8.dp)
+private val SkeletonPulseSpec = infiniteRepeatable<Float>(
+    animation = tween(durationMillis = 1200, easing = LinearEasing),
+    repeatMode = RepeatMode.Reverse
+)
+private const val ERROR_ICON_CONTAINER_ALPHA = 0.12f
 
 @Composable
 fun PharosEmptyState(
@@ -83,7 +88,7 @@ fun PharosErrorState(
 ) {
     StateLayout(
         icon = Icons.Rounded.ErrorOutline,
-        iconContainerColor = PharosTheme.colors.danger.copy(alpha = 0.12f),
+        iconContainerColor = PharosTheme.colors.danger.copy(alpha = ERROR_ICON_CONTAINER_ALPHA),
         iconTint = PharosTheme.colors.danger,
         title = title,
         description = description,
@@ -129,13 +134,10 @@ fun PharosLoadingListSkeleton(
     if (safeCount == 0) return
 
     val transition = rememberInfiniteTransition(label = "pharos_loading_pulse")
-    val pulseAlpha by transition.animateFloat(
+    val pulseAlpha = transition.animateFloat(
         initialValue = 0.58f,
         targetValue = 0.96f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
+        animationSpec = SkeletonPulseSpec,
         label = "pharos_loading_alpha"
     )
     val barColor = PharosTheme.colors.surfaceSubtle
@@ -143,7 +145,7 @@ fun PharosLoadingListSkeleton(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(pulseAlpha)
+            .graphicsLayer { alpha = pulseAlpha.value }
     ) {
         repeat(safeCount) { index ->
             val titleWidthFraction = when (index % 3) {
@@ -171,7 +173,7 @@ fun PharosLoadingListSkeleton(
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = SkeletonTextSpacing
                 ) {
                     Box(
                         modifier = Modifier
