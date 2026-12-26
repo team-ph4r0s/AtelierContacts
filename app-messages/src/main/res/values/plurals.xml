@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="selected_threads_count">
+        <item quantity="one">%1$d conversation selected</item>
+        <item quantity="other">%1$d conversations selected</item>
+    </plurals>
+    <plurals name="sms_segments_count">
+        <item quantity="one">%1$d segment</item>
+        <item quantity="other">%1$d segments</item>
+    </plurals>
+    <plurals name="sms_chars_remaining">
+        <item quantity="one">%1$d character left</item>
+        <item quantity="other">%1$d characters left</item>
+    </plurals>
+    <plurals name="unread_messages_count">
+        <item quantity="one">%1$d unread message</item>
+        <item quantity="other">%1$d unread messages</item>
+    </plurals>
+    <plurals name="quarantined_messages_count">
+        <item quantity="one">%1$d quarantined message</item>
+        <item quantity="other">%1$d quarantined messages</item>
+    </plurals>
+    <plurals name="spam_rules_count">
+        <item quantity="one">%1$d filter rule</item>
+        <item quantity="other">%1$d filter rules</item>
+    </plurals>
+</resources>

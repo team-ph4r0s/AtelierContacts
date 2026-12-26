@@ -19,8 +19,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,29 +27,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +46,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -68,6 +54,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,21 +70,23 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
+import team.pharos.common.runCatchingCancellable
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
-import team.pharos.design.components.PharosGroupedSection
-import team.pharos.design.components.PharosInsetDivider
-import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
@@ -105,8 +95,19 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.interop.PharosDeepLink
 import team.pharos.messages.BuildConfig
 import team.pharos.messages.R
+import team.pharos.sync.network.PersistentNetworkAudit
+import team.pharos.sync.ui.NetworkAuditLogScreen
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val FLAVOR_OFFLINE = "offline"
+private const val PHAROS_MESSAGES_REPO_NAME = "PharosMessages"
+private const val PHAROS_MESSAGES_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosMessages/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosMessages/"
 private const val BACKUP_MIME_TYPE = "application/octet-stream"
 private const val DEFAULT_BACKUP_FILENAME = "pharos-messages-backup.phvault"
 private val OPEN_BACKUP_MIME_TYPES = arrayOf("*/*")
@@ -150,16 +151,37 @@ fun PharosMessagesApp(
     onDeepLinkConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_MESSAGES_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = PersistentNetworkAudit.getOrCreate(appContext)
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+
     var activeTab by rememberSaveable { mutableStateOf(MessagesTab.CONVERSATIONS) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
     var newMessageInitialPhone by rememberSaveable { mutableStateOf("") }
     var newMessageInitialBody by rememberSaveable { mutableStateOf("") }
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
     var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var pendingBackup by remember { mutableStateOf<PendingBackupRequest?>(null) }
@@ -227,8 +249,10 @@ fun PharosMessagesApp(
         val link = pendingDeepLink ?: return@LaunchedEffect
         when (link) {
             is PharosDeepLink.OpenSmsThread -> {
+                showAuditLog = false
                 showHelpGuide = false
                 showAboutSheet = false
+                pendingUpdateRelease = null
                 activeTab = MessagesTab.CONVERSATIONS
                 val target = link.phoneOrThreadId?.trim()
                 if (!target.isNullOrEmpty()) {
@@ -250,8 +274,10 @@ fun PharosMessagesApp(
             }
 
             is PharosDeepLink.ComposeSms -> {
+                showAuditLog = false
                 showHelpGuide = false
                 showAboutSheet = false
+                pendingUpdateRelease = null
                 activeTab = MessagesTab.CONVERSATIONS
                 viewModel.closeActiveThread()
                 newMessageInitialPhone = link.phone.orEmpty()
@@ -320,6 +346,89 @@ fun PharosMessagesApp(
         }
     }
 
+    val updateUpToDateMsg = navLocalized(
+        ru = "Установлена актуальная версия",
+        en = "You're up to date"
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        ru = "Проверка обновлений отключена в офлайн-версии",
+        en = "Update checks are disabled in the offline edition"
+    )
+    val updateCheckFailedMsg = navLocalized(
+        ru = "Не удалось проверить обновления. Попробуйте позже.",
+        en = "Could not check for updates. Please try again later."
+    )
+    val updateSkippedMsg = navLocalized(
+        ru = "Проверка обновлений пропущена по расписанию",
+        en = "Update check skipped by schedule"
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        ru = "Недопустимая ссылка на релиз",
+        en = "Invalid release link"
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    ru = "Доступно обновление: $versionLabel",
+                    en = "Update available: $versionLabel"
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showSnackbar(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showSnackbar(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatchingCancellable {
+                        updateChecker.checkIfScheduled(updatePreferences)
+                    }.getOrNull()
+                }
+                if (outcome != null) {
+                    latestHandleUpdateOutcome(outcome, false)
+                } else {
+                    updateStatusMessage = updateCheckFailedMsg
+                }
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
+
     val navItems = remember(
         conversationsLabel,
         blockedLabel,
@@ -361,10 +470,27 @@ fun PharosMessagesApp(
 
     CompositionLocalProvider(LocalPharosHaptics provides haptics) {
         when {
+            showAuditLog -> {
+                BackHandler { showAuditLog = false }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NetworkAuditLogScreen(
+                        entries = uiState.auditEntries,
+                        onBack = { showAuditLog = false },
+                        onClearLog = viewModel::clearAuditLog
+                    )
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                    )
+                }
+            }
+
             showHelpGuide -> {
                 BackHandler { showHelpGuide = false }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    MessagesHelpPlaceholderScreen(
+                    MessagesHelpGuideScreen(
                         onBack = { showHelpGuide = false }
                     )
                     SnackbarHost(
@@ -575,13 +701,15 @@ fun PharosMessagesApp(
                             }
 
                             MessagesTab.SETTINGS -> {
-                                MessagesSettingsPlaceholderContent(
+                                MessagesSettingsScreen(
                                     editionLabel = editionLabel,
+                                    versionName = BuildConfig.VERSION_NAME,
                                     isDefaultSmsApp = uiState.isDefaultSmsApp,
                                     hasAllCorePermissions = uiState.hasReadSmsPermission &&
                                         uiState.hasSendSmsPermission,
                                     flagSecureEnabled = uiState.flagSecureEnabled,
                                     quarantinedCount = uiState.quarantinedMessages.size,
+                                    auditEntriesCount = uiState.auditEntries.size,
                                     themeMode = themeMode,
                                     onThemeModeChange = onThemeModeChange,
                                     dynamicColor = dynamicColor,
@@ -590,32 +718,60 @@ fun PharosMessagesApp(
                                     onHapticsEnabledChange = onHapticsEnabledChange,
                                     onRequestDefaultSms = onRequestDefaultSms,
                                     onRequestPermissions = onRequestPermissions,
-                                    onFlagSecureChange = { enabled ->
-                                        haptics.tick()
-                                        viewModel.setFlagSecureEnabled(enabled)
-                                    },
-                                    onOpenBlocked = {
-                                        haptics.tick()
-                                        activeTab = MessagesTab.BLOCKED
-                                    },
+                                    onFlagSecureChange = viewModel::setFlagSecureEnabled,
+                                    onOpenBlocked = { activeTab = MessagesTab.BLOCKED },
                                     onExportBackup = {
-                                        haptics.tick()
                                         exportBackupLauncher.launch(DEFAULT_BACKUP_FILENAME)
                                     },
                                     onImportBackup = {
-                                        haptics.tick()
                                         importBackupLauncher.launch(OPEN_BACKUP_MIME_TYPES)
                                     },
-                                    onOpenHelpGuide = {
-                                        haptics.tick()
-                                        showHelpGuide = true
-                                    },
+                                    onOpenAuditLog = { showAuditLog = true },
+                                    onClearAuditLog = viewModel::clearAuditLog,
+                                    onOpenHelpGuide = { showHelpGuide = true },
                                     onOpenSupport = {
                                         openLinkWithFallback(SupportLinks.DONATION_URL)
                                     },
-                                    onOpenAbout = {
-                                        haptics.tick()
-                                        showAboutSheet = true
+                                    onOpenAbout = { showAboutSheet = true },
+                                    isOfflineFlavor = isOfflineFlavor,
+                                    updateIntervalDays = updateIntervalDays,
+                                    updateLastCheckedMillis = updateLastCheckedMillis,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    updateStatusMessage = updateStatusMessage,
+                                    onUpdateIntervalChange = { days ->
+                                        updatePreferences.setIntervalDays(days)
+                                        updateIntervalDays = updatePreferences.getIntervalDays()
+                                    },
+                                    onCheckUpdateNow = {
+                                        if (isOfflineFlavor) {
+                                            updateStatusMessage = updateOfflineDisabledMsg
+                                        } else if (!isCheckingUpdate) {
+                                            scope.launch {
+                                                isCheckingUpdate = true
+                                                try {
+                                                    val outcome = withContext(Dispatchers.IO) {
+                                                        runCatchingCancellable {
+                                                            val result = updateChecker.checkForUpdate()
+                                                            if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                                updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                            }
+                                                            result
+                                                        }.getOrNull()
+                                                    }
+                                                    if (outcome != null) {
+                                                        latestHandleUpdateOutcome(outcome, true)
+                                                    } else {
+                                                        updateStatusMessage = updateCheckFailedMsg
+                                                        showSnackbar(updateCheckFailedMsg)
+                                                    }
+                                                } finally {
+                                                    isCheckingUpdate = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOpenReleasesPage = {
+                                        openLinkWithFallback(PHAROS_MESSAGES_RELEASES_URL)
                                     }
                                 )
                             }
@@ -660,7 +816,58 @@ fun PharosMessagesApp(
                 )
             }
         }
+
+        val activeUpdateRelease = pendingUpdateRelease
+        if (activeUpdateRelease != null) {
+            PharosUpdateChangelogDialog(
+                currentVersion = BuildConfig.VERSION_NAME,
+                releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+                releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+                publishedAt = activeUpdateRelease.publishedAtIso,
+                changelogText = activeUpdateRelease.sanitizedChangelog,
+                onOpenRelease = {
+                    val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                    pendingUpdateRelease = null
+                    if (safeUrl == null) {
+                        showSnackbar(updateInvalidUrlMsg)
+                    } else {
+                        openLinkWithFallback(safeUrl)
+                    }
+                },
+                onSkipVersion = {
+                    updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                    pendingUpdateRelease = null
+                },
+                onDismiss = {
+                    pendingUpdateRelease = null
+                }
+            )
+        }
     }
+}
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = trimmed.toUri()
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 private fun findMatchingThread(
@@ -712,326 +919,6 @@ private fun copySensitiveToClipboard(context: Context, label: String, text: Stri
         }
     }
     clipboard.setPrimaryClip(clip)
-}
-
-@Composable
-private fun MessagesSettingsPlaceholderContent(
-    editionLabel: String,
-    isDefaultSmsApp: Boolean,
-    hasAllCorePermissions: Boolean,
-    flagSecureEnabled: Boolean,
-    quarantinedCount: Int,
-    themeMode: PharosThemeMode,
-    onThemeModeChange: (PharosThemeMode) -> Unit,
-    dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
-    hapticsEnabled: Boolean,
-    onHapticsEnabledChange: (Boolean) -> Unit,
-    onRequestDefaultSms: () -> Unit,
-    onRequestPermissions: () -> Unit,
-    onFlagSecureChange: (Boolean) -> Unit,
-    onOpenBlocked: () -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
-    onOpenHelpGuide: () -> Unit,
-    onOpenSupport: () -> Unit,
-    onOpenAbout: () -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            horizontal = PharosSpacing.screenHorizontal,
-            vertical = PharosSpacing.md
-        ),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
-    ) {
-        item {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Роль и разрешения", en = "Role and permissions")
-            ) {
-                PharosListRow(
-                    title = navLocalized(ru = "SMS-приложение по умолчанию", en = "Default SMS app"),
-                    subtitle = if (isDefaultSmsApp) {
-                        navLocalized(ru = "Pharos Messages назначен основным", en = "Pharos Messages is active")
-                    } else {
-                        navLocalized(ru = "Нажмите, чтобы назначить основным", en = "Tap to set as default")
-                    },
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Sms,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = if (isDefaultSmsApp) null else onRequestDefaultSms
-                )
-                if (!hasAllCorePermissions) {
-                    PharosInsetDivider(startIndent = PharosSpacing.md)
-                    PharosListRow(
-                        title = navLocalized(ru = "Разрешения SMS и контактов", en = "SMS and contacts permissions"),
-                        subtitle = navLocalized(
-                            ru = "Необходимы для чтения и отправки сообщений",
-                            en = "Required to read and send messages"
-                        ),
-                        onClick = onRequestPermissions
-                    )
-                }
-            }
-        }
-
-        item {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Приватность и фильтрация", en = "Privacy and filtering")
-            ) {
-                PharosListRow(
-                    title = navLocalized(ru = "Защита экрана (FLAG_SECURE)", en = "Screen privacy (FLAG_SECURE)"),
-                    subtitle = navLocalized(
-                        ru = "Запрещает снимки экрана и превью в меню задач",
-                        en = "Blocks screenshots and recents previews"
-                    ),
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    trailing = {
-                        Switch(
-                            checked = flagSecureEnabled,
-                            onCheckedChange = onFlagSecureChange
-                        )
-                    },
-                    onClick = { onFlagSecureChange(!flagSecureEnabled) }
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Заблокированные и спам", en = "Blocked and spam"),
-                    subtitle = navLocalized(
-                        ru = "Правила фильтрации и карантин",
-                        en = "Filter rules and quarantine"
-                    ),
-                    meta = if (quarantinedCount > 0) quarantinedCount.toString() else null,
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onOpenBlocked
-                )
-            }
-        }
-
-        item {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Оформление", en = "Appearance")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-                ) {
-                    Text(
-                        text = navLocalized(ru = "Тема", en = "Theme"),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-                    ) {
-                        PharosThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = themeMode == mode,
-                                onClick = { onThemeModeChange(mode) },
-                                label = {
-                                    Text(
-                                        text = when (mode) {
-                                            PharosThemeMode.SYSTEM -> navLocalized("Авто", "System")
-                                            PharosThemeMode.LIGHT -> navLocalized("Светлая", "Light")
-                                            PharosThemeMode.DARK -> navLocalized("Тёмная", "Dark")
-                                            PharosThemeMode.AMOLED -> "AMOLED"
-                                        },
-                                        maxLines = 1
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Динамические цвета", en = "Dynamic color"),
-                    subtitle = navLocalized(
-                        ru = "Использовать палитру обоев системы",
-                        en = "Use system wallpaper palette"
-                    ),
-                    trailing = {
-                        Switch(
-                            checked = dynamicColor,
-                            onCheckedChange = onDynamicColorChange
-                        )
-                    },
-                    onClick = { onDynamicColorChange(!dynamicColor) }
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Тактильный отклик", en = "Haptics"),
-                    subtitle = navLocalized(
-                        ru = "Короткая вибрация при действиях",
-                        en = "Subtle vibration feedback on actions"
-                    ),
-                    trailing = {
-                        Switch(
-                            checked = hapticsEnabled,
-                            onCheckedChange = onHapticsEnabledChange
-                        )
-                    },
-                    onClick = { onHapticsEnabledChange(!hapticsEnabled) }
-                )
-            }
-        }
-
-        item {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Резервная копия", en = "Encrypted backup")
-            ) {
-                PharosListRow(
-                    title = navLocalized(ru = "Экспорт резервной копии (.phvault)", en = "Export backup (.phvault)"),
-                    subtitle = navLocalized(
-                        ru = "Сохранить сообщения и правила с шифрованием",
-                        en = "Save encrypted messages and filter rules"
-                    ),
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Backup,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onExportBackup
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Импорт резервной копии (.phvault)", en = "Import backup (.phvault)"),
-                    subtitle = navLocalized(
-                        ru = "Восстановить из зашифрованного файла",
-                        en = "Restore from an encrypted archive"
-                    ),
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Restore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onImportBackup
-                )
-            }
-        }
-
-        item {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Справка и о приложении", en = "Help and about")
-            ) {
-                PharosListRow(
-                    title = navLocalized(ru = "Руководство", en = "Help guide"),
-                    leading = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onOpenHelpGuide
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Поддержать разработку", en = "Support development"),
-                    subtitle = SupportLinks.DONATION_URL,
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.FavoriteBorder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onOpenSupport
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "О Pharos Messages", en = "About Pharos Messages"),
-                    meta = "${BuildConfig.VERSION_NAME} · $editionLabel",
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = onOpenAbout
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessagesHelpPlaceholderScreen(
-    onBack: () -> Unit
-) {
-    PharosScaffold(
-        topBar = {
-            PharosTopBar(
-                title = navLocalized(ru = "Справка", en = "Help"),
-                onBack = onBack,
-                showBottomHairline = true
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
-        ) {
-            PharosGroupedSection(
-                title = navLocalized(ru = "Основные возможности", en = "Key features")
-            ) {
-                PharosListRow(
-                    title = navLocalized(ru = "Одноразовые коды", en = "One-time codes"),
-                    subtitle = navLocalized(
-                        ru = "Коды подтверждения автоматически выделяются для быстрого копирования.",
-                        en = "Verification codes are extracted for quick one-tap copying."
-                    ),
-                    singleLineTitle = false
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Локальная фильтрация спама", en = "Local spam filtering"),
-                    subtitle = navLocalized(
-                        ru = "Правила по точному номеру, префиксу и ключевым словам работают на устройстве.",
-                        en = "Exact sender, prefix, and keyword rules run entirely on device."
-                    ),
-                    singleLineTitle = false
-                )
-                PharosInsetDivider(startIndent = PharosSpacing.md)
-                PharosListRow(
-                    title = navLocalized(ru = "Шифрованные копии .phvault", en = "Encrypted .phvault backups"),
-                    subtitle = navLocalized(
-                        ru = "Экспортируйте и восстанавливайте историю сообщений и правила с вашим паролем.",
-                        en = "Export and restore message history and rules protected by your passphrase."
-                    ),
-                    singleLineTitle = false
-                )
-            }
-        }
-    }
 }
 
 @Composable

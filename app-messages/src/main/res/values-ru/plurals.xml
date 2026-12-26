@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="selected_threads_count">
+        <item quantity="one">Выбран %1$d чат</item>
+        <item quantity="few">Выбрано %1$d чата</item>
+        <item quantity="many">Выбрано %1$d чатов</item>
+        <item quantity="other">Выбрано %1$d чата</item>
+    </plurals>
+    <plurals name="sms_segments_count">
+        <item quantity="one">%1$d сегмент</item>
+        <item quantity="few">%1$d сегмента</item>
+        <item quantity="many">%1$d сегментов</item>
+        <item quantity="other">%1$d сегмента</item>
+    </plurals>
+    <plurals name="sms_chars_remaining">
+        <item quantity="one">Остался %1$d символ</item>
+        <item quantity="few">Осталось %1$d символа</item>
+        <item quantity="many">Осталось %1$d символов</item>
+        <item quantity="other">Осталось %1$d символа</item>
+    </plurals>
+    <plurals name="unread_messages_count">
+        <item quantity="one">%1$d непрочитанное сообщение</item>
+        <item quantity="few">%1$d непрочитанных сообщения</item>
+        <item quantity="many">%1$d непрочитанных сообщений</item>
+        <item quantity="other">%1$d непрочитанного сообщения</item>
+    </plurals>
+    <plurals name="quarantined_messages_count">
+        <item quantity="one">%1$d сообщение в карантине</item>
+        <item quantity="few">%1$d сообщения в карантине</item>
+        <item quantity="many">%1$d сообщений в карантине</item>
+        <item quantity="other">%1$d сообщения в карантине</item>
+    </plurals>
+    <plurals name="spam_rules_count">
+        <item quantity="one">%1$d правило фильтрации</item>
+        <item quantity="few">%1$d правила фильтрации</item>
+        <item quantity="many">%1$d правил фильтрации</item>
+        <item quantity="other">%1$d правила фильтрации</item>
+    </plurals>
+</resources>

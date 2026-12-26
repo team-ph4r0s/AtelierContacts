@@ -24,6 +24,8 @@
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="team.pharos.messages" />
+        <package android:name="team.pharos.contacts" />
     </queries>
 
     <application

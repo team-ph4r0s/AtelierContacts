@@ -1,0 +1,676 @@
+package team.pharos.messages.ui
+
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import java.util.Locale
+import team.pharos.common.SupportLinks
+import team.pharos.design.components.PharosGroupedSection
+import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosUpdatesSettingsSection
+import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.theme.PharosThemeMode
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+
+private val TrailingIconSize = 20.dp
+private val ExternalIconSize = 18.dp
+private val SegmentedTrackPadding = 3.dp
+private val SegmentedItemSpacing = 2.dp
+private val SegmentedItemVerticalPadding = 6.dp
+
+private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
+private const val SUPPORT_DOMAIN_PREFIX = "app."
+
+@Composable
+private fun rememberIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
+}
+
+private fun settingsText(isRu: Boolean, ru: String, en: String): String =
+    if (isRu) ru else en
+
+@Composable
+fun MessagesSettingsScreen(
+    editionLabel: String,
+    versionName: String,
+    isDefaultSmsApp: Boolean,
+    hasAllCorePermissions: Boolean,
+    flagSecureEnabled: Boolean,
+    quarantinedCount: Int,
+    auditEntriesCount: Int,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    onRequestDefaultSms: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onFlagSecureChange: (Boolean) -> Unit,
+    onOpenBlocked: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onOpenAuditLog: () -> Unit,
+    onClearAuditLog: () -> Unit,
+    onOpenHelpGuide: () -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenAbout: () -> Unit,
+    modifier: Modifier = Modifier,
+    isOfflineFlavor: Boolean = false,
+    updateIntervalDays: Int = 7,
+    updateLastCheckedMillis: Long = 0L,
+    isCheckingUpdate: Boolean = false,
+    updateStatusMessage: String? = null,
+    onUpdateIntervalChange: (Int) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
+) {
+    val haptics = rememberPharosHaptics()
+    val isRu = rememberIsRussian()
+    var showClearAuditConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(
+                horizontal = PharosSpacing.screenHorizontal,
+                vertical = PharosSpacing.md
+            ),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
+    ) {
+        // (1) Appearance
+        AppearanceSection(
+            isRu = isRu,
+            themeMode = themeMode,
+            onThemeModeChange = { mode ->
+                haptics.tick()
+                onThemeModeChange(mode)
+            },
+            dynamicColor = dynamicColor,
+            onDynamicColorChange = { enabled ->
+                haptics.tick()
+                onDynamicColorChange(enabled)
+            },
+            hapticsEnabled = hapticsEnabled,
+            onHapticsEnabledChange = { enabled ->
+                haptics.tick()
+                onHapticsEnabledChange(enabled)
+            }
+        )
+
+        // (2) Privacy & Messaging
+        PrivacyAndMessagingSection(
+            isRu = isRu,
+            isDefaultSmsApp = isDefaultSmsApp,
+            hasAllCorePermissions = hasAllCorePermissions,
+            flagSecureEnabled = flagSecureEnabled,
+            quarantinedCount = quarantinedCount,
+            onRequestDefaultSms = {
+                haptics.tick()
+                onRequestDefaultSms()
+            },
+            onRequestPermissions = {
+                haptics.tick()
+                onRequestPermissions()
+            },
+            onFlagSecureChange = { enabled ->
+                haptics.tick()
+                onFlagSecureChange(enabled)
+            },
+            onOpenBlocked = {
+                haptics.tick()
+                onOpenBlocked()
+            }
+        )
+
+        // (3) Backup & Sync + Updates
+        BackupAndSyncSection(
+            isRu = isRu,
+            isOfflineFlavor = isOfflineFlavor,
+            auditEntriesCount = auditEntriesCount,
+            onExportBackup = {
+                haptics.tick()
+                onExportBackup()
+            },
+            onImportBackup = {
+                haptics.tick()
+                onImportBackup()
+            },
+            onOpenAuditLog = {
+                haptics.tick()
+                onOpenAuditLog()
+            },
+            onRequestClearAudit = {
+                haptics.tick()
+                showClearAuditConfirm = true
+            }
+        )
+
+        PharosUpdatesSettingsSection(
+            isOfflineEdition = isOfflineFlavor,
+            intervalDays = updateIntervalDays,
+            lastCheckedMillis = updateLastCheckedMillis,
+            isChecking = isCheckingUpdate,
+            statusMessage = updateStatusMessage,
+            onIntervalChange = { days ->
+                haptics.tick()
+                onUpdateIntervalChange(days)
+            },
+            onCheckNow = {
+                haptics.tick()
+                onCheckUpdateNow()
+            },
+            onOpenReleasesPage = {
+                haptics.tick()
+                onOpenReleasesPage()
+            }
+        )
+
+        // (4) Help & About
+        HelpAndAboutSection(
+            isRu = isRu,
+            editionLabel = editionLabel,
+            versionName = versionName,
+            onOpenHelpGuide = {
+                haptics.tick()
+                onOpenHelpGuide()
+            },
+            onOpenSupport = {
+                haptics.tick()
+                onOpenSupport()
+            },
+            onOpenAbout = {
+                haptics.tick()
+                onOpenAbout()
+            }
+        )
+    }
+
+    if (showClearAuditConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAuditConfirm = false },
+            title = {
+                Text(
+                    text = settingsText(
+                        isRu,
+                        "Очистить журнал сети?",
+                        "Clear network log?"
+                    )
+                )
+            },
+            text = {
+                Text(
+                    text = settingsText(
+                        isRu,
+                        "Все локальные записи о сетевых обращениях будут удалены.",
+                        "All local outbound request entries will be removed."
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAuditConfirm = false
+                        haptics.confirm()
+                        onClearAuditLog()
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = settingsText(isRu, "Очистить", "Clear"),
+                        color = PharosTheme.colors.accentInk
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearAuditConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(text = settingsText(isRu, "Отмена", "Cancel"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AppearanceSection(
+    isRu: Boolean,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit
+) {
+    PharosGroupedSection(title = settingsText(isRu, "Оформление", "Appearance")) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Text(
+                text = settingsText(isRu, "Тема", "Theme"),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            ThemeModeSegmentedSelector(
+                isRu = isRu,
+                selected = themeMode,
+                onSelect = onThemeModeChange
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+            SettingsToggleRow(
+                title = settingsText(isRu, "Динамические цвета", "Dynamic color"),
+                subtitle = settingsText(
+                    isRu,
+                    "Использовать палитру обоев системы",
+                    "Use system wallpaper palette"
+                ),
+                checked = dynamicColor,
+                onCheckedChange = onDynamicColorChange
+            )
+        }
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        SettingsToggleRow(
+            title = settingsText(isRu, "Тактильный отклик", "Haptics"),
+            subtitle = settingsText(
+                isRu,
+                "Короткая вибрация при действиях",
+                "Subtle vibration feedback on actions"
+            ),
+            checked = hapticsEnabled,
+            onCheckedChange = onHapticsEnabledChange
+        )
+    }
+}
+
+@Composable
+private fun PrivacyAndMessagingSection(
+    isRu: Boolean,
+    isDefaultSmsApp: Boolean,
+    hasAllCorePermissions: Boolean,
+    flagSecureEnabled: Boolean,
+    quarantinedCount: Int,
+    onRequestDefaultSms: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onFlagSecureChange: (Boolean) -> Unit,
+    onOpenBlocked: () -> Unit
+) {
+    val safeQuarantinedCount = quarantinedCount.coerceAtLeast(0)
+
+    PharosGroupedSection(
+        title = settingsText(isRu, "Приватность и сообщения", "Privacy & messaging")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "SMS-приложение по умолчанию", "Default SMS app"),
+            subtitle = if (isDefaultSmsApp) {
+                settingsText(
+                    isRu,
+                    "Pharos Messages назначен основным приложением",
+                    "Pharos Messages is the active default SMS app"
+                )
+            } else {
+                settingsText(
+                    isRu,
+                    "Режим чтения. Нажмите, чтобы назначить основным.",
+                    "Read-only mode. Tap to set as default SMS app."
+                )
+            },
+            meta = if (isDefaultSmsApp) {
+                settingsText(isRu, "Активно", "Active")
+            } else {
+                settingsText(isRu, "Назначить", "Set")
+            },
+            trailing = if (isDefaultSmsApp) null else ({ RowChevronIcon() }),
+            onClick = if (isDefaultSmsApp) null else onRequestDefaultSms
+        )
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Разрешения SMS и контактов", "SMS & contacts permissions"),
+            subtitle = if (hasAllCorePermissions) {
+                settingsText(
+                    isRu,
+                    "Основные разрешения предоставлены",
+                    "Core permissions granted"
+                )
+            } else {
+                settingsText(
+                    isRu,
+                    "Нужны для чтения, отправки и уведомлений",
+                    "Required for reading, sending, and notifications"
+                )
+            },
+            meta = if (hasAllCorePermissions) {
+                settingsText(isRu, "Готово", "Granted")
+            } else {
+                settingsText(isRu, "Выдать", "Grant")
+            },
+            trailing = if (hasAllCorePermissions) null else ({ RowChevronIcon() }),
+            onClick = if (hasAllCorePermissions) null else onRequestPermissions
+        )
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        SettingsToggleRow(
+            title = settingsText(isRu, "Защита от снимков (FLAG_SECURE)", "Screen protection (FLAG_SECURE)"),
+            subtitle = settingsText(
+                isRu,
+                "Блокирует скриншоты и превью в меню задач",
+                "Blocks screenshots and recents previews"
+            ),
+            checked = flagSecureEnabled,
+            onCheckedChange = onFlagSecureChange
+        )
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Скрытие на экране блокировки", "Lock-screen redaction"),
+            subtitle = settingsText(
+                isRu,
+                "Отправители, текст и коды скрыты (VISIBILITY_PRIVATE)",
+                "Senders, message text, and OTP codes are hidden (VISIBILITY_PRIVATE)"
+            ),
+            meta = settingsText(isRu, "Всегда", "Always on"),
+            singleLineTitle = false
+        )
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Правила спама и карантин", "Local spam rules & quarantine"),
+            subtitle = settingsText(
+                isRu,
+                "EXACT, PREFIX и KEYWORD локально на устройстве",
+                "EXACT, PREFIX, and KEYWORD rules on device"
+            ),
+            meta = if (safeQuarantinedCount > 0) safeQuarantinedCount.toString() else null,
+            trailing = { RowChevronIcon() },
+            onClick = onOpenBlocked
+        )
+    }
+}
+
+@Composable
+private fun BackupAndSyncSection(
+    isRu: Boolean,
+    isOfflineFlavor: Boolean,
+    auditEntriesCount: Int,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onOpenAuditLog: () -> Unit,
+    onRequestClearAudit: () -> Unit
+) {
+    val safeAuditCount = auditEntriesCount.coerceAtLeast(0)
+
+    PharosGroupedSection(
+        title = settingsText(isRu, "Резервная копия и синхронизация", "Backup & sync")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "Экспорт резервной копии (.phvault)", "Export encrypted backup (.phvault)"),
+            subtitle = settingsText(
+                isRu,
+                "Сообщения и правила с шифрованием перед записью",
+                "Messages and rules encrypted before writing"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onExportBackup
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Импорт резервной копии (.phvault)", "Import encrypted backup (.phvault)"),
+            subtitle = settingsText(
+                isRu,
+                "Восстановление из зашифрованного файла или облачной папки",
+                "Restore from an encrypted file or cloud folder bridge"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onImportBackup
+        )
+
+        if (!isOfflineFlavor) {
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+            PharosListRow(
+                title = settingsText(isRu, "Журнал сети", "Local network audit"),
+                subtitle = settingsText(
+                    isRu,
+                    "Без телеметрии. Проверка исходящих запросов локально.",
+                    "Zero telemetry. Review outbound requests locally."
+                ),
+                meta = safeAuditCount.toString(),
+                trailing = { RowChevronIcon() },
+                onClick = onOpenAuditLog
+            )
+            if (safeAuditCount > 0) {
+                PharosInsetDivider(startIndent = PharosSpacing.md)
+                PharosListRow(
+                    title = settingsText(isRu, "Очистить журнал сети", "Clear network log"),
+                    titleColor = PharosTheme.colors.accentInk,
+                    onClick = onRequestClearAudit
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HelpAndAboutSection(
+    isRu: Boolean,
+    editionLabel: String,
+    versionName: String,
+    onOpenHelpGuide: () -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenAbout: () -> Unit
+) {
+    val supportHost = remember {
+        SupportLinks.DONATION_URL
+            .toUri()
+            .host
+            ?.removePrefix(SUPPORT_DOMAIN_PREFIX)
+            ?.takeIf(String::isNotBlank)
+            ?: SUPPORT_DOMAIN_FALLBACK
+    }
+
+    PharosGroupedSection(
+        title = settingsText(isRu, "Справка и о приложении", "Help & about")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "Справка и руководство", "Help & guide"),
+            subtitle = settingsText(
+                isRu,
+                "Роль SMS, сегменты, коды, спам, ссылки и копии .phvault",
+                "SMS role, segments, OTP codes, spam rules, links, and .phvault backups"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenHelpGuide
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Поддержать Pharos Team", "Support Pharos Team"),
+            subtitle = settingsText(
+                isRu,
+                "Добровольная поддержка разработки без рекламы и подписок",
+                "Optional support for development with no ads or subscriptions"
+            ),
+            meta = supportHost,
+            trailing = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(ExternalIconSize)
+                )
+            },
+            onClick = onOpenSupport
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Версия", "Version"),
+            meta = "$versionName · $editionLabel"
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Лицензия и правовые уведомления", "License & legal notices"),
+            subtitle = settingsText(
+                isRu,
+                "GPL-3.0-or-later и уведомления раздела 7(b)",
+                "GPL-3.0-or-later and Section 7(b) notices"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenAbout
+        )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null
+) {
+    PharosListRow(
+        title = title,
+        subtitle = subtitle,
+        trailing = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
+        },
+        onClick = { onCheckedChange(!checked) }
+    )
+}
+
+@Composable
+private fun ThemeModeSegmentedSelector(
+    isRu: Boolean,
+    selected: PharosThemeMode,
+    onSelect: (PharosThemeMode) -> Unit
+) {
+    val systemLabel = settingsText(isRu, "Система", "System")
+    val lightLabel = settingsText(isRu, "Светлая", "Light")
+    val darkLabel = settingsText(isRu, "Тёмная", "Dark")
+    val amoledLabel = "AMOLED"
+    val options = remember(systemLabel, lightLabel, darkLabel, amoledLabel) {
+        listOf(
+            PharosThemeMode.SYSTEM to systemLabel,
+            PharosThemeMode.LIGHT to lightLabel,
+            PharosThemeMode.DARK to darkLabel,
+            PharosThemeMode.AMOLED to amoledLabel
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(SegmentedTrackPadding),
+        horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
+    ) {
+        options.forEach { (mode, label) ->
+            val isSelected = mode == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = PharosSpacing.minTouchTarget)
+                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                    .background(
+                        if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent
+                    )
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(mode) }
+                    )
+                    .padding(
+                        horizontal = PharosSpacing.xxs,
+                        vertical = SegmentedItemVerticalPadding
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (isSelected) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowChevronIcon() {
+    Icon(
+        imageVector = Icons.Rounded.ChevronRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(TrailingIconSize)
+    )
+}

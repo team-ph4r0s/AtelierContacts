@@ -107,6 +107,7 @@ import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.telecom.DefaultDialerHelper
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosInteropRouter
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.ui.ConflictResolverSheet
 import team.pharos.sync.ui.NetworkAuditLogScreen
@@ -1302,15 +1303,7 @@ private fun SyncPassphraseDialog(
 
 fun openSms(context: Context, number: String): Boolean {
     val sanitized = sanitizeActionNumber(number) ?: return false
-    val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", sanitized, null)).apply {
-        if (context !is Activity) {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
-    return runCatching {
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    return PharosInteropRouter.openSmsThread(context, sanitized)
 }
 
 fun openAddContact(context: Context, number: String): Boolean {

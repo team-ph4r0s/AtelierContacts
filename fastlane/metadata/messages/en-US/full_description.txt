@@ -1,0 +1,21 @@
+PharosMessages is an open-source local-first SMS app by Pharos Team with zero telemetry, zero ads, zero analytics, no Firebase, and no Google Play Services.
+
+Features:
+- Default messaging app (ROLE_SMS) with a read-only browsing fallback when not set as the system default
+- Dual-SIM support for reading threads and choosing the sending subscription per message
+- Live GSM-7 and UCS-2 character and segment counter in the message composer
+- Local one-time passcode (OTP) extraction with lock-screen privacy redaction for sensitive notifications
+- Local spam rules and quarantine folder to isolate unwanted senders without leaving the device
+- Offline link safety inspector that analyzes URLs locally with zero prefetch and zero WebView
+- Encrypted .phvault backups (AES-256-GCM, PHAR02, PBKDF2-HMAC-SHA256)
+- System, Light, Dark, AMOLED, and Dynamic Color themes
+
+Flavors:
+- offline: completely offline with zero network permissions; all messages, rules, and keys stay on the device
+- standard: optional Google Drive, Yandex Disk, or Proton Drive folder sync (disabled by default), zero-PII GitHub Release update checks, and a local Network Audit Log
+
+License & Attribution:
+Licensed under GPL-3.0-or-later with Section 7(b) attribution terms.
+Original repository: https://github.com/team-ph4r0s/AtelierContacts
+Pharos Team: @team-ph4r0s, @Johnny-Wickky, @ph4r0s-team, @bezpaniki-arch, @ghostoftheeleven
+Support: https://app.lava.top/pharosteam

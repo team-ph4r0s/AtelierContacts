@@ -23,6 +23,7 @@ import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.R
+import team.pharos.interop.PharosInteropRouter
 
 object ContactActionsHelper {
     const val SHARE_CACHE_DIR = "shared"
@@ -60,8 +61,7 @@ object ContactActionsHelper {
     fun sendSms(context: Context, phone: String): Boolean {
         val cleaned = stripControlChars(phone).trim()
         if (cleaned.isEmpty()) return false
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", cleaned, null))
-        return startIntentSafely(context, intent)
+        return PharosInteropRouter.openSmsThread(context, cleaned)
     }
 
     fun sendEmail(context: Context, email: String): Boolean {

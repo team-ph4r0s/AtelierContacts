@@ -1,0 +1,316 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App identity & editions -->
+    <string name="app_name">PharosMessages</string>
+    <string name="edition_offline">Офлайн</string>
+    <string name="edition_standard">Стандарт</string>
+
+    <!-- Navigation tabs -->
+    <string name="nav_conversations">Чаты</string>
+    <string name="nav_blocked">Спам</string>
+    <string name="nav_settings">Настройки</string>
+
+    <!-- Common actions -->
+    <string name="action_back">Назад</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_copy">Копировать</string>
+    <string name="action_retry">Повторить</string>
+    <string name="action_restore">Восстановить</string>
+    <string name="action_send">Отправить</string>
+    <string name="action_clear">Очистить</string>
+    <string name="action_set_default">Назначить основным</string>
+    <string name="action_grant_access">Выдать доступ</string>
+    <string name="action_open_browser">Открыть в браузере</string>
+    <string name="action_edit">Изменить</string>
+    <string name="action_add">Добавить</string>
+    <string name="action_help">Справка</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_more">Ещё</string>
+    <string name="action_confirm">Подтвердить</string>
+    <string name="action_dismiss">Закрыть</string>
+    <string name="action_export">Экспорт</string>
+    <string name="action_import">Импорт</string>
+    <string name="action_search">Поиск</string>
+    <string name="action_clear_search">Очистить поиск</string>
+    <string name="action_new_message">Новое сообщение</string>
+    <string name="action_mark_read">Прочитано</string>
+    <string name="action_reply">Ответить</string>
+    <string name="action_copy_code">Копировать код</string>
+    <string name="action_pin">Закрепить</string>
+    <string name="action_unpin">Открепить</string>
+    <string name="action_mute">Без звука</string>
+    <string name="action_unmute">Включить звук</string>
+    <string name="action_archive">В архив</string>
+    <string name="action_unarchive">Из архива</string>
+    <string name="action_block">Заблокировать</string>
+    <string name="action_call">Позвонить</string>
+    <string name="action_view_contact">Открыть контакт</string>
+    <string name="action_create_contact">Сохранить контакт</string>
+    <string name="action_select_all">Выбрать все</string>
+    <string name="action_clear_selection">Снять выделение</string>
+
+    <!-- Common feedback -->
+    <string name="snackbar_copied">Скопировано</string>
+    <string name="snackbar_otp_copied">Код скопирован</string>
+    <string name="snackbar_link_copied">Ссылка скопирована</string>
+    <string name="snackbar_draft_saved">Черновик сохранён</string>
+    <string name="snackbar_draft_restored">Черновик восстановлен</string>
+    <string name="snackbar_role_unavailable">Не удалось открыть выбор SMS-приложения</string>
+    <string name="snackbar_permissions_unavailable">Не удалось запросить разрешения</string>
+    <string name="snackbar_thread_deleted">Чат удалён</string>
+    <string name="snackbar_sender_blocked">Отправитель добавлен в список блокировки</string>
+    <string name="snackbar_rule_saved">Правило сохранено</string>
+    <string name="snackbar_rule_deleted">Правило удалено</string>
+    <string name="snackbar_message_restored">Сообщение восстановлено</string>
+    <string name="snackbar_quarantine_cleared">Карантин очищен</string>
+    <string name="snackbar_backup_exported">Резервная копия сохранена</string>
+    <string name="snackbar_backup_imported">Резервная копия восстановлена</string>
+    <string name="snackbar_no_browser">Браузер недоступен. Ссылка скопирована.</string>
+
+    <!-- Categories -->
+    <string name="category_all">Все</string>
+    <string name="category_personal">Личные</string>
+    <string name="category_otp">Коды</string>
+    <string name="category_archived">Архив</string>
+
+    <!-- Conversations list -->
+    <string name="conversations_title">Чаты</string>
+    <string name="conversations_search_placeholder">Поиск сообщений и отправителей</string>
+    <string name="conversations_new_message_cd">Написать новое сообщение</string>
+    <string name="conversations_default_banner_title">Назначьте SMS-приложением по умолчанию</string>
+    <string name="conversations_default_banner_body">Это нужно для отправки, получения, удаления и фильтрации входящих сообщений на устройстве.</string>
+    <string name="conversations_default_banner_action">Назначить</string>
+    <string name="conversations_permission_title">Разрешите доступ к SMS</string>
+    <string name="conversations_permission_body">Выдайте доступ к SMS и контактам, чтобы читать переписку и отвечать офлайн.</string>
+    <string name="conversations_permission_action">Выдать доступ</string>
+    <string name="conversations_empty_title">Пока нет чатов</string>
+    <string name="conversations_empty_body">Начните новую переписку по SMS, и она появится здесь.</string>
+    <string name="conversations_empty_personal_title">Нет личных сообщений</string>
+    <string name="conversations_empty_personal_body">Здесь будут чаты без одноразовых кодов подтверждения.</string>
+    <string name="conversations_empty_otp_title">Нет кодов подтверждения</string>
+    <string name="conversations_empty_otp_body">Входящие сообщения с кодами из 4–8 цифр появятся здесь.</string>
+    <string name="conversations_empty_archived_title">Архив пуст</string>
+    <string name="conversations_empty_archived_body">Переносите чаты в архив, чтобы не перегружать основной список.</string>
+    <string name="conversations_empty_search_title">Ничего не найдено</string>
+    <string name="conversations_empty_search_body">По запросу «%1$s» совпадений нет.</string>
+    <string name="conversations_otp_chip">Копировать код</string>
+    <string name="conversations_otp_chip_cd">Копировать код подтверждения %1$s</string>
+    <string name="conversations_no_messages_preview">Нет сообщений</string>
+    <string name="conversations_pinned_cd">Закреплено</string>
+    <string name="conversations_muted_cd">Звук выключен</string>
+    <string name="conversations_archived_cd">В архиве</string>
+    <string name="conversations_unread_badge_cd">Непрочитанных: %1$d</string>
+    <string name="conversations_delete_selected_title">Удалить выбранные чаты?</string>
+    <string name="conversations_delete_selected_body">Выбранные переписки и сообщения будут безвозвратно удалены с устройства.</string>
+    <string name="conversations_selection_actions_cd">Действия с выделенным</string>
+    <string name="conversations_time_now">Сейчас</string>
+    <string name="conversations_time_yesterday">Вчера</string>
+
+    <!-- Conversation detail -->
+    <string name="detail_unknown_sender">Неизвестный отправитель</string>
+    <string name="detail_empty_title">Пока нет сообщений</string>
+    <string name="detail_empty_body">Введите текст ниже, чтобы начать переписку.</string>
+    <string name="detail_composer_hint">Сообщение SMS</string>
+    <string name="detail_send_cd">Отправить сообщение</string>
+    <string name="detail_call_cd">Позвонить отправителю</string>
+    <string name="detail_contact_action">Открыть контакт</string>
+    <string name="detail_add_contact_action">Сохранить в контакты</string>
+    <string name="detail_pin_action">Закрепить чат</string>
+    <string name="detail_unpin_action">Открепить чат</string>
+    <string name="detail_mute_action">Выключить уведомления</string>
+    <string name="detail_unmute_action">Включить уведомления</string>
+    <string name="detail_archive_action">Архивировать чат</string>
+    <string name="detail_unarchive_action">Вернуть во входящие</string>
+    <string name="detail_block_sender_action">Заблокировать отправителя</string>
+    <string name="detail_delete_thread_action">Удалить чат</string>
+    <string name="detail_sim_selector_cd">Выбрана SIM: %1$s</string>
+    <string name="detail_sim_label">SIM %1$d · %2$s</string>
+    <string name="detail_status_sending">Отправка…</string>
+    <string name="detail_status_sent">Отправлено</string>
+    <string name="detail_status_delivered">Доставлено</string>
+    <string name="detail_status_failed">Не отправлено</string>
+    <string name="detail_status_failed_tap_retry">Не отправлено. Нажмите, чтобы повторить.</string>
+    <string name="detail_otp_label">Код %1$s</string>
+    <string name="detail_otp_copy_action">Копировать код</string>
+    <string name="detail_confirm_block_title">Заблокировать %1$s?</string>
+    <string name="detail_confirm_block_body">Новые сообщения от этого отправителя будут попадать в карантин.</string>
+    <string name="detail_confirm_delete_title">Удалить этот чат?</string>
+    <string name="detail_confirm_delete_body">Все сообщения в этой переписке будут безвозвратно удалены с устройства.</string>
+    <string name="detail_confirm_archive_title">Архивировать этот чат?</string>
+    <string name="detail_confirm_archive_body">Его можно будет найти в категории «Архив».</string>
+    <string name="detail_date_today">Сегодня</string>
+    <string name="detail_date_yesterday">Вчера</string>
+    <string name="detail_link_badge_suspicious">Подозрительная ссылка</string>
+    <string name="detail_link_warning_title">Проверьте ссылку перед переходом</string>
+    <string name="detail_link_warning_body">PharosMessages проверил «%1$s» локально и обнаружил потенциальные риски. Сетевых запросов не выполнялось.</string>
+    <string name="detail_link_warning_domain">Домен: %1$s</string>
+    <string name="detail_link_warning_copy_instead">Копировать ссылку</string>
+    <string name="detail_link_warning_open_anyway">Всё равно открыть</string>
+    <string name="detail_link_flag_punycode">Использует закодированные символы (punycode), которые могут маскироваться под знакомые домены.</string>
+    <string name="detail_link_flag_ip_host">Ведёт напрямую на IP-адрес вместо доменного имени.</string>
+    <string name="detail_link_flag_shortener">Использует сокращатель ссылок, скрывающий конечный адрес.</string>
+    <string name="detail_link_flag_http_insecure">Использует незащищённый протокол HTTP вместо HTTPS.</string>
+    <string name="detail_link_flag_mixed_script">Смешивает латинские и кириллические буквы в одном домене — частый приём подмены адресов.</string>
+    <string name="detail_link_flag_userinfo_spoof">Содержит символ @ перед настоящим хостом, что может скрывать реальный сайт.</string>
+
+    <!-- New message screen -->
+    <string name="new_message_title">Новое сообщение</string>
+    <string name="new_message_recipient_label">Кому</string>
+    <string name="new_message_recipient_hint">Имя или номер телефона</string>
+    <string name="new_message_recipient_clear_cd">Очистить получателя</string>
+    <string name="new_message_recipient_invalid">Введите корректный номер телефона или адрес отправителя</string>
+    <string name="new_message_suggestions_title">Контакты</string>
+    <string name="new_message_no_contacts_hint">Совпадений в контактах нет. Можно отправить на введённый номер.</string>
+    <string name="new_message_body_hint">Текст сообщения</string>
+    <string name="new_message_draft_saved">Черновик сохранён на устройстве</string>
+    <string name="new_message_draft_restored">Черновик восстановлен</string>
+    <string name="new_message_sim_label">Отправить с</string>
+    <string name="new_message_sim_slot_fallback">SIM %1$d</string>
+    <string name="new_message_sim_default">По умолчанию</string>
+    <string name="new_message_encoding_gsm7">GSM-7</string>
+    <string name="new_message_encoding_ucs2">UCS-2</string>
+    <string name="new_message_encoding_summary">%1$s · ост. %2$d · %3$d сегм.</string>
+    <string name="new_message_ucs2_hint">Кириллица, эмодзи и спецсимволы используют кодировку UCS-2 с меньшей длиной сегмента SMS.</string>
+    <string name="new_message_default_sms_notice">Назначьте PharosMessages SMS-приложением по умолчанию, чтобы сохранять отправленные сообщения в системную историю.</string>
+    <string name="new_message_permission_notice">Выдайте разрешение на отправку SMS.</string>
+    <string name="new_message_send_failed">Не удалось отправить сообщение. Проверьте номер и SIM-карту.</string>
+
+    <!-- Blocked & filters screen -->
+    <string name="blocked_title">Спам и фильтры</string>
+    <string name="blocked_tab_rules">Правила</string>
+    <string name="blocked_tab_quarantine">Карантин</string>
+    <string name="blocked_add_rule_cd">Добавить правило фильтрации</string>
+    <string name="blocked_rule_dialog_add_title">Новое правило</string>
+    <string name="blocked_rule_dialog_edit_title">Изменить правило</string>
+    <string name="blocked_rule_pattern_label">Номер, отправитель или слово</string>
+    <string name="blocked_rule_pattern_hint">Например: +79991234567, +7800 или акция</string>
+    <string name="blocked_rule_pattern_error">Введите шаблон для совпадения</string>
+    <string name="blocked_rule_note_label">Заметка (необязательно)</string>
+    <string name="blocked_rule_note_hint">Короткое описание правила</string>
+    <string name="blocked_rule_action_label">Действие</string>
+    <string name="blocked_rule_action_block">Блокировать</string>
+    <string name="blocked_rule_action_allow">Разрешать</string>
+    <string name="blocked_rule_type_label">Тип совпадения</string>
+    <string name="blocked_rule_type_exact">Точное</string>
+    <string name="blocked_rule_type_prefix">Префикс</string>
+    <string name="blocked_rule_type_keyword">Слово</string>
+    <string name="blocked_rule_delete_title">Удалить правило?</string>
+    <string name="blocked_rule_delete_body">Удалить правило «%1$s»?</string>
+    <string name="blocked_rules_empty_title">Правил пока нет</string>
+    <string name="blocked_rules_empty_body">Создавайте локальные правила блокировки и разрешения по точному номеру, префиксу или ключевому слову.</string>
+    <string name="blocked_quarantine_empty_title">Карантин пуст</string>
+    <string name="blocked_quarantine_empty_body">Входящие сообщения, попавшие под правила блокировки, будут сохраняться здесь для проверки.</string>
+    <string name="blocked_quarantine_reason">Совпадение: %1$s</string>
+    <string name="blocked_quarantine_restore_cd">Восстановить сообщение во входящие</string>
+    <string name="blocked_quarantine_delete_cd">Удалить сообщение из карантина</string>
+    <string name="blocked_quarantine_clear_all">Очистить всё</string>
+    <string name="blocked_quarantine_clear_title">Очистить карантин?</string>
+    <string name="blocked_quarantine_clear_body">Все сообщения в карантине будут безвозвратно удалены с устройства.</string>
+    <string name="blocked_default_sms_notice">Назначьте PharosMessages SMS-приложением по умолчанию, чтобы перехватывать и помещать входящие сообщения в карантин.</string>
+    <string name="blocked_rule_meta">%1$s · %2$s</string>
+
+    <!-- Settings: Appearance -->
+    <string name="settings_section_appearance">Оформление</string>
+    <string name="settings_theme_label">Тема</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_amoled">AMOLED</string>
+    <string name="settings_dynamic_color">Динамические цвета</string>
+    <string name="settings_dynamic_color_desc">Использовать палитру системных обоев</string>
+    <string name="settings_haptics">Тактильный отклик</string>
+    <string name="settings_haptics_desc">Короткая вибрация при основных действиях</string>
+
+    <!-- Settings: Privacy & Messaging -->
+    <string name="settings_section_privacy_messaging">Приватность и сообщения</string>
+    <string name="settings_default_sms_title">SMS-приложение по умолчанию</string>
+    <string name="settings_default_sms_active">PharosMessages назначен основным</string>
+    <string name="settings_default_sms_inactive">Нажмите, чтобы назначить основным</string>
+    <string name="settings_permissions_title">Разрешения SMS и контактов</string>
+    <string name="settings_permissions_desc">Необходимы для чтения, отправки и поиска контактов</string>
+    <string name="settings_flag_secure_title">Защита экрана (FLAG_SECURE)</string>
+    <string name="settings_flag_secure_desc">Блокировать скриншоты и превью в меню задач</string>
+    <string name="settings_lock_screen_redaction_title">Скрывать текст на экране блокировки</string>
+    <string name="settings_lock_screen_redaction_desc">Всегда показывать общий текст при заблокированном экране</string>
+    <string name="settings_blocked_spam_title">Спам и фильтры</string>
+    <string name="settings_blocked_spam_desc">Локальные правила фильтрации и карантин</string>
+
+    <!-- Settings: Backup & Sync -->
+    <string name="settings_section_backup_sync">Резервные копии и синхронизация</string>
+    <string name="settings_backup_export_title">Экспорт резервной копии (.phvault)</string>
+    <string name="settings_backup_export_desc">Сохранить сообщения и правила с вашим паролем</string>
+    <string name="settings_backup_import_title">Импорт резервной копии (.phvault)</string>
+    <string name="settings_backup_import_desc">Восстановить из зашифрованного архива</string>
+    <string name="settings_sync_title">Шифрованная синхронизация папки</string>
+    <string name="settings_sync_desc">Синхронизировать зашифрованные правила и метаданные между устройствами</string>
+    <string name="settings_sync_offline_title">Сетевая синхронизация отключена</string>
+    <string name="settings_sync_offline_desc">Офлайн-версия хранит резервные копии только в выбранных вами локальных файлах.</string>
+    <string name="settings_audit_log_title">Журнал сетевых запросов</string>
+    <string name="settings_audit_log_desc">Проверка отсутствия неожиданных обращений к сети</string>
+    <string name="backup_dialog_export_title">Экспорт резервной копии</string>
+    <string name="backup_dialog_import_title">Импорт резервной копии</string>
+    <string name="backup_dialog_export_body">Задайте пароль для шифрования файла .phvault на этом устройстве.</string>
+    <string name="backup_dialog_import_body">Введите пароль для расшифровки файла .phvault.</string>
+    <string name="backup_dialog_passphrase_label">Пароль</string>
+    <string name="backup_dialog_confirm_label">Подтвердите пароль</string>
+    <string name="backup_dialog_show_passphrase">Показать пароль</string>
+    <string name="backup_dialog_hide_passphrase">Скрыть пароль</string>
+    <string name="backup_dialog_error_empty">Пароль не может быть пустым</string>
+    <string name="backup_dialog_error_mismatch">Пароли не совпадают</string>
+    <string name="backup_dialog_export_confirm">Экспортировать</string>
+    <string name="backup_dialog_import_confirm">Импортировать</string>
+
+    <!-- Settings: Updates -->
+    <string name="settings_section_updates">Обновления</string>
+    <string name="settings_check_updates_title">Проверить обновления</string>
+    <string name="settings_check_updates_desc">Поиск новой подписанной версии</string>
+    <string name="settings_updates_offline_note">У офлайн-версии нет доступа к интернету. Устанавливайте обновления вручную из официальных релизов.</string>
+    <string name="settings_updates_up_to_date">Установлена актуальная версия</string>
+    <string name="settings_updates_error">Не удалось проверить обновления</string>
+
+    <!-- Settings: Help & About -->
+    <string name="settings_section_help_about">Справка и о приложении</string>
+    <string name="settings_help_guide_title">Руководство</string>
+    <string name="settings_help_guide_desc">Коды, фильтры, проверка ссылок и копии</string>
+    <string name="settings_support_title">Поддержать разработку</string>
+    <string name="settings_support_desc">Добровольное пожертвование на развитие Pharos</string>
+    <string name="settings_about_title">О PharosMessages</string>
+    <string name="settings_about_edition">Версия сборки</string>
+    <string name="settings_about_version">Версия</string>
+    <string name="settings_about_offline_note">Офлайн-версия работает без доступа к сети, рекламы и аналитики.</string>
+    <string name="settings_about_license_title">Лицензия</string>
+    <string name="settings_about_license_notice">Распространяется под лицензией GNU General Public License v3.0 или более поздней (GPLv3+). Вы можете изучать, изменять и распространять исходный код на тех же условиях.</string>
+    <string name="settings_about_source_code">Исходный код</string>
+
+    <!-- Help guide -->
+    <string name="help_title">Руководство</string>
+    <string name="help_section_features">Как работает PharosMessages</string>
+    <string name="help_otp_title">Одноразовые коды</string>
+    <string name="help_otp_summary">Коды из 4–8 цифр распознаются локально и предлагаются кнопкой быстрого копирования с пометкой конфиденциальных данных в буфере обмена.</string>
+    <string name="help_spam_title">Локальная фильтрация спама</string>
+    <string name="help_spam_summary">Правила по точному номеру, префиксу и ключевым словам работают полностью на устройстве. Заблокированные сообщения попадают в карантин для проверки и восстановления.</string>
+    <string name="help_links_title">Локальная проверка ссылок</string>
+    <string name="help_links_summary">Перед переходом ссылки проверяются на устройстве на punycode, IP-адреса, сокращатели, HTTP без шифрования, смешение алфавитов и подмену через @.</string>
+    <string name="help_dual_sim_title">Работа с двумя SIM</string>
+    <string name="help_dual_sim_summary">Выбирайте нужную SIM-карту для отправки в новом сообщении и внутри любого чата.</string>
+    <string name="help_segments_title">Кодировка и сегменты SMS</string>
+    <string name="help_segments_summary">Перед отправкой показывается кодировка (GSM-7 или UCS-2), остаток символов и количество частей SMS.</string>
+    <string name="help_backup_title">Шифрованные копии .phvault</string>
+    <string name="help_backup_summary">Экспортируйте и восстанавливайте сообщения и правила в локальный файл, защищённый вашим паролем. Ключи не покидают устройство.</string>
+    <string name="help_privacy_title">Приватность экрана</string>
+    <string name="help_privacy_summary">Уведомления скрывают отправителя, текст и коды на экране блокировки. FLAG_SECURE блокирует скриншоты и предпросмотр в списке задач.</string>
+
+    <!-- Notifications & lock-screen redaction -->
+    <string name="notification_channel_incoming_name">Входящие сообщения</string>
+    <string name="notification_channel_incoming_desc">Уведомления о новых SMS и MMS. Содержимое скрыто на экране блокировки.</string>
+    <string name="notification_generic_title">Сообщения</string>
+    <string name="notification_generic_message">Сообщение</string>
+    <string name="notification_mms_received">Получено MMS-сообщение</string>
+    <string name="notification_redacted_title">Сообщения</string>
+    <string name="notification_redacted_text">Новое сообщение</string>
+    <string name="notification_action_copy_otp">Копировать код</string>
+    <string name="notification_action_reply">Ответить</string>
+    <string name="notification_action_mark_read">Прочитано</string>
+</resources>
