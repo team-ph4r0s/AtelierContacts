@@ -138,12 +138,17 @@ fun PharosNavRail(
         Row(modifier = Modifier.fillMaxHeight()) {
             Column(
                 modifier = Modifier
-                    .width(NavRailWidth)
                     .fillMaxHeight()
                     .windowInsetsPadding(
                         WindowInsets.systemBars
                             .union(WindowInsets.displayCutout)
-                            .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                            .only(WindowInsetsSides.Start)
+                    )
+                    .width(NavRailWidth)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Vertical)
                     )
                     .selectableGroup()
                     .verticalScroll(rememberScrollState())
@@ -268,7 +273,9 @@ private fun PharosNavBadge(
                 fontFeatureSettings = TABULAR_NUMBERS
             ),
             color = MaterialTheme.colorScheme.onPrimary,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

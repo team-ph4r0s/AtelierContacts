@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +31,8 @@ import team.pharos.design.tokens.PharosSpacing
 
 private val SlotSpacing = 14.dp
 private val HairlineThickness = 0.5.dp
+private val MetaMaxWidth = 148.dp
+private val SectionActionMaxWidth = 160.dp
 
 @Composable
 fun PharosListRow(
@@ -98,7 +101,8 @@ fun PharosListRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = MetaMaxWidth)
             )
         }
 
@@ -161,7 +165,9 @@ fun PharosSectionHeader(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = SectionActionMaxWidth)
                 )
             }
         }

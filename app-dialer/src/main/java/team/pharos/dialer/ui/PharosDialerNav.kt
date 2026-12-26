@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -98,6 +99,7 @@ import team.pharos.sync.ui.WebDavTestState
 
 private const val PERMISSION_PREFS_NAME = "pharos_dialer_permissions"
 private const val KEY_RUNTIME_PERMISSIONS_REQUESTED = "runtime_permissions_requested"
+private val SetDefaultChipMaxWidth = 180.dp
 
 private val DIALER_RUNTIME_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -807,6 +809,7 @@ private fun SetDefaultDialerChip(onClick: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
+            modifier = Modifier.widthIn(max = SetDefaultChipMaxWidth),
             shape = RoundedCornerShape(PharosCornerRadius.pill),
             color = PharosTheme.colors.accentSoft,
             contentColor = PharosTheme.colors.accentInk,

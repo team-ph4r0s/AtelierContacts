@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -636,7 +637,7 @@ private fun NumberDisplayWell(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(DisplayWellHeight)
+            .heightIn(min = DisplayWellHeight)
             .padding(horizontal = PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -766,7 +767,7 @@ private fun DialpadKeyButton(
 
     Box(
         modifier = modifier
-            .height(KeyHeight)
+            .heightIn(min = KeyHeight)
             .clip(KeyShape)
             .background(PharosTheme.colors.surfaceSubtle)
             .combinedClickable(
@@ -790,15 +791,18 @@ private fun DialpadKeyButton(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val primaryScale = (density.fontScale.coerceAtMost(1.3f) / density.fontScale)
+            val subScale = (density.fontScale.coerceAtMost(1.25f) / density.fontScale)
             Text(
                 text = key.primary.toString(),
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 24.sp,
-                    lineHeight = 25.sp,
+                    fontSize = (24f * primaryScale).sp,
+                    lineHeight = (26f * primaryScale).sp,
                     fontWeight = FontWeight.Medium,
                     fontFeatureSettings = TABULAR_NUMBERS
                 ),
@@ -822,8 +826,8 @@ private fun DialpadKeyButton(
                     Text(
                         text = key.latinLetters,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.sp,
+                            fontSize = (9.5f * subScale).sp,
+                            lineHeight = (11f * subScale).sp,
                             letterSpacing = 0.6.sp,
                             fontWeight = FontWeight.Medium
                         ),
@@ -834,8 +838,8 @@ private fun DialpadKeyButton(
                     Text(
                         text = key.cyrillicLetters,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.sp,
-                            lineHeight = 10.5.sp,
+                            fontSize = (9f * subScale).sp,
+                            lineHeight = (10.5f * subScale).sp,
                             letterSpacing = 0.4.sp,
                             fontWeight = FontWeight.Normal
                         ),
@@ -848,8 +852,8 @@ private fun DialpadKeyButton(
                     Text(
                         text = key.latinLetters,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
+                            fontSize = (12f * subScale).sp,
+                            lineHeight = (14f * subScale).sp,
                             fontWeight = FontWeight.Medium
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

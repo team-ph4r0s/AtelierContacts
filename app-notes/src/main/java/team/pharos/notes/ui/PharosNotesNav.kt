@@ -43,11 +43,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PostAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -557,7 +557,7 @@ fun PharosNotesApp(
                                         modifier = Modifier.size(PharosSpacing.minTouchTarget),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Dashboard,
+                                            imageVector = Icons.Rounded.PostAdd,
                                             contentDescription = stringResource(R.string.notes_templates_title),
                                             tint = MaterialTheme.colorScheme.onSurface,
                                         )

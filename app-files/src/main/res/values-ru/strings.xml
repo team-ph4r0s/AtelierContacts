@@ -157,7 +157,7 @@
     <!-- Settings -->
     <string name="files_settings_section_appearance">Оформление</string>
     <string name="files_settings_theme_label">Тема</string>
-    <string name="files_settings_theme_system">Система</string>
+    <string name="files_settings_theme_system">Системная</string>
     <string name="files_settings_theme_light">Светлая</string>
     <string name="files_settings_theme_dark">Тёмная</string>
     <string name="files_settings_theme_amoled">AMOLED</string>

@@ -3,11 +3,18 @@ package team.pharos.design.chrome
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +61,11 @@ fun PharosTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal)
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -83,7 +95,9 @@ fun PharosTopBar(
                         .weight(1f)
                         .padding(
                             start = if (onBack != null) PharosSpacing.xxs else 0.dp,
-                            end = PharosSpacing.xs
+                            end = PharosSpacing.xs,
+                            top = PharosSpacing.xs,
+                            bottom = PharosSpacing.xs
                         )
                 ) {
                     Text(

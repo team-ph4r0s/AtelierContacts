@@ -53,7 +53,7 @@
     <string name="action_delete">Удалить</string>
     <string name="action_cancel">Отмена</string>
     <string name="action_undo">Отменить</string>
-    <string name="action_sort_last_name">По фамилии</string>
+    <string name="action_sort_last_name">Сортировать по фамилии</string>
     <string name="action_sort_first_name">По имени</string>
     <string name="action_add_contact">Добавить контакт</string>
     <string name="action_copy_phone">Копировать номер</string>
