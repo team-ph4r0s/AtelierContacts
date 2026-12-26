@@ -6,6 +6,7 @@ import team.pharos.clock.core.AlarmItem
 import team.pharos.clock.core.StopwatchLap
 import team.pharos.clock.core.TimerPreset
 import team.pharos.clock.core.WorldClockCity
+import team.pharos.sync.model.SyncConflict
 
 enum class PharosClockTab {
     CLOCK,
@@ -32,6 +33,7 @@ data class ClockUiState(
     val stopwatchLaps: List<StopwatchLap> = emptyList(),
     val defaultSnoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES,
     val defaultGradualVolumeSeconds: Int = DEFAULT_GRADUAL_VOLUME_SECONDS,
+    val syncConflicts: List<SyncConflict> = emptyList(),
     val pendingSnackbarMessage: String? = null
 ) {
     companion object {

@@ -8,9 +8,9 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,12 +30,17 @@ import team.pharos.clock.core.StopwatchLap
 import team.pharos.clock.core.TimerPreset
 import team.pharos.clock.core.WorldClockCity
 import team.pharos.clock.core.computeNextTriggerMillis
+import team.pharos.clock.data.ActiveTimerEntity
 import team.pharos.clock.data.PharosClockDatabase
+import team.pharos.clock.data.StopwatchStateEntity
 import team.pharos.clock.data.TimerPresetEntity
 import team.pharos.clock.data.WorldClockEntity
 import team.pharos.clock.data.toDomain
 import team.pharos.clock.data.toEntity
 import team.pharos.clock.sync.ClockSyncController
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
@@ -50,9 +55,24 @@ private const val MAX_SNOOZE_MINUTES = 60
 private const val MIN_GRADUAL_VOLUME_SECONDS = 0
 private const val MAX_GRADUAL_VOLUME_SECONDS = 120
 private const val ONE_MINUTE_MILLIS = 60_000L
+private const val MAX_TIMER_DURATION_SECONDS = 365L * 24L * 3_600L
+private const val MAX_TIMER_DURATION_MILLIS = MAX_TIMER_DURATION_SECONDS * 1_000L
+private const val MAX_STOPWATCH_MILLIS = ((99L * 60L + 59L) * 60L + 59L) * 1_000L + 990L
+private const val MAX_STOPWATCH_LAPS = 500
+private const val MAX_LAPS_JSON_LENGTH = 64_000
 private const val TIMER_TICK_INTERVAL_MS = 100L
 private const val STOPWATCH_TICK_INTERVAL_MS = 30L
 private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
+private const val TIMER_PRESET_UID_PREFIX = "tp-"
+private const val TIMER_PRESET_UID_SUFFIX = "@pharos.local"
+
+private val LAP_JSON_ENTRY_REGEX = Regex(
+    """\{\s*"n"\s*:\s*(\d+)\s*,\s*"l"\s*:\s*(\d+)\s*,\s*"t"\s*:\s*(\d+)\s*}"""
+)
+private val TECHNICAL_JARGON_REGEX = Regex(
+    """(объектов:|снимок|в этой сборке|in this build|\b(OAuth|SAF|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\b)""",
+    RegexOption.IGNORE_CASE
+)
 
 class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -80,16 +100,36 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
+    private val alarmSaveGuard = IdempotentActionGuard()
+    private val alarmDeleteGuard = KeyedActionGuard<Long>()
+    private val alarmToggleGuard = KeyedActionGuard<Long>()
+    private val alarmSkipGuard = KeyedActionGuard<Long>()
+    private val worldClockAddGuard = IdempotentActionGuard()
+    private val worldClockRemoveGuard = KeyedActionGuard<Long>()
+    private val timerStartGuard = IdempotentActionGuard()
+    private val timerActionGuard = KeyedActionGuard<Long>()
+    private val timerPresetSaveGuard = IdempotentActionGuard()
+    private val timerPresetDeleteGuard = KeyedActionGuard<Long>()
+    private val vaultExportGuard = IdempotentActionGuard()
+    private val vaultImportGuard = IdempotentActionGuard()
+    private val syncGuard = IdempotentActionGuard()
+    private val auditClearGuard = IdempotentActionGuard()
+
     private val nextTimerId = AtomicLong(1L)
     private var timerTickerJob: Job? = null
     private var stopwatchTickerJob: Job? = null
     private var stopwatchBaseElapsedMillis: Long = 0L
+    private var stopwatchBaseEpochMillis: Long = 0L
     private var stopwatchAccumulatedMillis: Long = 0L
+    @Volatile
+    private var stopwatchUserMutated: Boolean = false
 
     init {
         observeAlarms()
         observeWorldClocks()
         observeTimerPresets()
+        restoreActiveTimers()
+        restoreStopwatchState()
         refreshSyncState()
     }
 
@@ -109,28 +149,51 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveAlarm(alarm: AlarmItem) {
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_alarm_save_failed) {
-                val now = System.currentTimeMillis()
-                val normalized = alarm.copy(
-                    uid = alarm.uid.ifBlank { UUID.randomUUID().toString() },
-                    hour = alarm.hour.coerceIn(0, 23),
-                    minute = alarm.minute.coerceIn(0, 59),
-                    label = alarm.label.trim(),
-                    snoozeMinutes = alarm.snoozeMinutes.coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES),
-                    gradualVolumeSeconds = alarm.gradualVolumeSeconds.coerceIn(
-                        MIN_GRADUAL_VOLUME_SECONDS,
-                        MAX_GRADUAL_VOLUME_SECONDS
-                    ),
-                    updatedAtMillis = now
-                )
-                val savedId = dao.upsertAlarm(normalized.toEntity())
-                val persisted = normalized.copy(id = if (normalized.id > 0L) normalized.id else savedId)
-                if (persisted.isEnabled) {
-                    AlarmScheduler.scheduleAlarm(appContext, persisted)
-                } else {
-                    AlarmScheduler.cancelAlarm(appContext, persisted.id)
+            alarmSaveGuard.runOrSkip {
+                runSafely(R.string.clock_msg_alarm_save_failed) {
+                    val now = System.currentTimeMillis()
+                    val existing = when {
+                        alarm.id > 0L -> dao.getAlarmById(alarm.id)
+                        alarm.uid.isNotBlank() -> dao.getAlarmByUid(alarm.uid.trim())
+                        else -> null
+                    }
+                    val resolvedId = existing?.id ?: alarm.id.coerceAtLeast(0L)
+                    val resolvedUid = existing?.uid?.takeIf { it.isNotBlank() }
+                        ?: alarm.uid.trim().ifBlank { UUID.randomUUID().toString() }
+                    val resolvedEnabled = existing?.isEnabled ?: alarm.isEnabled
+                    val normalized = alarm.copy(
+                        id = resolvedId,
+                        uid = resolvedUid,
+                        hour = alarm.hour.coerceIn(0, 23),
+                        minute = alarm.minute.coerceIn(0, 59),
+                        label = alarm.label.trim(),
+                        isEnabled = resolvedEnabled,
+                        snoozeMinutes = alarm.snoozeMinutes.coerceIn(
+                            MIN_SNOOZE_MINUTES,
+                            MAX_SNOOZE_MINUTES
+                        ),
+                        gradualVolumeSeconds = alarm.gradualVolumeSeconds.coerceIn(
+                            MIN_GRADUAL_VOLUME_SECONDS,
+                            MAX_GRADUAL_VOLUME_SECONDS
+                        ),
+                        skipNextTriggerEpochMillis = if (resolvedEnabled) {
+                            alarm.skipNextTriggerEpochMillis
+                        } else {
+                            null
+                        },
+                        updatedAtMillis = now
+                    )
+                    val savedId = dao.upsertAlarm(normalized.toEntity())
+                    val persisted = normalized.copy(
+                        id = if (normalized.id > 0L) normalized.id else savedId
+                    )
+                    if (persisted.isEnabled) {
+                        AlarmScheduler.scheduleAlarm(appContext, persisted)
+                    } else {
+                        AlarmScheduler.cancelAlarm(appContext, persisted.id)
+                    }
+                    postString(R.string.clock_msg_alarm_saved)
                 }
-                postString(R.string.clock_msg_alarm_saved)
             }
         }
     }
@@ -138,27 +201,36 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteAlarm(alarmId: Long) {
         if (alarmId <= 0L) return
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_alarm_delete_failed) {
-                AlarmScheduler.cancelAlarm(appContext, alarmId)
-                dao.deleteAlarmById(alarmId)
-                postString(R.string.clock_msg_alarm_deleted)
+            alarmDeleteGuard.runOrSkip(alarmId) {
+                runSafely(R.string.clock_msg_alarm_delete_failed) {
+                    AlarmScheduler.cancelAlarm(appContext, alarmId)
+                    dao.deleteAlarmById(alarmId)
+                    postString(R.string.clock_msg_alarm_deleted)
+                }
             }
         }
     }
 
     fun toggleAlarm(alarm: AlarmItem, enabled: Boolean) {
+        val guardKey = if (alarm.id > 0L) alarm.id else alarm.uid.hashCode().toLong()
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_alarm_save_failed) {
-                val updated = alarm.copy(
-                    isEnabled = enabled,
-                    skipNextTriggerEpochMillis = if (enabled) alarm.skipNextTriggerEpochMillis else null,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-                dao.upsertAlarm(updated.toEntity())
-                if (enabled) {
-                    AlarmScheduler.scheduleAlarm(appContext, updated)
-                } else {
-                    AlarmScheduler.cancelAlarm(appContext, updated.id)
+            alarmToggleGuard.runOrSkip(guardKey) {
+                runSafely(R.string.clock_msg_alarm_save_failed) {
+                    val updated = alarm.copy(
+                        isEnabled = enabled,
+                        skipNextTriggerEpochMillis = if (enabled) {
+                            alarm.skipNextTriggerEpochMillis
+                        } else {
+                            null
+                        },
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    dao.upsertAlarm(updated.toEntity())
+                    if (enabled) {
+                        AlarmScheduler.scheduleAlarm(appContext, updated)
+                    } else {
+                        AlarmScheduler.cancelAlarm(appContext, updated.id)
+                    }
                 }
             }
         }
@@ -171,32 +243,38 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             nowEpochMillis = System.currentTimeMillis(),
             zone = ZoneId.systemDefault()
         ) ?: return
+        val guardKey = if (alarm.id > 0L) alarm.id else alarm.uid.hashCode().toLong()
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_alarm_save_failed) {
-                val updated = alarm.copy(
-                    skipNextTriggerEpochMillis = nextTrigger,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-                dao.upsertAlarm(updated.toEntity())
-                AlarmScheduler.scheduleAlarm(appContext, updated)
-                postString(R.string.clock_msg_alarm_skipped_next)
+            alarmSkipGuard.runOrSkip(guardKey) {
+                runSafely(R.string.clock_msg_alarm_save_failed) {
+                    val updated = alarm.copy(
+                        skipNextTriggerEpochMillis = nextTrigger,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    dao.upsertAlarm(updated.toEntity())
+                    AlarmScheduler.scheduleAlarm(appContext, updated)
+                    postString(R.string.clock_msg_alarm_skipped_next)
+                }
             }
         }
     }
 
     fun clearSkipNext(alarm: AlarmItem) {
         if (alarm.skipNextTriggerEpochMillis == null) return
+        val guardKey = if (alarm.id > 0L) alarm.id else alarm.uid.hashCode().toLong()
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_alarm_save_failed) {
-                val updated = alarm.copy(
-                    skipNextTriggerEpochMillis = null,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-                dao.upsertAlarm(updated.toEntity())
-                if (updated.isEnabled) {
-                    AlarmScheduler.scheduleAlarm(appContext, updated)
+            alarmSkipGuard.runOrSkip(guardKey) {
+                runSafely(R.string.clock_msg_alarm_save_failed) {
+                    val updated = alarm.copy(
+                        skipNextTriggerEpochMillis = null,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    dao.upsertAlarm(updated.toEntity())
+                    if (updated.isEnabled) {
+                        AlarmScheduler.scheduleAlarm(appContext, updated)
+                    }
+                    postString(R.string.clock_msg_alarm_skip_cleared)
                 }
-                postString(R.string.clock_msg_alarm_skip_cleared)
             }
         }
     }
@@ -206,23 +284,25 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun addWorldClock(zoneId: String, nameEn: String, nameRu: String) {
         val cleanZone = zoneId.trim()
         if (cleanZone.isEmpty()) return
-        val existing = _uiState.value.worldClocks
-        if (existing.any { it.zoneId == cleanZone }) {
-            postString(R.string.clock_msg_world_city_exists)
-            return
-        }
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_world_city_add_failed) {
-                val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                dao.upsertWorldClock(
-                    WorldClockEntity(
-                        zoneId = cleanZone,
-                        displayNameEn = nameEn.trim().ifEmpty { cleanZone },
-                        displayNameRu = nameRu.trim().ifEmpty { nameEn.trim().ifEmpty { cleanZone } },
-                        sortOrder = nextOrder
+            worldClockAddGuard.runOrSkip {
+                runSafely(R.string.clock_msg_world_city_add_failed) {
+                    val existing = dao.getWorldClocks()
+                    if (existing.any { it.zoneId == cleanZone }) {
+                        postString(R.string.clock_msg_world_city_exists)
+                        return@runSafely
+                    }
+                    val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    dao.upsertWorldClock(
+                        WorldClockEntity(
+                            zoneId = cleanZone,
+                            displayNameEn = nameEn.trim().ifEmpty { cleanZone },
+                            displayNameRu = nameRu.trim().ifEmpty { nameEn.trim().ifEmpty { cleanZone } },
+                            sortOrder = nextOrder
+                        )
                     )
-                )
-                postString(R.string.clock_msg_world_city_added)
+                    postString(R.string.clock_msg_world_city_added)
+                }
             }
         }
     }
@@ -230,9 +310,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun removeWorldClock(id: Long) {
         if (id <= 0L) return
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_world_city_remove_failed) {
-                dao.deleteWorldClockById(id)
-                postString(R.string.clock_msg_world_city_removed)
+            worldClockRemoveGuard.runOrSkip(id) {
+                runSafely(R.string.clock_msg_world_city_remove_failed) {
+                    dao.deleteWorldClockById(id)
+                    postString(R.string.clock_msg_world_city_removed)
+                }
             }
         }
     }
@@ -240,117 +322,186 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Multi-Timer Engine (monotonic SystemClock.elapsedRealtime) ----
 
     fun startTimer(label: String, durationSeconds: Long) {
-        val clampedSeconds = durationSeconds.coerceAtLeast(1L)
-        val totalMillis = clampedSeconds * 1_000L
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val id = nextTimerId.getAndIncrement()
-        val newTimer = ActiveTimer(
-            id = id,
-            label = label.trim(),
-            totalMillis = totalMillis,
-            remainingMillis = totalMillis,
-            isRunning = true,
-            endElapsedRealtimeMillis = nowElapsed + totalMillis
-        )
-        _uiState.update { state ->
-            state.copy(activeTimers = listOf(newTimer) + state.activeTimers)
+        timerStartGuard.runOrSkip {
+            val clampedSeconds = durationSeconds.coerceIn(1L, MAX_TIMER_DURATION_SECONDS)
+            val totalMillis = clampedSeconds * 1_000L
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            val id = nextTimerId.getAndIncrement()
+            val newTimer = ActiveTimer(
+                id = id,
+                label = label.trim(),
+                totalMillis = totalMillis,
+                remainingMillis = totalMillis,
+                isRunning = true,
+                endElapsedRealtimeMillis = nowElapsed + totalMillis
+            )
+            _uiState.update { state ->
+                state.copy(activeTimers = listOf(newTimer) + state.activeTimers)
+            }
+            AlarmScheduler.scheduleTimerAlert(
+                context = appContext,
+                timerId = id,
+                label = newTimer.label,
+                triggerAtMillis = nowEpoch + totalMillis
+            )
+            persistTimerSnapshot(id, nowElapsed, nowEpoch)
+            ensureTimerTicker()
         }
-        ensureTimerTicker()
     }
 
     fun togglePauseTimer(id: Long) {
-        val nowElapsed = SystemClock.elapsedRealtime()
-        _uiState.update { state ->
-            val updated = state.activeTimers.map { timer ->
-                if (timer.id != id) {
-                    timer
-                } else if (timer.isRunning) {
-                    val remaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
-                    timer.copy(
-                        isRunning = false,
-                        remainingMillis = remaining,
-                        endElapsedRealtimeMillis = 0L
+        timerActionGuard.runOrSkip(id) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            var updatedTimer: ActiveTimer? = null
+            _uiState.update { state ->
+                val updated = state.activeTimers.map { timer ->
+                    if (timer.id != id) {
+                        timer
+                    } else if (timer.isRunning) {
+                        val remaining = (timer.endElapsedRealtimeMillis - nowElapsed)
+                            .coerceIn(0L, MAX_TIMER_DURATION_MILLIS)
+                        timer.copy(
+                            isRunning = false,
+                            remainingMillis = remaining,
+                            endElapsedRealtimeMillis = 0L
+                        ).also { updatedTimer = it }
+                    } else {
+                        val resumeMillis = (if (timer.remainingMillis > 0L) {
+                            timer.remainingMillis
+                        } else {
+                            timer.totalMillis
+                        }).coerceIn(1L, MAX_TIMER_DURATION_MILLIS)
+                        timer.copy(
+                            isRunning = true,
+                            remainingMillis = resumeMillis,
+                            endElapsedRealtimeMillis = nowElapsed + resumeMillis
+                        ).also { updatedTimer = it }
+                    }
+                }
+                state.copy(activeTimers = updated)
+            }
+            val target = updatedTimer
+            if (target != null) {
+                if (target.isRunning) {
+                    AlarmScheduler.scheduleTimerAlert(
+                        context = appContext,
+                        timerId = target.id,
+                        label = target.label,
+                        triggerAtMillis = nowEpoch + target.remainingMillis
                     )
                 } else {
-                    val resumeMillis = if (timer.remainingMillis > 0L) {
-                        timer.remainingMillis
-                    } else {
-                        timer.totalMillis
-                    }
-                    timer.copy(
-                        isRunning = true,
-                        remainingMillis = resumeMillis,
-                        endElapsedRealtimeMillis = nowElapsed + resumeMillis
-                    )
+                    AlarmScheduler.cancelTimerAlert(appContext, target.id)
                 }
+                persistTimerSnapshot(target.id, nowElapsed, nowEpoch)
             }
-            state.copy(activeTimers = updated)
+            ensureTimerTicker()
+            stopTimerTickerIfIdle()
         }
-        ensureTimerTicker()
     }
 
     fun addOneMinute(id: Long) {
-        val nowElapsed = SystemClock.elapsedRealtime()
-        _uiState.update { state ->
-            val updated = state.activeTimers.map { timer ->
-                if (timer.id != id) {
-                    timer
-                } else if (timer.isRunning) {
-                    val currentRemaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
-                    val nextRemaining = currentRemaining + ONE_MINUTE_MILLIS
-                    timer.copy(
-                        totalMillis = maxOf(timer.totalMillis, nextRemaining),
-                        remainingMillis = nextRemaining,
-                        endElapsedRealtimeMillis = nowElapsed + nextRemaining
-                    )
-                } else {
-                    val nextRemaining = timer.remainingMillis + ONE_MINUTE_MILLIS
-                    timer.copy(
-                        totalMillis = maxOf(timer.totalMillis, nextRemaining),
-                        remainingMillis = nextRemaining
+        timerActionGuard.runOrSkip(id) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            var updatedTimer: ActiveTimer? = null
+            _uiState.update { state ->
+                val updated = state.activeTimers.map { timer ->
+                    if (timer.id != id) {
+                        timer
+                    } else if (timer.isRunning) {
+                        val currentRemaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
+                        val nextRemaining = (currentRemaining + ONE_MINUTE_MILLIS)
+                            .coerceAtMost(MAX_TIMER_DURATION_MILLIS)
+                        timer.copy(
+                            totalMillis = maxOf(timer.totalMillis, nextRemaining),
+                            remainingMillis = nextRemaining,
+                            endElapsedRealtimeMillis = nowElapsed + nextRemaining
+                        ).also { updatedTimer = it }
+                    } else {
+                        val nextRemaining = (timer.remainingMillis + ONE_MINUTE_MILLIS)
+                            .coerceAtMost(MAX_TIMER_DURATION_MILLIS)
+                        timer.copy(
+                            totalMillis = maxOf(timer.totalMillis, nextRemaining),
+                            remainingMillis = nextRemaining
+                        ).also { updatedTimer = it }
+                    }
+                }
+                state.copy(activeTimers = updated)
+            }
+            val target = updatedTimer
+            if (target != null) {
+                if (target.isRunning) {
+                    AlarmScheduler.scheduleTimerAlert(
+                        context = appContext,
+                        timerId = target.id,
+                        label = target.label,
+                        triggerAtMillis = nowEpoch + target.remainingMillis
                     )
                 }
+                persistTimerSnapshot(target.id, nowElapsed, nowEpoch)
             }
-            state.copy(activeTimers = updated)
         }
     }
 
     fun resetTimer(id: Long) {
-        _uiState.update { state ->
-            val updated = state.activeTimers.map { timer ->
-                if (timer.id != id) {
-                    timer
-                } else {
-                    timer.copy(
-                        remainingMillis = timer.totalMillis,
-                        isRunning = false,
-                        endElapsedRealtimeMillis = 0L
-                    )
+        timerActionGuard.runOrSkip(id) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            var found = false
+            _uiState.update { state ->
+                val updated = state.activeTimers.map { timer ->
+                    if (timer.id != id) {
+                        timer
+                    } else {
+                        found = true
+                        timer.copy(
+                            remainingMillis = timer.totalMillis,
+                            isRunning = false,
+                            endElapsedRealtimeMillis = 0L
+                        )
+                    }
                 }
+                state.copy(activeTimers = updated)
             }
-            state.copy(activeTimers = updated)
+            AlarmScheduler.cancelTimerAlert(appContext, id)
+            if (found) {
+                persistTimerSnapshot(id, nowElapsed, nowEpoch)
+            }
+            stopTimerTickerIfIdle()
         }
-        stopTimerTickerIfIdle()
     }
 
     fun removeTimer(id: Long) {
-        _uiState.update { state ->
-            state.copy(activeTimers = state.activeTimers.filterNot { it.id == id })
+        timerActionGuard.runOrSkip(id) {
+            _uiState.update { state ->
+                state.copy(activeTimers = state.activeTimers.filterNot { it.id == id })
+            }
+            AlarmScheduler.cancelTimerAlert(appContext, id)
+            viewModelScope.launch {
+                runCatchingCancellable {
+                    dao.deleteActiveTimerById(id.toString())
+                }
+            }
+            stopTimerTickerIfIdle()
         }
-        stopTimerTickerIfIdle()
     }
 
     fun addTimerPreset(label: String, durationSeconds: Long) {
-        val clampedSeconds = durationSeconds.coerceAtLeast(1L)
+        val clampedSeconds = durationSeconds.coerceIn(1L, MAX_TIMER_DURATION_SECONDS)
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_timer_preset_save_failed) {
-                dao.upsertTimerPreset(
-                    TimerPresetEntity(
-                        label = label.trim(),
-                        durationSeconds = clampedSeconds
+            timerPresetSaveGuard.runOrSkip {
+                runSafely(R.string.clock_msg_timer_preset_save_failed) {
+                    dao.upsertTimerPreset(
+                        TimerPresetEntity(
+                            label = label.trim(),
+                            durationSeconds = clampedSeconds,
+                            uid = generateTimerPresetUid()
+                        )
                     )
-                )
-                postString(R.string.clock_msg_timer_preset_saved)
+                    postString(R.string.clock_msg_timer_preset_saved)
+                }
             }
         }
     }
@@ -358,9 +509,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteTimerPreset(id: Long) {
         if (id <= 0L) return
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_timer_preset_delete_failed) {
-                dao.deleteTimerPresetById(id)
-                postString(R.string.clock_msg_timer_preset_deleted)
+            timerPresetDeleteGuard.runOrSkip(id) {
+                runSafely(R.string.clock_msg_timer_preset_delete_failed) {
+                    dao.deleteTimerPresetById(id)
+                    postString(R.string.clock_msg_timer_preset_deleted)
+                }
             }
         }
     }
@@ -372,8 +525,10 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(TIMER_TICK_INTERVAL_MS)
                 val nowElapsed = SystemClock.elapsedRealtime()
+                val nowEpoch = System.currentTimeMillis()
                 var finishedLabel: String? = null
                 var anyStillRunning = false
+                val finishedIds = mutableListOf<Long>()
                 _uiState.update { state ->
                     val nextTimers = state.activeTimers.map { timer ->
                         if (!timer.isRunning) {
@@ -381,6 +536,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             val remaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
                             if (remaining == 0L) {
+                                finishedIds.add(timer.id)
                                 if (finishedLabel == null) {
                                     finishedLabel = timer.label.ifBlank {
                                         appContext.getString(R.string.clock_msg_timer_default_label)
@@ -405,6 +561,10 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                         pendingSnackbarMessage = nextMessage
                     )
                 }
+                for (finishedId in finishedIds) {
+                    AlarmScheduler.cancelTimerAlert(appContext, finishedId)
+                    persistTimerSnapshot(finishedId, nowElapsed, nowEpoch)
+                }
                 if (!anyStillRunning) break
             }
             timerTickerJob = null
@@ -421,11 +581,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Stopwatch Engine (monotonic SystemClock.elapsedRealtime) ----
 
     fun toggleStopwatch() {
+        stopwatchUserMutated = true
         val current = _uiState.value
         val nowElapsed = SystemClock.elapsedRealtime()
+        val nowEpoch = System.currentTimeMillis()
         if (current.stopwatchRunning) {
-            val elapsed = stopwatchAccumulatedMillis + (nowElapsed - stopwatchBaseElapsedMillis).coerceAtLeast(0L)
+            val elapsed = computeStopwatchElapsedMillis(nowElapsed)
             stopwatchAccumulatedMillis = elapsed
+            stopwatchBaseElapsedMillis = 0L
+            stopwatchBaseEpochMillis = 0L
             stopwatchTickerJob?.cancel()
             stopwatchTickerJob = null
             _uiState.update { state ->
@@ -434,17 +598,30 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     stopwatchRunning = false
                 )
             }
+            persistStopwatchSnapshot(nowEpoch)
+        } else if (stopwatchAccumulatedMillis >= MAX_STOPWATCH_MILLIS) {
+            _uiState.update { state ->
+                state.copy(
+                    stopwatchElapsedMillis = MAX_STOPWATCH_MILLIS,
+                    stopwatchRunning = false
+                )
+            }
+            persistStopwatchSnapshot(nowEpoch)
         } else {
             stopwatchBaseElapsedMillis = nowElapsed
+            stopwatchBaseEpochMillis = nowEpoch
             _uiState.update { state -> state.copy(stopwatchRunning = true) }
+            persistStopwatchSnapshot(nowEpoch)
             startStopwatchTicker()
         }
     }
 
     fun resetStopwatch() {
+        stopwatchUserMutated = true
         stopwatchTickerJob?.cancel()
         stopwatchTickerJob = null
         stopwatchBaseElapsedMillis = 0L
+        stopwatchBaseEpochMillis = 0L
         stopwatchAccumulatedMillis = 0L
         _uiState.update { state ->
             state.copy(
@@ -453,18 +630,26 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 stopwatchLaps = emptyList()
             )
         }
+        viewModelScope.launch {
+            runCatchingCancellable {
+                dao.clearStopwatchState()
+            }
+        }
     }
 
     /** Records a lap, storing newest laps first with sequential 1-based [StopwatchLap.number]. */
     fun recordLap() {
         val current = _uiState.value
+        if (current.stopwatchLaps.size >= MAX_STOPWATCH_LAPS) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowEpoch = System.currentTimeMillis()
         val totalMillis = if (current.stopwatchRunning) {
-            val nowElapsed = SystemClock.elapsedRealtime()
-            stopwatchAccumulatedMillis + (nowElapsed - stopwatchBaseElapsedMillis).coerceAtLeast(0L)
+            computeStopwatchElapsedMillis(nowElapsed)
         } else {
-            current.stopwatchElapsedMillis
+            current.stopwatchElapsedMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS)
         }
         if (totalMillis <= 0L) return
+        stopwatchUserMutated = true
         val previousTotal = current.stopwatchLaps.firstOrNull()?.totalMillis ?: 0L
         val lapMillis = (totalMillis - previousTotal).coerceAtLeast(0L)
         val nextNumber = current.stopwatchLaps.size + 1
@@ -479,6 +664,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 stopwatchLaps = listOf(lap) + state.stopwatchLaps
             )
         }
+        persistStopwatchSnapshot(nowEpoch)
     }
 
     private fun startStopwatchTicker() {
@@ -487,11 +673,39 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(STOPWATCH_TICK_INTERVAL_MS)
                 val nowElapsed = SystemClock.elapsedRealtime()
-                val elapsed = stopwatchAccumulatedMillis + (nowElapsed - stopwatchBaseElapsedMillis).coerceAtLeast(0L)
+                val elapsed = computeStopwatchElapsedMillis(nowElapsed)
+                if (elapsed >= MAX_STOPWATCH_MILLIS) {
+                    stopwatchAccumulatedMillis = MAX_STOPWATCH_MILLIS
+                    stopwatchBaseElapsedMillis = 0L
+                    stopwatchBaseEpochMillis = 0L
+                    _uiState.update { state ->
+                        if (!state.stopwatchRunning) {
+                            state
+                        } else {
+                            state.copy(
+                                stopwatchElapsedMillis = MAX_STOPWATCH_MILLIS,
+                                stopwatchRunning = false
+                            )
+                        }
+                    }
+                    persistStopwatchSnapshot(System.currentTimeMillis())
+                    break
+                }
                 _uiState.update { state ->
                     if (!state.stopwatchRunning) state else state.copy(stopwatchElapsedMillis = elapsed)
                 }
             }
+            stopwatchTickerJob = null
+        }
+    }
+
+    private fun computeStopwatchElapsedMillis(nowElapsed: Long): Long {
+        val delta = (nowElapsed - stopwatchBaseElapsedMillis).coerceAtLeast(0L)
+        val remainingHeadroom = (MAX_STOPWATCH_MILLIS - stopwatchAccumulatedMillis).coerceAtLeast(0L)
+        return if (delta >= remainingHeadroom) {
+            MAX_STOPWATCH_MILLIS
+        } else {
+            stopwatchAccumulatedMillis + delta
         }
     }
 
@@ -534,11 +748,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val result = syncController.exportToSaf(uri, passphraseCopy)
-                result.onSuccess { count ->
-                    postString(R.string.clock_msg_vault_exported, count)
-                }.onFailure {
-                    postString(R.string.clock_msg_vault_export_failed)
+                vaultExportGuard.runOrSkip {
+                    val outcome = runCatchingCancellable {
+                        syncController.exportToSaf(uri, passphraseCopy)
+                    }.getOrElse { Result.failure(it) }
+                    outcome.onSuccess { count ->
+                        postString(R.string.clock_msg_vault_exported, count)
+                    }.onFailure {
+                        postString(R.string.clock_msg_vault_export_failed)
+                    }
                 }
             } finally {
                 passphraseCopy.fill('\u0000')
@@ -556,15 +774,19 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val result = syncController.importFromSaf(uri, passphraseCopy)
-                result.onSuccess { count ->
-                    runCatching { AlarmScheduler.rescheduleAllEnabled(appContext) }
-                    postString(R.string.clock_msg_vault_imported, count)
-                }.onFailure { error ->
-                    if (error is DecryptionAuthException) {
-                        postString(R.string.clock_msg_vault_wrong_passphrase)
-                    } else {
-                        postString(R.string.clock_msg_vault_import_failed)
+                vaultImportGuard.runOrSkip {
+                    val outcome = runCatchingCancellable {
+                        syncController.importFromSaf(uri, passphraseCopy)
+                    }.getOrElse { Result.failure(it) }
+                    outcome.onSuccess { count ->
+                        runCatchingCancellable { AlarmScheduler.rescheduleAllEnabled(appContext) }
+                        postString(R.string.clock_msg_vault_imported, count)
+                    }.onFailure { error ->
+                        if (error is DecryptionAuthException) {
+                            postString(R.string.clock_msg_vault_wrong_passphrase)
+                        } else {
+                            postString(R.string.clock_msg_vault_import_failed)
+                        }
                     }
                 }
             } finally {
@@ -579,12 +801,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         inlineError: String? = null
     ) {
         viewModelScope.launch {
-            val state = syncController.buildSyncSetupUiState(
-                passphraseConfigured = passphraseConfigured,
-                isBusy = isBusy,
-                inlineError = inlineError
-            )
-            _syncSetupState.value = state
+            runCatchingCancellable {
+                syncController.buildSyncSetupUiState(
+                    passphraseConfigured = passphraseConfigured,
+                    isBusy = isBusy,
+                    inlineError = inlineError
+                )
+            }.onSuccess { state ->
+                _syncSetupState.value = state
+            }
         }
     }
 
@@ -597,6 +822,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSync() {
         syncController.saveSafFolderUri(null)
         syncController.saveProvider(null)
+        _uiState.update { state ->
+            if (state.syncConflicts.isEmpty()) state else state.copy(syncConflicts = emptyList())
+        }
         refreshSyncState(passphraseConfigured = false)
         postString(R.string.clock_msg_sync_disconnected)
     }
@@ -621,25 +849,68 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                refreshSyncState(passphraseConfigured = true, isBusy = true)
-                val (result, itemCount) = syncController.syncWithSafBridge(passphraseCopy)
-                when (result) {
-                    is SyncResult.Success -> {
-                        runCatching { AlarmScheduler.rescheduleAllEnabled(appContext) }
-                        refreshSyncState(passphraseConfigured = true, isBusy = false)
-                        postString(R.string.clock_msg_sync_completed, itemCount)
+                syncGuard.runOrSkip {
+                    refreshSyncState(passphraseConfigured = true, isBusy = true)
+                    val syncOutcome = runCatchingCancellable {
+                        syncController.syncWithSafBridge(passphraseCopy)
                     }
-                    is SyncResult.Skipped -> {
-                        refreshSyncState(passphraseConfigured = true, isBusy = false)
-                        postInfoMessage(result.reason)
-                    }
-                    is SyncResult.Failure -> {
+                    syncOutcome.onSuccess { (result, itemCount) ->
+                        when (result) {
+                            is SyncResult.Success -> {
+                                runCatchingCancellable {
+                                    AlarmScheduler.rescheduleAllEnabled(appContext)
+                                }
+                                val conflictCount = result.conflicts.size
+                                _uiState.update { state ->
+                                    state.copy(syncConflicts = result.conflicts)
+                                }
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                if (conflictCount > 0) {
+                                    postInfoMessage(
+                                        localized(
+                                            ru = "Синхронизация завершена ($itemCount записей, конфликтов: $conflictCount)",
+                                            en = "Sync completed ($itemCount entries, $conflictCount conflicts)"
+                                        )
+                                    )
+                                } else {
+                                    postString(R.string.clock_msg_sync_completed, itemCount)
+                                }
+                            }
+                            is SyncResult.Skipped -> {
+                                val safeReason = sanitizeUserMessage(
+                                    result.reason,
+                                    localized(ru = "Синхронизация пропущена", en = "Sync skipped")
+                                )
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                postInfoMessage(safeReason)
+                            }
+                            is SyncResult.Failure -> {
+                                val safeMessage = sanitizeUserMessage(
+                                    result.message,
+                                    localized(
+                                        ru = "Не удалось завершить синхронизацию. Попробуйте снова.",
+                                        en = "Sync didn't finish. Please try again."
+                                    )
+                                )
+                                refreshSyncState(
+                                    passphraseConfigured = true,
+                                    isBusy = false,
+                                    inlineError = safeMessage
+                                )
+                                postInfoMessage(safeMessage)
+                            }
+                        }
+                    }.onFailure {
+                        val fallback = localized(
+                            ru = "Не удалось завершить синхронизацию. Попробуйте снова.",
+                            en = "Sync didn't finish. Please try again."
+                        )
                         refreshSyncState(
                             passphraseConfigured = true,
                             isBusy = false,
-                            inlineError = result.message
+                            inlineError = fallback
                         )
-                        postInfoMessage(result.message)
+                        postInfoMessage(fallback)
                     }
                 }
             } finally {
@@ -650,9 +921,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAuditLog() {
         viewModelScope.launch {
-            runSafely(R.string.clock_msg_audit_clear_failed) {
-                syncController.clearAuditLog()
-                postString(R.string.clock_msg_audit_cleared)
+            auditClearGuard.runOrSkip {
+                runSafely(R.string.clock_msg_audit_clear_failed) {
+                    syncController.clearAuditLog()
+                    postString(R.string.clock_msg_audit_cleared)
+                }
             }
         }
     }
@@ -661,7 +934,12 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         if (syncController.isOfflineFlavor()) {
             postString(R.string.clock_msg_oauth_offline_disabled)
         } else {
-            postString(R.string.clock_msg_oauth_not_configured)
+            postInfoMessage(
+                localized(
+                    ru = "Облачная синхронизация пока не подключена. Можно использовать локальную папку для резервных копий.",
+                    en = "Cloud sync is not connected yet. You can use a local folder for encrypted backups."
+                )
+            )
         }
     }
 
@@ -721,16 +999,245 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Persistence (Active Timers & Stopwatch) ----
+
+    private fun restoreActiveTimers() {
+        viewModelScope.launch {
+            val entities = runCatchingCancellable { dao.getActiveTimers() }.getOrNull() ?: return@launch
+            if (entities.isEmpty()) return@launch
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            val restored = mutableListOf<ActiveTimer>()
+            var maxId = 0L
+            for (entity in entities) {
+                val parsedId = entity.timerId.toLongOrNull()?.takeIf { it > 0L } ?: continue
+                if (parsedId > maxId) maxId = parsedId
+                val safeDuration = entity.durationMillis.coerceIn(1L, MAX_TIMER_DURATION_MILLIS)
+                val timer = if (entity.isRunning) {
+                    val remaining = (entity.targetEndEpochMillis - nowEpoch)
+                        .coerceIn(0L, MAX_TIMER_DURATION_MILLIS)
+                    if (remaining > 0L) {
+                        ActiveTimer(
+                            id = parsedId,
+                            label = entity.label.trim(),
+                            totalMillis = maxOf(safeDuration, remaining),
+                            remainingMillis = remaining,
+                            isRunning = true,
+                            endElapsedRealtimeMillis = nowElapsed + remaining
+                        )
+                    } else {
+                        ActiveTimer(
+                            id = parsedId,
+                            label = entity.label.trim(),
+                            totalMillis = safeDuration,
+                            remainingMillis = 0L,
+                            isRunning = false,
+                            endElapsedRealtimeMillis = 0L
+                        )
+                    }
+                } else {
+                    val remaining = entity.remainingMillis.coerceIn(0L, MAX_TIMER_DURATION_MILLIS)
+                    ActiveTimer(
+                        id = parsedId,
+                        label = entity.label.trim(),
+                        totalMillis = maxOf(safeDuration, remaining),
+                        remainingMillis = remaining,
+                        isRunning = false,
+                        endElapsedRealtimeMillis = 0L
+                    )
+                }
+                restored.add(timer)
+            }
+            if (maxId > 0L) {
+                nextTimerId.updateAndGet { current -> maxOf(current, maxId + 1L) }
+            }
+            if (restored.isEmpty()) return@launch
+            val mergedToSchedule = mutableListOf<ActiveTimer>()
+            _uiState.update { state ->
+                val existingIds = state.activeTimers.mapTo(HashSet()) { it.id }
+                val newOnes = restored.filterNot { it.id in existingIds }
+                if (newOnes.isEmpty()) {
+                    state
+                } else {
+                    newOnes.filterTo(mergedToSchedule) { it.isRunning }
+                    state.copy(activeTimers = state.activeTimers + newOnes)
+                }
+            }
+            for (timer in mergedToSchedule) {
+                AlarmScheduler.scheduleTimerAlert(
+                    context = appContext,
+                    timerId = timer.id,
+                    label = timer.label,
+                    triggerAtMillis = nowEpoch + timer.remainingMillis
+                )
+            }
+            ensureTimerTicker()
+        }
+    }
+
+    private fun persistTimerSnapshot(timerId: Long, referenceElapsed: Long, referenceEpoch: Long) {
+        viewModelScope.launch {
+            runCatchingCancellable {
+                val current = _uiState.value.activeTimers.firstOrNull { it.id == timerId }
+                if (current == null) {
+                    dao.deleteActiveTimerById(timerId.toString())
+                    return@runCatchingCancellable
+                }
+                val remaining = if (current.isRunning) {
+                    (current.endElapsedRealtimeMillis - referenceElapsed)
+                        .coerceIn(0L, MAX_TIMER_DURATION_MILLIS)
+                } else {
+                    current.remainingMillis.coerceIn(0L, MAX_TIMER_DURATION_MILLIS)
+                }
+                val targetEndEpoch = if (current.isRunning) referenceEpoch + remaining else 0L
+                dao.upsertActiveTimer(
+                    ActiveTimerEntity(
+                        timerId = current.id.toString(),
+                        label = current.label.trim(),
+                        durationMillis = current.totalMillis.coerceIn(1L, MAX_TIMER_DURATION_MILLIS),
+                        remainingMillis = remaining,
+                        targetEndEpochMillis = targetEndEpoch,
+                        isRunning = current.isRunning,
+                        updatedAtMillis = referenceEpoch
+                    )
+                )
+            }
+        }
+    }
+
+    private fun restoreStopwatchState() {
+        viewModelScope.launch {
+            val entity = runCatchingCancellable { dao.getStopwatchState() }.getOrNull() ?: return@launch
+            if (stopwatchUserMutated) return@launch
+            val laps = decodeStopwatchLapsJson(entity.lapsJson)
+            val baseAccumulated = entity.accumulatedMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val nowEpoch = System.currentTimeMillis()
+            if (entity.isRunning) {
+                val runningDelta = when {
+                    entity.startedAtElapsedMillis > 0L && nowElapsed >= entity.startedAtElapsedMillis ->
+                        (nowElapsed - entity.startedAtElapsedMillis).coerceAtLeast(0L)
+                    entity.startedAtEpochMillis > 0L ->
+                        (nowEpoch - entity.startedAtEpochMillis).coerceAtLeast(0L)
+                    else -> 0L
+                }
+                val remainingHeadroom = (MAX_STOPWATCH_MILLIS - baseAccumulated).coerceAtLeast(0L)
+                val currentElapsed = if (runningDelta >= remainingHeadroom) {
+                    MAX_STOPWATCH_MILLIS
+                } else {
+                    baseAccumulated + runningDelta
+                }
+                if (stopwatchUserMutated) return@launch
+                if (currentElapsed >= MAX_STOPWATCH_MILLIS) {
+                    stopwatchAccumulatedMillis = MAX_STOPWATCH_MILLIS
+                    stopwatchBaseElapsedMillis = 0L
+                    stopwatchBaseEpochMillis = 0L
+                    _uiState.update { state ->
+                        state.copy(
+                            stopwatchElapsedMillis = MAX_STOPWATCH_MILLIS,
+                            stopwatchRunning = false,
+                            stopwatchLaps = laps
+                        )
+                    }
+                    persistStopwatchSnapshot(nowEpoch)
+                } else {
+                    stopwatchAccumulatedMillis = baseAccumulated
+                    stopwatchBaseElapsedMillis = nowElapsed - runningDelta
+                    stopwatchBaseEpochMillis = nowEpoch - runningDelta
+                    _uiState.update { state ->
+                        state.copy(
+                            stopwatchElapsedMillis = currentElapsed,
+                            stopwatchRunning = true,
+                            stopwatchLaps = laps
+                        )
+                    }
+                    startStopwatchTicker()
+                }
+            } else {
+                if (stopwatchUserMutated) return@launch
+                stopwatchAccumulatedMillis = baseAccumulated
+                stopwatchBaseElapsedMillis = 0L
+                stopwatchBaseEpochMillis = 0L
+                _uiState.update { state ->
+                    state.copy(
+                        stopwatchElapsedMillis = baseAccumulated,
+                        stopwatchRunning = false,
+                        stopwatchLaps = laps
+                    )
+                }
+            }
+        }
+    }
+
+    private fun persistStopwatchSnapshot(nowEpoch: Long) {
+        val state = _uiState.value
+        val snapshot = StopwatchStateEntity(
+            id = StopwatchStateEntity.SINGLETON_ID,
+            isRunning = state.stopwatchRunning,
+            accumulatedMillis = stopwatchAccumulatedMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS),
+            startedAtElapsedMillis = if (state.stopwatchRunning) stopwatchBaseElapsedMillis else 0L,
+            startedAtEpochMillis = if (state.stopwatchRunning) stopwatchBaseEpochMillis else 0L,
+            lapsJson = encodeStopwatchLapsJson(state.stopwatchLaps),
+            updatedAtMillis = nowEpoch
+        )
+        viewModelScope.launch {
+            runCatchingCancellable {
+                dao.upsertStopwatchState(snapshot)
+            }
+        }
+    }
+
     // ---- Helpers ----
 
     private suspend fun runSafely(errorResId: Int, block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            postString(errorResId)
+        runCatchingCancellable { block() }
+            .onFailure { postString(errorResId) }
+    }
+
+    private fun generateTimerPresetUid(): String =
+        "$TIMER_PRESET_UID_PREFIX${UUID.randomUUID()}$TIMER_PRESET_UID_SUFFIX"
+
+    private fun localized(ru: String, en: String): String =
+        if (Locale.getDefault().language.equals("ru", ignoreCase = true)) ru else en
+
+    private fun sanitizeUserMessage(raw: String, fallback: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return fallback
         }
+        return trimmed
+    }
+
+    private fun encodeStopwatchLapsJson(laps: List<StopwatchLap>): String {
+        if (laps.isEmpty()) return "[]"
+        val bounded = laps.take(MAX_STOPWATCH_LAPS)
+        val builder = StringBuilder(bounded.size * 36 + 2)
+        builder.append('[')
+        bounded.forEachIndexed { index, lap ->
+            if (index > 0) builder.append(',')
+            builder.append("{\"n\":")
+                .append(lap.number.coerceAtLeast(1))
+                .append(",\"l\":")
+                .append(lap.lapMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS))
+                .append(",\"t\":")
+                .append(lap.totalMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS))
+                .append('}')
+        }
+        builder.append(']')
+        return builder.toString()
+    }
+
+    private fun decodeStopwatchLapsJson(raw: String): List<StopwatchLap> {
+        if (raw.isBlank() || raw.length > MAX_LAPS_JSON_LENGTH) return emptyList()
+        val result = ArrayList<StopwatchLap>()
+        for (match in LAP_JSON_ENTRY_REGEX.findAll(raw)) {
+            if (result.size >= MAX_STOPWATCH_LAPS) break
+            val number = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: continue
+            val lapMillis = match.groupValues[2].toLongOrNull()?.coerceIn(0L, MAX_STOPWATCH_MILLIS) ?: continue
+            val totalMillis = match.groupValues[3].toLongOrNull()?.coerceIn(0L, MAX_STOPWATCH_MILLIS) ?: continue
+            result.add(StopwatchLap(number = number, lapMillis = lapMillis, totalMillis = totalMillis))
+        }
+        return result.sortedByDescending { it.number }
     }
 
     private fun postString(resId: Int, vararg formatArgs: Any) {

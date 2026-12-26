@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosClock</string>
-    <string name="app_tagline">Reliable alarms, timers, and world time.</string>
-    <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -195,7 +193,7 @@
     <string name="clock_passphrase_sync_title">Sync passphrase</string>
     <string name="clock_passphrase_export_body">Choose a passphrase of at least %1$d characters to encrypt this backup. It cannot be recovered if lost.</string>
     <string name="clock_passphrase_import_body">Enter the passphrase that was used to encrypt this .phvault archive.</string>
-    <string name="clock_passphrase_sync_body">Enter a passphrase of at least %1$d characters to encrypt synced snapshots. It stays in memory only.</string>
+    <string name="clock_passphrase_sync_body">Enter a passphrase of at least %1$d characters to encrypt synced data. It stays in memory only.</string>
     <string name="clock_passphrase_export_confirm">Export</string>
     <string name="clock_passphrase_import_confirm">Restore</string>
     <string name="clock_passphrase_continue">Continue</string>
@@ -215,7 +213,7 @@
     <string name="clock_msg_alarm_skipped_next">Next occurrence skipped</string>
     <string name="clock_msg_audit_clear_failed">Could not clear audit log</string>
     <string name="clock_msg_audit_cleared">Audit log cleared</string>
-    <string name="clock_msg_oauth_not_configured">Cloud provider credentials are not configured in this build</string>
+    <string name="clock_msg_oauth_not_configured">Cloud sync is not set up. Use a local folder instead.</string>
     <string name="clock_msg_oauth_offline_disabled">Cloud providers are disabled in the offline edition</string>
     <string name="clock_msg_passphrase_required">Enter a passphrase to continue</string>
     <string name="clock_msg_passphrase_too_short">Passphrase must be at least %1$d characters</string>

@@ -16,19 +16,23 @@ import team.pharos.clock.ui.PharosClockApp
 import team.pharos.common.PharosStrictMode
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
-    private var pendingDeepLink by mutableStateOf<PharosDeepLink?>(null)
+    private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            handleDeepLinkIntent(intent)
+            extractClockDeepLink(intent)?.let { link ->
+                pendingDeepLink = DeepLinkEvent.next(link)
+            }
         }
         enableEdgeToEdge()
         setContent {
@@ -39,12 +43,15 @@ class MainActivity : ComponentActivity() {
             var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
             val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
             val clockViewModel: ClockViewModel = viewModel()
+            val activeDeepLinkEvent = pendingDeepLink
 
             PharosTheme(
                 accent = PharosAppAccent.INDIGO,
                 mode = themeMode,
-                dynamicColor = dynamicColor
+                dynamicColor = dynamicColor,
+                hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 PharosClockApp(
                     viewModel = clockViewModel,
                     themeMode = themeMode,
@@ -66,8 +73,13 @@ class MainActivity : ComponentActivity() {
                         if (next) haptics.tick()
                     },
                     haptics = haptics,
-                    pendingDeepLink = pendingDeepLink,
-                    onDeepLinkConsumed = { pendingDeepLink = null }
+                    pendingDeepLink = activeDeepLinkEvent?.link,
+                    onDeepLinkConsumed = {
+                        val eventId = activeDeepLinkEvent?.id
+                        if (eventId != null && pendingDeepLink?.id == eventId) {
+                            pendingDeepLink = null
+                        }
+                    }
                 )
             }
         }
@@ -76,15 +88,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDeepLinkIntent(intent)
+        extractClockDeepLink(intent)?.let { link ->
+            pendingDeepLink = DeepLinkEvent.next(link)
+        }
     }
 
-    private fun handleDeepLinkIntent(intent: Intent?) {
-        val rawUri = intent?.dataString ?: return
-        val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return
-        when (parsed) {
-            is PharosDeepLink.OpenClockTab -> pendingDeepLink = parsed
-            else -> Unit
+    private fun extractClockDeepLink(intent: Intent?): PharosDeepLink? {
+        val rawUri = intent?.dataString ?: return null
+        val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return null
+        return when (parsed) {
+            is PharosDeepLink.OpenClockTab -> parsed
+            else -> null
         }
     }
 }

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +53,7 @@ import java.util.Locale
 import team.pharos.clock.R
 import team.pharos.clock.core.StopwatchLap
 import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -62,6 +64,7 @@ private const val CENTISECONDS_PER_SECOND = 100L
 private const val SECONDS_PER_MINUTE = 60L
 private const val MINUTES_PER_HOUR = 60L
 private const val MILLIS_PER_SECOND = 1000L
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private val HairlineWidth = 0.5.dp
 private val ControlPillHeight = 52.dp
@@ -83,6 +86,8 @@ fun StopwatchScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptics = rememberPharosHaptics()
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val safeElapsed = elapsedMillis.coerceAtLeast(0L)
     val orderedLaps = remember(laps) {
         laps.sortedByDescending { lap -> lap.number }
@@ -116,19 +121,20 @@ fun StopwatchScreen(
             .padding(horizontal = PharosSpacing.screenHorizontal),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(PharosSpacing.xxl))
+        Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xxl))
 
         Text(
             text = formatStopwatchCentiseconds(safeElapsed),
             style = PharosTextStyles.tabularNumberLarge.copy(
-                fontSize = 44.sp,
-                lineHeight = 52.sp,
+                fontSize = if (isLargeFontScale) 32.sp else 44.sp,
+                lineHeight = if (isLargeFontScale) 38.sp else 52.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
 
         if (laps.isNotEmpty()) {
@@ -142,27 +148,22 @@ fun StopwatchScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         } else {
-            Spacer(modifier = Modifier.height(PharosSpacing.lg))
+            Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.sm else PharosSpacing.lg))
         }
 
-        Spacer(modifier = Modifier.height(PharosSpacing.xl))
+        Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        val secondaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
             if (!isRunning && safeElapsed > 0L) {
                 FilledTonalButton(
                     onClick = onReset,
                     shape = PillShape,
-                    contentPadding = PaddingValues(horizontal = PharosSpacing.xl),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = ControlPillHeight)
+                    contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                    modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Replay,
@@ -174,7 +175,8 @@ fun StopwatchScreen(
                         text = stringResource(R.string.clock_stopwatch_action_reset),
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             } else {
@@ -182,10 +184,8 @@ fun StopwatchScreen(
                     onClick = onLap,
                     enabled = isRunning,
                     shape = PillShape,
-                    contentPadding = PaddingValues(horizontal = PharosSpacing.xl),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = ControlPillHeight)
+                    contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                    modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Flag,
@@ -197,18 +197,19 @@ fun StopwatchScreen(
                         text = stringResource(R.string.clock_stopwatch_action_lap),
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+        }
 
+        val primaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
             Button(
                 onClick = onToggleStartPause,
                 shape = PillShape,
-                contentPadding = PaddingValues(horizontal = PharosSpacing.xl),
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = ControlPillHeight)
+                contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
             ) {
                 Icon(
                     imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -224,13 +225,33 @@ fun StopwatchScreen(
                     },
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
+        if (isLargeFontScale) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                primaryActionButton(Modifier.fillMaxWidth())
+                secondaryActionButton(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                secondaryActionButton(Modifier.weight(1f))
+                primaryActionButton(Modifier.weight(1f))
+            }
+        }
+
         if (orderedLaps.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(PharosSpacing.xl))
+            Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl))
 
             Row(
                 modifier = Modifier
@@ -255,6 +276,7 @@ fun StopwatchScreen(
                         val exported = formatLapsForClipboard(orderedLaps.asReversed())
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, exported))
+                        haptics.confirm()
                         onCopiedMessage(copiedMessage)
                     },
                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
@@ -324,12 +346,15 @@ private fun LapsHeaderRow() {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         Text(
             text = stringResource(R.string.clock_stopwatch_col_lap),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         Text(
@@ -337,6 +362,8 @@ private fun LapsHeaderRow() {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         Text(
@@ -344,6 +371,8 @@ private fun LapsHeaderRow() {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
     }
@@ -377,7 +406,8 @@ private fun LapRow(
             .background(backgroundColor)
             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         Column(
             modifier = Modifier.weight(1f),
@@ -390,7 +420,8 @@ private fun LapRow(
                 ),
                 color = accentColor,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
             if (tagText != null) {
                 Text(
@@ -412,6 +443,7 @@ private fun LapRow(
             textAlign = TextAlign.End,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
 
@@ -422,6 +454,7 @@ private fun LapRow(
             textAlign = TextAlign.End,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
     }

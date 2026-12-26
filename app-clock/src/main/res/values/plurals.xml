@@ -1,0 +1,18 @@
+<resources>
+    <plurals name="alarms_count">
+        <item quantity="one">%d alarm</item>
+        <item quantity="other">%d alarms</item>
+    </plurals>
+    <plurals name="timers_count">
+        <item quantity="one">%d timer</item>
+        <item quantity="other">%d timers</item>
+    </plurals>
+    <plurals name="cities_count">
+        <item quantity="one">%d city</item>
+        <item quantity="other">%d cities</item>
+    </plurals>
+    <plurals name="laps_count">
+        <item quantity="one">%d lap</item>
+        <item quantity="other">%d laps</item>
+    </plurals>
+</resources>

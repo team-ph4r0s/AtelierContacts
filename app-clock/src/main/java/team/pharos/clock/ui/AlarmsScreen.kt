@@ -4,7 +4,6 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -124,8 +124,8 @@ private val DAY_BITS_ORDER = listOf(
 )
 private const val DISABLED_ALARM_ALPHA = 0.56f
 private const val NEXT_ALARM_REFRESH_MS = 15_000L
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private val LIST_BOTTOM_PADDING = 96.dp
-private val DAY_PILL_SIZE = 42.dp
 private val BORDER_WIDTH = 0.5.dp
 private val BADGE_ICON_SIZE = 14.dp
 private val TIME_FORMAT_24H = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
@@ -201,7 +201,10 @@ fun AlarmsScreen(
                     title = stringResource(R.string.clock_alarms_empty_title),
                     description = stringResource(R.string.clock_alarms_empty_description),
                     actionLabel = stringResource(R.string.clock_alarms_add_action),
-                    onAction = onCreateAlarmClick
+                    onAction = {
+                        haptics.tick()
+                        onCreateAlarmClick()
+                    }
                 )
             }
         } else {
@@ -313,6 +316,7 @@ private fun NextAlarmBanner(
     onOpenMathTester: () -> Unit
 ) {
     val isDark = PharosTheme.colors.isDark
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.surface),
@@ -321,55 +325,58 @@ private fun NextAlarmBanner(
         shadowElevation = 0.dp,
         border = if (!isDark && summary == null) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-        ) {
-            Icon(
-                imageVector = if (summary != null) Icons.Rounded.Alarm else Icons.Rounded.AlarmOff,
-                contentDescription = null,
-                tint = if (summary != null) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+        val summaryRowContent: @Composable (Modifier) -> Unit = { rowModifier ->
+            Row(
+                modifier = rowModifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
-                if (summary != null) {
-                    val triggerZoned = Instant.ofEpochMilli(summary.triggerEpochMillis)
-                        .atZone(ZoneId.systemDefault())
-                    val formattedTime = formatLocalTime(triggerZoned.toLocalTime(), use24Hour)
-                    val remainingLabel = formatRemainingText(
-                        hours = summary.hoursRemaining,
-                        minutes = summary.minutesRemaining
-                    )
-                    Text(
-                        text = stringResource(R.string.clock_alarms_next_title, formattedTime),
-                        style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = remainingLabel,
-                        style = PharosTextStyles.tabularNumberCaption,
-                        color = PharosTheme.colors.accentInk.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.clock_alarms_next_none),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Icon(
+                    imageVector = if (summary != null) Icons.Rounded.Alarm else Icons.Rounded.AlarmOff,
+                    contentDescription = null,
+                    tint = if (summary != null) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (summary != null) {
+                        val triggerZoned = Instant.ofEpochMilli(summary.triggerEpochMillis)
+                            .atZone(ZoneId.systemDefault())
+                        val formattedTime = formatLocalTime(triggerZoned.toLocalTime(), use24Hour)
+                        val remainingLabel = formatRemainingText(
+                            hours = summary.hoursRemaining,
+                            minutes = summary.minutesRemaining
+                        )
+                        Text(
+                            text = stringResource(R.string.clock_alarms_next_title, formattedTime),
+                            style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
+                            color = PharosTheme.colors.accentInk,
+                            maxLines = if (isLargeFontScale) 2 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = remainingLabel,
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = PharosTheme.colors.accentInk.copy(alpha = 0.85f),
+                            maxLines = if (isLargeFontScale) 2 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.clock_alarms_next_none),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (isLargeFontScale) 2 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
+        }
+
+        val testMathButton: @Composable () -> Unit = {
             TextButton(
                 onClick = onOpenMathTester,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -383,8 +390,32 @@ private fun NextAlarmBanner(
                 Text(
                     text = stringResource(R.string.clock_alarms_test_math),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        if (isLargeFontScale) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                summaryRowContent(Modifier.fillMaxWidth())
+                testMathButton()
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                summaryRowContent(Modifier.weight(1f))
+                testMathButton()
             }
         }
     }
@@ -402,6 +433,7 @@ private fun AlarmRow(
     onSkipNext: () -> Unit,
     onClearSkipNext: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val contentAlpha = if (alarm.isEnabled) 1f else DISABLED_ALARM_ALPHA
     val timeText = remember(alarm.hour, alarm.minute, use24Hour) {
         formatLocalTime(LocalTime.of(alarm.hour.coerceIn(0, 23), alarm.minute.coerceIn(0, 59)), use24Hour)
@@ -423,7 +455,8 @@ private fun AlarmRow(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
             Column(
                 modifier = Modifier
@@ -435,21 +468,23 @@ private fun AlarmRow(
                     text = timeText,
                     style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 val labelText = alarm.label.ifBlank { stringResource(R.string.clock_alarms_untitled) }
                 Text(
                     text = labelText,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = repeatSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -532,7 +567,8 @@ private fun AlarmMetaBadge(
                 text = text,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (highlighted) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -544,35 +580,42 @@ private fun AlarmSkipChip(
     isSkipped: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
-        color = if (isSkipped) PharosTheme.colors.accentSoft else MaterialTheme.colorScheme.surface,
-        border = if (!isSkipped) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null,
+    Box(
         modifier = Modifier
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 28.dp)
-                .padding(horizontal = PharosSpacing.xs, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Surface(
+            shape = RoundedCornerShape(PharosCornerRadius.chip),
+            color = if (isSkipped) PharosTheme.colors.accentSoft else MaterialTheme.colorScheme.surface,
+            border = if (!isSkipped) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
         ) {
-            Icon(
-                imageVector = Icons.Rounded.NotificationsPaused,
-                contentDescription = null,
-                tint = if (isSkipped) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(BADGE_ICON_SIZE)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (isSkipped) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (isSkipped) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsPaused,
+                    contentDescription = null,
+                    tint = if (isSkipped) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(BADGE_ICON_SIZE)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (isSkipped) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (isSkipped) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -589,26 +632,28 @@ private fun AlarmEditorSheet(
     onDelete: (() -> Unit)?,
     onOpenMathTester: () -> Unit
 ) {
+    val haptics = rememberPharosHaptics()
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val timePickerState = rememberTimePickerState(
         initialHour = initialAlarm.hour.coerceIn(0, 23),
         initialMinute = initialAlarm.minute.coerceIn(0, 59),
         is24Hour = use24Hour
     )
-    var label by remember(initialAlarm.id) { mutableStateOf(initialAlarm.label) }
-    var repeatDaysMask by remember(initialAlarm.id) { mutableIntStateOf(initialAlarm.repeatDaysMask) }
-    var snoozeMinutes by remember(initialAlarm.id) {
+    var label by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(initialAlarm.label) }
+    var repeatDaysMask by remember(initialAlarm.id, initialAlarm.uid) { mutableIntStateOf(initialAlarm.repeatDaysMask) }
+    var snoozeMinutes by remember(initialAlarm.id, initialAlarm.uid) {
         mutableIntStateOf(
             if (initialAlarm.id > 0L) initialAlarm.snoozeMinutes else defaultSnoozeMinutes
         )
     }
-    var gradualVolumeSeconds by remember(initialAlarm.id) {
+    var gradualVolumeSeconds by remember(initialAlarm.id, initialAlarm.uid) {
         mutableIntStateOf(
             if (initialAlarm.id > 0L) initialAlarm.gradualVolumeSeconds else defaultGradualVolumeSeconds
         )
     }
-    var dismissMode by remember(initialAlarm.id) { mutableStateOf(initialAlarm.dismissMode) }
-    var vibrate by remember(initialAlarm.id) { mutableStateOf(initialAlarm.vibrate) }
+    var dismissMode by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(initialAlarm.dismissMode) }
+    var vibrate by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(initialAlarm.vibrate) }
 
     val dayLabels = listOf(
         stringResource(R.string.clock_day_mon_short),
@@ -644,7 +689,10 @@ private fun AlarmEditorSheet(
                         else R.string.clock_editor_title_new
                     ),
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 IconButton(
                     onClick = onDismiss,
@@ -682,21 +730,23 @@ private fun AlarmEditorSheet(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
                     DAY_BITS_ORDER.forEachIndexed { index, bit ->
                         val selected = (repeatDaysMask and bit) != 0
                         Box(
                             modifier = Modifier
-                                .size(DAY_PILL_SIZE)
+                                .size(PharosSpacing.minTouchTarget)
                                 .clip(CircleShape)
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.primary
                                     else PharosTheme.colors.surfaceSubtle
                                 )
                                 .clickable(role = Role.Checkbox) {
+                                    haptics.tick()
                                     repeatDaysMask = repeatDaysMask xor bit
                                 },
                             contentAlignment = Alignment.Center
@@ -708,29 +758,40 @@ private fun AlarmEditorSheet(
                                 ),
                                 color = if (selected) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                 ) {
                     PresetDayChip(
                         label = stringResource(R.string.clock_editor_repeat_once),
                         selected = repeatDaysMask == 0,
-                        onClick = { repeatDaysMask = 0 }
+                        onClick = {
+                            haptics.tick()
+                            repeatDaysMask = 0
+                        }
                     )
                     PresetDayChip(
                         label = stringResource(R.string.clock_editor_repeat_weekdays),
                         selected = repeatDaysMask == WEEKDAYS_MASK,
-                        onClick = { repeatDaysMask = WEEKDAYS_MASK }
+                        onClick = {
+                            haptics.tick()
+                            repeatDaysMask = WEEKDAYS_MASK
+                        }
                     )
                     PresetDayChip(
                         label = stringResource(R.string.clock_editor_repeat_everyday),
                         selected = repeatDaysMask == ALL_DAYS_MASK,
-                        onClick = { repeatDaysMask = ALL_DAYS_MASK }
+                        onClick = {
+                            haptics.tick()
+                            repeatDaysMask = ALL_DAYS_MASK
+                        }
                     )
                 }
             }
@@ -749,8 +810,17 @@ private fun AlarmEditorSheet(
                     SNOOZE_OPTIONS_MINUTES.forEach { minutes ->
                         FilterChip(
                             selected = snoozeMinutes == minutes,
-                            onClick = { snoozeMinutes = minutes },
-                            label = { Text(stringResource(R.string.clock_minutes_short, minutes)) },
+                            onClick = {
+                                haptics.tick()
+                                snoozeMinutes = minutes
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.clock_minutes_short, minutes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             colors = pharosFilterChipColors()
                         )
                     }
@@ -776,8 +846,17 @@ private fun AlarmEditorSheet(
                         }
                         FilterChip(
                             selected = gradualVolumeSeconds == seconds,
-                            onClick = { gradualVolumeSeconds = seconds },
-                            label = { Text(chipLabel) },
+                            onClick = {
+                                haptics.tick()
+                                gradualVolumeSeconds = seconds
+                            },
+                            label = {
+                                Text(
+                                    text = chipLabel,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             colors = pharosFilterChipColors()
                         )
                     }
@@ -786,24 +865,49 @@ private fun AlarmEditorSheet(
 
             // Dismiss challenge
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = stringResource(R.string.clock_editor_dismiss_mode),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                val mathTesterAction: @Composable () -> Unit = {
                     TextButton(
-                        onClick = onOpenMathTester,
-                        modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                        onClick = {
+                            haptics.tick()
+                            onOpenMathTester()
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     ) {
                         Text(
                             text = stringResource(R.string.clock_alarms_test_math),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+                if (isLargeFontScale) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clock_editor_dismiss_mode),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        mathTesterAction()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clock_editor_dismiss_mode),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        mathTesterAction()
                     }
                 }
                 FlowRow(
@@ -813,8 +917,17 @@ private fun AlarmEditorSheet(
                     DismissMode.entries.forEach { mode ->
                         FilterChip(
                             selected = dismissMode == mode,
-                            onClick = { dismissMode = mode },
-                            label = { Text(dismissModeLabel(mode)) },
+                            onClick = {
+                                haptics.tick()
+                                dismissMode = mode
+                            },
+                            label = {
+                                Text(
+                                    text = dismissModeLabel(mode),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             colors = pharosFilterChipColors()
                         )
                     }
@@ -826,70 +939,139 @@ private fun AlarmEditorSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clickable(role = Role.Switch) { vibrate = !vibrate },
+                    .clickable(role = Role.Switch) {
+                        haptics.tick()
+                        vibrate = !vibrate
+                    },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
                 Text(
                     text = stringResource(R.string.clock_editor_vibrate),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Switch(
                     checked = vibrate,
-                    onCheckedChange = { vibrate = it }
+                    onCheckedChange = { enabled ->
+                        haptics.tick()
+                        vibrate = enabled
+                    }
                 )
             }
 
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-            ) {
-                if (onDelete != null) {
-                    OutlinedButton(
-                        onClick = onDelete,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
-                        shape = RoundedCornerShape(PharosCornerRadius.control),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = PharosTheme.colors.danger
-                        ),
-                        border = BorderStroke(1.dp, PharosTheme.colors.danger.copy(alpha = 0.5f))
+            val commitSave: () -> Unit = {
+                val isExistingAlarm = initialAlarm.id > 0L
+                val scheduleChanged = initialAlarm.hour != timePickerState.hour ||
+                    initialAlarm.minute != timePickerState.minute ||
+                    initialAlarm.repeatDaysMask != repeatDaysMask
+                onSave(
+                    initialAlarm.copy(
+                        uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
+                        hour = timePickerState.hour,
+                        minute = timePickerState.minute,
+                        label = label.trim(),
+                        repeatDaysMask = repeatDaysMask,
+                        isEnabled = if (isExistingAlarm) initialAlarm.isEnabled else true,
+                        vibrate = vibrate,
+                        gradualVolumeSeconds = gradualVolumeSeconds,
+                        snoozeMinutes = snoozeMinutes,
+                        dismissMode = dismissMode,
+                        skipNextTriggerEpochMillis = if (scheduleChanged) null else initialAlarm.skipNextTriggerEpochMillis
+                    )
+                )
+            }
+
+            if (isLargeFontScale) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    Button(
+                        onClick = commitSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                        shape = RoundedCornerShape(PharosCornerRadius.control)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = stringResource(R.string.clock_action_save),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.clock_action_delete))
+                    }
+                    if (onDelete != null) {
+                        OutlinedButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                            shape = RoundedCornerShape(PharosCornerRadius.control),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = PharosTheme.colors.danger
+                            ),
+                            border = BorderStroke(1.dp, PharosTheme.colors.danger.copy(alpha = 0.5f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.clock_action_delete),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-                Button(
-                    onClick = {
-                        onSave(
-                            initialAlarm.copy(
-                                uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
-                                hour = timePickerState.hour,
-                                minute = timePickerState.minute,
-                                label = label.trim(),
-                                repeatDaysMask = repeatDaysMask,
-                                isEnabled = true,
-                                vibrate = vibrate,
-                                gradualVolumeSeconds = gradualVolumeSeconds,
-                                snoozeMinutes = snoozeMinutes,
-                                dismissMode = dismissMode,
-                                skipNextTriggerEpochMillis = null
-                            )
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
-                    shape = RoundedCornerShape(PharosCornerRadius.control)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                 ) {
-                    Text(text = stringResource(R.string.clock_action_save))
+                    if (onDelete != null) {
+                        OutlinedButton(
+                            onClick = onDelete,
+                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                            shape = RoundedCornerShape(PharosCornerRadius.control),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = PharosTheme.colors.danger
+                            ),
+                            border = BorderStroke(1.dp, PharosTheme.colors.danger.copy(alpha = 0.5f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.clock_action_delete),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = commitSave,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                        shape = RoundedCornerShape(PharosCornerRadius.control)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clock_action_save),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -905,7 +1087,13 @@ private fun PresetDayChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(text = label, maxLines = 1) },
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         colors = pharosFilterChipColors()
     )
 }
@@ -940,11 +1128,18 @@ private fun MathChallengeTesterDialog(
         title = {
             Text(
                 text = stringResource(R.string.clock_math_tester_title),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
@@ -956,8 +1151,17 @@ private fun MathChallengeTesterDialog(
                     ).forEach { difficulty ->
                         FilterChip(
                             selected = mode == difficulty,
-                            onClick = { mode = difficulty },
-                            label = { Text(dismissModeLabel(difficulty)) },
+                            onClick = {
+                                haptics.tick()
+                                mode = difficulty
+                            },
+                            label = {
+                                Text(
+                                    text = dismissModeLabel(difficulty),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             colors = pharosFilterChipColors()
                         )
                     }
@@ -973,12 +1177,15 @@ private fun MathChallengeTesterDialog(
                             .fillMaxWidth()
                             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                     ) {
                         Text(
                             text = challenge.prompt,
                             style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         IconButton(
                             onClick = {
@@ -1037,12 +1244,18 @@ private fun MathChallengeTesterDialog(
             }
         },
         confirmButton = {
-            Button(onClick = checkAnswer) {
+            Button(
+                onClick = checkAnswer,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(text = stringResource(R.string.clock_math_tester_check))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(text = stringResource(R.string.clock_action_close))
             }
         }

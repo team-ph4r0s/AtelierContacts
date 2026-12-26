@@ -4,10 +4,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.Close
@@ -52,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +70,7 @@ import team.pharos.clock.core.ActiveTimer
 import team.pharos.clock.core.TimerPreset
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosSectionHeader
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -80,11 +84,13 @@ private const val MAX_MINUTES_OR_SECONDS = 59
 private const val MAX_LABEL_LENGTH = 40
 private const val MAX_TIME_DIGITS = 2
 private const val PROGRESS_ANIM_DURATION_MS = 160
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 
 private val BUILT_IN_PRESET_SECONDS: List<Long> = listOf(60L, 180L, 300L, 600L, 900L, 1500L)
 
 private val HairlineWidth = 0.5.dp
 private val TimerProgressSize = 68.dp
+private val TimerProgressSizeLarge = 96.dp
 private val TimerProgressStroke = 5.dp
 private val SmallIconSize = 18.dp
 private val ActionIconSize = 20.dp
@@ -105,13 +111,21 @@ fun TimersScreen(
     onDeletePreset: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptics = rememberPharosHaptics()
     var showCustomDialog by rememberSaveable { mutableStateOf(false) }
+    val uniquePresets = remember(presets) {
+        presets.distinctBy { preset ->
+            preset.label.trim().lowercase(Locale.ROOT) to preset.durationSeconds.coerceAtLeast(1L)
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            horizontal = PharosSpacing.screenHorizontal,
-            vertical = PharosSpacing.md
+            start = PharosSpacing.screenHorizontal,
+            end = PharosSpacing.screenHorizontal,
+            top = PharosSpacing.md,
+            bottom = PharosSpacing.xl
         ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
@@ -119,7 +133,10 @@ fun TimersScreen(
             PharosSectionHeader(
                 title = stringResource(R.string.clock_timers_presets_title),
                 actionLabel = stringResource(R.string.clock_timers_custom_action),
-                onAction = { showCustomDialog = true }
+                onAction = {
+                    haptics.tick()
+                    showCustomDialog = true
+                }
             )
         }
 
@@ -131,10 +148,10 @@ fun TimersScreen(
             )
         }
 
-        if (presets.isNotEmpty()) {
+        if (uniquePresets.isNotEmpty()) {
             item(key = "custom_presets") {
                 CustomPresetsRow(
-                    presets = presets,
+                    presets = uniquePresets,
                     onStartPreset = { preset ->
                         val label = preset.label.trim().ifBlank {
                             formatCompactDurationFallback(preset.durationSeconds)
@@ -155,9 +172,7 @@ fun TimersScreen(
                 PharosEmptyState(
                     icon = Icons.Rounded.Timer,
                     title = stringResource(R.string.clock_timers_empty_title),
-                    description = stringResource(R.string.clock_timers_empty_desc),
-                    actionLabel = stringResource(R.string.clock_timers_custom_action),
-                    onAction = { showCustomDialog = true }
+                    description = stringResource(R.string.clock_timers_empty_desc)
                 )
             }
         } else {
@@ -196,15 +211,15 @@ fun TimersScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuiltInPresetsRow(
     onStartPreset: (label: String, durationSeconds: Long) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         BUILT_IN_PRESET_SECONDS.forEach { seconds ->
             val minutes = (seconds / SECONDS_PER_MINUTE).toInt()
@@ -226,7 +241,7 @@ private fun BuiltInPresetsRow(
                 Box(
                     modifier = Modifier.padding(
                         horizontal = PharosSpacing.md,
-                        vertical = PharosSpacing.sm
+                        vertical = PharosSpacing.xs
                     ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -237,7 +252,8 @@ private fun BuiltInPresetsRow(
                         ),
                         color = PharosTheme.colors.accentInk,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -245,6 +261,7 @@ private fun BuiltInPresetsRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomPresetsRow(
     presets: List<TimerPreset>,
@@ -257,11 +274,10 @@ private fun CustomPresetsRow(
         null
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         presets.forEach { preset ->
             val durationText = formatCompactDuration(preset.durationSeconds)
@@ -287,14 +303,15 @@ private fun CustomPresetsRow(
                 ) {
                     Box(
                         modifier = Modifier
+                            .weight(1f, fill = false)
                             .heightIn(min = PharosSpacing.minTouchTarget)
                             .semantics { contentDescription = startCd }
                             .clickable(role = Role.Button) { onStartPreset(preset) }
                             .padding(
                                 start = PharosSpacing.md,
                                 end = PharosSpacing.xxs,
-                                top = PharosSpacing.sm,
-                                bottom = PharosSpacing.sm
+                                top = PharosSpacing.xs,
+                                bottom = PharosSpacing.xs
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -332,6 +349,8 @@ private fun ActiveTimerCard(
     onResetTimer: () -> Unit,
     onRemoveTimer: () -> Unit
 ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val ringSize = if (isLargeFontScale) TimerProgressSizeLarge else TimerProgressSize
     val safeRemaining = timer.remainingMillis.coerceAtLeast(0L)
     val safeTotal = timer.totalMillis.coerceAtLeast(0L)
     val isFinished = safeRemaining == 0L
@@ -376,13 +395,13 @@ private fun ActiveTimerCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
                 Text(
                     text = displayLabel,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (isLargeFontScale) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -408,7 +427,7 @@ private fun ActiveTimerCard(
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
                 Box(
-                    modifier = Modifier.size(TimerProgressSize),
+                    modifier = Modifier.size(ringSize),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
@@ -428,7 +447,8 @@ private fun ActiveTimerCard(
                             fontWeight = FontWeight.Medium
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -447,7 +467,8 @@ private fun ActiveTimerCard(
                             MaterialTheme.colorScheme.onSurface
                         },
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = stringResource(
@@ -456,106 +477,222 @@ private fun ActiveTimerCard(
                         ),
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                FilledTonalButton(
-                    onClick = onAddOneMinute,
-                    shape = ActionButtonShape,
-                    contentPadding = PaddingValues(horizontal = PharosSpacing.sm),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            if (isLargeFontScale) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
-                    Text(
-                        text = stringResource(R.string.clock_timers_add_one_minute),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                    if (isFinished) {
+                        Button(
+                            onClick = onResetTimer,
+                            shape = ActionButtonShape,
+                            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = null,
+                                modifier = Modifier.size(SmallIconSize)
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                            Text(
+                                text = stringResource(R.string.clock_timers_action_reset),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onTogglePause,
+                            shape = ActionButtonShape,
+                            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (timer.isRunning) {
+                                    Icons.Rounded.Pause
+                                } else {
+                                    Icons.Rounded.PlayArrow
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(SmallIconSize)
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                            Text(
+                                text = if (timer.isRunning) {
+                                    stringResource(R.string.clock_timers_action_pause)
+                                } else {
+                                    stringResource(R.string.clock_timers_action_resume)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
-                if (isFinished) {
-                    Button(
-                        onClick = onResetTimer,
-                        shape = ActionButtonShape,
-                        contentPadding = PaddingValues(horizontal = PharosSpacing.md),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay,
-                            contentDescription = null,
-                            modifier = Modifier.size(SmallIconSize)
-                        )
-                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        FilledTonalButton(
+                            onClick = onAddOneMinute,
+                            shape = ActionButtonShape,
+                            contentPadding = PaddingValues(horizontal = PharosSpacing.sm),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.clock_timers_add_one_minute),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!isFinished) {
+                            IconButton(
+                                onClick = onResetTimer,
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay,
+                                    contentDescription = stringResource(R.string.clock_timers_action_reset),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onRemoveTimer,
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.clock_timers_action_delete),
+                                tint = PharosTheme.colors.danger,
+                                modifier = Modifier.size(ActionIconSize)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    FilledTonalButton(
+                        onClick = onAddOneMinute,
+                        shape = ActionButtonShape,
+                        contentPadding = PaddingValues(horizontal = PharosSpacing.sm),
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
                         Text(
-                            text = stringResource(R.string.clock_timers_action_reset),
+                            text = stringResource(R.string.clock_timers_add_one_minute),
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else {
-                    Button(
-                        onClick = onTogglePause,
-                        shape = ActionButtonShape,
-                        contentPadding = PaddingValues(horizontal = PharosSpacing.md),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                    ) {
-                        Icon(
-                            imageVector = if (timer.isRunning) {
-                                Icons.Rounded.Pause
-                            } else {
-                                Icons.Rounded.PlayArrow
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(SmallIconSize)
-                        )
-                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-                        Text(
-                            text = if (timer.isRunning) {
-                                stringResource(R.string.clock_timers_action_pause)
-                            } else {
-                                stringResource(R.string.clock_timers_action_resume)
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+
+                    if (isFinished) {
+                        Button(
+                            onClick = onResetTimer,
+                            shape = ActionButtonShape,
+                            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = null,
+                                modifier = Modifier.size(SmallIconSize)
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                            Text(
+                                text = stringResource(R.string.clock_timers_action_reset),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onTogglePause,
+                            shape = ActionButtonShape,
+                            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (timer.isRunning) {
+                                    Icons.Rounded.Pause
+                                } else {
+                                    Icons.Rounded.PlayArrow
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(SmallIconSize)
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                            Text(
+                                text = if (timer.isRunning) {
+                                    stringResource(R.string.clock_timers_action_pause)
+                                } else {
+                                    stringResource(R.string.clock_timers_action_resume)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onResetTimer,
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = stringResource(R.string.clock_timers_action_reset),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(ActionIconSize)
+                            )
+                        }
                     }
 
                     IconButton(
-                        onClick = onResetTimer,
+                        onClick = onRemoveTimer,
                         modifier = Modifier.size(PharosSpacing.minTouchTarget)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Replay,
-                            contentDescription = stringResource(R.string.clock_timers_action_reset),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = stringResource(R.string.clock_timers_action_delete),
+                            tint = PharosTheme.colors.danger,
                             modifier = Modifier.size(ActionIconSize)
                         )
                     }
-                }
-
-                IconButton(
-                    onClick = onRemoveTimer,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = stringResource(R.string.clock_timers_action_delete),
-                        tint = PharosTheme.colors.danger,
-                        modifier = Modifier.size(ActionIconSize)
-                    )
                 }
             }
         }
@@ -580,6 +717,7 @@ private fun StatusBadge(
             color = contentColor,
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
         )
     }
@@ -590,6 +728,7 @@ private fun CustomTimerDialog(
     onDismiss: () -> Unit,
     onStart: (label: String, durationSeconds: Long, saveAsPreset: Boolean) -> Unit
 ) {
+    val haptics = rememberPharosHaptics()
     var labelInput by rememberSaveable { mutableStateOf("") }
     var hoursInput by rememberSaveable { mutableStateOf("00") }
     var minutesInput by rememberSaveable { mutableStateOf("05") }
@@ -605,11 +744,17 @@ private fun CustomTimerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = stringResource(R.string.clock_timers_custom_dialog_title))
+            Text(
+                text = stringResource(R.string.clock_timers_custom_dialog_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
                 Row(
@@ -680,13 +825,17 @@ private fun CustomTimerDialog(
                         .fillMaxWidth()
                         .heightIn(min = PharosSpacing.minTouchTarget)
                         .clickable(role = Role.Checkbox) {
+                            haptics.tick()
                             saveAsPreset = !saveAsPreset
                         },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
                         checked = saveAsPreset,
-                        onCheckedChange = { checked -> saveAsPreset = checked }
+                        onCheckedChange = { checked ->
+                            haptics.tick()
+                            saveAsPreset = checked
+                        }
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
@@ -700,6 +849,7 @@ private fun CustomTimerDialog(
         confirmButton = {
             TextButton(
                 enabled = isValid,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                 onClick = {
                     val resolvedLabel = labelInput.trim().ifBlank {
                         formatCompactDurationFallback(totalSeconds)
@@ -711,7 +861,10 @@ private fun CustomTimerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                onClick = onDismiss
+            ) {
                 Text(text = stringResource(R.string.clock_timers_action_cancel))
             }
         }

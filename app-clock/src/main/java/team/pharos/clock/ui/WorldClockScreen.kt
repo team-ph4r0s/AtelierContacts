@@ -5,8 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,10 +67,13 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private val LIST_BOTTOM_PADDING = 96.dp
 private val BORDER_WIDTH = 0.5.dp
 private val TIME_FORMAT_24H_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
 private val TIME_FORMAT_12H_SECONDS = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
+private val TIME_FORMAT_24H_SHORT = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val TIME_FORMAT_12H_SHORT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
 data class OfflineWorldCityOption(
     val zoneId: String,
@@ -230,7 +237,7 @@ fun WorldClockScreen(
                                     offsetText = offsetText,
                                     timeText = formatClockWithSeconds(cityZoned.toLocalTime(), use24Hour),
                                     onRemove = {
-                                        haptics.tick()
+                                        haptics.warning()
                                         onRemoveCity(city.id)
                                     }
                                 )
@@ -270,6 +277,7 @@ private fun LocalTimeHeaderRow(
     zoneLabel: String
 ) {
     val isDark = PharosTheme.colors.isDark
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.surface),
@@ -278,42 +286,77 @@ private fun LocalTimeHeaderRow(
         shadowElevation = 0.dp,
         border = if (!isDark) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        if (isLargeFontScale) {
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 Text(
                     text = stringResource(R.string.clock_world_local_time),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = zoneLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = timeText,
+                    style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = timeText,
-                style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.clock_world_local_time),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = zoneLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = timeText,
+                    style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorldClockRow(
     cityName: String,
@@ -322,37 +365,29 @@ private fun WorldClockRow(
     timeText: String,
     onRemove: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PharosSpacing.md,
-                end = PharosSpacing.xxs,
-                top = PharosSpacing.sm,
-                bottom = PharosSpacing.sm
-            ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val cityMetaContent: @Composable (Modifier) -> Unit = { colModifier ->
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = colModifier,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = cityName,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = if (isLargeFontScale) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
                 Text(
                     text = dayRelation,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     shape = RoundedCornerShape(PharosCornerRadius.chip),
@@ -363,19 +398,15 @@ private fun WorldClockRow(
                         style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
+    }
 
-        Text(
-            text = timeText,
-            style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
-        )
-
+    val removeButton: @Composable () -> Unit = {
         IconButton(
             onClick = onRemove,
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
@@ -386,6 +417,66 @@ private fun WorldClockRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
+        }
+    }
+
+    if (isLargeFontScale) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .padding(
+                    start = PharosSpacing.md,
+                    end = PharosSpacing.xxs,
+                    top = PharosSpacing.sm,
+                    bottom = PharosSpacing.sm
+                ),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                cityMetaContent(Modifier.weight(1f))
+                removeButton()
+            }
+            Text(
+                text = timeText,
+                style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = PharosSpacing.md)
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .padding(
+                    start = PharosSpacing.md,
+                    end = PharosSpacing.xxs,
+                    top = PharosSpacing.sm,
+                    bottom = PharosSpacing.sm
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            cityMetaContent(Modifier.weight(1f))
+
+            Text(
+                text = timeText,
+                style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            removeButton()
         }
     }
 }
@@ -439,7 +530,10 @@ private fun WorldCityPickerSheet(
                 Text(
                     text = stringResource(R.string.clock_world_picker_title),
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 IconButton(
                     onClick = onDismiss,
@@ -464,6 +558,7 @@ private fun WorldCityPickerSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .padding(vertical = PharosSpacing.xl),
                     contentAlignment = Alignment.Center
                 ) {
@@ -555,8 +650,4 @@ private fun formatClockWithSeconds(time: java.time.LocalTime, use24Hour: Boolean
     if (use24Hour) TIME_FORMAT_24H_SECONDS.format(time) else TIME_FORMAT_12H_SECONDS.format(time)
 
 private fun formatClockShort(time: java.time.LocalTime, use24Hour: Boolean): String =
-    if (use24Hour) {
-        DateTimeFormatter.ofPattern("HH:mm", Locale.US).format(time)
-    } else {
-        DateTimeFormatter.ofPattern("h:mm a", Locale.US).format(time)
-    }
+    if (use24Hour) TIME_FORMAT_24H_SHORT.format(time) else TIME_FORMAT_12H_SHORT.format(time)

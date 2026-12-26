@@ -1,0 +1,26 @@
+<resources>
+    <plurals name="alarms_count">
+        <item quantity="one">%d будильник</item>
+        <item quantity="few">%d будильника</item>
+        <item quantity="many">%d будильников</item>
+        <item quantity="other">%d будильника</item>
+    </plurals>
+    <plurals name="timers_count">
+        <item quantity="one">%d таймер</item>
+        <item quantity="few">%d таймера</item>
+        <item quantity="many">%d таймеров</item>
+        <item quantity="other">%d таймера</item>
+    </plurals>
+    <plurals name="cities_count">
+        <item quantity="one">%d город</item>
+        <item quantity="few">%d города</item>
+        <item quantity="many">%d городов</item>
+        <item quantity="other">%d города</item>
+    </plurals>
+    <plurals name="laps_count">
+        <item quantity="one">%d круг</item>
+        <item quantity="few">%d круга</item>
+        <item quantity="many">%d кругов</item>
+        <item quantity="other">%d круга</item>
+    </plurals>
+</resources>
