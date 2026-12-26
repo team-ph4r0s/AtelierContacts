@@ -52,7 +52,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,6 +128,8 @@ private const val PROBE_UI_EMIT_INTERVAL_MS = 100L
 private const val PROBE_POLL_IDLE_DELAY_MS = 15L
 private const val PROBE_MIN_RMS_THRESHOLD = 0.012f
 private const val PROBE_MIN_PEAK_THRESHOLD = 0.035f
+private const val DIAG_ACTION_COOLDOWN_MS = 450L
+private const val PROBE_ACTION_COOLDOWN_MS = 350L
 private const val MIME_OPUS = "audio/opus"
 private const val MIME_AAC = "audio/mp4a-latm"
 private const val PCM_MAX_FLOAT = 32_768f
@@ -165,6 +169,7 @@ private enum class ProbeSourceStatus {
     CANCELLED
 }
 
+@Immutable
 private data class SourceProbeResult(
     val source: ProbeSource,
     val status: ProbeSourceStatus = ProbeSourceStatus.IDLE,
@@ -176,12 +181,14 @@ private data class SourceProbeResult(
     val sampledBarCount: Int = 0
 )
 
+@Immutable
 private data class FormatProbeOutcome(
     val requestedFormat: RecordingFormat,
     val resolvedFormat: RecordingFormat,
     val fallbackApplied: Boolean
 )
 
+@Immutable
 private data class ProbeWinner(
     val source: ProbeSource,
     val format: RecordingFormat,
@@ -194,6 +201,7 @@ private data class ProbeWinner(
     val isFallbackSampleRate: Boolean
 )
 
+@Immutable
 private data class AudioProbeUiState(
     val isRunning: Boolean = false,
     val activeSource: ProbeSource? = null,
@@ -212,6 +220,7 @@ private data class AudioProbeUiState(
         get() = ((PROBE_TOTAL_DURATION_MS - elapsedMs).coerceAtLeast(0L) / 1_000f)
 }
 
+@Immutable
 private data class CapabilityRowUi(
     val icon: ImageVector,
     val tint: Color,
@@ -221,17 +230,32 @@ private data class CapabilityRowUi(
     val onClick: (() -> Unit)? = null
 )
 
+@Immutable
 private data class SegmentOption<T>(
     val value: T,
     val label: String,
     val enabled: Boolean = true
 )
 
+@Immutable
 private data class RadioOption<T>(
     val value: T,
     val title: String,
     val subtitle: String? = null
 )
+
+private fun tryAcquireDiagnosticCooldown(
+    lastActionTimeMs: androidx.compose.runtime.MutableLongState,
+    cooldownMs: Long
+): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    val last = lastActionTimeMs.longValue
+    if (last != 0L && (now - last) in 0L until cooldownMs) {
+        return false
+    }
+    lastActionTimeMs.longValue = now
+    return true
+}
 
 @Composable
 fun RecordingDiagnosticScreen(
@@ -247,6 +271,9 @@ fun RecordingDiagnosticScreen(
 
     var capabilities by remember(context) { mutableStateOf(PrivilegedTierDetector.detect(context)) }
     val isRu = remember(context) { isRussianLocale(context) }
+    val latestConfig by rememberUpdatedState(config)
+    val latestOnUpdateConfig by rememberUpdatedState(onUpdateConfig)
+    val latestOnBack by rememberUpdatedState(onBack)
     val latestPreferredFormat by rememberUpdatedState(config.preferredFormat)
     var probeState by remember { mutableStateOf(AudioProbeUiState()) }
     var permissionDeniedForProbe by remember { mutableStateOf(false) }
@@ -254,71 +281,78 @@ fun RecordingDiagnosticScreen(
     val probeJobRef = remember { AtomicReference<Job?>(null) }
     val runCounter = remember { AtomicLong(0L) }
     val recorderGuard = remember { ProbeRecorderGuard() }
+    val lastActionTimeMs = remember { mutableLongStateOf(0L) }
+    val lastProbeStartTimeMs = remember { mutableLongStateOf(0L) }
+    val lastProbeStopTimeMs = remember { mutableLongStateOf(0L) }
 
     val stopProbe = remember(recorderGuard, coroutineScope, runCounter, probeJobRef) {
         {
-            runCounter.incrementAndGet()
-            recorderGuard.requestCancelCurrent()
-            probeJobRef.getAndSet(null)?.cancel()
-            coroutineScope.launch(Dispatchers.IO) {
-                recorderGuard.stopActiveIfCancelled()
-            }
-            probeState = probeState.copy(
-                isRunning = false,
-                activeSource = null,
-                results = probeState.results.mapValues { (_, result) ->
-                    if (result.status == ProbeSourceStatus.TESTING) {
-                        result.copy(status = ProbeSourceStatus.CANCELLED)
-                    } else {
-                        result
-                    }
+            if (probeState.isRunning || probeJobRef.get()?.isActive == true) {
+                runCounter.incrementAndGet()
+                recorderGuard.requestCancelCurrent()
+                probeJobRef.getAndSet(null)?.cancel()
+                coroutineScope.launch(Dispatchers.IO) {
+                    recorderGuard.stopActiveIfCancelled()
                 }
-            )
+                probeState = probeState.copy(
+                    isRunning = false,
+                    activeSource = null,
+                    results = probeState.results.mapValues { (_, result) ->
+                        if (result.status == ProbeSourceStatus.TESTING) {
+                            result.copy(status = ProbeSourceStatus.CANCELLED)
+                        } else {
+                            result
+                        }
+                    }
+                )
+            }
         }
     }
 
     val startProbeExecution = remember(context, coroutineScope, recorderGuard, runCounter, probeJobRef) {
         {
-            val runId = runCounter.incrementAndGet()
-            recorderGuard.beginRun(runId)
-            val previousJob = probeJobRef.get()
-            previousJob?.cancel()
-            permissionDeniedForProbe = false
-            val initialResults = ProbeSource.entries.associateWith { source ->
-                SourceProbeResult(source = source)
-            }
-            val preferredFormatSnapshot = latestPreferredFormat
-            probeState = AudioProbeUiState(
-                isRunning = true,
-                activeSource = ProbeSource.entries.first(),
-                elapsedMs = 0L,
-                results = initialResults,
-                hasCompletedRun = false,
-                formatOutcome = null,
-                winner = null
-            )
-            val job = coroutineScope.launch {
-                withContext(Dispatchers.IO) {
-                    recorderGuard.stopActiveIfCancelled()
+            if (!probeState.isRunning) {
+                val runId = runCounter.incrementAndGet()
+                recorderGuard.beginRun(runId)
+                val previousJob = probeJobRef.get()
+                previousJob?.cancel()
+                permissionDeniedForProbe = false
+                val initialResults = ProbeSource.entries.associateWith { source ->
+                    SourceProbeResult(source = source)
                 }
-                previousJob?.cancelAndJoin()
-                if (!currentCoroutineContext().isActive || runCounter.get() != runId) {
-                    return@launch
-                }
-                runFullAudioProbe(
-                    context = context.applicationContext,
-                    runId = runId,
-                    preferredFormat = preferredFormatSnapshot,
-                    recorderGuard = recorderGuard,
-                    isCurrentRun = { runCounter.get() == runId },
-                    onStateUpdate = { next ->
-                        if (runCounter.get() == runId) {
-                            probeState = next
-                        }
-                    }
+                val preferredFormatSnapshot = latestPreferredFormat
+                probeState = AudioProbeUiState(
+                    isRunning = true,
+                    activeSource = ProbeSource.entries.first(),
+                    elapsedMs = 0L,
+                    results = initialResults,
+                    hasCompletedRun = false,
+                    formatOutcome = null,
+                    winner = null
                 )
+                val job = coroutineScope.launch {
+                    withContext(Dispatchers.IO) {
+                        recorderGuard.stopActiveIfCancelled()
+                    }
+                    previousJob?.cancelAndJoin()
+                    if (!currentCoroutineContext().isActive || runCounter.get() != runId) {
+                        return@launch
+                    }
+                    runFullAudioProbe(
+                        context = context.applicationContext,
+                        runId = runId,
+                        preferredFormat = preferredFormatSnapshot,
+                        recorderGuard = recorderGuard,
+                        isCurrentRun = { runCounter.get() == runId },
+                        onStateUpdate = { next ->
+                            if (runCounter.get() == runId) {
+                                probeState = next
+                            }
+                        }
+                    )
+                }
+                probeJobRef.set(job)
             }
-            probeJobRef.set(job)
         }
     }
 
@@ -338,28 +372,120 @@ fun RecordingDiagnosticScreen(
         }
     }
 
-    val requestOrStartProbe = remember(context, micPermissionLauncher, startProbeExecution) {
+    val requestOrStartProbe = remember(context, haptics, micPermissionLauncher, startProbeExecution, lastProbeStartTimeMs) {
         {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) {
-                startProbeExecution()
-            } else {
-                pendingProbeAfterPermission = true
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (!probeState.isRunning && tryAcquireDiagnosticCooldown(lastProbeStartTimeMs, PROBE_ACTION_COOLDOWN_MS)) {
+                haptics.confirm()
+                val hasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    startProbeExecution()
+                } else {
+                    pendingProbeAfterPermission = true
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         }
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    val guardedOnStartProbe = requestOrStartProbe
+    val guardedOnStopProbe = remember(haptics, stopProbe, lastProbeStopTimeMs) {
+        {
+            if (probeState.isRunning && tryAcquireDiagnosticCooldown(lastProbeStopTimeMs, PROBE_ACTION_COOLDOWN_MS)) {
+                haptics.tick()
+                stopProbe()
+            }
+        }
+    }
+    val guardedOnRequestMicPermission = remember(haptics, micPermissionLauncher, lastActionTimeMs) {
+        {
+            if (tryAcquireDiagnosticCooldown(lastActionTimeMs, DIAG_ACTION_COOLDOWN_MS)) {
+                haptics.tick()
+                pendingProbeAfterPermission = false
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+    val guardedOnBack = remember(haptics, lastActionTimeMs) {
+        {
+            if (tryAcquireDiagnosticCooldown(lastActionTimeMs, DIAG_ACTION_COOLDOWN_MS)) {
+                haptics.tick()
+                latestOnBack()
+            }
+        }
+    }
+    val stableOnSelectTier = remember(haptics) {
+        { tier: RecordingTier ->
+            val current = latestConfig
+            if (current.preferredTier != tier) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(preferredTier = tier))
+            }
+        }
+    }
+    val stableOnSelectFormat = remember(haptics) {
+        { format: RecordingFormat ->
+            val current = latestConfig
+            if (current.preferredFormat != format) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(preferredFormat = format))
+            }
+        }
+    }
+    val stableOnToggleSpeakerphone = remember(haptics) {
+        { enabled: Boolean ->
+            val current = latestConfig
+            if (current.speakerphoneAssist != enabled) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(speakerphoneAssist = enabled))
+            }
+        }
+    }
+    val stableOnToggleComplianceTone = remember(haptics) {
+        { enabled: Boolean ->
+            val current = latestConfig
+            if (current.playComplianceTone != enabled) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(playComplianceTone = enabled))
+            }
+        }
+    }
+    val stableOnSelectMode = remember(haptics) {
+        { mode: AutoRecordMode ->
+            val current = latestConfig
+            if (current.autoRecordMode != mode) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(autoRecordMode = mode))
+            }
+        }
+    }
+    val stableOnSelectDays = remember(haptics) {
+        { days: Int ->
+            val current = latestConfig
+            if (current.retentionDays != days) {
+                haptics.tick()
+                latestOnUpdateConfig(current.copy(retentionDays = days))
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context, stopProbe) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                capabilities = PrivilegedTierDetector.detect(context)
-                if (capabilities.tier1NativeAvailable) {
-                    permissionDeniedForProbe = false
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    capabilities = PrivilegedTierDetector.detect(context)
+                    if (capabilities.tier1NativeAvailable) {
+                        permissionDeniedForProbe = false
+                    }
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    if (probeJobRef.get()?.isActive == true) {
+                        stopProbe()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -384,10 +510,7 @@ fun RecordingDiagnosticScreen(
         topBar = {
             PharosTopBar(
                 title = stringResource(R.string.rec_diag_title),
-                onBack = {
-                    haptics.tick()
-                    onBack()
-                },
+                onBack = guardedOnBack,
                 backContentDescription = stringResource(R.string.rec_diag_back)
             )
         }
@@ -404,81 +527,53 @@ fun RecordingDiagnosticScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
         ) {
-            item(key = "capabilities") {
+            item(key = "capabilities", contentType = "capabilities") {
                 CapabilitiesSection(
                     capabilities = capabilities,
                     isRu = isRu,
-                    onRequestMicPermission = {
-                        haptics.tick()
-                        pendingProbeAfterPermission = false
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
+                    onRequestMicPermission = guardedOnRequestMicPermission
                 )
             }
 
-            item(key = "audio_probe") {
+            item(key = "audio_probe", contentType = "audio_probe") {
                 AudioSourceProbeSection(
                     probeState = probeState,
                     isRu = isRu,
                     permissionDenied = permissionDeniedForProbe,
-                    onStartProbe = {
-                        haptics.confirm()
-                        requestOrStartProbe()
-                    },
-                    onStopProbe = {
-                        haptics.tick()
-                        stopProbe()
-                    }
+                    onStartProbe = guardedOnStartProbe,
+                    onStopProbe = guardedOnStopProbe
                 )
             }
 
-            item(key = "engine_and_format") {
+            item(key = "engine_and_format", contentType = "engine_and_format") {
                 EngineAndFormatSection(
                     config = config,
                     capabilities = capabilities,
                     isRu = isRu,
-                    onSelectTier = { tier ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(preferredTier = tier))
-                    },
-                    onSelectFormat = { format ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(preferredFormat = format))
-                    }
+                    onSelectTier = stableOnSelectTier,
+                    onSelectFormat = stableOnSelectFormat
                 )
             }
 
-            item(key = "capture_options") {
+            item(key = "capture_options", contentType = "capture_options") {
                 CaptureOptionsSection(
                     config = config,
-                    onToggleSpeakerphone = { enabled ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(speakerphoneAssist = enabled))
-                    },
-                    onToggleComplianceTone = { enabled ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(playComplianceTone = enabled))
-                    }
+                    onToggleSpeakerphone = stableOnToggleSpeakerphone,
+                    onToggleComplianceTone = stableOnToggleComplianceTone
                 )
             }
 
-            item(key = "auto_record_mode") {
+            item(key = "auto_record_mode", contentType = "auto_record_mode") {
                 AutoRecordModeSection(
                     selectedMode = config.autoRecordMode,
-                    onSelectMode = { mode ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(autoRecordMode = mode))
-                    }
+                    onSelectMode = stableOnSelectMode
                 )
             }
 
-            item(key = "retention") {
+            item(key = "retention", contentType = "retention") {
                 RetentionSection(
                     selectedDays = config.retentionDays,
-                    onSelectDays = { days ->
-                        haptics.tick()
-                        onUpdateConfig(config.copy(retentionDays = days))
-                    }
+                    onSelectDays = stableOnSelectDays
                 )
             }
         }
@@ -880,11 +975,15 @@ private fun ProbeOutcomeSummaryCard(
             } else {
                 ""
             }
-            val sampleRateText = formatSampleRate(winner.sampleRateHz, isRu) + if (winner.isFallbackSampleRate) {
-                if (isRu) " (резервная)" else " (fallback)"
-            } else {
-                ""
+            val sampleRateText = remember(winner.sampleRateHz, winner.isFallbackSampleRate, isRu) {
+                formatSampleRate(winner.sampleRateHz, isRu) + if (winner.isFallbackSampleRate) {
+                    if (isRu) " (резервная)" else " (fallback)"
+                } else {
+                    ""
+                }
             }
+            val winnerRmsText = remember(winner.rms) { formatLevel(winner.rms) }
+            val winnerPeakText = remember(winner.peak) { formatLevel(winner.peak) }
             Text(
                 text = if (isRu) "Источник: $sourceText" else "Source: $sourceText",
                 style = MaterialTheme.typography.bodySmall,
@@ -903,18 +1002,20 @@ private fun ProbeOutcomeSummaryCard(
             Text(
                 text = stringResource(
                     R.string.rec_diag_probe_metrics,
-                    formatLevel(winner.rms),
-                    formatLevel(winner.peak)
+                    winnerRmsText,
+                    winnerPeakText
                 ),
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
+            val rmsThresholdText = remember { formatLevel(PROBE_MIN_RMS_THRESHOLD) }
+            val peakThresholdText = remember { formatLevel(PROBE_MIN_PEAK_THRESHOLD) }
             Text(
                 text = if (isRu) {
-                    "Ни один источник не превысил порог сигнала (RMS ≥ ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}, пик ≥ ${formatLevel(PROBE_MIN_PEAK_THRESHOLD)}). Говорите громче рядом с микрофоном и повторите проверку."
+                    "Ни один источник не превысил порог сигнала (RMS ≥ $rmsThresholdText, пик ≥ $peakThresholdText). Говорите громче рядом с микрофоном и повторите проверку."
                 } else {
-                    "No source exceeded the signal threshold (RMS ≥ ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}, Peak ≥ ${formatLevel(PROBE_MIN_PEAK_THRESHOLD)}). Speak closer to the microphone and retry."
+                    "No source exceeded the signal threshold (RMS ≥ $rmsThresholdText, Peak ≥ $peakThresholdText). Speak closer to the microphone and retry."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -978,21 +1079,23 @@ private fun ProbeSourceRow(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val rateSuffix = if (result.sampleRateHz > 0) {
-        " · ${formatSampleRate(result.sampleRateHz, isRu)}"
-    } else {
-        ""
+    val formattedRate = remember(result.sampleRateHz, isRu) {
+        if (result.sampleRateHz > 0) formatSampleRate(result.sampleRateHz, isRu) else ""
     }
+    val rateSuffix = if (formattedRate.isNotEmpty()) " · $formattedRate" else ""
+    val rmsText = remember(result.rms) { formatLevel(result.rms) }
+    val peakText = remember(result.peak) { formatLevel(result.peak) }
+    val floorThresholdText = remember { formatLevel(PROBE_MIN_RMS_THRESHOLD) }
     val metricsText = when {
         result.totalSamples > 0L -> {
             val base = stringResource(
                 R.string.rec_diag_probe_metrics,
-                formatLevel(result.rms),
-                formatLevel(result.peak)
+                rmsText,
+                peakText
             )
             val floorNote = if (result.status == ProbeSourceStatus.LOW_SIGNAL) {
-                if (isRu) " · ниже порога ${formatLevel(PROBE_MIN_RMS_THRESHOLD)}"
-                else " · below ${formatLevel(PROBE_MIN_RMS_THRESHOLD)} floor"
+                if (isRu) " · ниже порога $floorThresholdText"
+                else " · below $floorThresholdText floor"
             } else {
                 ""
             }
@@ -1000,8 +1103,8 @@ private fun ProbeSourceRow(
         }
         result.status == ProbeSourceStatus.LOW_SIGNAL ->
             stringResource(R.string.rec_diag_probe_no_samples) + rateSuffix
-        result.status == ProbeSourceStatus.TESTING && result.sampleRateHz > 0 ->
-            formatSampleRate(result.sampleRateHz, isRu)
+        result.status == ProbeSourceStatus.TESTING && formattedRate.isNotEmpty() ->
+            formattedRate
         else ->
             stringResource(R.string.rec_diag_probe_no_signal_yet)
     }
@@ -1385,7 +1488,11 @@ private fun <T> SegmentedSelectorRow(
                         selected = isSelected,
                         enabled = option.enabled,
                         role = Role.RadioButton,
-                        onClick = { onSelect(option.value) }
+                        onClick = {
+                            if (!isSelected) {
+                                onSelect(option.value)
+                            }
+                        }
                     )
                     .padding(horizontal = PharosSpacing.xxs, vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -1425,7 +1532,11 @@ private fun <T> RadioOptionList(
                     .selectable(
                         selected = isSelected,
                         role = Role.RadioButton,
-                        onClick = { onSelect(option.value) }
+                        onClick = {
+                            if (!isSelected) {
+                                onSelect(option.value)
+                            }
+                        }
                     )
                     .padding(horizontal = PharosSpacing.md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically

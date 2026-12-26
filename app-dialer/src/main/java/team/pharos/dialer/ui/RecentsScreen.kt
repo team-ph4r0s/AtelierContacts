@@ -1,5 +1,6 @@
 package team.pharos.dialer.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -46,15 +47,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -68,6 +74,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
@@ -102,13 +109,46 @@ private val CallRowMinHeight = 64.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val MILLIS_PER_SECOND = 1000L
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val RECENTS_ACTION_COOLDOWN_MS = 450L
 
+@Immutable
 private data class GroupRecordingRef(
     val recordingId: Long,
     val timestampMillis: Long,
     val durationSeconds: Long,
     val isFromPrimary: Boolean
 )
+
+@Immutable
+private class CallLogTimeFormatters(
+    val time: DateTimeFormatter,
+    val monthDayTime: DateTimeFormatter,
+    val fullDate: DateTimeFormatter
+)
+
+private val callLogFormatterCache = ConcurrentHashMap<Locale, CallLogTimeFormatters>()
+
+private fun callLogFormattersFor(locale: Locale): CallLogTimeFormatters =
+    callLogFormatterCache.getOrPut(locale) {
+        CallLogTimeFormatters(
+            time = DateTimeFormatter.ofPattern("HH:mm", locale),
+            monthDayTime = DateTimeFormatter.ofPattern("d MMM, HH:mm", locale),
+            fullDate = DateTimeFormatter.ofPattern("d MMM yyyy", locale)
+        )
+    }
+
+private fun tryAcquireRecentsCooldown(
+    lastActionTimeMs: androidx.compose.runtime.MutableLongState,
+    cooldownMs: Long
+): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    val last = lastActionTimeMs.longValue
+    if (last != 0L && (now - last) in 0L until cooldownMs) {
+        return false
+    }
+    lastActionTimeMs.longValue = now
+    return true
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,8 +169,62 @@ fun RecentsScreen(
     onCreateNoteClick: (title: String, body: String, number: String) -> Unit = { _, _, _ -> }
 ) {
     val haptics = rememberPharosHaptics()
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) { Locale.getDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
+    val zone = remember { ZoneId.systemDefault() }
+    val today = remember(zone, uiState.callLog) { LocalDate.now(zone) }
     var selectedGroup by remember { mutableStateOf<GroupedCallLogItem?>(null) }
     var clearedRejectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val lastActionTimeMs = remember { mutableLongStateOf(0L) }
+
+    val latestOnSelectFilter by rememberUpdatedState(onSelectFilter)
+    val latestOnQueryChange by rememberUpdatedState(onQueryChange)
+    val latestOnCallClick by rememberUpdatedState(onCallClick)
+    val latestOnSmsClick by rememberUpdatedState(onSmsClick)
+    val latestOnAddContactClick by rememberUpdatedState(onAddContactClick)
+    val latestOnBlockNumberClick by rememberUpdatedState(onBlockNumberClick)
+    val latestOnDeleteGroup by rememberUpdatedState(onDeleteGroup)
+    val latestOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
+    val latestOnOpenRecording by rememberUpdatedState(onOpenRecording)
+    val latestOnCreateNoteClick by rememberUpdatedState(onCreateNoteClick)
+
+    val stableOnSelectFilter = remember {
+        { filter: CallLogFilter -> latestOnSelectFilter(filter) }
+    }
+    val stableOnQueryChange = remember {
+        { query: String -> latestOnQueryChange(query) }
+    }
+    val guardedOnCallClick = remember(lastActionTimeMs) {
+        { number: String, sim: SimAccountInfo? ->
+            if (tryAcquireRecentsCooldown(lastActionTimeMs, RECENTS_ACTION_COOLDOWN_MS)) {
+                latestOnCallClick(number, sim)
+            }
+        }
+    }
+    val guardedOnOpenRecording = remember(lastActionTimeMs) {
+        { recordingId: Long ->
+            if (tryAcquireRecentsCooldown(lastActionTimeMs, RECENTS_ACTION_COOLDOWN_MS)) {
+                latestOnOpenRecording(recordingId)
+            }
+        }
+    }
+    val guardedOpenSheet = remember(lastActionTimeMs, haptics) {
+        { item: GroupedCallLogItem ->
+            if (selectedGroup == null && tryAcquireRecentsCooldown(lastActionTimeMs, RECENTS_ACTION_COOLDOWN_MS)) {
+                haptics.tick()
+                selectedGroup = item
+            }
+        }
+    }
+    val guardedRequestPermissions = remember(lastActionTimeMs, haptics) {
+        {
+            if (tryAcquireRecentsCooldown(lastActionTimeMs, RECENTS_ACTION_COOLDOWN_MS)) {
+                haptics.confirm()
+                latestOnRequestPermissions()
+            }
+        }
+    }
 
     val hasUnreadMissedOrRejected = remember(uiState.callLog) {
         uiState.callLog.any { entry ->
@@ -147,7 +241,7 @@ fun RecentsScreen(
             .filter { it.direction == CallDirection.REJECTED && !it.isRead }
             .map { it.id }
             .toSet()
-        if (unreadRejected.isNotEmpty()) {
+        if (unreadRejected.any { it !in clearedRejectedIds }) {
             clearedRejectedIds = clearedRejectedIds + unreadRejected
         }
     }
@@ -180,10 +274,7 @@ fun RecentsScreen(
                 title = stringResource(R.string.recents_permission_title),
                 description = stringResource(R.string.recents_permission_desc),
                 grantLabel = stringResource(R.string.permission_grant_action),
-                onGrant = {
-                    haptics.confirm()
-                    onRequestPermissions()
-                }
+                onGrant = guardedRequestPermissions
             )
         }
         return
@@ -200,7 +291,7 @@ fun RecentsScreen(
         if (hasEntries) {
             PharosSearchBar(
                 query = uiState.callLogQuery,
-                onQueryChange = onQueryChange,
+                onQueryChange = stableOnQueryChange,
                 placeholder = stringResource(R.string.recents_search_hint),
                 clearContentDescription = stringResource(R.string.search_clear),
                 modifier = Modifier.padding(
@@ -212,9 +303,20 @@ fun RecentsScreen(
 
             CallLogFilterChipRow(
                 selectedFilter = uiState.callLogFilter,
-                onSelectFilter = onSelectFilter,
+                onSelectFilter = stableOnSelectFilter,
                 modifier = Modifier.padding(top = PharosSpacing.xs, bottom = PharosSpacing.xxs)
             )
+        }
+
+        val onResetFilters = remember(hasActiveFilter, stableOnQueryChange, stableOnSelectFilter) {
+            if (hasActiveFilter) {
+                {
+                    stableOnQueryChange("")
+                    stableOnSelectFilter(CallLogFilter.ALL)
+                }
+            } else {
+                null
+            }
         }
 
         Box(
@@ -223,7 +325,7 @@ fun RecentsScreen(
                 .fillMaxWidth()
         ) {
             when {
-                uiState.isLoading && !hasEntries -> {
+                uiState.isLoading && uiState.groupedCallLog.isEmpty() -> {
                     PharosLoadingListSkeleton(
                         rowCount = 8,
                         modifier = Modifier.fillMaxSize()
@@ -257,14 +359,7 @@ fun RecentsScreen(
                             } else {
                                 null
                             },
-                            onAction = if (hasActiveFilter) {
-                                {
-                                    onQueryChange("")
-                                    onSelectFilter(CallLogFilter.ALL)
-                                }
-                            } else {
-                                null
-                            }
+                            onAction = onResetFilters
                         )
                     }
                 }
@@ -277,21 +372,21 @@ fun RecentsScreen(
                     ) {
                         itemsIndexed(
                             items = items,
-                            key = { _, item -> item.key }
+                            key = { _, item -> item.key },
+                            contentType = { _, _ -> "recent_call_row" }
                         ) { index, item ->
                             val groupRecordings = groupRecordingsByKey[item.key].orEmpty()
                             RecentCallRow(
                                 item = item,
                                 groupRecordings = groupRecordings,
                                 isRejectedCleared = item.primary.id in clearedRejectedIds,
-                                onRowClick = {
-                                    haptics.tick()
-                                    selectedGroup = item
-                                },
-                                onCallClick = {
-                                    onCallClick(item.primary.number, null)
-                                },
-                                onOpenRecording = onOpenRecording
+                                locale = locale,
+                                isRu = isRu,
+                                zone = zone,
+                                today = today,
+                                onOpenSheet = guardedOpenSheet,
+                                onCallClick = guardedOnCallClick,
+                                onOpenRecording = guardedOnOpenRecording
                             )
                             if (index < items.lastIndex) {
                                 PharosInsetDivider()
@@ -306,58 +401,79 @@ fun RecentsScreen(
     val activeGroup = selectedGroup
     if (activeGroup != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { selectedGroup = null },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            val activeGroupRecordings = groupRecordingsByKey[activeGroup.key]
+        var actionDispatched by remember(activeGroup.key) { mutableStateOf(false) }
+        val activeGroupRecordings = remember(activeGroup, groupRecordingsByKey, callLogById, recordingLookup) {
+            groupRecordingsByKey[activeGroup.key]
                 ?: resolveGroupRecordings(
                     item = activeGroup,
                     callLogById = callLogById,
                     recordingLookup = recordingLookup
                 )
+        }
+        ModalBottomSheet(
+            onDismissRequest = { selectedGroup = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
             CallLogActionsSheet(
                 item = activeGroup,
                 groupRecordings = activeGroupRecordings,
                 simAccounts = uiState.simAccounts,
+                locale = locale,
+                isRu = isRu,
+                zone = zone,
+                today = today,
                 onCallClick = { sim ->
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val number = activeGroup.primary.number
                     selectedGroup = null
-                    onCallClick(number, sim)
+                    guardedOnCallClick(number, sim)
                 },
                 onSmsClick = {
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val number = activeGroup.primary.number
                     selectedGroup = null
                     haptics.tick()
-                    onSmsClick(number)
+                    latestOnSmsClick(number)
                 },
                 onAddContactClick = {
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val number = activeGroup.primary.number
                     selectedGroup = null
                     haptics.tick()
-                    onAddContactClick(number)
+                    latestOnAddContactClick(number)
                 },
                 onCreateNoteClick = { title, body ->
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val number = activeGroup.primary.number
                     selectedGroup = null
                     haptics.tick()
-                    onCreateNoteClick(title, body, number)
+                    latestOnCreateNoteClick(title, body, number)
                 },
                 onOpenRecording = { recordingId ->
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     selectedGroup = null
-                    onOpenRecording(recordingId)
+                    guardedOnOpenRecording(recordingId)
                 },
                 onBlockNumberClick = {
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val number = activeGroup.primary.number
                     val label = activeGroup.primary.contactName
                     selectedGroup = null
-                    onBlockNumberClick(number, label)
+                    latestOnBlockNumberClick(number, label)
                 },
                 onDeleteGroup = {
+                    if (actionDispatched) return@CallLogActionsSheet
+                    actionDispatched = true
                     val ids = activeGroup.entryIds
                     selectedGroup = null
-                    onDeleteGroup(ids)
+                    latestOnDeleteGroup(ids)
                 }
             )
         }
@@ -422,13 +538,16 @@ private fun RecentCallRow(
     item: GroupedCallLogItem,
     groupRecordings: List<GroupRecordingRef>,
     isRejectedCleared: Boolean,
-    onRowClick: () -> Unit,
-    onCallClick: () -> Unit,
+    locale: Locale,
+    isRu: Boolean,
+    zone: ZoneId,
+    today: LocalDate,
+    onOpenSheet: (GroupedCallLogItem) -> Unit,
+    onCallClick: (String, SimAccountInfo?) -> Unit,
     onOpenRecording: (Long) -> Unit
 ) {
     val entry = item.primary
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
     val unknownLabel = stringResource(R.string.recents_unknown)
     val formattedPhone = remember(entry.number) {
         if (entry.number.isBlank()) "" else PhoneNormalizer.format(entry.number)
@@ -449,14 +568,33 @@ private fun RecentCallRow(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    val metaLine = remember(entry.timestampMillis, entry.durationSeconds, formattedPhone, hasContactName) {
+    val metaLine = remember(entry.timestampMillis, entry.durationSeconds, formattedPhone, hasContactName, locale, zone, today) {
         buildMetaSummary(
             entry = entry,
             formattedPhone = formattedPhone,
-            includePhone = hasContactName
+            includePhone = hasContactName,
+            locale = locale,
+            zone = zone,
+            today = today
         )
     }
     val (directionIcon, directionTint) = directionVisuals(entry.direction)
+    val directionCd = remember(entry.direction, isRu) {
+        directionContentDescription(entry.direction, isRu)
+    }
+    val countCd = remember(isRu, item.count) {
+        if (isRu) "Количество: ${item.count}" else "Count: ${item.count}"
+    }
+    val onRowClick = remember(onOpenSheet, item) {
+        { onOpenSheet(item) }
+    }
+    val onRowCallClick = remember(onCallClick, entry.number) {
+        { onCallClick(entry.number, null) }
+    }
+    val recordingId = groupRecordings.firstOrNull()?.recordingId
+    val onRowOpenRecording = remember(onOpenRecording, recordingId) {
+        if (recordingId != null) ({ onOpenRecording(recordingId) }) else null
+    }
 
     Row(
         modifier = Modifier
@@ -497,7 +635,6 @@ private fun RecentCallRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (item.count > 1) {
-                    val countCd = if (isRu) "Количество: ${item.count}" else "Count: ${item.count}"
                     Text(
                         text = "(${item.count})",
                         style = PharosTextStyles.tabularNumberCaption,
@@ -515,7 +652,7 @@ private fun RecentCallRow(
             ) {
                 Icon(
                     imageVector = directionIcon,
-                    contentDescription = directionContentDescription(entry.direction, isRu),
+                    contentDescription = directionCd,
                     tint = directionTint,
                     modifier = Modifier.size(DirectionIconSize)
                 )
@@ -529,10 +666,9 @@ private fun RecentCallRow(
             }
         }
 
-        val recordingId = groupRecordings.firstOrNull()?.recordingId
-        if (recordingId != null) {
+        if (onRowOpenRecording != null) {
             IconButton(
-                onClick = { onOpenRecording(recordingId) },
+                onClick = onRowOpenRecording,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
@@ -546,7 +682,7 @@ private fun RecentCallRow(
 
         if (entry.number.isNotBlank()) {
             IconButton(
-                onClick = onCallClick,
+                onClick = onRowCallClick,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
@@ -565,6 +701,10 @@ private fun CallLogActionsSheet(
     item: GroupedCallLogItem,
     groupRecordings: List<GroupRecordingRef>,
     simAccounts: List<SimAccountInfo>,
+    locale: Locale,
+    isRu: Boolean,
+    zone: ZoneId,
+    today: LocalDate,
     onCallClick: (SimAccountInfo?) -> Unit,
     onSmsClick: () -> Unit,
     onAddContactClick: () -> Unit,
@@ -585,10 +725,15 @@ private fun CallLogActionsSheet(
         formattedPhone.isNotEmpty() -> formattedPhone
         else -> unknownLabel
     }
-    val timeSummary = remember(entry.timestampMillis, entry.durationSeconds) {
-        formatCallTimestampAndDuration(entry.timestampMillis, entry.durationSeconds)
+    val timeSummary = remember(entry.timestampMillis, entry.durationSeconds, locale, zone, today) {
+        formatCallTimestampAndDuration(
+            timestampMillis = entry.timestampMillis,
+            durationSeconds = entry.durationSeconds,
+            locale = locale,
+            zone = zone,
+            today = today
+        )
     }
-    val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
     val createNoteLabel = remember(isRu) {
         if (isRu) "Создать заметку" else "Create note"
     }
@@ -733,26 +878,35 @@ private fun CallLogActionsSheet(
         if (groupRecordings.isNotEmpty()) {
             val showTimestamps = groupRecordings.size > 1 || groupRecordings.any { !it.isFromPrimary }
             groupRecordings.forEach { rec ->
-                val subtitle = if (showTimestamps) {
-                    formatCallTimestampAndDuration(rec.timestampMillis, rec.durationSeconds)
-                        .takeIf { it.isNotBlank() }
-                } else {
-                    null
+                key(rec.recordingId) {
+                    val subtitle = remember(showTimestamps, rec.timestampMillis, rec.durationSeconds, locale, zone, today) {
+                        if (showTimestamps) {
+                            formatCallTimestampAndDuration(
+                                timestampMillis = rec.timestampMillis,
+                                durationSeconds = rec.durationSeconds,
+                                locale = locale,
+                                zone = zone,
+                                today = today
+                            ).takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                    PharosListRow(
+                        title = stringResource(R.string.recents_open_recording),
+                        subtitle = subtitle,
+                        leading = {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = PharosTheme.colors.accentInk,
+                                modifier = Modifier.size(SheetIconSize)
+                            )
+                        },
+                        onClick = { onOpenRecording(rec.recordingId) }
+                    )
                 }
-                PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-                PharosListRow(
-                    title = stringResource(R.string.recents_open_recording),
-                    subtitle = subtitle,
-                    leading = {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = PharosTheme.colors.accentInk,
-                            modifier = Modifier.size(SheetIconSize)
-                        )
-                    },
-                    onClick = { onOpenRecording(rec.recordingId) }
-                )
             }
         }
 
@@ -815,9 +969,18 @@ private fun directionContentDescription(direction: CallDirection, isRu: Boolean)
 private fun buildMetaSummary(
     entry: CallLogEntry,
     formattedPhone: String,
-    includePhone: Boolean
+    includePhone: Boolean,
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate
 ): String {
-    val timeAndDuration = formatCallTimestampAndDuration(entry.timestampMillis, entry.durationSeconds)
+    val timeAndDuration = formatCallTimestampAndDuration(
+        timestampMillis = entry.timestampMillis,
+        durationSeconds = entry.durationSeconds,
+        locale = locale,
+        zone = zone,
+        today = today
+    )
     return if (includePhone && formattedPhone.isNotEmpty()) {
         "$formattedPhone · $timeAndDuration"
     } else {
@@ -827,9 +990,17 @@ private fun buildMetaSummary(
 
 private fun formatCallTimestampAndDuration(
     timestampMillis: Long,
-    durationSeconds: Long
+    durationSeconds: Long,
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate
 ): String {
-    val timePart = formatCallTimestamp(timestampMillis)
+    val timePart = formatCallTimestamp(
+        timestampMillis = timestampMillis,
+        locale = locale,
+        zone = zone,
+        today = today
+    )
     if (durationSeconds <= 0L) return timePart
     val durationPart = DateTimeFormatters.formatDuration(durationSeconds * MILLIS_PER_SECOND)
     return "$timePart · $durationPart"
@@ -931,21 +1102,23 @@ private class GroupRecordingLookup(
     }
 }
 
-private fun formatCallTimestamp(timestampMillis: Long): String {
+private fun formatCallTimestamp(
+    timestampMillis: Long,
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate
+): String {
     if (timestampMillis <= 0L) return ""
-    val locale = Locale.getDefault()
-    val zone = ZoneId.systemDefault()
     val zoned = Instant.ofEpochMilli(timestampMillis).atZone(zone)
     val callDate = zoned.toLocalDate()
-    val today = LocalDate.now(zone)
-    val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale)
-    val timeText = timeFormatter.format(zoned.toLocalTime())
+    val formatters = callLogFormattersFor(locale)
+    val timeText = formatters.time.format(zoned.toLocalTime())
     return when (callDate) {
         today -> timeText
         today.minusDays(1) -> "${DateTimeFormatters.formatRelativeDay(callDate, today, locale)}, $timeText"
         else -> {
-            val pattern = if (callDate.year == today.year) "d MMM, HH:mm" else "d MMM yyyy"
-            DateTimeFormatter.ofPattern(pattern, locale).format(zoned)
+            val formatter = if (callDate.year == today.year) formatters.monthDayTime else formatters.fullDate
+            formatter.format(zoned)
         }
     }
 }

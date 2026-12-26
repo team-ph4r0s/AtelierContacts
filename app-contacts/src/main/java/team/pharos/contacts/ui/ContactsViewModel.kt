@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -132,6 +134,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     val blockedNumbers: StateFlow<Set<String>> = dao.observeBlockedNumbers()
         .map { entries -> entries.mapTo(HashSet(), BlockedNumberEntity::normalizedNumber) }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
@@ -142,6 +145,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     private var cachedAttentionIds: Set<Long> = emptySet()
     private var refreshJob: Job? = null
     private var filterJob: Job? = null
+    private var selectAllJob: Job? = null
 
     private val saveContactGuard = KeyedActionGuard<Long>()
     private val deleteSelectedGuard = IdempotentActionGuard()
@@ -158,8 +162,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     init {
         undoRepository.observeUndoHistory()
-            .onEach { history ->
-                _uiState.update { it.copy(canUndo = history.isNotEmpty()) }
+            .map { it.isNotEmpty() }
+            .distinctUntilChanged()
+            .onEach { hasUndo ->
+                _uiState.update { state ->
+                    if (state.canUndo == hasUndo) state else state.copy(canUndo = hasUndo)
+                }
             }
             .launchIn(viewModelScope)
         purgeExpiredTrashAsync()
@@ -168,7 +176,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectTab(tab: PharosContactsTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update { state ->
+            if (state.activeTab == tab) state else state.copy(activeTab = tab)
+        }
     }
 
     fun onPermissionStatusChanged(
@@ -200,16 +210,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             when (val result = repository.loadAll()) {
                 is ContactsLoadResult.Loaded -> {
                     val snapshot = _uiState.value
-                    val hasSelectedAccount = snapshot.selectedAccountKey != null &&
-                        result.accounts.isNotEmpty() &&
-                        result.accounts.none { ContactsSearchFilter.accountKey(it) == snapshot.selectedAccountKey }
-                    val effectiveFilter = if (hasSelectedAccount) ContactFilter.ALL else snapshot.activeFilter
-                    val effectiveAccountKey = if (hasSelectedAccount) null else snapshot.selectedAccountKey
-                    if (hasSelectedAccount) {
-                        viewPrefs.edit { remove(KEY_SELECTED_ACCOUNT_KEY) }
-                    }
                     val computed = withContext(Dispatchers.Default) {
+                        val hasSelectedAccount = snapshot.selectedAccountKey != null &&
+                            result.accounts.isNotEmpty() &&
+                            result.accounts.none { ContactsSearchFilter.accountKey(it) == snapshot.selectedAccountKey }
+                        val effectiveFilter = if (hasSelectedAccount) ContactFilter.ALL else snapshot.activeFilter
+                        val effectiveAccountKey = if (hasSelectedAccount) null else snapshot.selectedAccountKey
                         val contacts = result.contacts
+                        val validIds = contacts.mapTo(HashSet(contacts.size), ContactRecord::id)
                         val attentionIds = contacts.asSequence()
                             .filter(ContactsSearchFilter::needsAttention)
                             .mapTo(HashSet(), ContactRecord::id)
@@ -226,31 +234,46 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             sortByLastName = snapshot.sortByLastName,
                             attentionIds = attentionIds
                         )
+                        val sectionLetters = sections.map(ContactSection::key)
+                        val visibleCount = sections.sumOf { it.items.size }
                         ComputedContacts(
+                            hasSelectedAccount = hasSelectedAccount,
+                            effectiveFilter = effectiveFilter,
+                            effectiveAccountKey = effectiveAccountKey,
+                            validIds = validIds,
                             attentionIds = attentionIds,
                             hygieneAttentionCount = hygieneAttentionCount,
                             duplicateClusters = duplicateClusters,
                             favoritesCount = favoritesCount,
                             birthdayCount = birthdayCount,
-                            sections = sections
+                            sections = sections,
+                            sectionLetters = sectionLetters,
+                            visibleCount = visibleCount
                         )
                     }
+                    if (computed.hasSelectedAccount) {
+                        viewPrefs.edit { remove(KEY_SELECTED_ACCOUNT_KEY) }
+                    }
+                    filterJob?.cancel()
                     cachedAttentionIds = computed.attentionIds
                     _duplicateClusters.value = computed.duplicateClusters
-                    val validIds = result.contacts.mapTo(HashSet(), ContactRecord::id)
                     _uiState.update { state ->
-                        val nextSelected = state.selectedIds.intersect(validIds)
+                        val nextSelected = if (state.selectedIds.isEmpty()) {
+                            emptySet()
+                        } else {
+                            state.selectedIds.intersect(computed.validIds)
+                        }
                         state.copy(
                             isLoading = false,
                             errorMessage = null,
                             permissionStatus = ContactsPermissionStatus.GRANTED,
                             canWriteContacts = writeGranted,
-                            activeFilter = if (hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
+                            activeFilter = if (computed.hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
                                 ContactFilter.ALL
                             } else {
                                 state.activeFilter
                             },
-                            selectedAccountKey = if (hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
+                            selectedAccountKey = if (computed.hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
                                 null
                             } else {
                                 state.selectedAccountKey
@@ -259,8 +282,8 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             groups = result.groups,
                             accounts = result.accounts,
                             sections = computed.sections,
-                            sectionLetters = computed.sections.map(ContactSection::key),
-                            visibleCount = computed.sections.sumOf { it.items.size },
+                            sectionLetters = computed.sectionLetters,
+                            visibleCount = computed.visibleCount,
                             favoritesCount = computed.favoritesCount,
                             needsAttentionCount = computed.attentionIds.size,
                             hygieneAttentionCount = computed.hygieneAttentionCount,
@@ -272,9 +295,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
                     val latest = _uiState.value
                     if (latest.searchQuery != snapshot.searchQuery ||
-                        latest.activeFilter != effectiveFilter ||
+                        latest.activeFilter != computed.effectiveFilter ||
                         latest.selectedGroupTitle != snapshot.selectedGroupTitle ||
-                        latest.selectedAccountKey != effectiveAccountKey ||
+                        latest.selectedAccountKey != computed.effectiveAccountKey ||
                         latest.sortByLastName != snapshot.sortByLastName
                     ) {
                         recomputeSectionsAsync()
@@ -311,6 +334,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onSearchQueryChange(query: String) {
+        if (_uiState.value.searchQuery == query) return
         _uiState.update { it.copy(searchQuery = query) }
         recomputeSectionsAsync()
     }
@@ -330,6 +354,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         } else {
             filter
         }
+        val nextGroupTitle = if (nextFilter == ContactFilter.GROUP) groupTitle else null
         viewPrefs.edit {
             if (nextAccountKey == null) {
                 remove(KEY_SELECTED_ACCOUNT_KEY)
@@ -337,10 +362,17 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 putString(KEY_SELECTED_ACCOUNT_KEY, nextAccountKey)
             }
         }
+        val current = _uiState.value
+        if (current.activeFilter == nextFilter &&
+            current.selectedGroupTitle == nextGroupTitle &&
+            current.selectedAccountKey == nextAccountKey
+        ) {
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 activeFilter = nextFilter,
-                selectedGroupTitle = if (nextFilter == ContactFilter.GROUP) groupTitle else null,
+                selectedGroupTitle = nextGroupTitle,
                 selectedAccountKey = nextAccountKey
             )
         }
@@ -358,6 +390,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleSelection(contactId: Long) {
+        selectAllJob?.cancel()
         _uiState.update { state ->
             val next = if (contactId in state.selectedIds) {
                 state.selectedIds - contactId
@@ -372,23 +405,38 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectAllVisible() {
-        _uiState.update { state ->
-            val visibleIds = state.sections.flatMapTo(LinkedHashSet()) { section ->
-                section.items.map { it.contact.id }
+        selectAllJob?.cancel()
+        val sectionsSnapshot = _uiState.value.sections
+        selectAllJob = viewModelScope.launch {
+            val visibleIds = withContext(Dispatchers.Default) {
+                sectionsSnapshot.flatMapTo(LinkedHashSet()) { section ->
+                    section.items.map { it.contact.id }
+                }
             }
-            state.copy(
-                selectedIds = visibleIds,
-                isMultiSelectActive = visibleIds.isNotEmpty()
-            )
+            _uiState.update { state ->
+                if (state.sections !== sectionsSnapshot) {
+                    state
+                } else {
+                    state.copy(
+                        selectedIds = visibleIds,
+                        isMultiSelectActive = visibleIds.isNotEmpty()
+                    )
+                }
+            }
         }
     }
 
     fun clearSelection() {
+        selectAllJob?.cancel()
         _uiState.update { state ->
-            state.copy(
-                selectedIds = emptySet(),
-                isMultiSelectActive = false
-            )
+            if (state.selectedIds.isEmpty() && !state.isMultiSelectActive) {
+                state
+            } else {
+                state.copy(
+                    selectedIds = emptySet(),
+                    isMultiSelectActive = false
+                )
+            }
         }
     }
 
@@ -428,10 +476,15 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun setSelectedFavorite(favorite: Boolean) {
         val state = _uiState.value
-        val targets = state.allContacts.filter { it.id in state.selectedIds }
-        if (targets.isEmpty()) return
+        val contactsSnapshot = state.allContacts
+        val selectedIdsSnapshot = state.selectedIds
+        if (selectedIdsSnapshot.isEmpty() || contactsSnapshot.isEmpty()) return
 
         viewModelScope.launch {
+            val targets = withContext(Dispatchers.Default) {
+                contactsSnapshot.filter { it.id in selectedIdsSnapshot }
+            }
+            if (targets.isEmpty()) return@launch
             val succeededOriginals = withContext(Dispatchers.IO) {
                 val originals = ArrayList<ContactRecord>(targets.size)
                 for (contact in targets) {
@@ -467,11 +520,16 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteSelectedToTrash() {
         val state = _uiState.value
-        val targets = state.allContacts.filter { it.id in state.selectedIds }
-        if (targets.isEmpty()) return
+        val contactsSnapshot = state.allContacts
+        val selectedIdsSnapshot = state.selectedIds
+        if (selectedIdsSnapshot.isEmpty() || contactsSnapshot.isEmpty()) return
 
         viewModelScope.launch {
             deleteSelectedGuard.runOrSkip {
+                val targets = withContext(Dispatchers.Default) {
+                    contactsSnapshot.filter { it.id in selectedIdsSnapshot }
+                }
+                if (targets.isEmpty()) return@runOrSkip
                 val deleted = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         val removed = ArrayList<ContactRecord>(targets.size)
@@ -520,11 +578,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         removePhoto: Boolean = false
     ) {
         val guardKey = if (contact.id > 0L) contact.id else NEW_CONTACT_GUARD_KEY
+        val contactsSnapshot = _uiState.value.allContacts
         viewModelScope.launch {
             saveContactGuard.runOrSkip(guardKey) {
                 val isCreate = contact.id <= 0L
                 val originalSnapshot = if (!isCreate) {
-                    _uiState.value.allContacts.firstOrNull { it.id == contact.id } ?: contact
+                    withContext(Dispatchers.Default) {
+                        contactsSnapshot.firstOrNull { it.id == contact.id } ?: contact
+                    }
                 } else {
                     null
                 }
@@ -937,16 +998,26 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun exportSelectedContactsToVcf(uri: Uri) {
         val state = _uiState.value
-        val selectedContacts = state.allContacts.filter { it.id in state.selectedIds }
-        if (selectedContacts.isEmpty()) {
+        val contactsSnapshot = state.allContacts
+        val selectedIdsSnapshot = state.selectedIds
+        if (selectedIdsSnapshot.isEmpty() || contactsSnapshot.isEmpty()) {
             postSnackbar(getQuantityStringRes(R.plurals.selected_contacts_count, 0, 0))
             return
         }
-        exportContactsToVcf(
-            uri = uri,
-            contactsSnapshot = selectedContacts,
-            clearSelectionOnSuccess = true
-        )
+        viewModelScope.launch {
+            val selectedContacts = withContext(Dispatchers.Default) {
+                contactsSnapshot.filter { it.id in selectedIdsSnapshot }
+            }
+            if (selectedContacts.isEmpty()) {
+                postSnackbar(getQuantityStringRes(R.plurals.selected_contacts_count, 0, 0))
+                return@launch
+            }
+            exportContactsToVcf(
+                uri = uri,
+                contactsSnapshot = selectedContacts,
+                clearSelectionOnSuccess = true
+            )
+        }
     }
 
     private fun exportContactsToVcf(
@@ -1227,8 +1298,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 _isSimLoading.value = true
                 val result = try {
                     runCatchingCancellable {
-                        SimContactsReader(getApplication<Application>())
-                            .readContacts(existingContacts)
+                        withContext(Dispatchers.IO) {
+                            SimContactsReader(getApplication<Application>())
+                                .readContacts(existingContacts)
+                        }
                     }.getOrElse { error ->
                         SimReadResult.Unavailable(
                             error.message?.takeIf { it.isNotBlank() }
@@ -1363,7 +1436,13 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearSnackbar() {
-        _uiState.update { it.copy(pendingSnackbarMessage = null, snackbarIsUndoable = false) }
+        _uiState.update { state ->
+            if (state.pendingSnackbarMessage == null && !state.snackbarIsUndoable) {
+                state
+            } else {
+                state.copy(pendingSnackbarMessage = null, snackbarIsUndoable = false)
+            }
+        }
     }
 
     private fun recomputeSectionsAsync() {
@@ -1371,8 +1450,8 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         val snapshot = _uiState.value
         val attentionIds = cachedAttentionIds
         filterJob = viewModelScope.launch {
-            val sections = withContext(Dispatchers.Default) {
-                ContactsSearchFilter.buildSections(
+            val computed = withContext(Dispatchers.Default) {
+                val sections = ContactsSearchFilter.buildSections(
                     contacts = snapshot.allContacts,
                     query = snapshot.searchQuery,
                     filter = snapshot.activeFilter,
@@ -1381,13 +1460,28 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     sortByLastName = snapshot.sortByLastName,
                     attentionIds = attentionIds
                 )
-            }
-            _uiState.update { state ->
-                state.copy(
+                ComputedSections(
                     sections = sections,
                     sectionLetters = sections.map(ContactSection::key),
                     visibleCount = sections.sumOf { it.items.size }
                 )
+            }
+            _uiState.update { state ->
+                if (state.allContacts !== snapshot.allContacts ||
+                    state.searchQuery != snapshot.searchQuery ||
+                    state.activeFilter != snapshot.activeFilter ||
+                    state.selectedGroupTitle != snapshot.selectedGroupTitle ||
+                    state.selectedAccountKey != snapshot.selectedAccountKey ||
+                    state.sortByLastName != snapshot.sortByLastName
+                ) {
+                    state
+                } else {
+                    state.copy(
+                        sections = computed.sections,
+                        sectionLetters = computed.sectionLetters,
+                        visibleCount = computed.visibleCount
+                    )
+                }
             }
         }
     }
@@ -1681,13 +1775,25 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         val failed: Int = 0
     )
 
+    private data class ComputedSections(
+        val sections: List<ContactSection>,
+        val sectionLetters: List<String>,
+        val visibleCount: Int
+    )
+
     private data class ComputedContacts(
+        val hasSelectedAccount: Boolean,
+        val effectiveFilter: ContactFilter,
+        val effectiveAccountKey: String?,
+        val validIds: Set<Long>,
         val attentionIds: Set<Long>,
         val hygieneAttentionCount: Int,
         val duplicateClusters: List<DuplicateCluster>,
         val favoritesCount: Int,
         val birthdayCount: Int,
-        val sections: List<ContactSection>
+        val sections: List<ContactSection>,
+        val sectionLetters: List<String>,
+        val visibleCount: Int
     )
 
     private companion object {

@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -59,11 +60,14 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +79,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -91,6 +96,8 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.ContactAccountInfo
@@ -124,6 +131,7 @@ private const val MAX_THUMBNAIL_RAW_BYTES = 4 * 1024 * 1024
 private const val PHOTO_CACHE_MAX_KB = 6 * 1024
 private const val PHOTO_READ_BUFFER_BYTES = 8 * 1024
 private const val BYTES_PER_KB = 1024
+private const val ACTION_COOLDOWN_MS = 650L
 private val HairlineStrokeWidth = 0.5.dp
 
 private class CachedContactThumbnail(
@@ -154,14 +162,21 @@ fun ContactsListScreen(
     onExportSelectedVcf: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
+    val focusManager = LocalFocusManager.current
     val isRu = isRussianLocale()
+    var lastExportTapMs by remember { mutableLongStateOf(0L) }
+    var lastImportTapMs by remember { mutableLongStateOf(0L) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val showSearchAndFilters = uiState.allContacts.isNotEmpty() || uiState.searchQuery.isNotEmpty() || uiState.isLoading || uiState.errorMessage != null
+        val showSearchAndFilters = uiState.allContacts.isNotEmpty() ||
+            uiState.searchQuery.isNotEmpty() ||
+            uiState.activeFilter != ContactFilter.ALL ||
+            uiState.isLoading ||
+            uiState.errorMessage != null
         if (showSearchAndFilters) {
             PharosSearchBar(
                 query = uiState.searchQuery,
@@ -215,8 +230,13 @@ fun ContactsListScreen(
                         description = stringResource(R.string.contacts_empty_desc),
                         actionLabel = if (isRu) "Импортировать" else "Import",
                         onAction = {
-                            haptics.tick()
-                            onOpenTransferHub()
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastImportTapMs >= ACTION_COOLDOWN_MS) {
+                                lastImportTapMs = now
+                                focusManager.clearFocus()
+                                haptics.tick()
+                                onOpenTransferHub()
+                            }
                         },
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -229,6 +249,7 @@ fun ContactsListScreen(
                         description = stringResource(R.string.contacts_no_results_desc),
                         actionLabel = stringResource(R.string.contacts_reset_filters),
                         onAction = {
+                            focusManager.clearFocus()
                             onSearchQueryChange("")
                             onSelectFilter(ContactFilter.ALL, null, null)
                         },
@@ -240,7 +261,10 @@ fun ContactsListScreen(
                     ContactsSectionedList(
                         uiState = uiState,
                         haptics = haptics,
-                        onContactClick = onContactClick,
+                        onContactClick = { contact ->
+                            focusManager.clearFocus()
+                            onContactClick(contact)
+                        },
                         onToggleSelection = onToggleSelection,
                         onCallClick = onCallClick,
                         onSmsClick = onSmsClick
@@ -258,8 +282,13 @@ fun ContactsListScreen(
                 selectedCount = uiState.selectedIds.size,
                 exportLabel = if (isRu) "Экспорт (.vcf)" else "Export (.vcf)",
                 onExportSelectedVcf = {
-                    haptics.confirm()
-                    onExportSelectedVcf()
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastExportTapMs >= ACTION_COOLDOWN_MS) {
+                        lastExportTapMs = now
+                        focusManager.clearFocus()
+                        haptics.confirm()
+                        onExportSelectedVcf()
+                    }
                 }
             )
         }
@@ -332,6 +361,13 @@ private fun ContactFilterChipRow(
 ) {
     var groupsExpanded by remember { mutableStateOf(false) }
     var accountsExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.groups.isEmpty()) {
+        if (uiState.groups.isEmpty()) groupsExpanded = false
+    }
+    LaunchedEffect(uiState.accounts.size <= 1) {
+        if (uiState.accounts.size <= 1) accountsExpanded = false
+    }
 
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = PharosTheme.colors.accentSoft,
@@ -631,9 +667,29 @@ private fun ContactsSectionedList(
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val showRail = uiState.sectionLetters.size >= MIN_LETTERS_FOR_RAIL && !uiState.isMultiSelectActive
     val railEndPadding = if (showRail) AlphabetRailWidth else 0.dp
     var activeRailLetter by remember { mutableStateOf<String?>(null) }
+    var railScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(showRail) {
+        if (!showRail) {
+            activeRailLetter = null
+            railScrollJob?.cancel()
+            railScrollJob = null
+        }
+    }
+
+    LaunchedEffect(listState, focusManager) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { isScrolling ->
+                if (isScrolling) {
+                    focusManager.clearFocus()
+                }
+            }
+    }
 
     val sectionStartIndices = remember(uiState.sections) {
         val map = LinkedHashMap<String, Int>(uiState.sections.size)
@@ -654,7 +710,10 @@ private fun ContactsSectionedList(
             contentPadding = PaddingValues(bottom = PharosSpacing.xxl)
         ) {
             uiState.sections.forEach { section ->
-                stickyHeader(key = "section_${section.key}") {
+                stickyHeader(
+                    key = "section_${section.key}",
+                    contentType = "section_header"
+                ) {
                     SectionLetterHeader(
                         letter = section.key,
                         endPadding = railEndPadding
@@ -663,7 +722,14 @@ private fun ContactsSectionedList(
 
                 itemsIndexed(
                     items = section.items,
-                    key = { _, item -> item.contact.id }
+                    key = { _, item -> item.contact.id },
+                    contentType = { _, item ->
+                        if (!uiState.isMultiSelectActive && !item.primaryPhone.isNullOrBlank()) {
+                            "contact_swipeable"
+                        } else {
+                            "contact_row"
+                        }
+                    }
                 ) { index, item ->
                     val isSelected = item.contact.id in uiState.selectedIds
                     val phone = item.primaryPhone?.takeIf { it.isNotBlank() }
@@ -728,8 +794,11 @@ private fun ContactsSectionedList(
                         activeRailLetter = letter
                         haptics.tick()
                         val targetIndex = sectionStartIndices[letter]
-                        if (targetIndex != null) {
-                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+                        if (targetIndex != null && targetIndex >= 0) {
+                            railScrollJob?.cancel()
+                            railScrollJob = coroutineScope.launch {
+                                listState.scrollToItem(targetIndex)
+                            }
                         }
                     }
                 },
@@ -809,20 +878,39 @@ private fun SwipeableContactRow(
     val currentPhone by rememberUpdatedState(phone)
     val currentOnCall by rememberUpdatedState(onCallClick)
     val currentOnSms by rememberUpdatedState(onSmsClick)
+    var lastActionAtMs by remember { mutableLongStateOf(0L) }
+
+    val guardedCallClick: (String) -> Unit = remember {
+        { targetPhone ->
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
+                lastActionAtMs = now
+                currentOnCall(targetPhone)
+            }
+        }
+    }
 
     val dismissState = rememberSwipeToDismissBoxState(
         initialValue = SwipeToDismissBoxValue.Settled,
         confirmValueChange = { value ->
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
-                    haptics.confirm()
-                    currentOnCall(currentPhone)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
+                        lastActionAtMs = now
+                        haptics.confirm()
+                        currentOnCall(currentPhone)
+                    }
                     false
                 }
 
                 SwipeToDismissBoxValue.EndToStart -> {
-                    haptics.confirm()
-                    currentOnSms(currentPhone)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
+                        lastActionAtMs = now
+                        haptics.confirm()
+                        currentOnSms(currentPhone)
+                    }
                     false
                 }
 
@@ -848,7 +936,7 @@ private fun SwipeableContactRow(
             endPadding = endPadding,
             onClick = onClick,
             onLongClick = onLongClick,
-            onCallClick = onCallClick
+            onCallClick = guardedCallClick
         )
     }
 }
@@ -1086,7 +1174,7 @@ private fun AlphabetFastScrollRail(
     val currentLetters by rememberUpdatedState(letters)
     val currentOnSelect by rememberUpdatedState(onSelectLetter)
     val currentOnRelease by rememberUpdatedState(onRelease)
-    var railHeightPx by remember { mutableStateOf(0) }
+    var railHeightPx by remember { mutableIntStateOf(0) }
 
     Column(
         modifier = modifier
@@ -1094,21 +1182,24 @@ private fun AlphabetFastScrollRail(
             .onSizeChanged { railHeightPx = it.height }
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    selectLetterForY(down.position.y, railHeightPx, currentLetters, currentOnSelect)
-                    down.consume()
+                    try {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        selectLetterForY(down.position.y, railHeightPx, currentLetters, currentOnSelect)
+                        down.consume()
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (change.changedToUpIgnoreConsumed()) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.changedToUpIgnoreConsumed()) {
+                                change.consume()
+                                break
+                            }
+                            selectLetterForY(change.position.y, railHeightPx, currentLetters, currentOnSelect)
                             change.consume()
-                            break
                         }
-                        selectLetterForY(change.position.y, railHeightPx, currentLetters, currentOnSelect)
-                        change.consume()
+                    } finally {
+                        currentOnRelease()
                     }
-                    currentOnRelease()
                 }
             },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1246,12 +1337,14 @@ private fun formatAndHighlightPhone(
 @Composable
 private fun isRussianLocale(): Boolean {
     val configuration = LocalConfiguration.current
-    val locale = if (configuration.locales.isEmpty) {
-        Locale.getDefault()
-    } else {
-        configuration.locales[0]
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
     }
-    return locale.language.equals("ru", ignoreCase = true)
 }
 
 @Composable

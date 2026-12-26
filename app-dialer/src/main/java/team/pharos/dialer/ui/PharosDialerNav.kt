@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -85,6 +86,7 @@ import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosOverlayHost
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
@@ -95,9 +97,9 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.dialer.BuildConfig
 import team.pharos.dialer.R
-import team.pharos.dialer.data.CallDirection
 import team.pharos.dialer.data.CallLogFilter
 import team.pharos.dialer.data.CallRecordingEntity
 import team.pharos.dialer.data.DialerSyncController
@@ -140,6 +142,15 @@ private val DIALER_RUNTIME_PERMISSIONS = arrayOf(
     Manifest.permission.CALL_PHONE,
     Manifest.permission.READ_PHONE_STATE
 )
+
+private enum class DialerOverlay {
+    HELP_GUIDE,
+    BLOCKLIST,
+    DIAGNOSTIC,
+    RECORDING_RULES,
+    CLOUD_SYNC,
+    AUDIT_LOG
+}
 
 private fun tabFromId(id: String): PharosDialerTab =
     PharosDialerTab.entries.firstOrNull { it.name == id } ?: PharosDialerTab.KEYPAD
@@ -246,13 +257,24 @@ fun PharosDialerApp(
             ?: stateFilterPhone?.takeIf { it != dismissedStateFilterPhone }
     }
 
-    val visibleRecordings = remember(recordings, effectiveRecordingsFilterPhone) {
+    val filteredRecordings by produceState(
+        initialValue = emptyList<CallRecordingEntity>(),
+        key1 = recordings,
+        key2 = effectiveRecordingsFilterPhone
+    ) {
         val target = effectiveRecordingsFilterPhone.orEmpty()
-        if (target.isEmpty()) {
-            recordings
+        value = if (target.isEmpty()) {
+            emptyList()
         } else {
-            filterRecordingsByPhone(recordings, target)
+            withContext(Dispatchers.Default) {
+                filterRecordingsByPhone(recordings, target)
+            }
         }
+    }
+    val visibleRecordings = if (effectiveRecordingsFilterPhone.isNullOrEmpty()) {
+        recordings
+    } else {
+        filteredRecordings
     }
 
     DisposableEffect(Unit) {
@@ -573,448 +595,461 @@ fun PharosDialerApp(
         scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
     }
 
-    when {
-        showAuditLog -> {
-            BackHandler { showAuditLog = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                NetworkAuditLogScreen(
-                    entries = auditEntries,
-                    onBack = { showAuditLog = false },
-                    onClearLog = { viewModel.clearAuditLog() }
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
-            }
-        }
+    val topOverlay = when {
+        showAuditLog -> DialerOverlay.AUDIT_LOG
+        showCloudSync -> DialerOverlay.CLOUD_SYNC
+        showRecordingRules -> DialerOverlay.RECORDING_RULES
+        showDiagnostic -> DialerOverlay.DIAGNOSTIC
+        showBlocklist -> DialerOverlay.BLOCKLIST
+        showHelpGuide -> DialerOverlay.HELP_GUIDE
+        else -> null
+    }
+    val hasOverlay = topOverlay != null
 
-        showCloudSync -> {
-            BackHandler { showCloudSync = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                SyncSetupScreen(
-                    state = syncSetupState,
-                    onBack = { showCloudSync = false },
-                    onConnectGoogleDrive = {
+    Box(modifier = Modifier.fillMaxSize()) {
+        PharosScaffold(
+            topBar = {
+                DialerTopBar(
+                    activeTab = uiState.activeTab,
+                    appName = appName,
+                    isDefaultDialer = uiState.isDefaultDialer,
+                    onSetDefaultDialer = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
-                    },
-                    onConnectYandexDisk = {
-                        haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
-                    },
-                    onOpenWebDavSetup = {
-                        haptics.tick()
-                        if (viewModel.syncController.isOfflineFlavor) {
-                            viewModel.showOAuthNotConfiguredMessage()
-                        } else {
-                            webDavTestState = WebDavTestState.Idle
-                            showWebDavDialog = true
-                        }
-                    },
-                    onPickSafFolder = {
-                        haptics.tick()
-                        launchSafFolderPicker()
-                    },
-                    onDisconnect = {
-                        haptics.warning()
-                        syncPassphrase?.fill('\u0000')
-                        syncPassphrase = null
-                        viewModel.disconnectSync()
-                    },
-                    onSyncNow = {
-                        haptics.tick()
-                        if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
-                            launchSafFolderPicker()
-                        } else {
-                            val currentPassphrase = syncPassphrase
-                            if (currentPassphrase == null || currentPassphrase.isEmpty()) {
-                                syncAfterPassphrase = true
-                                showPassphraseDialog = true
-                            } else {
-                                viewModel.syncNowWithSaf(currentPassphrase.copyOf())
-                            }
-                        }
-                    },
-                    onSetupPassphrase = {
-                        haptics.tick()
-                        syncAfterPassphrase = false
-                        showPassphraseDialog = true
-                    },
-                    onToggleWifiOnly = viewModel::toggleWifiOnly,
-                    onToggleChargingOnly = viewModel::toggleChargingOnly,
-                    onOpenConflicts = {
-                        haptics.tick()
-                        showConflictsSheet = true
-                    },
-                    onOpenAuditLog = {
-                        haptics.tick()
-                        showAuditLog = true
+                        requestDefaultDialer()
                     }
                 )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
+            },
+            snackbarHost = {
+                if (!hasOverlay) {
+                    SnackbarHost(hostState = snackbarHostState)
+                }
+            },
+            navItems = navItems,
+            selectedNavId = uiState.activeTab.name,
+            onNavSelect = { nextId ->
+                val nextTab = tabFromId(nextId)
+                if (nextTab != uiState.activeTab) {
+                    haptics.tick()
+                    if (uiState.activeTab == PharosDialerTab.RECORDINGS) {
+                        recordingsFilterPhone = null
+                    }
+                    viewModel.selectTab(nextTab)
+                    if (nextTab == PharosDialerTab.RECENTS && hasUnreadMissedOrRejected(uiState)) {
+                        viewModel.markMissedRead()
+                    }
+                }
             }
-        }
-
-        showRecordingRules -> {
-            BackHandler { showRecordingRules = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                RecordingRulesScreen(
-                    mode = recordingConfig.autoRecordMode,
-                    rules = recordingRules,
-                    onModeChange = { nextMode ->
-                        viewModel.updateRecordingConfig(recordingConfig.copy(autoRecordMode = nextMode))
-                    },
-                    onAddRule = { phoneNumber, label ->
-                        val trimmedNumber = phoneNumber.trim()
-                        if (trimmedNumber.isNotEmpty()) {
-                            val action = if (recordingConfig.autoRecordMode == AutoRecordMode.EXCEPT_DENYLIST) {
-                                RECORDING_RULE_ACTION_DENY
-                            } else {
-                                RECORDING_RULE_ACTION_ALLOW
+        ) { innerPadding ->
+            PharosTabContainer(
+                selectedTab = uiState.activeTab,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) { tab ->
+                when (tab) {
+                    PharosDialerTab.KEYPAD -> {
+                        KeypadScreen(
+                            uiState = uiState,
+                            onAppendDigit = { digit ->
+                                haptics.dialKey()
+                                viewModel.appendDigit(digit)
+                            },
+                            onBackspace = {
+                                haptics.tick()
+                                viewModel.backspaceDigit()
+                            },
+                            onClearInput = {
+                                haptics.tick()
+                                viewModel.clearDialInput()
+                            },
+                            onLongPressSpeedDial = { slot ->
+                                haptics.confirm()
+                                viewModel.triggerSpeedDial(slot)
+                            },
+                            onCallClick = { number ->
+                                haptics.confirm()
+                                viewModel.placeCall(number)
+                            },
+                            onSelectSimIndex = { index ->
+                                haptics.tick()
+                                viewModel.selectSimIndex(index)
+                            },
+                            onSmsClick = { number -> openSms(context, number) },
+                            onAddContactClick = { number -> openAddContact(context, number) },
+                            onOpenSpeedDial = {
+                                haptics.tick()
+                                showSpeedDialSheet = true
                             }
-                            val normalizedNumber = PhoneNormalizer.normalize(trimmedNumber) ?: trimmedNumber
-                            val cleanLabel = label?.trim().orEmpty().take(MAX_RECORDING_RULE_LABEL_LENGTH)
-                            scope.launch(Dispatchers.IO) {
-                                val existing = dialerDao.getAllRecordingRules().firstOrNull { rule ->
-                                    rule.action.equals(action, ignoreCase = true) &&
-                                        (PhoneNormalizer.normalize(rule.targetNumber) ?: rule.targetNumber) == normalizedNumber
+                        )
+                    }
+
+                    PharosDialerTab.RECENTS -> {
+                        RecentsScreen(
+                            uiState = uiState,
+                            onSelectFilter = { filter ->
+                                haptics.tick()
+                                viewModel.selectCallLogFilter(filter)
+                                if (filter == CallLogFilter.MISSED && hasUnreadMissedOrRejected(uiState)) {
+                                    viewModel.markMissedRead()
                                 }
-                                if (existing == null) {
-                                    dialerDao.upsertRecordingRule(
-                                        RecordingRuleEntity(
-                                            targetNumber = normalizedNumber,
-                                            action = action,
-                                            label = cleanLabel
+                            },
+                            onQueryChange = viewModel::onCallLogQueryChange,
+                            onCallClick = { number, simOverride ->
+                                haptics.confirm()
+                                viewModel.placeCall(number, simOverride)
+                            },
+                            onSmsClick = { number -> openSms(context, number) },
+                            onAddContactClick = { number -> openAddContact(context, number) },
+                            onBlockNumberClick = { number, label ->
+                                haptics.warning()
+                                viewModel.blockNumber(number, label)
+                            },
+                            onDeleteGroup = { entryIds ->
+                                haptics.warning()
+                                viewModel.deleteCallLogGroup(entryIds)
+                            },
+                            onRequestPermissions = requestRuntimePermissions,
+                            onOpenRecording = { recordingId ->
+                                haptics.tick()
+                                if (recordings.any { it.id == recordingId }) {
+                                    activePlayerRecordingId = recordingId
+                                } else {
+                                    viewModel.selectTab(PharosDialerTab.RECORDINGS)
+                                }
+                            },
+                            recordings = recordings,
+                            onMarkMissedRead = viewModel::markMissedRead,
+                            onCreateNoteClick = { title, body, number ->
+                                haptics.tick()
+                                val opened = PharosInteropRouter.createNote(
+                                    context,
+                                    title = title,
+                                    body = body,
+                                    tags = "call",
+                                    label = "Call note",
+                                    contactRef = number.takeIf { it.isNotBlank() }
+                                )
+                                if (!opened) {
+                                    showNotice(
+                                        navLocalized(
+                                            "Установите Pharos Notes, чтобы создавать заметки о звонках",
+                                            "Install Pharos Notes to create call notes"
                                         )
                                     )
-                                } else if (existing.label != cleanLabel) {
-                                    dialerDao.upsertRecordingRule(existing.copy(label = cleanLabel))
                                 }
                             }
-                        }
-                    },
-                    onDeleteRule = { ruleId ->
-                        if (ruleId > 0L) {
-                            scope.launch(Dispatchers.IO) {
-                                dialerDao.deleteRecordingRule(ruleId)
-                            }
-                        }
-                    },
-                    onBack = { showRecordingRules = false }
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
-            }
-        }
-
-        showDiagnostic -> {
-            BackHandler { showDiagnostic = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                RecordingDiagnosticScreen(
-                    config = recordingConfig,
-                    onUpdateConfig = viewModel::updateRecordingConfig,
-                    onBack = { showDiagnostic = false }
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
-            }
-        }
-
-        showBlocklist -> {
-            BackHandler { showBlocklist = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                BlocklistScreen(
-                    rules = blocklistRules,
-                    blockHiddenNumbers = blockHiddenNumbers,
-                    onBack = { showBlocklist = false },
-                    onToggleBlockHidden = { enabled ->
-                        viewModel.setBlockHiddenNumbers(enabled)
-                    },
-                    onAddRule = { pattern, matchType, label, isAllowlist ->
-                        viewModel.addBlocklistRule(pattern, matchType, label, isAllowlist)
-                    },
-                    onDeleteRule = { id ->
-                        viewModel.deleteBlocklistRule(id)
-                    },
-                    onExportRules = {
-                        launchExportBlocklist()
-                    },
-                    onImportRules = {
-                        launchImportBlocklist()
+                        )
                     }
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                )
+
+                    PharosDialerTab.RECORDINGS -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            val activePhoneFilter = effectiveRecordingsFilterPhone
+                            if (activePhoneFilter != null) {
+                                ActivePhoneFilterBanner(
+                                    phone = activePhoneFilter,
+                                    isRu = isRu,
+                                    onClear = {
+                                        haptics.tick()
+                                        recordingsFilterPhone = null
+                                        dismissedStateFilterPhone = stateFilterPhone
+                                    }
+                                )
+                            }
+                            RecordingsScreen(
+                                recordings = visibleRecordings,
+                                onOpenRecording = { recording ->
+                                    haptics.tick()
+                                    activePlayerRecordingId = recording.id
+                                },
+                                onToggleStar = { recording ->
+                                    viewModel.toggleRecordingStar(recording)
+                                },
+                                onDeleteRecording = { recording ->
+                                    if (activePlayerRecordingId == recording.id) {
+                                        activePlayerRecordingId = null
+                                    }
+                                    viewModel.deleteRecording(recording)
+                                },
+                                onOpenDiagnostic = {
+                                    haptics.tick()
+                                    showDiagnostic = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    PharosDialerTab.SETTINGS -> {
+                        DialerSettingsScreen(
+                            editionLabel = editionLabel,
+                            versionName = BuildConfig.VERSION_NAME,
+                            isDefaultDialer = uiState.isDefaultDialer,
+                            simAccounts = uiState.simAccounts,
+                            selectedSimIndex = uiState.selectedSimIndex,
+                            onSelectSimIndex = viewModel::selectSimIndex,
+                            recordingConfig = recordingConfig,
+                            recordingRulesCount = recordingRules.size,
+                            blocklistCount = blocklistRules.size,
+                            speedDialCount = uiState.speedDials.size,
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
+                            hapticsEnabled = hapticsEnabled,
+                            onHapticsEnabledChange = onHapticsEnabledChange,
+                            onRequestDefaultDialer = requestDefaultDialer,
+                            onOpenDiagnostic = { showDiagnostic = true },
+                            onOpenRecordingRules = { showRecordingRules = true },
+                            onOpenBlocklist = { showBlocklist = true },
+                            onOpenSpeedDial = { showSpeedDialSheet = true },
+                            onOpenCloudSync = {
+                                viewModel.refreshSyncSetupState()
+                                showCloudSync = true
+                            },
+                            onOpenAuditLog = { showAuditLog = true },
+                            onOpenHelpGuide = { showHelpGuide = true },
+                            isOfflineEdition = isOfflineFlavor,
+                            updateIntervalDays = updateIntervalDays,
+                            updateLastCheckedMillis = updateLastCheckedMillis,
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateStatusMessage = updateStatusMessage,
+                            onUpdateIntervalChange = { days ->
+                                updatePreferences.setIntervalDays(days)
+                                updateIntervalDays = updatePreferences.getIntervalDays()
+                            },
+                            onCheckUpdateNow = {
+                                if (isOfflineFlavor) {
+                                    updateStatusMessage = updateOfflineDisabledMsg
+                                } else if (!isCheckingUpdate) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        try {
+                                            val outcome = withContext(Dispatchers.IO) {
+                                                val result = updateChecker.checkForUpdate()
+                                                if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                    updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                }
+                                                result
+                                            }
+                                            latestHandleUpdateOutcome(outcome, true)
+                                        } finally {
+                                            isCheckingUpdate = false
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenReleasesPage = {
+                                openLinkWithFallback(PHAROS_DIALER_RELEASES_URL)
+                            },
+                            onOpenSupportUrl = { openLinkWithFallback(SupportLinks.DONATION_URL) },
+                            onOpenAbout = { showAboutSheet = true },
+                            showSupportBanner = showSupportBanner,
+                            onSupportBannerLater = viewModel::onSupportBannerLater,
+                            onSupportBannerDismissForever = viewModel::onSupportBannerDismissForever
+                        )
+                    }
+                }
             }
         }
 
-        showHelpGuide -> {
-            BackHandler { showHelpGuide = false }
+        PharosOverlayHost(
+            visible = showHelpGuide,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.HELP_GUIDE) {
+                showHelpGuide = false
+            }
             DialerHelpGuideScreen(
                 onBack = { showHelpGuide = false }
             )
         }
 
-        else -> {
-            PharosScaffold(
-                topBar = {
-                    DialerTopBar(
-                        activeTab = uiState.activeTab,
-                        appName = appName,
-                        isDefaultDialer = uiState.isDefaultDialer,
-                        onSetDefaultDialer = {
-                            haptics.tick()
-                            requestDefaultDialer()
-                        }
-                    )
+        PharosOverlayHost(
+            visible = showBlocklist,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.BLOCKLIST) {
+                showBlocklist = false
+            }
+            BlocklistScreen(
+                rules = blocklistRules,
+                blockHiddenNumbers = blockHiddenNumbers,
+                onBack = { showBlocklist = false },
+                onToggleBlockHidden = { enabled ->
+                    viewModel.setBlockHiddenNumbers(enabled)
                 },
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                navItems = navItems,
-                selectedNavId = uiState.activeTab.name,
-                onNavSelect = { nextId ->
-                    val nextTab = tabFromId(nextId)
-                    if (nextTab != uiState.activeTab) {
-                        haptics.tick()
-                        if (uiState.activeTab == PharosDialerTab.RECORDINGS) {
-                            recordingsFilterPhone = null
-                        }
-                        viewModel.selectTab(nextTab)
-                        if (nextTab == PharosDialerTab.RECENTS && hasUnreadMissedOrRejected(uiState)) {
-                            viewModel.markMissedRead()
-                        }
-                    }
+                onAddRule = { pattern, matchType, label, isAllowlist ->
+                    viewModel.addBlocklistRule(pattern, matchType, label, isAllowlist)
+                },
+                onDeleteRule = { id ->
+                    viewModel.deleteBlocklistRule(id)
+                },
+                onExportRules = {
+                    launchExportBlocklist()
+                },
+                onImportRules = {
+                    launchImportBlocklist()
                 }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    when (uiState.activeTab) {
-                        PharosDialerTab.KEYPAD -> {
-                            KeypadScreen(
-                                uiState = uiState,
-                                onAppendDigit = { digit ->
-                                    haptics.dialKey()
-                                    viewModel.appendDigit(digit)
-                                },
-                                onBackspace = {
-                                    haptics.tick()
-                                    viewModel.backspaceDigit()
-                                },
-                                onClearInput = {
-                                    haptics.tick()
-                                    viewModel.clearDialInput()
-                                },
-                                onLongPressSpeedDial = { slot ->
-                                    haptics.confirm()
-                                    viewModel.triggerSpeedDial(slot)
-                                },
-                                onCallClick = { number ->
-                                    haptics.confirm()
-                                    viewModel.placeCall(number)
-                                },
-                                onSelectSimIndex = { index ->
-                                    haptics.tick()
-                                    viewModel.selectSimIndex(index)
-                                },
-                                onSmsClick = { number -> openSms(context, number) },
-                                onAddContactClick = { number -> openAddContact(context, number) },
-                                onOpenSpeedDial = {
-                                    haptics.tick()
-                                    showSpeedDialSheet = true
-                                }
-                            )
-                        }
+            )
+        }
 
-                        PharosDialerTab.RECENTS -> {
-                            RecentsScreen(
-                                uiState = uiState,
-                                onSelectFilter = { filter ->
-                                    haptics.tick()
-                                    viewModel.selectCallLogFilter(filter)
-                                    if (filter == CallLogFilter.MISSED && hasUnreadMissedOrRejected(uiState)) {
-                                        viewModel.markMissedRead()
-                                    }
-                                },
-                                onQueryChange = viewModel::onCallLogQueryChange,
-                                onCallClick = { number, simOverride ->
-                                    haptics.confirm()
-                                    viewModel.placeCall(number, simOverride)
-                                },
-                                onSmsClick = { number -> openSms(context, number) },
-                                onAddContactClick = { number -> openAddContact(context, number) },
-                                onBlockNumberClick = { number, label ->
-                                    haptics.warning()
-                                    viewModel.blockNumber(number, label)
-                                },
-                                onDeleteGroup = { entryIds ->
-                                    haptics.warning()
-                                    viewModel.deleteCallLogGroup(entryIds)
-                                },
-                                onRequestPermissions = requestRuntimePermissions,
-                                onOpenRecording = { recordingId ->
-                                    haptics.tick()
-                                    if (recordings.any { it.id == recordingId }) {
-                                        activePlayerRecordingId = recordingId
-                                    } else {
-                                        viewModel.selectTab(PharosDialerTab.RECORDINGS)
-                                    }
-                                },
-                                recordings = recordings,
-                                onMarkMissedRead = viewModel::markMissedRead,
-                                onCreateNoteClick = { title, body, number ->
-                                    haptics.tick()
-                                    val opened = PharosInteropRouter.createNote(
-                                        context,
-                                        title = title,
-                                        body = body,
-                                        tags = "call",
-                                        label = "Call note",
-                                        contactRef = number.takeIf { it.isNotBlank() }
-                                    )
-                                    if (!opened) {
-                                        showNotice(
-                                            navLocalized(
-                                                "Установите Pharos Notes, чтобы создавать заметки о звонках",
-                                                "Install Pharos Notes to create call notes"
-                                            )
-                                        )
-                                    }
-                                }
-                            )
-                        }
+        PharosOverlayHost(
+            visible = showDiagnostic,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.DIAGNOSTIC) {
+                showDiagnostic = false
+            }
+            RecordingDiagnosticScreen(
+                config = recordingConfig,
+                onUpdateConfig = viewModel::updateRecordingConfig,
+                onBack = { showDiagnostic = false }
+            )
+        }
 
-                        PharosDialerTab.RECORDINGS -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                val activePhoneFilter = effectiveRecordingsFilterPhone
-                                if (activePhoneFilter != null) {
-                                    ActivePhoneFilterBanner(
-                                        phone = activePhoneFilter,
-                                        isRu = isRu,
-                                        onClear = {
-                                            haptics.tick()
-                                            recordingsFilterPhone = null
-                                            dismissedStateFilterPhone = stateFilterPhone
-                                        }
+        PharosOverlayHost(
+            visible = showRecordingRules,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.RECORDING_RULES) {
+                showRecordingRules = false
+            }
+            RecordingRulesScreen(
+                mode = recordingConfig.autoRecordMode,
+                rules = recordingRules,
+                onModeChange = { nextMode ->
+                    viewModel.updateRecordingConfig(recordingConfig.copy(autoRecordMode = nextMode))
+                },
+                onAddRule = { phoneNumber, label ->
+                    val trimmedNumber = phoneNumber.trim()
+                    if (trimmedNumber.isNotEmpty()) {
+                        val action = if (recordingConfig.autoRecordMode == AutoRecordMode.EXCEPT_DENYLIST) {
+                            RECORDING_RULE_ACTION_DENY
+                        } else {
+                            RECORDING_RULE_ACTION_ALLOW
+                        }
+                        val normalizedNumber = PhoneNormalizer.normalize(trimmedNumber) ?: trimmedNumber
+                        val cleanLabel = label?.trim().orEmpty().take(MAX_RECORDING_RULE_LABEL_LENGTH)
+                        scope.launch(Dispatchers.IO) {
+                            val existing = dialerDao.getAllRecordingRules().firstOrNull { rule ->
+                                rule.action.equals(action, ignoreCase = true) &&
+                                    (PhoneNormalizer.normalize(rule.targetNumber) ?: rule.targetNumber) == normalizedNumber
+                            }
+                            if (existing == null) {
+                                dialerDao.upsertRecordingRule(
+                                    RecordingRuleEntity(
+                                        targetNumber = normalizedNumber,
+                                        action = action,
+                                        label = cleanLabel
                                     )
-                                }
-                                RecordingsScreen(
-                                    recordings = visibleRecordings,
-                                    onOpenRecording = { recording ->
-                                        haptics.tick()
-                                        activePlayerRecordingId = recording.id
-                                    },
-                                    onToggleStar = { recording ->
-                                        viewModel.toggleRecordingStar(recording)
-                                    },
-                                    onDeleteRecording = { recording ->
-                                        if (activePlayerRecordingId == recording.id) {
-                                            activePlayerRecordingId = null
-                                        }
-                                        viewModel.deleteRecording(recording)
-                                    },
-                                    onOpenDiagnostic = {
-                                        haptics.tick()
-                                        showDiagnostic = true
-                                    },
-                                    modifier = Modifier.weight(1f)
                                 )
+                            } else if (existing.label != cleanLabel) {
+                                dialerDao.upsertRecordingRule(existing.copy(label = cleanLabel))
                             }
                         }
-
-                        PharosDialerTab.SETTINGS -> {
-                            DialerSettingsScreen(
-                                editionLabel = editionLabel,
-                                versionName = BuildConfig.VERSION_NAME,
-                                isDefaultDialer = uiState.isDefaultDialer,
-                                simAccounts = uiState.simAccounts,
-                                selectedSimIndex = uiState.selectedSimIndex,
-                                onSelectSimIndex = viewModel::selectSimIndex,
-                                recordingConfig = recordingConfig,
-                                recordingRulesCount = recordingRules.size,
-                                blocklistCount = blocklistRules.size,
-                                speedDialCount = uiState.speedDials.size,
-                                themeMode = themeMode,
-                                onThemeModeChange = onThemeModeChange,
-                                dynamicColor = dynamicColor,
-                                onDynamicColorChange = onDynamicColorChange,
-                                hapticsEnabled = hapticsEnabled,
-                                onHapticsEnabledChange = onHapticsEnabledChange,
-                                onRequestDefaultDialer = requestDefaultDialer,
-                                onOpenDiagnostic = { showDiagnostic = true },
-                                onOpenRecordingRules = { showRecordingRules = true },
-                                onOpenBlocklist = { showBlocklist = true },
-                                onOpenSpeedDial = { showSpeedDialSheet = true },
-                                onOpenCloudSync = {
-                                    viewModel.refreshSyncSetupState()
-                                    showCloudSync = true
-                                },
-                                onOpenAuditLog = { showAuditLog = true },
-                                onOpenHelpGuide = { showHelpGuide = true },
-                                isOfflineEdition = isOfflineFlavor,
-                                updateIntervalDays = updateIntervalDays,
-                                updateLastCheckedMillis = updateLastCheckedMillis,
-                                isCheckingUpdate = isCheckingUpdate,
-                                updateStatusMessage = updateStatusMessage,
-                                onUpdateIntervalChange = { days ->
-                                    updatePreferences.setIntervalDays(days)
-                                    updateIntervalDays = updatePreferences.getIntervalDays()
-                                },
-                                onCheckUpdateNow = {
-                                    if (isOfflineFlavor) {
-                                        updateStatusMessage = updateOfflineDisabledMsg
-                                    } else if (!isCheckingUpdate) {
-                                        scope.launch {
-                                            isCheckingUpdate = true
-                                            try {
-                                                val outcome = withContext(Dispatchers.IO) {
-                                                    val result = updateChecker.checkForUpdate()
-                                                    if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
-                                                        updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
-                                                    }
-                                                    result
-                                                }
-                                                latestHandleUpdateOutcome(outcome, true)
-                                            } finally {
-                                                isCheckingUpdate = false
-                                            }
-                                        }
-                                    }
-                                },
-                                onOpenReleasesPage = {
-                                    openLinkWithFallback(PHAROS_DIALER_RELEASES_URL)
-                                },
-                                onOpenSupportUrl = { openLinkWithFallback(SupportLinks.DONATION_URL) },
-                                onOpenAbout = { showAboutSheet = true },
-                                showSupportBanner = showSupportBanner,
-                                onSupportBannerLater = viewModel::onSupportBannerLater,
-                                onSupportBannerDismissForever = viewModel::onSupportBannerDismissForever
-                            )
+                    }
+                },
+                onDeleteRule = { ruleId ->
+                    if (ruleId > 0L) {
+                        scope.launch(Dispatchers.IO) {
+                            dialerDao.deleteRecordingRule(ruleId)
                         }
                     }
-                }
+                },
+                onBack = { showRecordingRules = false }
+            )
+        }
+
+        PharosOverlayHost(
+            visible = showCloudSync,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.CLOUD_SYNC) {
+                showCloudSync = false
             }
+            SyncSetupScreen(
+                state = syncSetupState,
+                onBack = { showCloudSync = false },
+                onConnectGoogleDrive = {
+                    haptics.tick()
+                    viewModel.showOAuthNotConfiguredMessage()
+                },
+                onConnectYandexDisk = {
+                    haptics.tick()
+                    viewModel.showOAuthNotConfiguredMessage()
+                },
+                onOpenWebDavSetup = {
+                    haptics.tick()
+                    if (viewModel.syncController.isOfflineFlavor) {
+                        viewModel.showOAuthNotConfiguredMessage()
+                    } else {
+                        webDavTestState = WebDavTestState.Idle
+                        showWebDavDialog = true
+                    }
+                },
+                onPickSafFolder = {
+                    haptics.tick()
+                    launchSafFolderPicker()
+                },
+                onDisconnect = {
+                    haptics.warning()
+                    syncPassphrase?.fill('\u0000')
+                    syncPassphrase = null
+                    viewModel.disconnectSync()
+                },
+                onSyncNow = {
+                    haptics.tick()
+                    if (syncSetupState.activeProvider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
+                        launchSafFolderPicker()
+                    } else {
+                        val currentPassphrase = syncPassphrase
+                        if (currentPassphrase == null || currentPassphrase.isEmpty()) {
+                            syncAfterPassphrase = true
+                            showPassphraseDialog = true
+                        } else {
+                            viewModel.syncNowWithSaf(currentPassphrase.copyOf())
+                        }
+                    }
+                },
+                onSetupPassphrase = {
+                    haptics.tick()
+                    syncAfterPassphrase = false
+                    showPassphraseDialog = true
+                },
+                onToggleWifiOnly = viewModel::toggleWifiOnly,
+                onToggleChargingOnly = viewModel::toggleChargingOnly,
+                onOpenConflicts = {
+                    haptics.tick()
+                    showConflictsSheet = true
+                },
+                onOpenAuditLog = {
+                    haptics.tick()
+                    showAuditLog = true
+                }
+            )
+        }
+
+        PharosOverlayHost(
+            visible = showAuditLog,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            BackHandler(enabled = topOverlay == DialerOverlay.AUDIT_LOG) {
+                showAuditLog = false
+            }
+            NetworkAuditLogScreen(
+                entries = auditEntries,
+                onBack = { showAuditLog = false },
+                onClearLog = { viewModel.clearAuditLog() }
+            )
+        }
+
+        if (hasOverlay) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
         }
     }
 
@@ -1427,10 +1462,7 @@ private fun filterRecordingsByPhone(
 }
 
 private fun hasUnreadMissedOrRejected(state: DialerUiState): Boolean =
-    state.missedCount > 0 || state.callLog.any { entry ->
-        (entry.direction == CallDirection.MISSED || entry.direction == CallDirection.REJECTED) &&
-            !entry.isRead
-    }
+    state.missedCount > 0 || state.unreadRejectedCount > 0
 
 private fun validateGitHubReleaseUrl(rawUrl: String): String? {
     val trimmed = rawUrl.trim()

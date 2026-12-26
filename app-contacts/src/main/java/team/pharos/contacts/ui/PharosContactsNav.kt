@@ -57,7 +57,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,7 +98,9 @@ import team.pharos.contacts.core.VCardSerializer
 import team.pharos.contacts.data.ContactActionsHelper
 import team.pharos.contacts.data.ContactsSyncController
 import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosOverlayHost
 import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosStateOverlayHost
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosUpdateChangelogDialog
@@ -108,6 +109,7 @@ import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosInteropRouter
@@ -136,6 +138,11 @@ private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosContacts/"
 private val CONTACTS_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
     Manifest.permission.WRITE_CONTACTS
+)
+
+private data class EditorOverlayState(
+    val sessionKey: Long,
+    val initialContact: ContactRecord?
 )
 
 private fun tabFromId(id: String): PharosContactsTab =
@@ -245,14 +252,26 @@ fun PharosContactsApp(
         }
     }
 
-    val detailContact = detailContactId?.let { targetId ->
-        uiState.allContacts.firstOrNull { it.id == targetId }
-    }
-    val activeEditingContact = editingContact
-        ?: editingContactId?.let { targetId ->
+    val detailContact = remember(detailContactId, uiState.allContacts) {
+        detailContactId?.let { targetId ->
             uiState.allContacts.firstOrNull { it.id == targetId }
         }
+    }
+    val activeEditingContact = remember(editingContact, editingContactId, uiState.allContacts) {
+        editingContact
+            ?: editingContactId?.let { targetId ->
+                uiState.allContacts.firstOrNull { it.id == targetId }
+            }
+    }
     val isEditorOpen = isCreatingContact || editingContactId != null
+    val editorOverlayState = if (isEditorOpen && (isCreatingContact || activeEditingContact != null)) {
+        EditorOverlayState(
+            sessionKey = editorSessionKey,
+            initialContact = if (isCreatingContact) editorPrefillContact else activeEditingContact
+        )
+    } else {
+        null
+    }
 
     val latestHasRequested by rememberUpdatedState(hasRequestedPermission)
     val latestAllContacts by rememberUpdatedState(uiState.allContacts)
@@ -702,30 +721,45 @@ fun PharosContactsApp(
         viewModel.clearSnackbar()
     }
 
-    val navItems = listOf(
-        PharosNavItem(
-            id = PharosContactsTab.CONTACTS.name,
-            label = stringResource(R.string.tab_contacts),
-            icon = Icons.Rounded.Contacts
-        ),
-        PharosNavItem(
-            id = PharosContactsTab.HYGIENE.name,
-            label = stringResource(R.string.tab_hygiene),
-            icon = Icons.Rounded.CleaningServices,
-            badgeCount = uiState.hygieneAttentionCount + uiState.duplicateClusterCount
-        ),
-        PharosNavItem(
-            id = PharosContactsTab.BIRTHDAYS.name,
-            label = stringResource(R.string.tab_birthdays),
-            icon = Icons.Rounded.Cake,
-            badgeCount = uiState.birthdayCount
-        ),
-        PharosNavItem(
-            id = PharosContactsTab.SETTINGS.name,
-            label = stringResource(R.string.tab_settings),
-            icon = Icons.Rounded.Settings
+    val tabContactsLabel = stringResource(R.string.tab_contacts)
+    val tabHygieneLabel = stringResource(R.string.tab_hygiene)
+    val tabBirthdaysLabel = stringResource(R.string.tab_birthdays)
+    val tabSettingsLabel = stringResource(R.string.tab_settings)
+    val hygieneBadgeCount = uiState.hygieneAttentionCount + uiState.duplicateClusterCount
+    val birthdayBadgeCount = uiState.birthdayCount
+    val navItems = remember(
+        tabContactsLabel,
+        tabHygieneLabel,
+        tabBirthdaysLabel,
+        tabSettingsLabel,
+        hygieneBadgeCount,
+        birthdayBadgeCount
+    ) {
+        listOf(
+            PharosNavItem(
+                id = PharosContactsTab.CONTACTS.name,
+                label = tabContactsLabel,
+                icon = Icons.Rounded.Contacts
+            ),
+            PharosNavItem(
+                id = PharosContactsTab.HYGIENE.name,
+                label = tabHygieneLabel,
+                icon = Icons.Rounded.CleaningServices,
+                badgeCount = hygieneBadgeCount
+            ),
+            PharosNavItem(
+                id = PharosContactsTab.BIRTHDAYS.name,
+                label = tabBirthdaysLabel,
+                icon = Icons.Rounded.Cake,
+                badgeCount = birthdayBadgeCount
+            ),
+            PharosNavItem(
+                id = PharosContactsTab.SETTINGS.name,
+                label = tabSettingsLabel,
+                icon = Icons.Rounded.Settings
+            )
         )
-    )
+    }
 
     val appName = stringResource(R.string.app_name)
     val editionLabel = stringResource(
@@ -806,12 +840,13 @@ fun PharosContactsApp(
                 }
             }
         ) { innerPadding ->
-            Box(
+            PharosTabContainer(
+                selectedTab = selectedTab,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-            ) {
-                when (selectedTab) {
+            ) { tab ->
+                when (tab) {
                     PharosContactsTab.CONTACTS -> {
                         if (!isPermissionGranted) {
                             ContactsPermissionScreen(
@@ -977,7 +1012,7 @@ fun PharosContactsApp(
             }
         }
 
-        if (showDuplicates) {
+        PharosOverlayHost(visible = showDuplicates) {
             DuplicatesScreen(
                 clusters = duplicateClusters,
                 onBack = { showDuplicates = false },
@@ -985,7 +1020,7 @@ fun PharosContactsApp(
             )
         }
 
-        if (showTrash) {
+        PharosOverlayHost(visible = showTrash) {
             TrashAndUndoScreen(
                 trashedItems = trashedContacts,
                 undoHistory = undoHistory,
@@ -997,7 +1032,7 @@ fun PharosContactsApp(
             )
         }
 
-        if (showTransferHub) {
+        PharosOverlayHost(visible = showTransferHub) {
             val offlineSyncDisabledMsg = navLocalized(
                 "Сетевая синхронизация отключена в офлайн-версии. Используйте локальные файлы.",
                 "Network sync is disabled in the offline edition. Use local backup files."
@@ -1039,7 +1074,7 @@ fun PharosContactsApp(
             )
         }
 
-        if (showVaultBackup) {
+        PharosOverlayHost(visible = showVaultBackup) {
             VaultBackupScreen(
                 contactCount = uiState.allContacts.size,
                 isOfflineFlavor = isOfflineFlavor,
@@ -1072,7 +1107,7 @@ fun PharosContactsApp(
             )
         }
 
-        if (showCloudSync) {
+        PharosOverlayHost(visible = showCloudSync) {
             SyncSetupScreen(
                 state = syncSetupState,
                 onBack = { showCloudSync = false },
@@ -1107,7 +1142,7 @@ fun PharosContactsApp(
             )
         }
 
-        if (showAuditLog) {
+        PharosOverlayHost(visible = showAuditLog) {
             NetworkAuditLogScreen(
                 entries = auditEntries,
                 onBack = { showAuditLog = false },
@@ -1115,29 +1150,32 @@ fun PharosContactsApp(
             )
         }
 
-        if (showHelpGuide) {
+        PharosOverlayHost(visible = showHelpGuide) {
             ContactsHelpGuideScreen(
                 onBack = { showHelpGuide = false }
             )
         }
 
-        if (detailContact != null) {
-            val isBlocked = remember(detailContact, blockedNumbers) {
-                detailContact.effectivePhones().any { entry ->
+        PharosStateOverlayHost(
+            targetState = detailContact,
+            contentKey = { it?.id }
+        ) { activeDetailContact ->
+            val isBlocked = remember(activeDetailContact, blockedNumbers) {
+                activeDetailContact.effectivePhones().any { entry ->
                     val normalized = PhoneNormalizer.normalize(entry.number) ?: entry.number.trim()
                     normalized.isNotEmpty() && normalized in blockedNumbers
                 }
             }
             ContactDetailScreen(
-                contact = detailContact,
+                contact = activeDetailContact,
                 isBlocked = isBlocked,
                 onBack = { detailContactId = null },
                 onEdit = {
                     editorSessionKey += 1L
                     editorPrefillContact = null
                     isCreatingContact = false
-                    editingContactId = detailContact.id
-                    editingContact = detailContact
+                    editingContactId = activeDetailContact.id
+                    editingContact = activeDetailContact
                 },
                 onCall = { phone -> ContactActionsHelper.dial(context, phone) },
                 onSms = { phone -> ContactActionsHelper.sendSms(context, phone) },
@@ -1148,86 +1186,86 @@ fun PharosContactsApp(
                     ContactActionsHelper.copyToClipboard(context, label, value)
                     showNotice(copiedMsg)
                 },
-                onToggleFavorite = { viewModel.toggleFavorite(detailContact) },
+                onToggleFavorite = { viewModel.toggleFavorite(activeDetailContact) },
                 onShowQr = {
-                    showQrContactId = detailContact.id
-                    showQrForContact = detailContact
+                    showQrContactId = activeDetailContact.id
+                    showQrForContact = activeDetailContact
                 },
                 onShareVCard = {
                     val vCardText = runCatching {
-                        String(VCardSerializer.serialize(listOf(detailContact)), Charsets.UTF_8)
+                        String(VCardSerializer.serialize(listOf(activeDetailContact)), Charsets.UTF_8)
                     }.getOrNull()
                     if (vCardText != null) {
-                        ContactActionsHelper.shareVCard(context, detailContact, vCardText)
+                        ContactActionsHelper.shareVCard(context, activeDetailContact, vCardText)
                     }
                 },
-                onShareText = { ContactActionsHelper.shareText(context, detailContact) },
+                onShareText = { ContactActionsHelper.shareText(context, activeDetailContact) },
                 onPinShortcut = {
-                    if (ContactActionsHelper.pinContactShortcut(context, detailContact)) {
+                    if (ContactActionsHelper.pinContactShortcut(context, activeDetailContact)) {
                         showNotice(shortcutRequestedMsg)
                     }
                 },
                 onPickRingtone = {
-                    ringtoneTargetContactId = detailContact.id
+                    ringtoneTargetContactId = activeDetailContact.id
                     runCatching {
                         ringtoneLauncher.launch(
-                            ContactActionsHelper.createRingtonePickerIntent(detailContact.ringtoneUri)
+                            ContactActionsHelper.createRingtonePickerIntent(activeDetailContact.ringtoneUri)
                         )
                     }.onFailure {
                         ringtoneTargetContactId = null
                     }
                 },
-                onToggleBlock = { viewModel.toggleBlockContact(detailContact) },
+                onToggleBlock = { viewModel.toggleBlockContact(activeDetailContact) },
                 onDeleteToTrash = {
-                    viewModel.deleteContactToTrash(detailContact)
+                    viewModel.deleteContactToTrash(activeDetailContact)
                     detailContactId = null
                 },
                 onCreateNote = {
-                    createNoteForContact = detailContact
+                    createNoteForContact = activeDetailContact
                 }
             )
         }
 
-        if (isEditorOpen && (isCreatingContact || activeEditingContact != null)) {
-            val activeEditorContact = if (isCreatingContact) editorPrefillContact else activeEditingContact
+        PharosStateOverlayHost(
+            targetState = editorOverlayState,
+            contentKey = { it?.sessionKey }
+        ) { editorState ->
             val availableGroups = remember(uiState.groups) {
                 uiState.groups.map { it.title.trim() }.filter(String::isNotEmpty).distinct().sorted()
             }
-            key(editorSessionKey) {
-                ContactEditorScreen(
-                    initialContact = activeEditorContact,
-                    sessionKey = editorSessionKey,
-                    availableGroups = availableGroups,
-                    canWriteContacts = canWriteContacts,
-                    onRequestWritePermission = {
-                        showNotice(writePermissionRequiredMsg)
-                        permissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CONTACTS))
-                    },
-                    onSave = { contact, photoBytes, removePhoto ->
-                        editingContactId = null
-                        editingContact = null
-                        editorPrefillContact = null
-                        isCreatingContact = false
-                        if (removePhoto && contact.id > 0L && hasWriteContactsPermission(context)) {
-                            val resolver = context.applicationContext.contentResolver
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    deleteContactPhoto(resolver, contact)
-                                }
-                                viewModel.saveContact(contact, photoBytes)
+            ContactEditorScreen(
+                initialContact = editorState.initialContact,
+                sessionKey = editorState.sessionKey,
+                availableGroups = availableGroups,
+                canWriteContacts = canWriteContacts,
+                onRequestWritePermission = {
+                    showNotice(writePermissionRequiredMsg)
+                    permissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CONTACTS))
+                },
+                onSave = { contact, photoBytes, removePhoto ->
+                    editingContactId = null
+                    editingContact = null
+                    editorPrefillContact = null
+                    isCreatingContact = false
+                    if (removePhoto && contact.id > 0L && hasWriteContactsPermission(context)) {
+                        val resolver = context.applicationContext.contentResolver
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                deleteContactPhoto(resolver, contact)
                             }
-                        } else {
                             viewModel.saveContact(contact, photoBytes)
                         }
-                    },
-                    onCancel = {
-                        editingContactId = null
-                        editingContact = null
-                        editorPrefillContact = null
-                        isCreatingContact = false
+                    } else {
+                        viewModel.saveContact(contact, photoBytes)
                     }
-                )
-            }
+                },
+                onCancel = {
+                    editingContactId = null
+                    editingContact = null
+                    editorPrefillContact = null
+                    isCreatingContact = false
+                }
+            )
         }
 
         if (hasOverlayScreen) {

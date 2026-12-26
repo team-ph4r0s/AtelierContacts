@@ -2,10 +2,17 @@ package team.pharos.dialer.ui
 
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.SystemClock
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,14 +53,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -86,6 +97,8 @@ private const val DTMF_TONE_VOLUME = 60
 private const val DTMF_TONE_DURATION_MS = 65
 private const val TABULAR_NUMBERS = "tnum"
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val KEYPAD_ACTION_COOLDOWN_MS = 450L
+private const val KEY_PRESSED_SCALE = 0.94f
 
 private val KeyHeight = 62.dp
 private val KeySpacingHorizontal = 10.dp
@@ -210,6 +223,64 @@ fun KeypadScreen(
     val toneGenerator = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_DTMF, DTMF_TONE_VOLUME) }.getOrNull()
     }
+    val lastActionTimeMs = remember { mutableLongStateOf(0L) }
+    val latestOnAppendDigit by rememberUpdatedState(onAppendDigit)
+    val latestOnBackspace by rememberUpdatedState(onBackspace)
+    val latestOnClearInput by rememberUpdatedState(onClearInput)
+    val latestOnLongPressSpeedDial by rememberUpdatedState(onLongPressSpeedDial)
+    val latestOnCallClick by rememberUpdatedState(onCallClick)
+    val latestOnSelectSimIndex by rememberUpdatedState(onSelectSimIndex)
+    val latestOnSmsClick by rememberUpdatedState(onSmsClick)
+    val latestOnAddContactClick by rememberUpdatedState(onAddContactClick)
+    val latestOnOpenSpeedDial by rememberUpdatedState(onOpenSpeedDial)
+
+    val stableOnAppendDigit = remember {
+        { digit: Char -> latestOnAppendDigit(digit) }
+    }
+    val stableOnBackspace = remember {
+        { latestOnBackspace() }
+    }
+    val stableOnClearInput = remember {
+        { latestOnClearInput() }
+    }
+    val guardedOnLongPressSpeedDial = remember(lastActionTimeMs) {
+        { slot: Int ->
+            if (tryAcquireActionCooldown(lastActionTimeMs, KEYPAD_ACTION_COOLDOWN_MS)) {
+                latestOnLongPressSpeedDial(slot)
+            }
+        }
+    }
+    val guardedOnCallClick = remember(lastActionTimeMs) {
+        { number: String ->
+            if (tryAcquireActionCooldown(lastActionTimeMs, KEYPAD_ACTION_COOLDOWN_MS)) {
+                latestOnCallClick(number)
+            }
+        }
+    }
+    val stableOnSelectSimIndex = remember {
+        { index: Int -> latestOnSelectSimIndex(index) }
+    }
+    val guardedOnSmsClick = remember(lastActionTimeMs) {
+        { number: String ->
+            if (tryAcquireActionCooldown(lastActionTimeMs, KEYPAD_ACTION_COOLDOWN_MS)) {
+                latestOnSmsClick(number)
+            }
+        }
+    }
+    val guardedOnAddContactClick = remember(lastActionTimeMs) {
+        { number: String ->
+            if (tryAcquireActionCooldown(lastActionTimeMs, KEYPAD_ACTION_COOLDOWN_MS)) {
+                latestOnAddContactClick(number)
+            }
+        }
+    }
+    val guardedOnOpenSpeedDial = remember(lastActionTimeMs) {
+        {
+            if (tryAcquireActionCooldown(lastActionTimeMs, KEYPAD_ACTION_COOLDOWN_MS)) {
+                latestOnOpenSpeedDial()
+            }
+        }
+    }
 
     DisposableEffect(toneGenerator) {
         onDispose {
@@ -240,17 +311,18 @@ fun KeypadScreen(
                 T9ResultsArea(
                     dialInput = uiState.dialInput,
                     results = uiState.t9Matches,
+                    isLoading = uiState.isLoading,
                     haptics = haptics,
-                    onCallClick = onCallClick,
-                    onSmsClick = onSmsClick,
-                    onAddContactClick = onAddContactClick
+                    onCallClick = guardedOnCallClick,
+                    onSmsClick = guardedOnSmsClick,
+                    onAddContactClick = guardedOnAddContactClick
                 )
             } else {
                 IdleKeypadHeader(
                     speedDials = uiState.speedDials,
-                    onCallClick = onCallClick,
-                    onLongPressSpeedDial = onLongPressSpeedDial,
-                    onOpenSpeedDial = onOpenSpeedDial
+                    onCallClick = guardedOnCallClick,
+                    onLongPressSpeedDial = guardedOnLongPressSpeedDial,
+                    onOpenSpeedDial = guardedOnOpenSpeedDial
                 )
             }
         }
@@ -259,8 +331,8 @@ fun KeypadScreen(
 
         NumberDisplayWell(
             dialInput = uiState.dialInput,
-            onBackspace = onBackspace,
-            onClearInput = onClearInput
+            onBackspace = stableOnBackspace,
+            onClearInput = stableOnClearInput
         )
 
         Spacer(modifier = Modifier.height(PharosSpacing.xs))
@@ -268,8 +340,8 @@ fun KeypadScreen(
         DialpadGrid(
             assignedSpeedDialSlots = assignedSpeedDialSlots,
             toneGenerator = toneGenerator,
-            onAppendDigit = onAppendDigit,
-            onLongPressSpeedDial = onLongPressSpeedDial,
+            onAppendDigit = stableOnAppendDigit,
+            onLongPressSpeedDial = guardedOnLongPressSpeedDial,
             modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
         )
 
@@ -279,8 +351,8 @@ fun KeypadScreen(
             dialInput = uiState.dialInput,
             simAccounts = uiState.simAccounts,
             selectedSimIndex = uiState.selectedSimIndex,
-            onCallClick = onCallClick,
-            onSelectSimIndex = onSelectSimIndex,
+            onCallClick = guardedOnCallClick,
+            onSelectSimIndex = stableOnSelectSimIndex,
             modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
         )
     }
@@ -315,12 +387,13 @@ private fun IdleKeypadHeader(
             ) {
                 items(
                     items = assigned,
-                    key = { it.slot }
+                    key = { it.slot },
+                    contentType = { "speed_dial_chip" }
                 ) { entry ->
                     SpeedDialChip(
                         entry = entry,
-                        onClick = { onCallClick(entry.phoneNumber) },
-                        onLongClick = { onLongPressSpeedDial(entry.slot) }
+                        onCallClick = onCallClick,
+                        onLongPressSpeedDial = onLongPressSpeedDial
                     )
                 }
             }
@@ -368,10 +441,18 @@ private fun IdleKeypadHeader(
 @Composable
 private fun SpeedDialChip(
     entry: SpeedDialEntity,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onCallClick: (String) -> Unit,
+    onLongPressSpeedDial: (Int) -> Unit
 ) {
-    val label = entry.displayName.trim().ifEmpty { PhoneNormalizer.format(entry.phoneNumber) }
+    val label = remember(entry.displayName, entry.phoneNumber) {
+        entry.displayName.trim().ifEmpty { PhoneNormalizer.format(entry.phoneNumber) }
+    }
+    val onClick = remember(onCallClick, entry.phoneNumber) {
+        { onCallClick(entry.phoneNumber) }
+    }
+    val onLongClick = remember(onLongPressSpeedDial, entry.slot) {
+        { onLongPressSpeedDial(entry.slot) }
+    }
     val slotLabel = stringResource(R.string.speed_dial_slot_label, entry.slot)
     val callLabel = stringResource(R.string.action_call)
     val speedDialLabel = stringResource(R.string.keypad_speed_dial)
@@ -422,30 +503,42 @@ private fun SpeedDialChip(
 private fun T9ResultsArea(
     dialInput: String,
     results: List<T9ContactResult>,
+    isLoading: Boolean,
     haptics: PharosHaptics,
     onCallClick: (String) -> Unit,
     onSmsClick: (String) -> Unit,
     onAddContactClick: (String) -> Unit
 ) {
+    val itemKeys = remember(results) {
+        val seen = HashMap<String, Int>(results.size)
+        results.map { item ->
+            val base = "${item.contact.contactId}_${item.matchedPhone}"
+            val occurrence = seen.getOrDefault(base, 0)
+            seen[base] = occurrence + 1
+            if (occurrence == 0) base else "${base}_dup$occurrence"
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = PharosSpacing.xxs)
     ) {
         itemsIndexed(
             items = results,
-            key = { index, item -> "${item.contact.contactId}_${item.matchedPhone}_$index" }
+            key = { index, _ -> itemKeys[index] },
+            contentType = { _, _ -> "t9_match" }
         ) { index, result ->
             T9MatchRow(
                 result = result,
-                onClick = { onCallClick(result.matchedPhone) }
+                onCallClick = onCallClick
             )
             if (index < results.lastIndex) {
                 PharosInsetDivider()
             }
         }
 
-        if (results.isEmpty()) {
-            item(key = "no_matches_hint") {
+        if (results.isEmpty() && !isLoading) {
+            item(key = "no_matches_hint", contentType = "no_matches_hint") {
                 Text(
                     text = stringResource(R.string.keypad_no_matches),
                     style = MaterialTheme.typography.bodyMedium,
@@ -458,7 +551,7 @@ private fun T9ResultsArea(
             }
         }
 
-        item(key = "quick_actions") {
+        item(key = "quick_actions", contentType = "quick_actions") {
             QuickDialActionsRow(
                 dialInput = dialInput,
                 haptics = haptics,
@@ -472,7 +565,7 @@ private fun T9ResultsArea(
 @Composable
 private fun T9MatchRow(
     result: T9ContactResult,
-    onClick: () -> Unit
+    onCallClick: (String) -> Unit
 ) {
     val colors = PharosTheme.colors
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
@@ -487,6 +580,9 @@ private fun T9MatchRow(
     }
     val formattedPhone = remember(result.matchedPhone) {
         PhoneNormalizer.format(result.matchedPhone)
+    }
+    val onClick = remember(onCallClick, result.matchedPhone) {
+        { onCallClick(result.matchedPhone) }
     }
 
     Row(
@@ -542,6 +638,18 @@ private fun QuickDialActionsRow(
     onSmsClick: (String) -> Unit
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val onAddClick = remember(dialInput, haptics, onAddContactClick) {
+        {
+            haptics.tick()
+            onAddContactClick(dialInput)
+        }
+    }
+    val onMessageClick = remember(dialInput, haptics, onSmsClick) {
+        {
+            haptics.tick()
+            onSmsClick(dialInput)
+        }
+    }
     if (isLargeFontScale) {
         Column(
             modifier = Modifier
@@ -552,19 +660,13 @@ private fun QuickDialActionsRow(
             QuickActionPill(
                 icon = Icons.Rounded.PersonAdd,
                 label = stringResource(R.string.action_add_contact),
-                onClick = {
-                    haptics.tick()
-                    onAddContactClick(dialInput)
-                },
+                onClick = onAddClick,
                 modifier = Modifier.fillMaxWidth()
             )
             QuickActionPill(
                 icon = Icons.Rounded.Sms,
                 label = stringResource(R.string.action_message),
-                onClick = {
-                    haptics.tick()
-                    onSmsClick(dialInput)
-                },
+                onClick = onMessageClick,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -578,19 +680,13 @@ private fun QuickDialActionsRow(
             QuickActionPill(
                 icon = Icons.Rounded.PersonAdd,
                 label = stringResource(R.string.action_add_contact),
-                onClick = {
-                    haptics.tick()
-                    onAddContactClick(dialInput)
-                },
+                onClick = onAddClick,
                 modifier = Modifier.weight(1f)
             )
             QuickActionPill(
                 icon = Icons.Rounded.Sms,
                 label = stringResource(R.string.action_message),
-                onClick = {
-                    haptics.tick()
-                    onSmsClick(dialInput)
-                },
+                onClick = onMessageClick,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -723,14 +819,14 @@ private fun DialpadGrid(
             ) {
                 row.forEach { key ->
                     val hasSpeedDial = key.speedDialSlot != null && key.speedDialSlot in assignedSpeedDialSlots
-                    DialpadKeyButton(
-                        key = key,
-                        hasSpeedDial = hasSpeedDial,
-                        onClick = {
+                    val onClick = remember(key, toneGenerator, onAppendDigit) {
+                        {
                             runCatching { toneGenerator?.startTone(key.toneType, DTMF_TONE_DURATION_MS) }
                             onAppendDigit(key.primary)
-                        },
-                        onLongClick = when {
+                        }
+                    }
+                    val onLongClick = remember(key, onAppendDigit, onLongPressSpeedDial) {
+                        when {
                             key.longPressAppend != null -> {
                                 { onAppendDigit(key.longPressAppend) }
                             }
@@ -738,7 +834,13 @@ private fun DialpadGrid(
                                 { onLongPressSpeedDial(key.speedDialSlot) }
                             }
                             else -> null
-                        },
+                        }
+                    }
+                    DialpadKeyButton(
+                        key = key,
+                        hasSpeedDial = hasSpeedDial,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -756,7 +858,10 @@ private fun DialpadKeyButton(
     onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
+    }
     val speedDialLabel = stringResource(R.string.keypad_speed_dial)
     val labelDescription = remember(key, hasSpeedDial, isRu, speedDialLabel) {
         buildKeypadKeyContentDescription(
@@ -766,18 +871,33 @@ private fun DialpadKeyButton(
             speedDialLabel = speedDialLabel
         )
     }
-    val longClickLabel = when {
-        key.longPressAppend == '+' -> if (isRu) "Плюс" else "Plus"
-        key.speedDialSlot != null -> speedDialLabel
-        else -> null
+    val longClickLabel = remember(key, isRu, speedDialLabel) {
+        when {
+            key.longPressAppend == '+' -> if (isRu) "Плюс" else "Plus"
+            key.speedDialSlot != null -> speedDialLabel
+            else -> null
+        }
     }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) KEY_PRESSED_SCALE else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "keypad_key_scale"
+    )
 
     Box(
         modifier = modifier
             .heightIn(min = KeyHeight)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(KeyShape)
             .background(PharosTheme.colors.surfaceSubtle)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 role = Role.Button,
                 onLongClickLabel = longClickLabel,
                 onClick = onClick,
@@ -903,8 +1023,12 @@ private fun BottomCallBar(
             }
         }
 
+        val latestDialInput by rememberUpdatedState(dialInput)
+        val onCallPressed = remember(onCallClick) {
+            { onCallClick(latestDialInput) }
+        }
         Surface(
-            onClick = { onCallClick(dialInput) },
+            onClick = onCallPressed,
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -932,15 +1056,18 @@ private fun SimSelectorChip(
     onSelectSimIndex: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
+    }
     val safeIndex = selectedSimIndex.coerceIn(0, simAccounts.lastIndex)
     val activeSim = simAccounts[safeIndex]
-    val displaySimName = activeSim.label.removePrefix("SIM").trim().ifEmpty { (safeIndex + 1).toString() }
+    val displaySimName = remember(activeSim.label, safeIndex) {
+        activeSim.label.removePrefix("SIM").trim().ifEmpty { (safeIndex + 1).toString() }
+    }
     val chipText = stringResource(R.string.keypad_sim_label, displaySimName)
-    val simChipContentDescription = if (isRu) {
-        "Выбор SIM: $chipText"
-    } else {
-        "Select SIM: $chipText"
+    val simChipContentDescription = remember(isRu, chipText) {
+        if (isRu) "Выбор SIM: $chipText" else "Select SIM: $chipText"
     }
 
     Box {
@@ -1006,6 +1133,19 @@ private fun SimSelectorChip(
             }
         }
     }
+}
+
+private fun tryAcquireActionCooldown(
+    lastActionTimeMs: androidx.compose.runtime.MutableLongState,
+    cooldownMs: Long
+): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    val last = lastActionTimeMs.longValue
+    if (last != 0L && (now - last) in 0L until cooldownMs) {
+        return false
+    }
+    lastActionTimeMs.longValue = now
+    return true
 }
 
 private fun buildKeypadKeyContentDescription(

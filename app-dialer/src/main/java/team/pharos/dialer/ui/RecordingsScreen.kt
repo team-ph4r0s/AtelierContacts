@@ -1,5 +1,6 @@
 package team.pharos.dialer.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,16 +47,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,12 +79,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
 import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
-import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -93,6 +107,8 @@ private const val BYTES_PER_MB = 1024L * 1024L
 private const val PHONE_CANONICAL_SUFFIX_LENGTH = 10
 private const val TABULAR_NUMBERS = "tnum"
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val RECORDINGS_ACTION_COOLDOWN_MS = 450L
+private const val RECORDINGS_STAR_COOLDOWN_MS = 350L
 
 private val RowAvatarSize = 42.dp
 private val RowSlotSpacing = 12.dp
@@ -107,6 +123,115 @@ private val DropdownArrowSize = 18.dp
 private val ChipDividerWidth = 1.dp
 private val ChipDividerHeight = 20.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val GroupedCardBorderWidth = 0.5.dp
+private val GroupedCardShapeSingle = RoundedCornerShape(PharosCornerRadius.surface)
+private val GroupedCardShapeTop = RoundedCornerShape(
+    topStart = PharosCornerRadius.surface,
+    topEnd = PharosCornerRadius.surface
+)
+private val GroupedCardShapeBottom = RoundedCornerShape(
+    bottomStart = PharosCornerRadius.surface,
+    bottomEnd = PharosCornerRadius.surface
+)
+
+@Immutable
+private class RecordingTimeFormatters(
+    val time: DateTimeFormatter,
+    val monthDayTime: DateTimeFormatter,
+    val fullDate: DateTimeFormatter
+)
+
+private val recordingFormatterCache = ConcurrentHashMap<Locale, RecordingTimeFormatters>()
+
+private fun recordingFormattersFor(locale: Locale): RecordingTimeFormatters =
+    recordingFormatterCache.getOrPut(locale) {
+        RecordingTimeFormatters(
+            time = DateTimeFormatter.ofPattern("HH:mm", locale),
+            monthDayTime = DateTimeFormatter.ofPattern("d MMM, HH:mm", locale),
+            fullDate = DateTimeFormatter.ofPattern("d MMM yyyy", locale)
+        )
+    }
+
+private fun tryAcquireRecordingCooldown(
+    lastActionTimeMs: androidx.compose.runtime.MutableLongState,
+    cooldownMs: Long
+): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    val last = lastActionTimeMs.longValue
+    if (last != 0L && (now - last) in 0L until cooldownMs) {
+        return false
+    }
+    lastActionTimeMs.longValue = now
+    return true
+}
+
+private fun Modifier.groupedRecordingItemChrome(
+    isFirst: Boolean,
+    isLast: Boolean,
+    backgroundColor: Color,
+    borderColor: Color?
+): Modifier {
+    val shape = when {
+        isFirst && isLast -> GroupedCardShapeSingle
+        isFirst -> GroupedCardShapeTop
+        isLast -> GroupedCardShapeBottom
+        else -> RectangleShape
+    }
+    val base = this
+        .clip(shape)
+        .background(backgroundColor)
+    if (borderColor == null) return base
+    return base.drawWithContent {
+        drawContent()
+        val strokePx = GroupedCardBorderWidth.toPx()
+        val half = strokePx / 2f
+        val w = size.width
+        val h = size.height
+        val radiusPx = PharosCornerRadius.surface.toPx().coerceAtMost(minOf(w, h) / 2f)
+        val diameter = (radiusPx - half).coerceAtLeast(0f) * 2f
+        val stroke = Stroke(width = strokePx)
+        when {
+            isFirst && isLast -> {
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, half),
+                    size = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(
+                        (radiusPx - half).coerceAtLeast(0f),
+                        (radiusPx - half).coerceAtLeast(0f)
+                    ),
+                    style = stroke
+                )
+            }
+            isFirst -> {
+                val path = Path().apply {
+                    moveTo(half, h)
+                    lineTo(half, radiusPx)
+                    arcTo(Rect(half, half, half + diameter, half + diameter), 180f, 90f, false)
+                    lineTo(w - radiusPx, half)
+                    arcTo(Rect(w - half - diameter, half, w - half, half + diameter), 270f, 90f, false)
+                    lineTo(w - half, h)
+                }
+                drawPath(path = path, color = borderColor, style = stroke)
+            }
+            isLast -> {
+                val path = Path().apply {
+                    moveTo(half, 0f)
+                    lineTo(half, h - radiusPx)
+                    arcTo(Rect(half, h - half - diameter, half + diameter, h - half), 180f, -90f, false)
+                    lineTo(w - radiusPx, h - half)
+                    arcTo(Rect(w - half - diameter, h - half - diameter, w - half, h - half), 90f, -90f, false)
+                    lineTo(w - half, 0f)
+                }
+                drawPath(path = path, color = borderColor, style = stroke)
+            }
+            else -> {
+                drawLine(color = borderColor, start = Offset(half, 0f), end = Offset(half, h), strokeWidth = strokePx)
+                drawLine(color = borderColor, start = Offset(w - half, 0f), end = Offset(w - half, h), strokeWidth = strokePx)
+            }
+        }
+    }
+}
 
 @Composable
 fun RecordingsScreen(
@@ -120,10 +245,79 @@ fun RecordingsScreen(
     onClearFilterPhone: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) { Locale.getDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
+    val zone = remember { ZoneId.systemDefault() }
+    val today = remember(zone, recordings) { LocalDate.now(zone) }
+    val lastActionTimeMs = remember { mutableLongStateOf(0L) }
+    val lastStarTimes = remember { HashMap<Long, Long>() }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(RecordingsFilter.ALL) }
     var selectedSort by rememberSaveable { mutableStateOf(RecordingsSort.NEWEST) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val latestOnOpenRecording by rememberUpdatedState(onOpenRecording)
+    val latestOnToggleStar by rememberUpdatedState(onToggleStar)
+    val latestOnDeleteRecording by rememberUpdatedState(onDeleteRecording)
+    val latestOnOpenDiagnostic by rememberUpdatedState(onOpenDiagnostic)
+    val latestOnClearFilterPhone by rememberUpdatedState(onClearFilterPhone)
+
+    val guardedOnOpenRecording = remember(lastActionTimeMs) {
+        { recording: CallRecordingEntity ->
+            if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                latestOnOpenRecording(recording)
+            }
+        }
+    }
+    val guardedOnToggleStar = remember(lastStarTimes, haptics) {
+        { recording: CallRecordingEntity ->
+            val now = SystemClock.elapsedRealtime()
+            val last = lastStarTimes[recording.id] ?: 0L
+            if (last == 0L || (now - last) !in 0L until RECORDINGS_STAR_COOLDOWN_MS) {
+                lastStarTimes[recording.id] = now
+                haptics.tick()
+                latestOnToggleStar(recording)
+            }
+        }
+    }
+    val guardedOnRequestDelete = remember(haptics) {
+        { recording: CallRecordingEntity ->
+            if (pendingDeleteId == null) {
+                haptics.warning()
+                pendingDeleteId = recording.id
+            }
+        }
+    }
+    val guardedOnOpenDiagnostic = remember(lastActionTimeMs) {
+        {
+            if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                latestOnOpenDiagnostic()
+            }
+        }
+    }
+    val guardedOnClearFilterPhone = remember(lastActionTimeMs, haptics) {
+        {
+            if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                haptics.tick()
+                latestOnClearFilterPhone()
+            }
+        }
+    }
+    val stableOnQueryChange = remember { { value: String -> query = value } }
+    val stableOnSelectSort = remember(haptics) {
+        { sort: RecordingsSort ->
+            haptics.tick()
+            selectedSort = sort
+        }
+    }
+    val stableOnSelectFilter = remember(haptics) {
+        { filter: RecordingsFilter ->
+            haptics.tick()
+            selectedFilter = filter
+        }
+    }
+
     val activeFilterPhone = remember(filterPhone) {
         filterPhone?.trim()?.takeIf { it.isNotEmpty() }
     }
@@ -141,19 +335,20 @@ fun RecordingsScreen(
                 title = stringResource(R.string.recordings_empty_title),
                 description = stringResource(R.string.recordings_empty_desc),
                 actionLabel = stringResource(R.string.recordings_open_diagnostic),
-                onAction = onOpenDiagnostic
+                onAction = guardedOnOpenDiagnostic
             )
         }
         return
     }
 
-    val filteredRecordings = remember(recordings, query, selectedFilter, selectedSort, activeFilterPhone) {
+    val filteredRecordings = remember(recordings, query, selectedFilter, selectedSort, activeFilterPhone, locale) {
         filterAndSortRecordings(
             recordings = recordings,
             query = query,
             filter = selectedFilter,
             sort = selectedSort,
-            filterPhone = activeFilterPhone
+            filterPhone = activeFilterPhone,
+            locale = locale
         )
     }
     val totalSizeBytes = remember(recordings) {
@@ -162,6 +357,22 @@ fun RecordingsScreen(
     val hasActiveFilter = selectedFilter != RecordingsFilter.ALL ||
         query.isNotBlank() ||
         activeFilterPhone != null
+    val onResetFilters = remember(hasActiveFilter, activeFilterPhone, lastActionTimeMs, haptics) {
+        if (hasActiveFilter) {
+            {
+                if (tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)) {
+                    haptics.tick()
+                    query = ""
+                    selectedFilter = RecordingsFilter.ALL
+                    if (activeFilterPhone != null) {
+                        latestOnClearFilterPhone()
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    }
 
     Column(
         modifier = modifier
@@ -170,7 +381,7 @@ fun RecordingsScreen(
     ) {
         PharosSearchBar(
             query = query,
-            onQueryChange = { query = it },
+            onQueryChange = stableOnQueryChange,
             placeholder = stringResource(R.string.recordings_search_hint),
             clearContentDescription = stringResource(R.string.search_clear),
             modifier = Modifier.padding(
@@ -184,25 +395,18 @@ fun RecordingsScreen(
             selectedSort = selectedSort,
             selectedFilter = selectedFilter,
             activeFilterPhone = activeFilterPhone,
-            onClearFilterPhone = {
-                haptics.tick()
-                onClearFilterPhone()
-            },
-            onSelectSort = { sort ->
-                haptics.tick()
-                selectedSort = sort
-            },
-            onSelectFilter = { filter ->
-                haptics.tick()
-                selectedFilter = filter
-            },
+            isRu = isRu,
+            onClearFilterPhone = guardedOnClearFilterPhone,
+            onSelectSort = stableOnSelectSort,
+            onSelectFilter = stableOnSelectFilter,
             modifier = Modifier.padding(top = PharosSpacing.xs)
         )
 
         RecordingsStorageSummaryRow(
             count = recordings.size,
             totalSizeBytes = totalSizeBytes,
-            onOpenDiagnostic = onOpenDiagnostic,
+            locale = locale,
+            onOpenDiagnostic = guardedOnOpenDiagnostic,
             modifier = Modifier.padding(
                 start = PharosSpacing.screenHorizontal,
                 end = PharosSpacing.xs,
@@ -231,21 +435,13 @@ fun RecordingsScreen(
                         } else {
                             null
                         },
-                        onAction = if (hasActiveFilter) {
-                            {
-                                haptics.tick()
-                                query = ""
-                                selectedFilter = RecordingsFilter.ALL
-                                if (activeFilterPhone != null) {
-                                    onClearFilterPhone()
-                                }
-                            }
-                        } else {
-                            null
-                        }
+                        onAction = onResetFilters
                     )
                 }
             } else {
+                val cardSurfaceColor = MaterialTheme.colorScheme.surface
+                val cardBorderColor = if (!PharosTheme.colors.isDark) PharosTheme.colors.hairline else null
+                val lastIndex = filteredRecordings.lastIndex
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -255,26 +451,34 @@ fun RecordingsScreen(
                         bottom = PharosSpacing.lg
                     )
                 ) {
-                    item(key = "recordings_group") {
-                        PharosGroupedSection {
-                            filteredRecordings.forEachIndexed { index, recording ->
-                                key(recording.id) {
-                                    RecordingRow(
-                                        recording = recording,
-                                        onOpen = { onOpenRecording(recording) },
-                                        onToggleStar = {
-                                            haptics.tick()
-                                            onToggleStar(recording)
-                                        },
-                                        onRequestDelete = {
-                                            haptics.warning()
-                                            pendingDeleteId = recording.id
-                                        }
-                                    )
-                                }
-                                if (index < filteredRecordings.lastIndex) {
-                                    PharosInsetDivider(startIndent = RowDividerIndent)
-                                }
+                    itemsIndexed(
+                        items = filteredRecordings,
+                        key = { _, recording -> recording.id },
+                        contentType = { _, _ -> "recording_row" }
+                    ) { index, recording ->
+                        val isFirst = index == 0
+                        val isLast = index == lastIndex
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .groupedRecordingItemChrome(
+                                    isFirst = isFirst,
+                                    isLast = isLast,
+                                    backgroundColor = cardSurfaceColor,
+                                    borderColor = cardBorderColor
+                                )
+                        ) {
+                            RecordingRow(
+                                recording = recording,
+                                locale = locale,
+                                zone = zone,
+                                today = today,
+                                onOpenRecording = guardedOnOpenRecording,
+                                onToggleStarRecording = guardedOnToggleStar,
+                                onRequestDeleteRecording = guardedOnRequestDelete
+                            )
+                            if (!isLast) {
+                                PharosInsetDivider(startIndent = RowDividerIndent)
                             }
                         }
                     }
@@ -292,8 +496,8 @@ fun RecordingsScreen(
             recording = deleteTarget,
             onConfirm = {
                 haptics.warning()
-                onDeleteRecording(deleteTarget)
                 pendingDeleteId = null
+                latestOnDeleteRecording(deleteTarget)
             },
             onDismiss = { pendingDeleteId = null }
         )
@@ -305,6 +509,7 @@ private fun RecordingsControlsRow(
     selectedSort: RecordingsSort,
     selectedFilter: RecordingsFilter,
     activeFilterPhone: String?,
+    isRu: Boolean,
     onClearFilterPhone: () -> Unit,
     onSelectSort: (RecordingsSort) -> Unit,
     onSelectFilter: (RecordingsFilter) -> Unit,
@@ -332,6 +537,7 @@ private fun RecordingsControlsRow(
         ) {
             SortDropdownChip(
                 selectedSort = selectedSort,
+                isRu = isRu,
                 onSelectSort = onSelectSort
             )
             Box(
@@ -356,6 +562,7 @@ private fun RecordingsControlsRow(
             Box(modifier = Modifier.padding(start = PharosSpacing.screenHorizontal)) {
                 SortDropdownChip(
                     selectedSort = selectedSort,
+                    isRu = isRu,
                     onSelectSort = onSelectSort
                 )
             }
@@ -466,10 +673,10 @@ private fun RecordingsFilterChipsContent(
 @Composable
 private fun SortDropdownChip(
     selectedSort: RecordingsSort,
+    isRu: Boolean,
     onSelectSort: (RecordingsSort) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
     val isNonDefault = selectedSort != RecordingsSort.NEWEST
     val sortOptions = remember {
         listOf(
@@ -567,11 +774,11 @@ private fun SortDropdownChip(
 private fun RecordingsStorageSummaryRow(
     count: Int,
     totalSizeBytes: Long,
+    locale: Locale,
     onOpenDiagnostic: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-    val locale = Locale.getDefault()
     val formattedSize = remember(totalSizeBytes, locale) {
         formatStorageSize(totalSizeBytes, locale)
     }
@@ -659,9 +866,12 @@ private fun RecordingsStorageSummaryRow(
 @Composable
 private fun RecordingRow(
     recording: CallRecordingEntity,
-    onOpen: () -> Unit,
-    onToggleStar: () -> Unit,
-    onRequestDelete: () -> Unit
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate,
+    onOpenRecording: (CallRecordingEntity) -> Unit,
+    onToggleStarRecording: (CallRecordingEntity) -> Unit,
+    onRequestDeleteRecording: (CallRecordingEntity) -> Unit
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
@@ -670,13 +880,16 @@ private fun RecordingRow(
     }
     val (directionIcon, directionTint) = recordingDirectionVisuals(recording.direction)
     val directionDescription = stringResource(recordingDirectionLabelRes(recording.direction))
-    val metaText = remember(recording.startedAtMillis, recording.durationMs) {
-        buildRecordingMeta(recording.startedAtMillis, recording.durationMs)
+    val metaText = remember(recording.startedAtMillis, recording.durationMs, locale, zone, today) {
+        buildRecordingMeta(recording.startedAtMillis, recording.durationMs, locale, zone, today)
     }
     val formatLabel = remember(recording.format) {
         recording.format.trim().uppercase(Locale.ROOT)
     }
     val trimmedNote = remember(recording.note) { recording.note.trim() }
+    val onOpen = remember(onOpenRecording, recording) { { onOpenRecording(recording) } }
+    val onToggleStar = remember(onToggleStarRecording, recording) { { onToggleStarRecording(recording) } }
+    val onRequestDelete = remember(onRequestDeleteRecording, recording) { { onRequestDeleteRecording(recording) } }
 
     Row(
         modifier = Modifier
@@ -799,9 +1012,12 @@ private fun DeleteRecordingConfirmDialog(
     val displayTitle = remember(recording.contactName, recording.phoneNumber, unknownLabel) {
         recordingDisplayTitle(recording, unknownLabel)
     }
+    var actionCommitted by remember(recording.id) { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!actionCommitted) onDismiss()
+        },
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
@@ -819,7 +1035,12 @@ private fun DeleteRecordingConfirmDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                enabled = !actionCommitted,
+                onClick = {
+                    if (actionCommitted) return@TextButton
+                    actionCommitted = true
+                    onConfirm()
+                },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -830,7 +1051,10 @@ private fun DeleteRecordingConfirmDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                enabled = !actionCommitted,
+                onClick = {
+                    if (!actionCommitted) onDismiss()
+                },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = stringResource(R.string.action_cancel))
@@ -869,13 +1093,14 @@ private fun filterAndSortRecordings(
     query: String,
     filter: RecordingsFilter,
     sort: RecordingsSort,
-    filterPhone: String? = null
+    filterPhone: String? = null,
+    locale: Locale = Locale.getDefault()
 ): List<CallRecordingEntity> {
     val trimmedQuery = query.trim()
-    val lowercaseQuery = trimmedQuery.lowercase(Locale.getDefault())
+    val lowercaseQuery = trimmedQuery.lowercase(locale)
     val queryDigits = PhoneNormalizer.searchableDigits(trimmedQuery)
     val trimmedFilterPhone = filterPhone?.trim().orEmpty()
-    val filterPhoneLower = trimmedFilterPhone.lowercase(Locale.getDefault())
+    val filterPhoneLower = trimmedFilterPhone.lowercase(locale)
     val filterPhoneKey = if (trimmedFilterPhone.isNotEmpty()) {
         PhoneNormalizer.canonicalComparisonKey(trimmedFilterPhone)
     } else {
@@ -890,7 +1115,7 @@ private fun filterAndSortRecordings(
     val filtered = recordings.filter { recording ->
         matchesRecordingPhoneFilter(recording.phoneNumber, filterPhoneKey, filterPhoneDigits, filterPhoneLower) &&
             matchesRecordingFilter(recording, filter) &&
-            (trimmedQuery.isEmpty() || matchesRecordingQuery(recording, lowercaseQuery, queryDigits))
+            (trimmedQuery.isEmpty() || matchesRecordingQuery(recording, lowercaseQuery, queryDigits, locale))
     }
 
     val comparator = when (sort) {
@@ -947,9 +1172,9 @@ private fun matchesRecordingFilter(
 private fun matchesRecordingQuery(
     recording: CallRecordingEntity,
     lowercaseQuery: String,
-    queryDigits: String
+    queryDigits: String,
+    locale: Locale
 ): Boolean {
-    val locale = Locale.getDefault()
     if (recording.contactName.lowercase(locale).contains(lowercaseQuery)) return true
     if (recording.phoneNumber.lowercase(locale).contains(lowercaseQuery)) return true
     if (recording.note.lowercase(locale).contains(lowercaseQuery)) return true
@@ -970,8 +1195,14 @@ private fun recordingDisplayTitle(
     return unknownLabel
 }
 
-private fun buildRecordingMeta(startedAtMillis: Long, durationMs: Long): String {
-    val timeText = formatRecordingTimestamp(startedAtMillis)
+private fun buildRecordingMeta(
+    startedAtMillis: Long,
+    durationMs: Long,
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate
+): String {
+    val timeText = formatRecordingTimestamp(startedAtMillis, locale, zone, today)
     val durationText = formatRecordingDuration(durationMs)
     return if (timeText.isEmpty()) durationText else "$timeText · $durationText"
 }
@@ -988,20 +1219,23 @@ private fun formatRecordingDuration(durationMs: Long): String {
     }
 }
 
-private fun formatRecordingTimestamp(timestampMillis: Long): String {
+private fun formatRecordingTimestamp(
+    timestampMillis: Long,
+    locale: Locale,
+    zone: ZoneId,
+    today: LocalDate
+): String {
     if (timestampMillis <= 0L) return ""
-    val locale = Locale.getDefault()
-    val zone = ZoneId.systemDefault()
     val zoned = Instant.ofEpochMilli(timestampMillis).atZone(zone)
     val date = zoned.toLocalDate()
-    val today = LocalDate.now(zone)
-    val timeText = DateTimeFormatter.ofPattern("HH:mm", locale).format(zoned.toLocalTime())
+    val formatters = recordingFormattersFor(locale)
+    val timeText = formatters.time.format(zoned.toLocalTime())
     return when (date) {
         today -> timeText
         today.minusDays(1) -> "${DateTimeFormatters.formatRelativeDay(date, today, locale)}, $timeText"
         else -> {
-            val pattern = if (date.year == today.year) "d MMM, HH:mm" else "d MMM yyyy"
-            DateTimeFormatter.ofPattern(pattern, locale).format(zoned)
+            val formatter = if (date.year == today.year) formatters.monthDayTime else formatters.fullDate
+            formatter.format(zoned)
         }
     }
 }

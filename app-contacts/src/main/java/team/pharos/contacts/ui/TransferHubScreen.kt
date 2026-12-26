@@ -1,10 +1,10 @@
 package team.pharos.contacts.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +30,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -38,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,7 @@ import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -57,6 +64,7 @@ private val LeadingIconSize = 20.dp
 private val StatusIconSize = 18.dp
 private val StatusBorderWidth = 0.5.dp
 private const val DISABLED_ROW_ALPHA = 0.5f
+private const val ACTION_COOLDOWN_MS = 700L
 
 /**
  * Unified screen consolidating SIM import, vCard transfer, encrypted `.phvault` backups,
@@ -80,17 +88,14 @@ fun TransferHubScreen(
 ) {
     val haptics = rememberPharosHaptics()
     val safeContactCount = contactCount.coerceAtLeast(0)
+    val lastActionAtMs = remember { mutableLongStateOf(0L) }
 
-    val triggerAction: (() -> Unit) -> (() -> Unit)? = { action ->
-        if (isBusy) {
-            null
-        } else {
-            {
-                haptics.tick()
-                action()
-            }
-        }
-    }
+    val guardedImportSim = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onImportSim)
+    val guardedImportVcf = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onImportVcf)
+    val guardedExportVcf = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onExportVcf)
+    val guardedExportVault = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onExportVault)
+    val guardedRestoreVault = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onRestoreVault)
+    val guardedOpenSyncSetup = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onOpenSyncSetup)
 
     PharosScaffold(
         modifier = modifier,
@@ -103,18 +108,11 @@ fun TransferHubScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isBusy) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = PharosTheme.colors.accentInk
-                )
-            }
-
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -126,37 +124,46 @@ fun TransferHubScreen(
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
                 if (!lastStatusMessage.isNullOrBlank()) {
-                    item(key = "last_status") {
+                    item(key = "last_status", contentType = "status_banner") {
                         TransferStatusBanner(message = lastStatusMessage)
                     }
                 }
 
-                item(key = "import_export") {
+                item(key = "import_export", contentType = "grouped_section") {
                     ImportExportSection(
                         contactCount = safeContactCount,
                         isBusy = isBusy,
-                        onImportSim = triggerAction(onImportSim),
-                        onImportVcf = triggerAction(onImportVcf),
-                        onExportVcf = triggerAction(onExportVcf)
+                        onImportSim = guardedImportSim,
+                        onImportVcf = guardedImportVcf,
+                        onExportVcf = guardedExportVcf
                     )
                 }
 
-                item(key = "encrypted_backup") {
+                item(key = "encrypted_backup", contentType = "grouped_section") {
                     EncryptedBackupSection(
                         isBusy = isBusy,
-                        onExportVault = triggerAction(onExportVault),
-                        onRestoreVault = triggerAction(onRestoreVault)
+                        onExportVault = guardedExportVault,
+                        onRestoreVault = guardedRestoreVault
                     )
                 }
 
-                item(key = "encrypted_sync") {
+                item(key = "encrypted_sync", contentType = "grouped_section") {
                     EncryptedSyncSection(
                         isOfflineEdition = isOfflineEdition,
                         syncStatusSummary = syncStatusSummary,
                         isBusy = isBusy,
-                        onOpenSyncSetup = triggerAction(onOpenSyncSetup)
+                        onOpenSyncSetup = guardedOpenSyncSetup
                     )
                 }
+            }
+
+            if (isBusy) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+                    color = PharosTheme.colors.accentInk
+                )
             }
         }
     }
@@ -165,10 +172,12 @@ fun TransferHubScreen(
 @Composable
 private fun TransferStatusBanner(message: String) {
     val extended = PharosTheme.colors
-    val border = if (!extended.isDark) {
-        BorderStroke(StatusBorderWidth, extended.hairline)
-    } else {
-        null
+    val border = remember(extended.isDark, extended.hairline) {
+        if (!extended.isDark) {
+            BorderStroke(StatusBorderWidth, extended.hairline)
+        } else {
+            null
+        }
     }
 
     Surface(
@@ -214,6 +223,9 @@ private fun ImportExportSection(
 ) {
     val extended = PharosTheme.colors
     val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
+    val rowModifier = Modifier
+        .alpha(rowAlpha)
+        .semantics { if (isBusy) disabled() }
 
     PharosGroupedSection(title = stringResource(R.string.settings_contacts_section)) {
         PharosListRow(
@@ -228,7 +240,7 @@ private fun ImportExportSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onImportSim,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
         PharosListRow(
@@ -243,7 +255,7 @@ private fun ImportExportSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onImportVcf,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
         PharosListRow(
@@ -258,7 +270,7 @@ private fun ImportExportSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onExportVcf,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
     }
 }
@@ -271,6 +283,9 @@ private fun EncryptedBackupSection(
 ) {
     val extended = PharosTheme.colors
     val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
+    val rowModifier = Modifier
+        .alpha(rowAlpha)
+        .semantics { if (isBusy) disabled() }
 
     PharosGroupedSection(
         title = stringResource(R.string.vault_section_encrypted),
@@ -288,7 +303,7 @@ private fun EncryptedBackupSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onExportVault,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
         PharosListRow(
@@ -303,7 +318,7 @@ private fun EncryptedBackupSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onRestoreVault,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
     }
 }
@@ -317,6 +332,9 @@ private fun EncryptedSyncSection(
 ) {
     val extended = PharosTheme.colors
     val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
+    val rowModifier = Modifier
+        .alpha(rowAlpha)
+        .semantics { if (isBusy) disabled() }
 
     val rowTitle = stringResource(
         if (isOfflineEdition) R.string.vault_offline_sync_title else R.string.vault_cloud_sync_title
@@ -353,7 +371,7 @@ private fun EncryptedSyncSection(
             },
             trailing = { TransferChevronIcon() },
             onClick = onOpenSyncSetup,
-            modifier = Modifier.alpha(rowAlpha)
+            modifier = rowModifier
         )
     }
 }
@@ -377,6 +395,30 @@ private fun TransferIconPlate(
             tint = tint,
             modifier = Modifier.size(LeadingIconSize)
         )
+    }
+}
+
+@Composable
+private fun rememberGuardedAction(
+    isBusy: Boolean,
+    haptics: PharosHaptics,
+    lastActionAtMs: MutableLongState,
+    onAction: () -> Unit
+): (() -> Unit)? {
+    val currentOnAction by rememberUpdatedState(onAction)
+    return remember(isBusy, haptics, lastActionAtMs) {
+        if (isBusy) {
+            null
+        } else {
+            {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastActionAtMs.longValue >= ACTION_COOLDOWN_MS) {
+                    lastActionAtMs.longValue = now
+                    haptics.tick()
+                    currentOnAction()
+                }
+            }
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package team.pharos.contacts.ui
 
+import androidx.compose.runtime.Immutable
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.ContactGroupInfo
 import team.pharos.common.ContactRecord
@@ -15,11 +16,13 @@ enum class ContactsPermissionStatus {
 
 enum class ContactFilter { ALL, FAVORITES, NEEDS_ATTENTION, GROUP, ACCOUNT }
 
+@Immutable
 data class ContactsHighlightRange(
     val start: Int,
     val endExclusive: Int
 )
 
+@Immutable
 data class FilteredContactItem(
     val contact: ContactRecord,
     val primaryPhone: String?,
@@ -29,11 +32,13 @@ data class FilteredContactItem(
     val needsAttention: Boolean = false
 )
 
+@Immutable
 data class ContactSection(
     val key: String,
     val items: List<FilteredContactItem>
 )
 
+@Immutable
 data class ContactsUiState(
     val activeTab: PharosContactsTab = PharosContactsTab.CONTACTS,
     val permissionStatus: ContactsPermissionStatus = ContactsPermissionStatus.NOT_REQUESTED,

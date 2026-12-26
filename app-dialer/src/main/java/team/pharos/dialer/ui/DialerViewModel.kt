@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
+import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -36,8 +37,10 @@ import team.pharos.dialer.data.CallLogFilter
 import team.pharos.dialer.data.CallLogGrouper
 import team.pharos.dialer.data.CallRecordingEntity
 import team.pharos.dialer.data.DialerBackupPayload
+import team.pharos.dialer.data.DialerContactInfo
 import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.data.DialerSyncController
+import team.pharos.dialer.data.GroupedCallLogItem
 import team.pharos.dialer.data.PharosDialerDatabase
 import team.pharos.dialer.data.RecordingRuleEntity
 import team.pharos.dialer.data.SpeedDialEntity
@@ -81,6 +84,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val purgeExpiredGuard = IdempotentActionGuard()
     private val pendingPurgeAfterCurrent = AtomicBoolean(false)
     private val recordingRuleGuard = KeyedActionGuard<String>()
+    private val callLogUpdateGeneration = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(
         DialerUiState(
@@ -122,6 +126,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private var sessionPassphraseConfigured: Boolean = false
     private var refreshJob: Job? = null
     private var t9Job: Job? = null
+    private var callLogGroupJob: Job? = null
     private var recordingsReloadJob: Job? = null
     private var purgeExpiredJob: Job? = null
 
@@ -192,7 +197,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             val latestQuery = _uiState.value.callLogQuery
             val (grouped, missedCount, rejectedCount, t9Matches) = withContext(Dispatchers.Default) {
                 Quadruple(
-                    CallLogGrouper.group(
+                    groupCallLogWithLocalZone(
                         entries = callLog,
                         filter = latestFilter,
                         query = latestQuery
@@ -207,7 +212,17 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            if (!isActive) return@launch
+            var needsRegroup = false
+            var needsT9 = false
+            var latestDialInputAfterUpdate = ""
             _uiState.update { state ->
+                val regroup = state.callLogFilter != latestFilter ||
+                    state.callLogQuery != latestQuery
+                val recomputeT9 = state.dialInput != latestInput
+                needsRegroup = regroup
+                needsT9 = recomputeT9
+                latestDialInputAfterUpdate = state.dialInput
                 val boundedSimIndex = if (simAccounts.isEmpty()) {
                     0
                 } else {
@@ -224,12 +239,20 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     selectedSimIndex = boundedSimIndex,
                     contacts = contacts,
                     callLog = callLog,
-                    groupedCallLog = grouped,
+                    groupedCallLog = if (regroup) state.groupedCallLog else grouped,
                     missedCount = missedCount,
                     unreadRejectedCount = rejectedCount,
-                    t9Matches = t9Matches,
+                    t9Matches = if (recomputeT9) state.t9Matches else t9Matches,
                     isLoading = false
                 )
+            }
+            if (needsRegroup) {
+                scheduleCallLogGrouping()
+            } else {
+                callLogGroupJob?.cancel()
+            }
+            if (needsT9) {
+                scheduleT9Match(latestDialInputAfterUpdate, contacts)
             }
         }
     }
@@ -273,30 +296,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectCallLogFilter(filter: CallLogFilter) {
-        _uiState.update { state ->
-            state.copy(
-                callLogFilter = filter,
-                groupedCallLog = CallLogGrouper.group(
-                    entries = state.callLog,
-                    filter = filter,
-                    query = state.callLogQuery
-                )
-            )
-        }
+        _uiState.update { it.copy(callLogFilter = filter) }
+        scheduleCallLogGrouping()
     }
 
     fun onCallLogQueryChange(query: String) {
         val bounded = query.take(MAX_QUERY_LENGTH)
-        _uiState.update { state ->
-            state.copy(
-                callLogQuery = bounded,
-                groupedCallLog = CallLogGrouper.group(
-                    entries = state.callLog,
-                    filter = state.callLogFilter,
-                    query = bounded
-                )
-            )
-        }
+        _uiState.update { it.copy(callLogQuery = bounded) }
+        scheduleCallLogGrouping()
     }
 
     fun placeCall(rawNumber: String, simOverride: SimAccountInfo? = null) {
@@ -608,18 +615,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 val deleted = repository.deleteCallLogEntries(idsToRemove)
                 if (deleted > 0) {
                     val idSet = idsToRemove.toSet()
-                    _uiState.update { state ->
-                        val updatedLog = state.callLog.filterNot { it.id in idSet }
-                        state.copy(
-                            callLog = updatedLog,
-                            groupedCallLog = CallLogGrouper.group(
-                                entries = updatedLog,
-                                filter = state.callLogFilter,
-                                query = state.callLogQuery
-                            ),
-                            missedCount = countUnreadMissed(updatedLog),
-                            unreadRejectedCount = countUnreadRejected(updatedLog)
-                        )
+                    updateCallLogOffMain { entries ->
+                        entries.filterNot { it.id in idSet }
                     }
                 } else {
                     postSnackbar(
@@ -637,24 +634,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         if (!_uiState.value.hasCallLogPermission) return
         viewModelScope.launch {
             repository.markMissedCallsRead()
-            _uiState.update { state ->
-                val updatedLog = state.callLog.map { entry ->
+            updateCallLogOffMain { entries ->
+                entries.map { entry ->
                     if (entry.direction == CallDirection.MISSED && !entry.isRead) {
                         entry.copy(isRead = true)
                     } else {
                         entry
                     }
                 }
-                state.copy(
-                    callLog = updatedLog,
-                    groupedCallLog = CallLogGrouper.group(
-                        entries = updatedLog,
-                        filter = state.callLogFilter,
-                        query = state.callLogQuery
-                    ),
-                    missedCount = countUnreadMissed(updatedLog),
-                    unreadRejectedCount = countUnreadRejected(updatedLog)
-                )
             }
         }
     }
@@ -664,24 +651,14 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             clearRejectedGuard.runOrSkip {
                 repository.clearUnreadRejected()
-                _uiState.update { state ->
-                    val updatedLog = state.callLog.map { entry ->
+                updateCallLogOffMain { entries ->
+                    entries.map { entry ->
                         if (entry.direction == CallDirection.REJECTED && !entry.isRead) {
                             entry.copy(isRead = true)
                         } else {
                             entry
                         }
                     }
-                    state.copy(
-                        callLog = updatedLog,
-                        groupedCallLog = CallLogGrouper.group(
-                            entries = updatedLog,
-                            filter = state.callLogFilter,
-                            query = state.callLogQuery
-                        ),
-                        missedCount = countUnreadMissed(updatedLog),
-                        unreadRejectedCount = countUnreadRejected(updatedLog)
-                    )
                 }
             }
         }
@@ -1096,26 +1073,144 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         recordingsReloadJob = viewModelScope.launch {
             val callLog = repository.loadCallLog(recordedNumbersOrTimes = recordings)
             val state = _uiState.value
+            val latestFilter = state.callLogFilter
+            val latestQuery = state.callLogQuery
             val (grouped, missedCount, rejectedCount) = withContext(Dispatchers.Default) {
                 Triple(
-                    CallLogGrouper.group(
+                    groupCallLogWithLocalZone(
                         entries = callLog,
-                        filter = state.callLogFilter,
-                        query = state.callLogQuery
+                        filter = latestFilter,
+                        query = latestQuery
                     ),
                     countUnreadMissed(callLog),
                     countUnreadRejected(callLog)
                 )
             }
+            if (!isActive) return@launch
+            var needsRegroup = false
             _uiState.update { current ->
+                val regroup = current.callLogFilter != latestFilter ||
+                    current.callLogQuery != latestQuery
+                needsRegroup = regroup
                 current.copy(
                     callLog = callLog,
-                    groupedCallLog = grouped,
+                    groupedCallLog = if (regroup) current.groupedCallLog else grouped,
                     missedCount = missedCount,
                     unreadRejectedCount = rejectedCount
                 )
             }
+            if (needsRegroup) {
+                scheduleCallLogGrouping()
+            } else {
+                callLogGroupJob?.cancel()
+            }
         }
+    }
+
+    private fun scheduleCallLogGrouping() {
+        callLogGroupJob?.cancel()
+        val snapshot = _uiState.value
+        val entries = snapshot.callLog
+        val filter = snapshot.callLogFilter
+        val query = snapshot.callLogQuery
+        if (entries.isEmpty()) {
+            _uiState.update { state ->
+                if (state.callLog === entries &&
+                    state.callLogFilter == filter &&
+                    state.callLogQuery == query
+                ) {
+                    state.copy(groupedCallLog = emptyList())
+                } else {
+                    state
+                }
+            }
+            return
+        }
+        callLogGroupJob = viewModelScope.launch {
+            val grouped = withContext(Dispatchers.Default) {
+                groupCallLogWithLocalZone(
+                    entries = entries,
+                    filter = filter,
+                    query = query
+                )
+            }
+            if (!isActive) return@launch
+            _uiState.update { state ->
+                if (state.callLog === entries &&
+                    state.callLogFilter == filter &&
+                    state.callLogQuery == query
+                ) {
+                    state.copy(groupedCallLog = grouped)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private suspend fun updateCallLogOffMain(
+        transform: (List<CallLogEntry>) -> List<CallLogEntry>
+    ) {
+        callLogGroupJob?.cancel()
+        val generation = callLogUpdateGeneration.incrementAndGet()
+        repeat(MAX_CALL_LOG_TRANSFORM_ATTEMPTS) {
+            val snapshot = _uiState.value
+            val computed = withContext(Dispatchers.Default) {
+                val updatedLog = transform(snapshot.callLog)
+                CallLogComputed(
+                    entries = updatedLog,
+                    grouped = groupCallLogWithLocalZone(
+                        entries = updatedLog,
+                        filter = snapshot.callLogFilter,
+                        query = snapshot.callLogQuery
+                    ),
+                    missedCount = countUnreadMissed(updatedLog),
+                    unreadRejectedCount = countUnreadRejected(updatedLog)
+                )
+            }
+            if (callLogUpdateGeneration.get() != generation) return
+            var committed = false
+            var needsRegroup = false
+            _uiState.update { state ->
+                if (state.callLog === snapshot.callLog) {
+                    committed = true
+                    val regroup = state.callLogFilter != snapshot.callLogFilter ||
+                        state.callLogQuery != snapshot.callLogQuery
+                    needsRegroup = regroup
+                    state.copy(
+                        callLog = computed.entries,
+                        groupedCallLog = if (regroup) state.groupedCallLog else computed.grouped,
+                        missedCount = computed.missedCount,
+                        unreadRejectedCount = computed.unreadRejectedCount
+                    )
+                } else {
+                    committed = false
+                    needsRegroup = false
+                    state
+                }
+            }
+            if (committed) {
+                if (needsRegroup) {
+                    scheduleCallLogGrouping()
+                }
+                return
+            }
+        }
+        scheduleCallLogGrouping()
+    }
+
+    private fun groupCallLogWithLocalZone(
+        entries: List<CallLogEntry>,
+        filter: CallLogFilter,
+        query: String
+    ): List<GroupedCallLogItem> {
+        val zoneId = ZoneId.systemDefault()
+        return CallLogGrouper.group(
+            entries = entries,
+            filter = filter,
+            query = query,
+            dayKey = { timestampMillis -> CallLogGrouper.localDayKey(timestampMillis, zoneId) }
+        )
     }
 
     private fun updateDialInput(nextInput: String) {
@@ -1131,24 +1226,30 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (contactsSnapshot.size <= SYNC_T9_THRESHOLD) {
-            val matches = DialerT9Engine.matchContacts(nextInput, contactsSnapshot)
-            _uiState.update {
-                it.copy(
-                    dialInput = nextInput,
-                    t9Matches = matches
-                )
+        _uiState.update { it.copy(dialInput = nextInput) }
+        scheduleT9Match(nextInput, contactsSnapshot)
+    }
+
+    private fun scheduleT9Match(nextInput: String, contactsSnapshot: List<DialerContactInfo>) {
+        t9Job?.cancel()
+        if (nextInput.isBlank() || contactsSnapshot.isEmpty()) {
+            _uiState.update { state ->
+                if (state.dialInput == nextInput) {
+                    state.copy(t9Matches = emptyList())
+                } else {
+                    state
+                }
             }
             return
         }
 
-        _uiState.update { it.copy(dialInput = nextInput) }
         t9Job = viewModelScope.launch {
             val matches = withContext(Dispatchers.Default) {
                 DialerT9Engine.matchContacts(nextInput, contactsSnapshot)
             }
+            if (!isActive) return@launch
             _uiState.update { state ->
-                if (state.dialInput == nextInput) {
+                if (state.dialInput == nextInput && state.contacts === contactsSnapshot) {
                     state.copy(t9Matches = matches)
                 } else {
                     state
@@ -1163,6 +1264,13 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    private data class CallLogComputed(
+        val entries: List<CallLogEntry>,
+        val grouped: List<GroupedCallLogItem>,
+        val missedCount: Int,
+        val unreadRejectedCount: Int
+    )
 
     private data class Quadruple<A, B, C, D>(
         val first: A,
@@ -1192,7 +1300,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         private const val MAX_RECORDING_NOTE_LENGTH = 500
         private const val MIN_SPEED_DIAL_SLOT = 1
         private const val MAX_SPEED_DIAL_SLOT = 9
-        private const val SYNC_T9_THRESHOLD = 400
+        private const val MAX_CALL_LOG_TRANSFORM_ATTEMPTS = 2
         private const val IMPORT_BUFFER_BYTES = 8 * 1024
         private const val SUPPORT_PREFS_NAME = "pharos_dialer_support_prefs"
         private const val KEY_SUPPORT_FIRST_LAUNCH_MS = "first_launch_ms"
