@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,22 +32,30 @@ import team.pharos.clock.data.PharosClockDao
 import team.pharos.clock.data.PharosClockDatabase
 import team.pharos.clock.data.TimerPresetEntity
 import team.pharos.clock.data.WorldClockEntity
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.db.NetworkAuditLogEntity
+import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.db.SyncProviderConfigEntity
 import team.pharos.sync.engine.SyncEngine
 import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.hlc.SharedPrefsHlcStore
+import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.providers.ProtonDriveSafBridge
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -269,15 +278,25 @@ object ClockSyncCodec {
         for (preset in sortedPresets) {
             validateTimerPreset(preset)
             val hlc = clock.tick().toString()
+            val trimmedUid = preset.uid.trim()
+            val entityId = if (trimmedUid.isNotEmpty()) {
+                "$ENTITY_TYPE_TIMER_PRESET:$trimmedUid"
+            } else {
+                "$ENTITY_TYPE_TIMER_PRESET:${preset.id}"
+            }
+            val fields = buildMap {
+                put("id", SyncFieldValue(preset.id.toString(), hlc))
+                if (trimmedUid.isNotEmpty()) {
+                    put("uid", SyncFieldValue(trimmedUid, hlc))
+                }
+                put("label", SyncFieldValue(preset.label, hlc))
+                put("durationSeconds", SyncFieldValue(preset.durationSeconds.toString(), hlc))
+            }
             entities.add(
                 SyncEntity(
-                    entityId = "$ENTITY_TYPE_TIMER_PRESET:${preset.id}",
+                    entityId = entityId,
                     entityType = ENTITY_TYPE_TIMER_PRESET,
-                    fields = mapOf(
-                        "id" to SyncFieldValue(preset.id.toString(), hlc),
-                        "label" to SyncFieldValue(preset.label, hlc),
-                        "durationSeconds" to SyncFieldValue(preset.durationSeconds.toString(), hlc)
-                    ),
+                    fields = fields,
                     updatedHlc = hlc
                 )
             )
@@ -305,6 +324,96 @@ object ClockSyncCodec {
             worldClocks = worldClocks.sortedWith(WORLD_CLOCK_COMPARATOR),
             timerPresets = timerPresets.sortedWith(TIMER_PRESET_COMPARATOR)
         )
+    }
+
+    /**
+     * Collects stable alarm UIDs marked as tombstoned (`deleted == true`) in [entities]
+     * so local database restoration can remove them instead of resurrecting deleted alarms.
+     */
+    fun extractDeletedAlarmUids(entities: List<SyncEntity>): Set<String> {
+        val deletedUids = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_ALARM) continue
+            val uid = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_ALARM:") }
+                ?.removePrefix("$ENTITY_TYPE_ALARM:")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: entity.readField("uid")?.trim()?.takeIf { it.isNotEmpty() }
+            if (uid != null) {
+                deletedUids.add(uid)
+            }
+        }
+        return deletedUids
+    }
+
+    /**
+     * Collects normalized (trimmed, lowercase) zone IDs for tombstoned (`deleted == true`)
+     * world clock entities so local restoration removes them instead of resurrecting them.
+     */
+    fun extractDeletedWorldClockZoneIds(entities: List<SyncEntity>): Set<String> {
+        val deletedZones = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_WORLD_CLOCK) continue
+            val rawZone = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_WORLD_CLOCK:") }
+                ?.removePrefix("$ENTITY_TYPE_WORLD_CLOCK:")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: entity.readField("zoneId")?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawZone != null) {
+                deletedZones.add(rawZone.lowercase(Locale.ROOT))
+            }
+        }
+        return deletedZones
+    }
+
+    /**
+     * Collects stable non-numeric UIDs for tombstoned (`deleted == true`) timer presets.
+     */
+    fun extractDeletedTimerPresetUids(entities: List<SyncEntity>): Set<String> {
+        val deletedUids = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_TIMER_PRESET) continue
+            val fieldUid = entity.readField("uid")?.trim()?.takeIf { it.isNotEmpty() }
+            val entityIdUid = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_TIMER_PRESET:") }
+                ?.removePrefix("$ENTITY_TYPE_TIMER_PRESET:")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.toLongOrNull() == null }
+            val resolved = entityIdUid ?: fieldUid
+            if (resolved != null) {
+                deletedUids.add(resolved)
+            }
+        }
+        return deletedUids
+    }
+
+    /**
+     * Collects normalized `(durationSeconds, lowercaseLabel)` signatures for tombstoned
+     * (`deleted == true`) timer preset entities without matching raw remote primary keys.
+     */
+    fun extractDeletedTimerPresetSignatures(entities: List<SyncEntity>): Set<Pair<Long, String>> {
+        val deletedSignatures = LinkedHashSet<Pair<Long, String>>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_TIMER_PRESET) continue
+            val idSuffix = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_TIMER_PRESET:") }
+                ?.removePrefix("$ENTITY_TYPE_TIMER_PRESET:")
+                ?.trim()
+            val fieldId = entity.readField("id")?.trim()
+            if (idSuffix != null && idSuffix.toLongOrNull() != null &&
+                fieldId != null && fieldId != idSuffix
+            ) {
+                continue
+            }
+            val durationSeconds = entity.readField("durationSeconds")?.toLongOrNull()
+                ?.takeIf { it > 0L } ?: continue
+            val normalizedLabel = entity.readField("label")?.trim()?.lowercase(Locale.ROOT)
+                ?: continue
+            deletedSignatures.add(durationSeconds to normalizedLabel)
+        }
+        return deletedSignatures
     }
 
     private fun writeAlarm(writer: BoundedBinaryWriter, alarm: AlarmEntity) {
@@ -519,11 +628,13 @@ object ClockSyncCodec {
         val label = entity.readField("label") ?: return null
         val durationSeconds = entity.readField("durationSeconds")?.toLongOrNull()
             ?.takeIf { it > 0L } ?: return null
+        val uid = entity.readField("uid")?.trim().orEmpty()
 
         return TimerPresetEntity(
             id = id,
             label = label,
-            durationSeconds = durationSeconds
+            durationSeconds = durationSeconds,
+            uid = uid
         )
     }
 
@@ -672,7 +783,8 @@ class ClockSyncController(
     },
     private val syncDatabaseProvider: () -> SyncDatabase = {
         SyncDatabase.getInstance(context.applicationContext)
-    }
+    },
+    private val hlcStore: HlcStore = SharedPrefsHlcStore(context.applicationContext)
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -689,7 +801,7 @@ class ClockSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             plainBytes = ClockSyncCodec.encode(snapshot)
             PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
         } finally {
@@ -703,13 +815,23 @@ class ClockSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) { "Encrypted vault is empty" }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                "Encrypted vault exceeds maximum allowed size"
+            require(bytes.isNotEmpty()) {
+                localized("Файл резервной копии пуст", "Backup file is empty")
             }
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
+                localized(
+                    "Размер резервной копии превышает допустимый предел",
+                    "Backup file exceeds maximum allowed size"
+                )
+            }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException("Unsupported vault format")
+                throw DecryptionAuthException(
+                    localized(
+                        "Неподдерживаемый формат резервной копии",
+                        "Unsupported backup format"
+                    )
+                )
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             ClockSyncCodec.decode(plainBytes)
@@ -726,22 +848,23 @@ class ClockSyncController(
     ): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
+        var encryptedBytes = ByteArray(0)
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = loadLocalSnapshot()
             plainBytes = ClockSyncCodec.encode(snapshot)
-            PharosVaultStream.encryptStream(
-                input = ByteArrayInputStream(plainBytes),
-                output = outputStream,
-                password = passphraseCopy
-            )
+            encryptedBytes = PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
+            plainBytes.fill(0)
+            outputStream.write(encryptedBytes)
+            outputStream.flush()
             Result.success(snapshot.totalItemCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = true))
         } finally {
             plainBytes.fill(0)
+            encryptedBytes.fill(0)
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }
@@ -753,7 +876,7 @@ class ClockSyncController(
     ): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = decryptVaultStream(inputStream, passphraseCopy)
             val restoredCount = restoreSnapshot(snapshot)
             AlarmScheduler.rescheduleAllEnabled(appContext)
@@ -761,7 +884,7 @@ class ClockSyncController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = false))
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -770,24 +893,28 @@ class ClockSyncController(
 
     suspend fun exportToSaf(uri: Uri, passphrase: CharArray): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
+        var plainBytes = ByteArray(0)
+        var encryptedBytes = ByteArray(0)
         try {
-            val resolver = appContext.contentResolver
-            val outputStream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (_: IllegalArgumentException) {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: UnsupportedOperationException) {
-                resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
+            val snapshot = loadLocalSnapshot()
+            plainBytes = ClockSyncCodec.encode(snapshot)
+            encryptedBytes = PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
+            plainBytes.fill(0)
 
+            val outputStream = SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri)
             outputStream.use { stream ->
-                exportEncryptedVault(passphraseCopy, stream)
+                stream.write(encryptedBytes)
+                stream.flush()
             }
+            Result.success(snapshot.totalItemCount)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = true))
         } finally {
+            plainBytes.fill(0)
+            encryptedBytes.fill(0)
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }
@@ -798,7 +925,14 @@ class ClockSyncController(
         try {
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IOException("Unable to open selected file"))
+                ?: return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл",
+                            "Unable to open selected file"
+                        )
+                    )
+                )
 
             inputStream.use { stream ->
                 importEncryptedVault(passphraseCopy, stream)
@@ -806,7 +940,7 @@ class ClockSyncController(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Result.failure(error)
+            Result.failure(localizeVaultError(error, isExport = false))
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -822,38 +956,78 @@ class ClockSyncController(
         try {
             localSnapshot = loadLocalSnapshot()
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to localSnapshot
+                return@withContext SyncResult.Skipped(
+                    localizedPassphraseRequired()
+                ) to localSnapshot
             }
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
+            runCatchingCancellable { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+                clock.seed(persisted)
+            }
             val localEntities = ClockSyncCodec.toSyncEntities(localSnapshot, clock)
             val engine = SyncEngine(
                 appId = APP_ID,
                 deviceId = deviceId,
-                clock = clock
+                clock = clock,
+                hlcStore = hlcStore
             )
 
-            val (result, mergedEntities) = engine.synchronize(
+            val (rawResult, mergedEntities) = engine.synchronize(
                 localEntities = localEntities,
                 remoteStorage = remoteStorage,
                 passphraseProvider = { passphraseCopy.copyOf() }
             )
 
-            val mergedSnapshot = ClockSyncCodec.fromSyncEntities(mergedEntities)
-            if (result is SyncResult.Success) {
-                restoreSnapshot(mergedSnapshot)
-                AlarmScheduler.rescheduleAllEnabled(appContext)
-                saveLastSyncEpochMillis(System.currentTimeMillis())
-            }
+            when (rawResult) {
+                is SyncResult.Success -> {
+                    val deletedAlarmUids = ClockSyncCodec.extractDeletedAlarmUids(mergedEntities)
+                    val deletedWorldClockZoneIds =
+                        ClockSyncCodec.extractDeletedWorldClockZoneIds(mergedEntities)
+                    val deletedTimerPresetUids =
+                        ClockSyncCodec.extractDeletedTimerPresetUids(mergedEntities)
+                    val deletedTimerPresetSignatures =
+                        ClockSyncCodec.extractDeletedTimerPresetSignatures(mergedEntities)
+                    val mergedSnapshot = ClockSyncCodec.fromSyncEntities(mergedEntities)
+                    restoreSnapshot(
+                        snapshot = mergedSnapshot,
+                        deletedAlarmUids = deletedAlarmUids,
+                        deletedWorldClockZoneIds = deletedWorldClockZoneIds,
+                        deletedTimerPresetUids = deletedTimerPresetUids,
+                        deletedTimerPresetSignatures = deletedTimerPresetSignatures
+                    )
+                    AlarmScheduler.rescheduleAllEnabled(appContext)
+                    saveLastSyncEpochMillis(System.currentTimeMillis())
+                    if (!rawResult.snapshotHash.isNullOrBlank()) {
+                        saveLastSnapshotHash(rawResult.snapshotHash)
+                    }
+                    if (rawResult.conflicts.isNotEmpty()) {
+                        runCatchingCancellable {
+                            syncDao().upsertConflicts(
+                                rawResult.conflicts.map { it.toEntity(APP_ID) }
+                            )
+                        }
+                    }
+                    rawResult to mergedSnapshot
+                }
 
-            result to mergedSnapshot
+                is SyncResult.Failure -> mapSyncFailure(rawResult) to localSnapshot
+                is SyncResult.Skipped -> mapSyncSkipped(rawResult) to localSnapshot
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Storage access permission was revoked") to localSnapshot
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to localSnapshot
         } catch (_: Exception) {
-            SyncResult.Failure("Clock sync failed") to localSnapshot
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to localSnapshot
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -878,15 +1052,17 @@ class ClockSyncController(
         val passphraseCopy = passphrase.copyOf()
         try {
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to 0
+                return@withContext SyncResult.Skipped(localizedPassphraseRequired()) to 0
             }
 
             val folderUri = getSavedSafFolderUri()
-                ?: return@withContext SyncResult.Skipped("Sync folder is not selected") to 0
+                ?: return@withContext SyncResult.Skipped(localizedFolderNotSelected()) to 0
 
             if (!ProtonDriveSafBridge.hasPersistedPermission(appContext, folderUri)) {
                 return@withContext SyncResult.Failure(
-                    message = "Folder access permission is missing. Choose the sync folder again."
+                    message = localizedStorageError(),
+                    requiresReauth = true,
+                    reason = SyncFailureReason.STORAGE_ERROR
                 ) to 0
             }
 
@@ -897,15 +1073,26 @@ class ClockSyncController(
             )
             val (result, merged) = syncSnapshot(bridge, passphraseCopy)
             if (result is SyncResult.Success) {
-                persistSafConfigCheckpoint(folderUri = folderUri, lastSyncMillis = getLastSyncEpochMillis())
+                persistSafConfigCheckpoint(
+                    folderUri = folderUri,
+                    lastSyncMillis = getLastSyncEpochMillis(),
+                    snapshotHash = result.snapshotHash
+                )
             }
             result to merged.totalItemCount
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Folder access permission was revoked") to 0
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to 0
         } catch (_: Exception) {
-            SyncResult.Failure("Folder sync failed") to 0
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to 0
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -913,6 +1100,7 @@ class ClockSyncController(
     }
 
     fun observeAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): Flow<List<NetworkAuditEntry>> {
+        runCatching { PersistentNetworkAudit.getOrCreate(appContext) }
         val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
         return syncDao().observeAuditLog(safeLimit).map { rows ->
             rows.map(NetworkAuditLogEntity::toAuditEntry)
@@ -921,11 +1109,13 @@ class ClockSyncController(
 
     suspend fun loadAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): List<NetworkAuditEntry> =
         withContext(ioDispatcher) {
+            runCatchingCancellable { PersistentNetworkAudit.getOrCreate(appContext) }
             val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
             syncDao().getRecentAuditLog(safeLimit).map(NetworkAuditLogEntity::toAuditEntry)
         }
 
     suspend fun clearAuditLog(): Int = withContext(ioDispatcher) {
+        PersistentNetworkAudit.getOrCreate(appContext).clear()
         syncDao().clearAuditLog()
     }
 
@@ -1026,8 +1216,8 @@ class ClockSyncController(
         inlineError: String? = null
     ): SyncSetupUiState = withContext(ioDispatcher) {
         val dao = syncDao()
-        val storedConfig = runCatching { dao.getProviderConfig(APP_ID) }.getOrNull()
-        val conflicts = runCatching { dao.countConflicts(APP_ID) }.getOrDefault(0)
+        val storedConfig = runCatchingCancellable { dao.getProviderConfig(APP_ID) }.getOrNull()
+        val conflicts = runCatchingCancellable { dao.countConflicts(APP_ID) }.getOrDefault(0)
 
         val configuredProvider = getSavedProvider()
             ?: storedConfig
@@ -1050,8 +1240,8 @@ class ClockSyncController(
         val remoteEndpoint = when (configuredProvider) {
             SyncProviderType.PROTON_DRIVE_BRIDGE -> safUri?.lastPathSegment
             SyncProviderType.WEBDAV -> storedConfig?.remoteEndpoint
-            SyncProviderType.GOOGLE_DRIVE -> if (isGoogleDriveOAuthConfigured) null else OAUTH_MISSING_LABEL
-            SyncProviderType.YANDEX_DISK -> if (isYandexDiskOAuthConfigured) null else OAUTH_MISSING_LABEL
+            SyncProviderType.GOOGLE_DRIVE -> null
+            SyncProviderType.YANDEX_DISK -> null
             SyncProviderType.SYSTEM_LOCAL, null -> null
         }
 
@@ -1085,43 +1275,163 @@ class ClockSyncController(
         )
     }
 
-    private suspend fun restoreSnapshot(snapshot: ClockSyncSnapshot): Int {
+    private suspend fun restoreSnapshot(
+        snapshot: ClockSyncSnapshot,
+        deletedAlarmUids: Set<String> = emptySet(),
+        deletedWorldClockZoneIds: Set<String> = emptySet(),
+        deletedTimerPresetUids: Set<String> = emptySet(),
+        deletedTimerPresetSignatures: Set<Pair<Long, String>> = emptySet()
+    ): Int {
         val db = clockDatabaseProvider()
         val dao = db.clockDao()
         return db.withTransaction {
             var importedCount = 0
 
-            for (alarm in snapshot.alarms) {
-                val existing = dao.getAlarmByUid(alarm.uid)
-                if (existing != null && existing.updatedAtMillis > alarm.updatedAtMillis) {
-                    continue
+            val existingAlarmsByUid = HashMap<String, AlarmEntity>()
+            for (localAlarm in dao.getAlarms()) {
+                val current = existingAlarmsByUid[localAlarm.uid]
+                if (current == null || localAlarm.id < current.id) {
+                    existingAlarmsByUid[localAlarm.uid] = localAlarm
                 }
-                val resolvedId = when {
-                    existing != null -> existing.id
-                    alarm.id > 0L && dao.getAlarmById(alarm.id) == null -> alarm.id
-                    else -> 0L
+            }
+
+            if (deletedAlarmUids.isNotEmpty()) {
+                for (deletedUid in deletedAlarmUids) {
+                    val localToDelete = existingAlarmsByUid.remove(deletedUid) ?: continue
+                    dao.deleteAlarmById(localToDelete.id)
                 }
-                dao.upsertAlarm(alarm.copy(id = resolvedId))
+            }
+
+            val activeIncomingAlarms = snapshot.alarms.filter {
+                it.uid.isNotBlank() && it.uid !in deletedAlarmUids
+            }
+            for (alarm in activeIncomingAlarms) {
+                val existing = existingAlarmsByUid[alarm.uid]
+                if (existing != null) {
+                    if (existing.updatedAtMillis > alarm.updatedAtMillis) {
+                        continue
+                    }
+                    val updated = alarm.copy(id = existing.id)
+                    if (updated != existing) {
+                        dao.updateAlarm(updated)
+                    }
+                    existingAlarmsByUid[alarm.uid] = updated
+                } else {
+                    val toInsert = alarm.copy(id = 0L)
+                    val insertedId = dao.upsertAlarm(toInsert)
+                    existingAlarmsByUid[alarm.uid] = toInsert.copy(id = insertedId)
+                }
                 importedCount++
             }
 
-            val existingClocksByZone = dao.getWorldClocks().associateByTo(HashMap()) { it.zoneId }
-            val occupiedClockIds = existingClocksByZone.values.mapTo(HashSet()) { it.id }
-            for (city in snapshot.worldClocks) {
-                val existing = existingClocksByZone[city.zoneId]
-                val resolvedId = when {
-                    existing != null -> existing.id
-                    city.id > 0L && city.id !in occupiedClockIds -> city.id
-                    else -> 0L
+            val existingClocksByZone = HashMap<String, WorldClockEntity>()
+            for (localClock in dao.getWorldClocks()) {
+                val key = normalizeZoneKey(localClock.zoneId)
+                val current = existingClocksByZone[key]
+                if (current == null || localClock.id < current.id) {
+                    existingClocksByZone[key] = localClock
                 }
-                val savedId = dao.upsertWorldClock(city.copy(id = resolvedId))
-                existingClocksByZone[city.zoneId] = city.copy(id = savedId)
-                occupiedClockIds.add(savedId)
+            }
+
+            if (deletedWorldClockZoneIds.isNotEmpty()) {
+                for (deletedZone in deletedWorldClockZoneIds) {
+                    val localToDelete = existingClocksByZone.remove(deletedZone) ?: continue
+                    dao.deleteWorldClockById(localToDelete.id)
+                }
+            }
+
+            val activeIncomingClocks = snapshot.worldClocks.filter {
+                val trimmed = it.zoneId.trim()
+                trimmed.isNotEmpty() && normalizeZoneKey(trimmed) !in deletedWorldClockZoneIds
+            }
+            for (city in activeIncomingClocks) {
+                val key = normalizeZoneKey(city.zoneId)
+                val existing = existingClocksByZone[key]
+                if (existing != null) {
+                    val updated = city.copy(id = existing.id, zoneId = existing.zoneId)
+                    if (updated != existing) {
+                        dao.updateWorldClock(updated)
+                    }
+                    existingClocksByZone[key] = updated
+                } else {
+                    val toInsert = city.copy(id = 0L, zoneId = city.zoneId.trim())
+                    val insertedId = dao.upsertWorldClock(toInsert)
+                    existingClocksByZone[key] = toInsert.copy(id = insertedId)
+                }
                 importedCount++
             }
 
-            for (preset in snapshot.timerPresets) {
-                dao.upsertTimerPreset(preset)
+            val existingPresets = dao.getTimerPresets().toMutableList()
+            if (deletedTimerPresetUids.isNotEmpty() || deletedTimerPresetSignatures.isNotEmpty()) {
+                val iterator = existingPresets.iterator()
+                while (iterator.hasNext()) {
+                    val localPreset = iterator.next()
+                    val localUid = localPreset.uid.trim()
+                    val signature = localPreset.durationSeconds to normalizeLabelKey(localPreset.label)
+                    val isTombstoned = (localUid.isNotEmpty() && localUid in deletedTimerPresetUids) ||
+                        signature in deletedTimerPresetSignatures
+                    if (isTombstoned) {
+                        dao.deleteTimerPresetById(localPreset.id)
+                        iterator.remove()
+                    }
+                }
+            }
+
+            val activeIncomingPresets = snapshot.timerPresets.filter { preset ->
+                val incomingUid = preset.uid.trim()
+                val signature = preset.durationSeconds to normalizeLabelKey(preset.label)
+                (incomingUid.isEmpty() || incomingUid !in deletedTimerPresetUids) &&
+                    signature !in deletedTimerPresetSignatures
+            }
+            val claimedLocalPresetIds = HashSet<Long>(existingPresets.size)
+            val usedPresetUids = existingPresets.mapNotNullTo(HashSet()) { preset ->
+                preset.uid.trim().takeIf { it.isNotEmpty() }
+            }
+
+            for (preset in activeIncomingPresets) {
+                val incomingUid = preset.uid.trim()
+                val normalizedLabel = preset.label.trim()
+                val matchedLocal = if (incomingUid.isNotEmpty()) {
+                    existingPresets.firstOrNull { candidate ->
+                        candidate.id !in claimedLocalPresetIds &&
+                            candidate.uid.trim() == incomingUid
+                    }
+                } else {
+                    null
+                } ?: existingPresets.firstOrNull { candidate ->
+                    candidate.id !in claimedLocalPresetIds &&
+                        candidate.durationSeconds == preset.durationSeconds &&
+                        candidate.label.trim().equals(normalizedLabel, ignoreCase = true)
+                }
+
+                val savedId = if (matchedLocal != null) {
+                    val resolvedUid = matchedLocal.uid.trim().ifEmpty {
+                        allocateUniquePresetUid(incomingUid, usedPresetUids)
+                    }
+                    val updatedPreset = preset.copy(
+                        id = matchedLocal.id,
+                        uid = resolvedUid
+                    )
+                    if (updatedPreset != matchedLocal) {
+                        dao.updateTimerPreset(updatedPreset)
+                    }
+                    val idx = existingPresets.indexOfFirst { it.id == matchedLocal.id }
+                    if (idx >= 0) existingPresets[idx] = updatedPreset
+                    usedPresetUids.add(resolvedUid)
+                    matchedLocal.id
+                } else {
+                    val uniqueUid = allocateUniquePresetUid(incomingUid, usedPresetUids)
+                    val toInsert = preset.copy(
+                        id = 0L,
+                        uid = uniqueUid
+                    )
+                    val insertedId = dao.upsertTimerPreset(toInsert)
+                    usedPresetUids.add(uniqueUid)
+                    existingPresets.add(toInsert.copy(id = insertedId))
+                    insertedId
+                }
+
+                claimedLocalPresetIds.add(savedId)
                 importedCount++
             }
 
@@ -1135,10 +1445,20 @@ class ClockSyncController(
     ): ClockSyncSnapshot {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException("Vault is truncated")
+            throw DecryptionAuthException(
+                localized(
+                    "Файл резервной копии повреждён или неполный",
+                    "Backup file is incomplete or damaged"
+                )
+            )
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException("Unsupported vault format")
+            throw DecryptionAuthException(
+                localized(
+                    "Неподдерживаемый формат резервной копии",
+                    "Unsupported backup format"
+                )
+            )
         }
 
         val combinedInput = SequenceInputStream(
@@ -1159,26 +1479,177 @@ class ClockSyncController(
         }
     }
 
-    private suspend fun persistSafConfigCheckpoint(folderUri: Uri, lastSyncMillis: Long) {
-        runCatching {
-            val dao = syncDao()
-            val existing = dao.getProviderConfig(APP_ID)
-            dao.upsertProviderConfig(
-                SyncProviderConfigEntity(
-                    appId = APP_ID,
-                    providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
-                    enabled = true,
-                    remoteEndpoint = folderUri.lastPathSegment,
-                    safTreeUri = folderUri.toString(),
-                    autoSyncWifiOnly = isWifiOnly(),
-                    autoSyncChargingOnly = isChargingOnly(),
-                    intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
-                    lastSyncMillis = lastSyncMillis,
-                    lastSnapshotHash = getLastSnapshotHash() ?: existing?.lastSnapshotHash
-                )
+    private fun mapSyncFailure(failure: SyncResult.Failure): SyncResult.Failure {
+        val message = when (failure.reason) {
+            SyncFailureReason.AUTH_FAILED -> localized(
+                "Неверная парольная фраза. Попробуйте снова.",
+                "Incorrect sync passphrase. Please try again."
+            )
+            SyncFailureReason.CORRUPT_SNAPSHOT -> localized(
+                "Файл резервной копии повреждён или нечитаем.",
+                "The backup file could not be read or appears damaged."
+            )
+            SyncFailureReason.APP_MISMATCH -> localized(
+                "Эта резервная копия создана другим приложением.",
+                "This backup belongs to a different app."
+            )
+            SyncFailureReason.UPLOAD_FAILED -> localized(
+                "Не удалось сохранить резервную копию в папку синхронизации.",
+                "Couldn't save your encrypted backup to the sync folder."
+            )
+            SyncFailureReason.REAUTH_REQUIRED -> localized(
+                "Войдите снова, чтобы продолжить синхронизацию.",
+                "Sign in again to continue syncing."
+            )
+            SyncFailureReason.NETWORK_ERROR -> localized(
+                "Не удалось связаться с сервисом синхронизации. Проверьте подключение и попробуйте снова.",
+                "Couldn't reach the sync service. Check your connection and try again."
+            )
+            SyncFailureReason.STORAGE_ERROR -> localizedStorageError()
+            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
+        }
+        return failure.copy(message = message)
+    }
+
+    private fun mapSyncSkipped(skipped: SyncResult.Skipped): SyncResult.Skipped {
+        val raw = skipped.reason.trim()
+        val lower = raw.lowercase(Locale.ROOT)
+        val message = when {
+            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+                "Синхронизация пропущена",
+                "Sync skipped"
+            )
+            "passphrase" in lower -> localizedPassphraseRequired()
+            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
+            else -> raw
+        }
+        return if (message == skipped.reason) skipped else skipped.copy(reason = message)
+    }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return localizedDefaultSyncFailure()
+        }
+        return trimmed
+    }
+
+    private fun localizeVaultError(error: Exception, isExport: Boolean): Exception {
+        val raw = error.message?.trim().orEmpty()
+        if (raw.isNotEmpty() && !TECHNICAL_JARGON_REGEX.containsMatchIn(raw) &&
+            (error is DecryptionAuthException || error is IllegalArgumentException || error is IOException)
+        ) {
+            return error
+        }
+        val safeMessage = when {
+            error is DecryptionAuthException -> localized(
+                "Не удалось открыть резервную копию. Проверьте парольную фразу и файл.",
+                "Couldn't open the backup. Check your passphrase and file."
+            )
+            error is SecurityException -> localizedFolderRevokedError()
+            isExport -> localized(
+                "Не удалось сохранить резервную копию.",
+                "Couldn't save the backup file."
+            )
+            else -> localized(
+                "Не удалось восстановить данные из резервной копии.",
+                "Couldn't restore data from the backup file."
             )
         }
+        return IOException(safeMessage)
     }
+
+    private suspend fun persistSafConfigCheckpoint(
+        folderUri: Uri,
+        lastSyncMillis: Long,
+        snapshotHash: String? = null
+    ) {
+        runCatchingCancellable {
+            val dao = syncDao()
+            val existing = dao.getProviderConfig(APP_ID)
+            val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }
+                ?: getLastSnapshotHash()
+                ?: existing?.lastSnapshotHash
+            if (existing != null &&
+                existing.providerType == SyncProviderType.PROTON_DRIVE_BRIDGE.name &&
+                existing.safTreeUri == folderUri.toString() &&
+                existing.enabled
+            ) {
+                dao.updateSyncCheckpoint(
+                    appId = APP_ID,
+                    lastSyncMillis = lastSyncMillis,
+                    lastSnapshotHash = resolvedHash
+                )
+            } else {
+                dao.upsertProviderConfig(
+                    SyncProviderConfigEntity(
+                        appId = APP_ID,
+                        providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
+                        enabled = true,
+                        remoteEndpoint = folderUri.lastPathSegment,
+                        safTreeUri = folderUri.toString(),
+                        autoSyncWifiOnly = isWifiOnly(),
+                        autoSyncChargingOnly = isChargingOnly(),
+                        intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
+                        lastSyncMillis = lastSyncMillis,
+                        lastSnapshotHash = resolvedHash
+                    )
+                )
+            }
+        }
+    }
+
+    private fun allocateUniquePresetUid(
+        preferredUid: String,
+        usedUids: MutableSet<String>
+    ): String {
+        val trimmed = preferredUid.trim()
+        if (trimmed.isNotEmpty() && trimmed !in usedUids) {
+            return trimmed
+        }
+        var candidate: String
+        do {
+            candidate = "tp-${UUID.randomUUID()}@pharos.local"
+        } while (candidate in usedUids)
+        return candidate
+    }
+
+    private fun normalizeZoneKey(zoneId: String): String =
+        zoneId.trim().lowercase(Locale.ROOT)
+
+    private fun normalizeLabelKey(label: String): String =
+        label.trim().lowercase(Locale.ROOT)
+
+    private fun localizedPassphraseRequired(): String = localized(
+        "Для синхронизации нужна парольная фраза",
+        "Sync passphrase is required"
+    )
+
+    private fun localizedFolderNotSelected(): String = localized(
+        "Папка синхронизации не выбрана",
+        "Sync folder is not selected"
+    )
+
+    private fun localizedStorageError(): String = localized(
+        "Нет доступа к папке. Выберите папку синхронизации снова.",
+        "Folder access is missing. Choose the sync folder again."
+    )
+
+    private fun localizedFolderRevokedError(): String = localized(
+        "Доступ к папке отозван. Выберите папку синхронизации снова.",
+        "Folder access was removed. Choose the sync folder again."
+    )
+
+    private fun localizedDefaultSyncFailure(): String = localized(
+        "Не удалось завершить синхронизацию. Попробуйте снова.",
+        "Sync didn't finish. Please try again."
+    )
+
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     private fun parseAllowedProvider(raw: String): SyncProviderType? {
         val parsed = SyncProviderType.entries.firstOrNull { it.name == raw } ?: return null
@@ -1216,7 +1687,13 @@ class ClockSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
-                throw IOException("Encrypted vault exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1239,7 +1716,13 @@ class ClockSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
-                throw IOException("Decrypted clock snapshot exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1253,7 +1736,10 @@ class ClockSyncController(
 
         private const val FLAVOR_OFFLINE: String = "offline"
         private const val DEFAULT_INTERVAL_MINUTES: Int = 60
-        private const val OAUTH_MISSING_LABEL: String = "OAuth client ID not configured"
+        private val TECHNICAL_JARGON_REGEX = Regex(
+            "\\b(SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private val PHAR02_MAGIC: ByteArray = "PHAR02".toByteArray(Charsets.US_ASCII)
 
         private const val PREFS_NAME: String = "pharos_clock_sync_prefs"
@@ -1297,4 +1783,17 @@ private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAud
     providerType = providerType,
     blocked = blocked,
     errorNote = errorNote
+)
+
+private fun SyncConflict.toEntity(appId: String): SyncConflictEntity = SyncConflictEntity(
+    id = id,
+    appId = appId,
+    entityId = entityId,
+    entityType = entityType,
+    fieldName = fieldName,
+    localValue = localValue.value,
+    localHlc = localValue.hlc,
+    remoteValue = remoteValue.value,
+    remoteHlc = remoteValue.hlc,
+    detectedAtMillis = detectedAtMillis
 )

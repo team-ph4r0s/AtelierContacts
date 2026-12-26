@@ -12,6 +12,7 @@ import team.pharos.clock.core.DismissMode
 import team.pharos.clock.core.FRI_BIT
 import team.pharos.clock.core.MON_BIT
 import team.pharos.clock.core.SAT_BIT
+import team.pharos.clock.core.StopwatchLap
 import team.pharos.clock.core.SUN_BIT
 import team.pharos.clock.core.THU_BIT
 import team.pharos.clock.core.TUE_BIT
@@ -299,5 +300,224 @@ class ClockCoreTest {
         assertEquals("По будням", formatRepeatSummary(WEEKDAYS_MASK, isRu = true))
         assertEquals("По выходным", formatRepeatSummary(WEEKENDS_MASK, isRu = true))
         assertEquals("Пн, Ср, Пт", formatRepeatSummary(MON_BIT or WED_BIT or FRI_BIT, isRu = true))
+    }
+
+    @Test
+    fun oneShotMidnightAlarmWrapsAcrossMidnight() {
+        val now = epoch(2026, 5, 4, 23, 59, second = 30)
+        val expected = epoch(2026, 5, 5, 0, 0)
+        assertEquals(expected, computeNextTriggerMillis(alarm(hour = 0, minute = 0), now, utc))
+    }
+
+    @Test
+    fun oneShotWrapsAcrossYearBoundary() {
+        val now = epoch(2026, 12, 31, 23, 55)
+        val expected = epoch(2027, 1, 1, 0, 5)
+        assertEquals(expected, computeNextTriggerMillis(alarm(hour = 0, minute = 5), now, utc))
+    }
+
+    @Test
+    fun oneShotLateNightFromMidnightStaysSameDay() {
+        val now = epoch(2026, 5, 4, 0, 0)
+        val expected = epoch(2026, 5, 4, 23, 59)
+        assertEquals(expected, computeNextTriggerMillis(alarm(hour = 23, minute = 59), now, utc))
+    }
+
+    @Test
+    fun repeatingAlarmWrapsFromSundayNightToMondayMidnight() {
+        // 2026-05-10 is Sunday
+        val now = epoch(2026, 5, 10, 23, 50)
+        val expected = epoch(2026, 5, 11, 0, 0)
+        assertEquals(
+            expected,
+            computeNextTriggerMillis(alarm(hour = 0, minute = 0, repeatDaysMask = MON_BIT), now, utc)
+        )
+    }
+
+    @Test
+    fun extraBitsAboveAllDaysMaskAreIgnored() {
+        // 2026-05-08 is Friday
+        val now = epoch(2026, 5, 8, 9, 0)
+        val expectedOneShot = epoch(2026, 5, 9, 7, 30)
+        assertEquals(
+            expectedOneShot,
+            computeNextTriggerMillis(alarm(hour = 7, minute = 30, repeatDaysMask = 128), now, utc)
+        )
+
+        val expectedWeekday = epoch(2026, 5, 11, 7, 30)
+        assertEquals(
+            expectedWeekday,
+            computeNextTriggerMillis(
+                alarm(hour = 7, minute = 30, repeatDaysMask = WEEKDAYS_MASK or 0xFF00),
+                now,
+                utc
+            )
+        )
+    }
+
+    @Test
+    fun eachSingleDayBitSchedulesStrictlyOnMatchingDayOfWeek() {
+        // 2026-05-04 is Monday 12:00 UTC
+        val now = epoch(2026, 5, 4, 12, 0)
+        for (targetDay in DayOfWeek.entries) {
+            val mask = dayBitFor(targetDay)
+            val trigger = computeNextTriggerMillis(
+                alarm(hour = 7, minute = 0, repeatDaysMask = mask),
+                now,
+                utc
+            )
+            assertNotNull("Expected trigger for $targetDay", trigger)
+            val zdt = Instant.ofEpochMilli(trigger!!).atZone(utc)
+            assertEquals(targetDay, zdt.dayOfWeek)
+            assertEquals(7, zdt.hour)
+            assertEquals(0, zdt.minute)
+            assertTrue(trigger > now)
+        }
+    }
+
+    @Test
+    fun repeatingWeekendsAdvancesFromSaturdayAfterTimeToSundayThenNextSaturday() {
+        // 2026-05-09 is Saturday, 2026-05-10 is Sunday
+        val saturdayAfter = epoch(2026, 5, 9, 10, 0)
+        assertEquals(
+            epoch(2026, 5, 10, 9, 0),
+            computeNextTriggerMillis(alarm(hour = 9, minute = 0, repeatDaysMask = WEEKENDS_MASK), saturdayAfter, utc)
+        )
+
+        val sundayAfter = epoch(2026, 5, 10, 10, 0)
+        assertEquals(
+            epoch(2026, 5, 16, 9, 0),
+            computeNextTriggerMillis(alarm(hour = 9, minute = 0, repeatDaysMask = WEEKENDS_MASK), sundayAfter, utc)
+        )
+    }
+
+    @Test
+    fun repeatingSingleSundayAfterTimeSchedulesNextWeek() {
+        // 2026-05-10 is Sunday
+        val now = epoch(2026, 5, 10, 10, 0)
+        val expected = epoch(2026, 5, 17, 7, 30)
+        assertEquals(
+            expected,
+            computeNextTriggerMillis(alarm(hour = 7, minute = 30, repeatDaysMask = SUN_BIT), now, utc)
+        )
+    }
+
+    @Test
+    fun formatRepeatSummaryMasksHighBits() {
+        assertEquals("Once", formatRepeatSummary(128, isRu = false))
+        assertEquals("Один раз", formatRepeatSummary(128, isRu = true))
+        assertEquals("Sat", formatRepeatSummary(SAT_BIT or 256, isRu = false))
+        assertEquals("Сб", formatRepeatSummary(SAT_BIT or 256, isRu = true))
+    }
+
+    @Test
+    fun dstSpringForwardOneShotInGapResolvesSafelyAfterNow() {
+        val now = ZonedDateTime.of(2026, 3, 8, 1, 30, 0, 0, newYork).toInstant().toEpochMilli()
+        val trigger = computeNextTriggerMillis(alarm(hour = 2, minute = 15, repeatDaysMask = 0), now, newYork)
+        assertNotNull(trigger)
+        val zdt = Instant.ofEpochMilli(trigger!!).atZone(newYork)
+        assertEquals(2026, zdt.year)
+        assertEquals(3, zdt.monthValue)
+        assertEquals(8, zdt.dayOfMonth)
+        assertEquals(3, zdt.hour)
+        assertEquals(15, zdt.minute)
+        assertTrue(trigger > now)
+    }
+
+    @Test
+    fun dstFallBackAmbiguousLocalTimeResolvesAfterNow() {
+        // 2026-11-01 01:30 occurs twice in America/New_York (EDT then EST)
+        val now = ZonedDateTime.of(2026, 11, 1, 0, 30, 0, 0, newYork).toInstant().toEpochMilli()
+        val trigger = computeNextTriggerMillis(alarm(hour = 1, minute = 30, repeatDaysMask = ALL_DAYS_MASK), now, newYork)
+        assertNotNull(trigger)
+        val zdt = Instant.ofEpochMilli(trigger!!).atZone(newYork)
+        assertEquals(11, zdt.monthValue)
+        assertEquals(1, zdt.dayOfMonth)
+        assertEquals(1, zdt.hour)
+        assertEquals(30, zdt.minute)
+        assertTrue(trigger > now)
+    }
+
+    @Test
+    fun dstEuropeBerlinSpringForwardResolvesGapSafely() {
+        val berlin = ZoneId.of("Europe/Berlin")
+        // 2026-03-29 02:00 jumps to 03:00 in Europe/Berlin
+        val now = ZonedDateTime.of(2026, 3, 29, 1, 0, 0, 0, berlin).toInstant().toEpochMilli()
+        val trigger = computeNextTriggerMillis(alarm(hour = 2, minute = 45, repeatDaysMask = ALL_DAYS_MASK), now, berlin)
+        assertNotNull(trigger)
+        val zdt = Instant.ofEpochMilli(trigger!!).atZone(berlin)
+        assertEquals(2026, zdt.year)
+        assertEquals(3, zdt.monthValue)
+        assertEquals(29, zdt.dayOfMonth)
+        assertEquals(3, zdt.hour)
+        assertEquals(45, zdt.minute)
+        assertTrue(trigger > now)
+    }
+
+    @Test
+    fun snoozeOffsetComputesExpectedRemainingHoursAndMinutes() {
+        val defaultAlarm = AlarmItem(uid = "default-snooze", hour = 7, minute = 0)
+        assertEquals(10, defaultAlarm.snoozeMinutes)
+        assertEquals(30, defaultAlarm.gradualVolumeSeconds)
+
+        val now = epoch(2026, 5, 4, 6, 50)
+        val baseTrigger = computeNextTriggerMillis(defaultAlarm, now, utc)!!
+        for (snoozeMinutes in listOf(5, 10, 15, 60)) {
+            val snoozedTrigger = baseTrigger + snoozeMinutes * 60_000L
+            assertEquals(
+                (snoozeMinutes / 60) to (snoozeMinutes % 60),
+                formatRemainingUntil(snoozedTrigger, baseTrigger)
+            )
+        }
+        assertEquals(0 to 9, formatRemainingUntil(baseTrigger + 9 * 60_000L + 59_999L, baseTrigger))
+    }
+
+    @Test
+    fun outOfRangeHourAndMinuteAreCoercedSafely() {
+        val now = epoch(2026, 5, 4, 6, 0)
+        val highTrigger = computeNextTriggerMillis(alarm(hour = 25, minute = 90), now, utc)
+        assertEquals(epoch(2026, 5, 4, 23, 59), highTrigger)
+
+        val lowTrigger = computeNextTriggerMillis(alarm(hour = -3, minute = -5), now, utc)
+        assertEquals(epoch(2026, 5, 5, 0, 0), lowTrigger)
+    }
+
+    @Test
+    fun disabledAlarmReturnsNullAcrossRepeatingMidnightAndSkipCases() {
+        val midnight = epoch(2026, 5, 4, 23, 59)
+        assertNull(computeNextTriggerMillis(alarm(hour = 0, minute = 0, isEnabled = false), midnight, utc))
+        assertNull(
+            computeNextTriggerMillis(
+                alarm(
+                    hour = 7,
+                    minute = 30,
+                    repeatDaysMask = WEEKDAYS_MASK,
+                    isEnabled = false,
+                    skipNextTriggerEpochMillis = epoch(2026, 5, 5, 7, 30)
+                ),
+                midnight,
+                utc
+            )
+        )
+        assertNull(computeNextTriggerMillis(alarm(hour = 99, minute = -1, isEnabled = false), midnight, utc))
+    }
+
+    @Test
+    fun formatRemainingUntilHandlesBoundaryAndMultiDayDeltas() {
+        val now = epoch(2026, 5, 4, 6, 0)
+        assertEquals(0 to 0, formatRemainingUntil(now, now))
+        assertEquals(0 to 0, formatRemainingUntil(now + 59_999L, now))
+        assertEquals(0 to 1, formatRemainingUntil(now + 60_000L, now))
+        assertEquals(25 to 5, formatRemainingUntil(now + ((25 * 60 + 5) * 60_000L), now))
+    }
+
+    @Test
+    fun stopwatchLapPreservesSplitsAndTotals() {
+        val lap1 = StopwatchLap(number = 1, lapMillis = 12_345L, totalMillis = 12_345L)
+        val lap2 = StopwatchLap(number = 2, lapMillis = 15_000L, totalMillis = 27_345L)
+        val longLap = StopwatchLap(number = 3, lapMillis = 360_000_000L, totalMillis = 360_027_345L)
+        assertEquals(1, lap1.number)
+        assertEquals(lap1.totalMillis + lap2.lapMillis, lap2.totalMillis)
+        assertEquals(lap2.totalMillis + longLap.lapMillis, longLap.totalMillis)
     }
 }

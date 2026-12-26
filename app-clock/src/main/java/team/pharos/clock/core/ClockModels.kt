@@ -21,7 +21,8 @@ data class AlarmItem(
     val snoozeMinutes: Int = 10,
     val dismissMode: DismissMode = DismissMode.NONE,
     val skipNextTriggerEpochMillis: Long? = null,
-    val updatedAtMillis: Long = 0L
+    val updatedAtMillis: Long = 0L,
+    val ringtoneUri: String? = null
 )
 
 data class WorldClockCity(
@@ -35,7 +36,8 @@ data class WorldClockCity(
 data class TimerPreset(
     val id: Long = 0L,
     val label: String,
-    val durationSeconds: Long
+    val durationSeconds: Long,
+    val uid: String = ""
 )
 
 data class ActiveTimer(
@@ -47,10 +49,29 @@ data class ActiveTimer(
     val endElapsedRealtimeMillis: Long = 0L
 )
 
+data class ActiveTimerState(
+    val timerId: String,
+    val label: String = "",
+    val durationMillis: Long,
+    val remainingMillis: Long,
+    val targetEndEpochMillis: Long = 0L,
+    val isRunning: Boolean = false,
+    val updatedAtMillis: Long = 0L
+)
+
 data class StopwatchLap(
     val number: Int,
     val lapMillis: Long,
     val totalMillis: Long
+)
+
+data class StopwatchState(
+    val isRunning: Boolean = false,
+    val accumulatedMillis: Long = 0L,
+    val startedAtElapsedMillis: Long = 0L,
+    val startedAtEpochMillis: Long = 0L,
+    val laps: List<StopwatchLap> = emptyList(),
+    val updatedAtMillis: Long = 0L
 )
 
 data class MathChallenge(
