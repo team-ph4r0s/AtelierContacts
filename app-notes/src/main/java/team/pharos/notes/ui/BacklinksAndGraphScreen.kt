@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -348,9 +349,9 @@ private fun GraphScreenHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(PharosSpacing.xxs))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
                 ) {
                     LegendCountItem(
                         indicator = {
@@ -407,6 +408,7 @@ private fun LegendCountItem(
             style = PharosTextStyles.tabularNumberCaption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -710,53 +712,61 @@ private fun InteractiveNoteGraphViewport(
             }
         }
 
-        Text(
-            text = stringResource(R.string.notes_graph_hint),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (showResetButton) {
-            Surface(
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        ) {
+            Text(
+                text = stringResource(R.string.notes_graph_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(PharosSpacing.xs)
-                    .defaultMinSize(
-                        minWidth = PharosSpacing.minTouchTarget,
-                        minHeight = PharosSpacing.minTouchTarget,
-                    )
-                    .clip(ControlChipShape)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.notes_graph_reset_view),
-                        onClick = onResetTransform,
-                    ),
-                shape = ControlChipShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    .weight(1f)
+                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xxs),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (showResetButton) {
+                Surface(
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget,
+                        )
+                        .clip(ControlChipShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.notes_graph_reset_view),
+                            onClick = onResetTransform,
+                        ),
+                    shape = ControlChipShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CenterFocusWeak,
-                        contentDescription = null,
-                        tint = PharosTheme.colors.accentInk,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.notes_graph_reset_view),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 1,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CenterFocusWeak,
+                            contentDescription = null,
+                            tint = PharosTheme.colors.accentInk,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.notes_graph_reset_view),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PharosTheme.colors.accentInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -793,9 +803,10 @@ private fun SelectedNodePreviewCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
             ) {
                 DegreeCountPill(
                     label = stringResource(R.string.notes_graph_incoming_count, incomingCount),
@@ -808,7 +819,7 @@ private fun SelectedNodePreviewCard(
             Button(
                 onClick = onOpenNote,
                 shape = ButtonShape,
-                contentPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
                 modifier = Modifier
                     .align(Alignment.End)
                     .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
@@ -817,6 +828,7 @@ private fun SelectedNodePreviewCard(
                     text = stringResource(R.string.notes_graph_open_note),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
@@ -830,9 +842,12 @@ private fun SelectedNodePreviewCard(
 }
 
 @Composable
-private fun DegreeCountPill(label: String) {
+private fun DegreeCountPill(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(ControlChipShape)
             .background(PharosTheme.colors.accentSoft)
             .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
@@ -843,6 +858,7 @@ private fun DegreeCountPill(label: String) {
             style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
             color = PharosTheme.colors.accentInk,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -184,7 +185,7 @@ fun EditorAutocompleteBar(
         }
     }
 
-    val displayState = if (isVisible && trigger != null) {
+    val displayState = if (trigger != null && suggestions.isNotEmpty()) {
         AutocompleteDisplayState(
             isWikilink = trigger is EditorAutocompleteDetector.AutocompleteTrigger.Wikilink,
             items = suggestions
@@ -268,7 +269,7 @@ private fun AutocompleteSuggestionPill(
 
     Box(
         modifier = Modifier
-            .heightIn(min = AutocompleteBarHeight)
+            .defaultMinSize(minWidth = PharosSpacing.minTouchTarget, minHeight = AutocompleteBarHeight)
             .clickable(
                 role = Role.Button,
                 onClick = onClick

@@ -237,7 +237,9 @@ private fun RevisionSheetHeader(
                 Text(
                     text = stringResource(R.string.notes_revisions_count_label, revisionCount),
                     style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -291,7 +293,9 @@ private fun RevisionHistoryRow(
                 Text(
                     text = stringResource(R.string.notes_revisions_words_count, wordCount),
                     style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -326,8 +330,10 @@ private fun RevisionHistoryRow(
             if (showToggleCue) {
                 RevisionExpandToggle(
                     isExpanded = isExpanded,
-                    onClick = onToggleExpanded
+                    onClick = onToggleExpanded,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                Spacer(modifier = Modifier.width(PharosSpacing.xs))
             } else {
                 Spacer(modifier = Modifier.width(1.dp))
             }
@@ -335,7 +341,7 @@ private fun RevisionHistoryRow(
             TextButton(
                 onClick = onRequestRestore,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
-                contentPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = 0.dp)
+                contentPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xxs)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Restore,
@@ -347,7 +353,9 @@ private fun RevisionHistoryRow(
                 Text(
                     text = stringResource(R.string.notes_revisions_restore),
                     style = MaterialTheme.typography.labelLarge,
-                    color = PharosTheme.colors.accentInk
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -376,7 +384,8 @@ private fun WordDeltaBadge(delta: Int) {
             text = label,
             style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
             color = textColor,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -388,12 +397,15 @@ private fun RevisionPreviewCard(
     onToggleExpanded: (() -> Unit)?,
     onCollapsedOverflow: (Boolean) -> Unit
 ) {
-    val clickModifier = if (onToggleExpanded != null && !isExpanded) {
-        Modifier.clickable(
-            role = Role.Button,
-            onClickLabel = stringResource(R.string.notes_revisions_expand),
-            onClick = onToggleExpanded
-        )
+    val isCardClickable = onToggleExpanded != null && !isExpanded
+    val clickModifier = if (isCardClickable) {
+        Modifier
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.notes_revisions_expand),
+                onClick = onToggleExpanded
+            )
     } else {
         Modifier
     }
@@ -451,7 +463,8 @@ private fun RevisionPreviewCard(
 @Composable
 private fun RevisionExpandToggle(
     isExpanded: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
@@ -459,15 +472,17 @@ private fun RevisionExpandToggle(
     )
     TextButton(
         onClick = onClick,
-        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
-        contentPadding = PaddingValues(horizontal = PharosSpacing.xs, vertical = 0.dp)
+        modifier = modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+        contentPadding = PaddingValues(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
     ) {
         Text(
             text = stringResource(
                 if (isExpanded) R.string.notes_revisions_collapse else R.string.notes_revisions_expand
             ),
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
         Icon(

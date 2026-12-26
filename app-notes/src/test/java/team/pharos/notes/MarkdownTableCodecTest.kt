@@ -376,4 +376,126 @@ class MarkdownTableCodecTest {
         )
         assertEquals("", MarkdownTableCodec.serialize(empty))
     }
+
+    @Test
+    fun parseAndSerializeHandlePipeAndBackslashPipeEscaping() {
+        val table = EditableTable(
+            headers = listOf("Plain", "Escaped", "DoubleSlash"),
+            alignments = listOf(TableAlignment.LEFT, TableAlignment.LEFT, TableAlignment.LEFT),
+            rows = listOf(
+                listOf("a|b", """a\|b""", """a\\|b"""),
+            ),
+        )
+
+        val serialized = MarkdownTableCodec.serialize(table)
+        val expected = listOf(
+            "| Plain | Escaped | DoubleSlash |",
+            "| --- | --- | --- |",
+            """| a\|b | a\\\|b | a\\\\\|b |""",
+        ).joinToString("\n")
+        assertEquals(expected, serialized)
+
+        val reparsed = MarkdownTableCodec.parse(serialized)
+        assertEquals(table, reparsed)
+
+        val rawEscaped = listOf(
+            "| A | B |",
+            "| --- | --- |",
+            """| a\|b | end \| |""",
+        ).joinToString("\n")
+        val parsedRawEscaped = MarkdownTableCodec.parse(rawEscaped)
+        assertNotNull(parsedRawEscaped)
+        assertEquals(listOf(listOf("a|b", "end |")), parsedRawEscaped!!.rows)
+
+        val rawDoubleSlashPipe = listOf(
+            "| A | B |",
+            "| --- | --- |",
+            """| a\\|b |""",
+        ).joinToString("\n")
+        val parsedDoubleSlash = MarkdownTableCodec.parse(rawDoubleSlashPipe)
+        assertNotNull(parsedDoubleSlash)
+        assertEquals(listOf(listOf("a\\", "b")), parsedDoubleSlash!!.rows)
+    }
+
+    @Test
+    fun parseAndSerializeRoundTripAllFourAlignmentMarkers() {
+        val markdown = listOf(
+            "| LeftColon | Center | Right | Default |",
+            "| :--- | :---: | ---: | --- |",
+            "| 1 | 2 | 3 | 4 |",
+        ).joinToString("\n")
+
+        val parsed = MarkdownTableCodec.parse(markdown)
+        assertNotNull(parsed)
+        assertEquals(
+            listOf(
+                TableAlignment.LEFT,
+                TableAlignment.CENTER,
+                TableAlignment.RIGHT,
+                TableAlignment.LEFT,
+            ),
+            parsed!!.alignments,
+        )
+
+        val serialized = MarkdownTableCodec.serialize(parsed)
+        val expected = listOf(
+            "| LeftColon | Center | Right | Default |",
+            "| --- | :---: | ---: | --- |",
+            "| 1 | 2 | 3 | 4 |",
+        ).joinToString("\n")
+        assertEquals(expected, serialized)
+        assertEquals(parsed, MarkdownTableCodec.parse(serialized))
+    }
+
+    @Test
+    fun parseAndSerializeHandleJaggedAndEmptyRowsWithoutCrashing() {
+        val markdown = listOf(
+            "| Col1 | Col2 | Col3 |",
+            "| --- | --- | --- |",
+            "| | |",
+            "| only |",
+            "| a | b | c | d | e |",
+        ).joinToString("\n")
+
+        val parsed = MarkdownTableCodec.parse(markdown)
+        assertNotNull(parsed)
+        assertEquals(
+            listOf(
+                listOf("", "", ""),
+                listOf("only", "", ""),
+                listOf("a", "b", "c"),
+            ),
+            parsed!!.rows,
+        )
+
+        val jagged = EditableTable(
+            headers = listOf("H1", "H2", "H3"),
+            alignments = listOf(TableAlignment.CENTER),
+            rows = listOf(
+                emptyList(),
+                listOf("solo"),
+                listOf("1", "2", "3", "4"),
+            ),
+        )
+        val serialized = MarkdownTableCodec.serialize(jagged)
+        val expected = listOf(
+            "| H1 | H2 | H3 |",
+            "| :---: | --- | --- |",
+            "|  |  |  |",
+            "| solo |  |  |",
+            "| 1 | 2 | 3 |",
+        ).joinToString("\n")
+        assertEquals(expected, serialized)
+
+        val reparsed = MarkdownTableCodec.parse(serialized)
+        assertNotNull(reparsed)
+        assertEquals(
+            listOf(
+                listOf("", "", ""),
+                listOf("solo", "", ""),
+                listOf("1", "2", "3"),
+            ),
+            reparsed!!.rows,
+        )
+    }
 }

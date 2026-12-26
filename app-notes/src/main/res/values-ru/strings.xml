@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosNotes</string>
-    <string name="app_tagline">Заметки в Markdown с шифрованными копиями.</string>
-    <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
 
@@ -11,7 +9,7 @@
     <string name="notes_tab_archive">Архив</string>
     <string name="notes_tab_settings">Настройки</string>
 
-    <!-- Notes list (W3) -->
+    <!-- Notes list -->
     <string name="notes_list_action_archive">В архив</string>
     <string name="notes_list_action_delete_permanently">Удалить навсегда</string>
     <string name="notes_list_action_more">Ещё</string>
@@ -63,7 +61,7 @@
     <string name="notes_list_tags_overflow">+%1$d</string>
     <string name="notes_list_untitled">Без названия</string>
 
-    <!-- Note editor (W4) -->
+    <!-- Note editor -->
     <string name="notes_editor_add">Добавить</string>
     <string name="notes_editor_add_tag">Добавить тег</string>
     <string name="notes_editor_add_tag_title">Новый тег</string>
@@ -138,9 +136,9 @@
     <string name="notes_editor_unlock_desc">Введите текущий пароль, чтобы расшифровать заметку и хранить её без блокировки.</string>
     <string name="notes_editor_unlock_title">Снять защиту паролем</string>
     <string name="notes_editor_unpin">Открепить</string>
-    <string name="notes_editor_unsaved_status">Есть изменения</string>
+    <string name="notes_editor_unsaved_status">Не сохранено</string>
 
-    <!-- Notebooks (W5) -->
+    <!-- Notebooks -->
     <string name="notes_notebooks_new">Новый блокнот</string>
     <string name="notes_notebooks_edit_title">Изменить блокнот</string>
     <string name="notes_notebooks_new_title">Новый блокнот</string>
@@ -159,14 +157,14 @@
     <string name="notes_notebooks_cancel">Отмена</string>
     <string name="notes_notebooks_delete">Удалить</string>
 
-    <!-- Unlock dialog (W5) -->
+    <!-- Unlock dialog -->
     <string name="notes_unlock_dialog_title">Разблокировать заметку</string>
     <string name="notes_unlock_dialog_desc">Введите пароль, чтобы расшифровать «%1$s».</string>
     <string name="notes_unlock_dialog_confirm">Разблокировать</string>
     <string name="notes_unlock_dialog_wrong_passphrase">Неверный пароль</string>
     <string name="notes_unlock_dialog_error">Не удалось разблокировать заметку</string>
 
-    <!-- Settings (W5) -->
+    <!-- Settings -->
     <string name="notes_settings_section_appearance">Оформление</string>
     <string name="notes_settings_theme_label">Тема</string>
     <string name="notes_settings_theme_system">Системная</string>
@@ -175,12 +173,10 @@
     <string name="notes_settings_theme_amoled">AMOLED</string>
     <string name="notes_settings_dynamic_color">Динамические цвета</string>
     <string name="notes_settings_haptics">Тактильный отклик</string>
-    <string name="notes_settings_section_data">Хранилище</string>
     <string name="notes_settings_empty_trash">Очистить корзину</string>
     <string name="notes_settings_empty_trash_confirm_title">Очистить корзину?</string>
     <string name="notes_settings_empty_trash_confirm_body">Удалить все заметки из корзины навсегда? Отменить это действие нельзя.</string>
     <string name="notes_settings_empty_trash_confirm_action">Очистить</string>
-    <string name="notes_settings_section_project">Проект</string>
     <string name="notes_settings_edition">Издание</string>
     <string name="notes_settings_version">Версия</string>
     <string name="notes_settings_about">О приложении и лицензия</string>
@@ -249,7 +245,6 @@
     <string name="notes_voice_tap_to_record">Нажмите для записи</string>
     <string name="notes_voice_tap_to_stop">Нажмите для остановки</string>
     <string name="notes_voice_preview_play">Прослушать</string>
-    <string name="notes_voice_preview_stop">Остановить</string>
     <string name="notes_voice_discard">Удалить</string>
     <string name="notes_voice_save">Сохранить</string>
     <string name="notes_voice_meta_summary">%1$s · %2$s</string>
@@ -262,7 +257,7 @@
     <string name="notes_revisions_count_label">Сохранено: %1$d</string>
     <string name="notes_revisions_close">Закрыть</string>
     <string name="notes_revisions_empty_title">История пуста</string>
-    <string name="notes_revisions_empty_desc">Снимки сохраняются автоматически при редактировании и восстановлении заметки.</string>
+    <string name="notes_revisions_empty_desc">Предыдущие версии сохраняются автоматически при редактировании и восстановлении заметки.</string>
     <string name="notes_revisions_untitled">Без названия</string>
     <string name="notes_revisions_empty_body">Пустая заметка</string>
     <string name="notes_revisions_time_today">Сегодня, %1$s</string>
@@ -272,7 +267,7 @@
     <string name="notes_revisions_collapse">Свернуть</string>
     <string name="notes_revisions_restore">Восстановить</string>
     <string name="notes_revisions_restore_title">Восстановить эту версию?</string>
-    <string name="notes_revisions_restore_message">Текущее содержимое заметки будет заменено версией от %1$s. Перед восстановлением автоматически сохраняется снимок текущей версии.</string>
+    <string name="notes_revisions_restore_message">Текущее содержимое заметки будет заменено версией от %1$s. Перед восстановлением автоматически сохраняется копия текущей версии.</string>
     <string name="notes_revisions_restore_confirm">Восстановить</string>
     <string name="notes_revisions_cancel">Отмена</string>
     <string name="notes_autocomplete_tag_pill">#%1$s</string>
@@ -297,18 +292,18 @@
     <string name="notes_editor_attachment_delete">Удалить</string>
     <string name="notes_editor_attachment_open_error">Не удалось открыть вложение</string>
 
-    <!-- Notes list layout (W5) -->
+    <!-- Notes list layout -->
     <string name="notes_list_view_grid">Показать сеткой</string>
     <string name="notes_list_view_list">Показать списком</string>
 
-    <!-- Editor backlinks & export (W5) -->
+    <!-- Editor backlinks & export -->
     <string name="notes_editor_backlinks_graph">Обратные ссылки и граф</string>
     <string name="notes_editor_export_md">Экспорт Markdown (.md)</string>
     <string name="notes_editor_export_txt">Экспорт текста (.txt)</string>
     <string name="notes_editor_export_html">Экспорт HTML (.html)</string>
     <string name="notes_editor_export_pdf">Экспорт PDF (.pdf)</string>
 
-    <!-- Knowledge graph & backlinks (W1) -->
+    <!-- Knowledge graph & backlinks -->
     <string name="notes_graph_title">Граф знаний</string>
     <string name="notes_graph_close">Закрыть граф</string>
     <string name="notes_graph_empty_title">Пока нечего отображать</string>
@@ -329,7 +324,7 @@
     <string name="notes_graph_outgoing_title">Исходящие ссылки (%1$d)</string>
     <string name="notes_graph_no_outgoing">В этой заметке пока нет ссылок на другие.</string>
 
-    <!-- Note templates (W1) -->
+    <!-- Note templates -->
     <string name="notes_templates_title">Шаблоны</string>
     <string name="notes_templates_subtitle">Начните новую заметку со структурированного шаблона Markdown</string>
     <string name="notes_templates_close">Закрыть шаблоны</string>
@@ -348,7 +343,7 @@
     <string name="notes_templates_adr_title">Архитектурное решение</string>
     <string name="notes_templates_adr_desc">Контекст, решение, альтернативы и последствия</string>
 
-    <!-- Settings extended (W4) -->
+    <!-- Settings extended -->
     <string name="notes_settings_masonry_grid">Плиточная сетка</string>
     <string name="notes_settings_masonry_grid_desc">Отображать заметки в две колонки</string>
     <string name="notes_settings_section_notes_export">Заметки и экспорт</string>
@@ -362,7 +357,7 @@
     <string name="notes_settings_section_privacy">Приватность и резервные копии</string>
     <string name="notes_settings_vault_backup">Зашифрованная копия</string>
     <string name="notes_settings_vault_backup_desc">Архив .phvault под парольной фразой</string>
-    <string name="notes_settings_cloud_sync">E2EE облачная синхронизация</string>
+    <string name="notes_settings_cloud_sync">Зашифрованная облачная синхронизация</string>
     <string name="notes_settings_cloud_sync_desc">Шифрованная синхронизация через локальную папку, WebDAV или облако</string>
     <string name="notes_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
     <string name="notes_settings_audit_log">Журнал сети</string>
@@ -376,12 +371,12 @@
     <string name="notes_settings_support_desc">Добровольная поддержка независимой разработки</string>
     <string name="notes_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
 
-    <!-- Vault backup & passphrase dialogs (W5) -->
+    <!-- Vault backup & passphrase dialogs -->
     <string name="notes_action_close">Закрыть</string>
     <string name="notes_vault_dialog_title">Зашифрованная копия (.phvault)</string>
     <string name="notes_vault_dialog_body">Копии шифруются локально с парольной фразой, которая не покидает устройство.</string>
     <string name="notes_vault_action_export">Экспортировать зашифрованную копию</string>
-    <string name="notes_vault_action_export_desc">Сохранить блокноты, заметки и зашифрованные блоки</string>
+    <string name="notes_vault_action_export_desc">Сохранить блокноты, заметки и закрытые заметки</string>
     <string name="notes_vault_action_import">Импортировать зашифрованную копию</string>
     <string name="notes_vault_action_import_desc">Восстановить из архива .phvault</string>
     <string name="notes_passphrase_export_title">Шифрование копии</string>
@@ -389,7 +384,6 @@
     <string name="notes_passphrase_import_title">Расшифровка копии</string>
     <string name="notes_passphrase_import_body">Введите парольную фразу для расшифровки файла .phvault.</string>
     <string name="notes_passphrase_sync_title">Парольная фраза</string>
-    <string name="notes_passphrase_sync_body">Хранится только в памяти для шифрования снимка синхронизации (минимум %1$d символов).</string>
     <string name="notes_passphrase_label">Парольная фраза</string>
     <string name="notes_passphrase_confirm_label">Подтвердите фразу</string>
     <string name="notes_passphrase_mismatch">Парольные фразы не совпадают</string>

@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
@@ -118,6 +119,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -246,6 +248,8 @@ fun NoteEditorScreen(
     onExportNote: (NoteExportFormat) -> Unit = {},
     onOpenBacklinks: () -> Unit = {},
     onError: (String) -> Unit = {},
+    onOpenMarkdownCheatSheet: () -> Unit = {},
+    onPreviewAttachment: ((NoteAttachment) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
@@ -458,6 +462,16 @@ fun NoteEditorScreen(
     var lastPinToggleElapsedMs by remember(sessionKey) { mutableLongStateOf(0L) }
 
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = configuration.locales.get(0) ?: Locale.getDefault()
+        locale.language.equals("ru", ignoreCase = true)
+    }
+    val markdownCheatSheetDesc = if (isRussian) {
+        "Справка по форматированию Markdown"
+    } else {
+        "Markdown formatting guide"
+    }
     val haptics = rememberPharosHaptics()
     val voicePlayer = remember { VoiceMemoPlayer() }
     var playingAttachmentId by remember(sessionKey) { mutableStateOf<Long?>(null) }
@@ -737,6 +751,12 @@ fun NoteEditorScreen(
             return
         }
 
+        if (onPreviewAttachment != null) {
+            haptics.tick()
+            onPreviewAttachment(attachment)
+            return
+        }
+
         val uri = NoteAttachmentHelper.getShareableUri(context, normalizedPath)
         if (uri == null) {
             onError(attachmentOpenError)
@@ -1001,6 +1021,11 @@ fun NoteEditorScreen(
                         onPhoto = { requireSavedNoteOrHint(onPickPhoto) },
                         onSketch = { requireSavedNoteOrHint { showSketchSheet = true } },
                         onVoice = { requireSavedNoteOrHint { showVoiceSheet = true } },
+                        cheatSheetDesc = markdownCheatSheetDesc,
+                        onOpenMarkdownCheatSheet = {
+                            haptics.tick()
+                            onOpenMarkdownCheatSheet()
+                        },
                         containerColor = editorBackground,
                     )
                 }
@@ -1923,7 +1948,7 @@ private fun EditorAttachmentStrip(
             ) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = PharosSpacing.minTouchTarget)
                         .padding(start = PharosSpacing.xs, end = 2.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1951,7 +1976,10 @@ private fun EditorAttachmentStrip(
                     }
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 40.dp, minHeight = PharosSpacing.minTouchTarget)
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget,
+                            )
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = { onRequestDelete(attachment) })
                             .semantics { contentDescription = deleteDesc },
@@ -2002,12 +2030,14 @@ private fun MarkdownFormattingToolbar(
     onPhoto: () -> Unit,
     onSketch: () -> Unit,
     onVoice: () -> Unit,
+    cheatSheetDesc: String,
+    onOpenMarkdownCheatSheet: () -> Unit,
     containerColor: Color,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(ToolbarHeight)
+            .heightIn(min = ToolbarHeight)
             .background(containerColor)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = PharosSpacing.xs),
@@ -2040,6 +2070,8 @@ private fun MarkdownFormattingToolbar(
         ToolbarIconAction(Icons.Rounded.Image, stringResource(R.string.notes_editor_fmt_photo), onPhoto)
         ToolbarIconAction(Icons.Rounded.Brush, stringResource(R.string.notes_editor_fmt_sketch), onSketch)
         ToolbarIconAction(Icons.Rounded.Mic, stringResource(R.string.notes_editor_fmt_voice), onVoice)
+        ToolbarVerticalRule()
+        ToolbarIconAction(Icons.AutoMirrored.Rounded.HelpOutline, cheatSheetDesc, onOpenMarkdownCheatSheet)
     }
 }
 

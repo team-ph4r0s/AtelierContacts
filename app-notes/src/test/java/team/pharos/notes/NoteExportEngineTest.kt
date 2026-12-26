@@ -1,6 +1,7 @@
 package team.pharos.notes
 
 import java.io.ByteArrayInputStream
+import java.util.Locale
 import java.util.zip.ZipInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -429,5 +430,168 @@ class NoteExportEngineTest {
         assertEquals(3, entries.size)
         val total = entries.sumOf { it.second.toByteArray(Charsets.UTF_8).size.toLong() }
         assertTrue(total <= NoteExportEngine.MAX_ZIP_BYTES)
+    }
+
+    // --- Wave 51 HTML Parity, XSS, Traversal & Honest Export Counts ---
+
+    @Test
+    fun exportHtmlSupportsEmphasisVariantsAndWordBoundarySafeUnderscores() {
+        val content = "Mix ***star both***, ___under both___, __under bold__, _under italic_, snake_case_identifier, and foo_bar_baz."
+        val html = NoteExportEngine.exportHtml(sampleNote(title = "Emphasis", content = content), Locale.ENGLISH)
+
+        assertTrue(html.contains("<strong><em>star both</em></strong>"))
+        assertTrue(html.contains("<strong><em>under both</em></strong>"))
+        assertTrue(html.contains("<strong>under bold</strong>"))
+        assertTrue(html.contains("<em>under italic</em>"))
+        assertTrue(html.contains("snake_case_identifier"))
+        assertTrue(html.contains("foo_bar_baz"))
+        assertFalse(html.contains("<em>case</em>"))
+        assertFalse(html.contains("<em>bar</em>"))
+
+        val plain = NoteExportEngine.exportPlainText(sampleNote(title = "Emphasis", content = content))
+        assertTrue(plain.contains("Mix star both, under both, under bold, under italic, snake_case_identifier, and foo_bar_baz."))
+    }
+
+    @Test
+    fun exportHtmlRendersHeadingsH4ToH6TableAlignmentsAndRussianCallouts() {
+        val content = listOf(
+            "#### Level 4",
+            "##### Level 5",
+            "###### Level 6",
+            "| Left | Center | Right | Default |",
+            "| :--- | :---: | ---: | --- |",
+            "| l | c | r | d |",
+            "> [!NOTE]",
+            "> Default note body",
+            "> [!TIP]",
+            "> Default tip body",
+            "> [!WARNING]",
+            "> Default warn body",
+            "> [!NOTE] Custom",
+            "> Keep custom title",
+        ).joinToString("\n")
+
+        val html = NoteExportEngine.exportHtml(
+            sampleNote(title = "Parity", content = content),
+            Locale("ru", "RU"),
+        )
+        assertTrue(html.contains("<html lang=\"ru\">"))
+        assertTrue(html.contains("<h4>Level 4</h4>"))
+        assertTrue(html.contains("<h5>Level 5</h5>"))
+        assertTrue(html.contains("<h6>Level 6</h6>"))
+        assertTrue(html.contains("<th style=\"text-align: left;\">Left</th>"))
+        assertTrue(html.contains("<th style=\"text-align: center;\">Center</th>"))
+        assertTrue(html.contains("<th style=\"text-align: right;\">Right</th>"))
+        assertTrue(html.contains("<th>Default</th>"))
+        assertTrue(html.contains("<td style=\"text-align: left;\">l</td>"))
+        assertTrue(html.contains("<td style=\"text-align: center;\">c</td>"))
+        assertTrue(html.contains("<td style=\"text-align: right;\">r</td>"))
+        assertTrue(html.contains("<td>d</td>"))
+        assertTrue(html.contains("<div class=\"callout-title\">Заметка</div>"))
+        assertTrue(html.contains("<div class=\"callout-title\">Совет</div>"))
+        assertTrue(html.contains("<div class=\"callout-title\">Внимание</div>"))
+        assertTrue(html.contains("<div class=\"callout-title\">Custom</div>"))
+    }
+
+    @Test
+    fun exportHtmlEscapesSpecialCharsInTitlesTextAndUrlsAndRejectsUnsafeSchemes() {
+        val rawSpecial = """A & B <tag> "quoted" 'single'"""
+        val content = listOf(
+            rawSpecial,
+            "[Safe](https://example.com/search?q=1&p=2)",
+            "[Http](http://example.org/item?x=1&y=2)",
+            "[BadJs](javascript:alert('xss'))",
+            "[BadData](data:text/html,<img src=x onerror=alert(1)>)",
+            "[BadVbs](vbscript:msgbox(\"hi\"))",
+        ).joinToString("\n")
+
+        val html = NoteExportEngine.exportHtml(
+            sampleNote(title = rawSpecial, content = content),
+            Locale.ENGLISH,
+        )
+        val escapedSpecial = "A &amp; B &lt;tag&gt; &quot;quoted&quot; &#39;single&#39;"
+        assertTrue(html.contains("<title>$escapedSpecial</title>"))
+        assertTrue(html.contains("<h1>$escapedSpecial</h1>"))
+        assertTrue(html.contains("<p>$escapedSpecial<br>"))
+        assertTrue(html.contains("<a href=\"https://example.com/search?q=1&amp;p=2\" rel=\"noopener noreferrer\">Safe</a>"))
+        assertTrue(html.contains("<a href=\"http://example.org/item?x=1&amp;y=2\" rel=\"noopener noreferrer\">Http</a>"))
+        assertFalse(html.contains("href=\"javascript:", ignoreCase = true))
+        assertFalse(html.contains("href=\"data:", ignoreCase = true))
+        assertFalse(html.contains("href=\"vbscript:", ignoreCase = true))
+        assertFalse(html.contains("<img", ignoreCase = true))
+        assertTrue(html.contains("BadJs"))
+        assertTrue(html.contains("BadData"))
+        assertTrue(html.contains("BadVbs"))
+    }
+
+    @Test
+    fun isSafeZipEntryNameRejectsTraversalSeparatorsAndControlChars() {
+        val validNames = listOf("note.md", "План-недели.md", "Meeting_2026-Q4.md")
+        for (name in validNames) {
+            assertTrue("Expected safe entry name <$name>", NoteExportEngine.isSafeZipEntryName(name))
+        }
+
+        val invalidNames = listOf(
+            "",
+            "   ",
+            ".",
+            "..",
+            ".hidden.md",
+            "../escape.md",
+            "a..b.md",
+            "sub/note.md",
+            "sub\\note.md",
+            "bad\u0000.md",
+            "bad\n.md",
+            "bad\r.md",
+            "bad\t.md",
+            "bad\u001F.md",
+            "bad\u007F.md",
+        )
+        for (name in invalidNames) {
+            assertFalse("Expected unsafe entry name <$name>", NoteExportEngine.isSafeZipEntryName(name))
+        }
+    }
+
+    @Test
+    fun exportZipWithStatsAndCountExportableNotesReportHonestCounts() {
+        val notes = listOf(
+            sampleNote(id = 1L, title = "Normal", content = "Plain body"),
+            sampleNote(id = 2L, title = "   ", content = ""),
+            sampleNote(id = 3L, title = "Locked", content = "cipher", isLocked = true),
+            sampleNote(id = 4L, title = "Encrypted", content = "cipher", hasEncryptedPayload = true),
+            sampleNote(id = 5L, title = "Both", content = "cipher", isLocked = true, hasEncryptedPayload = true),
+        )
+
+        val keepEmpty = NoteExportEngine.exportZipWithStats(notes, skipEmptyNotes = false)
+        assertEquals(notes.size, keepEmpty.totalInputCount)
+        assertEquals(2, keepEmpty.exportedCount)
+        assertEquals(2, keepEmpty.skippedLockedCount)
+        assertEquals(1, keepEmpty.skippedEncryptedCount)
+        assertEquals(0, keepEmpty.skippedEmptyCount)
+        assertEquals(0, keepEmpty.skippedOverLimitCount)
+        assertEquals(3, keepEmpty.skippedCount)
+        assertEquals(notes.size, keepEmpty.exportedCount + keepEmpty.skippedCount)
+        assertEquals(keepEmpty.exportedCount, NoteExportEngine.countExportableNotes(notes, skipEmptyNotes = false))
+        assertEquals(keepEmpty.exportedCount, unzipAll(keepEmpty.bytes).size)
+
+        val skipEmpty = NoteExportEngine.exportZipWithStats(notes, skipEmptyNotes = true)
+        assertEquals(notes.size, skipEmpty.totalInputCount)
+        assertEquals(1, skipEmpty.exportedCount)
+        assertEquals(2, skipEmpty.skippedLockedCount)
+        assertEquals(1, skipEmpty.skippedEncryptedCount)
+        assertEquals(1, skipEmpty.skippedEmptyCount)
+        assertEquals(0, skipEmpty.skippedOverLimitCount)
+        assertEquals(4, skipEmpty.skippedCount)
+        assertEquals(notes.size, skipEmpty.exportedCount + skipEmpty.skippedCount)
+        assertEquals(skipEmpty.exportedCount, NoteExportEngine.countExportableNotes(notes, skipEmptyNotes = true))
+        assertEquals(skipEmpty.exportedCount, unzipAll(skipEmpty.bytes).size)
+
+        val overLimitNotes = (1..510).map { i -> sampleNote(id = i.toLong(), title = "N$i", content = "c$i") }
+        val overLimit = NoteExportEngine.exportZipWithStats(overLimitNotes)
+        assertEquals(NoteExportEngine.MAX_ZIP_NOTES, overLimit.exportedCount)
+        assertEquals(10, overLimit.skippedOverLimitCount)
+        assertEquals(overLimitNotes.size, overLimit.exportedCount + overLimit.skippedCount)
+        assertEquals(NoteExportEngine.MAX_ZIP_NOTES, NoteExportEngine.countExportableNotes(overLimitNotes))
     }
 }

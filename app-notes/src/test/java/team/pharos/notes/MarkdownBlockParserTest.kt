@@ -1,10 +1,13 @@
 package team.pharos.notes
 
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import team.pharos.notes.core.CalloutKind
+import team.pharos.notes.core.InlineSpan
 import team.pharos.notes.core.MarkdownBlock
 import team.pharos.notes.core.MarkdownBlockParser
 import team.pharos.notes.core.TableAlignment
@@ -455,5 +458,186 @@ class MarkdownBlockParserTest {
         val (removed, removedCursor) = MarkdownBlockParser.prefixCurrentLine(added, addedCursor, "> ")
         assertEquals(initial, removed)
         assertEquals(6, removedCursor)
+    }
+
+    // --- Inline Emphasis & Word Boundaries ---
+
+    @Test
+    fun parseInlineSpansHandlesAsteriskAndUnderscoreEmphasisVariants() {
+        assertEquals(
+            listOf(InlineSpan.BoldItalic(listOf(InlineSpan.Text("bold italic")))),
+            MarkdownBlockParser.parseInlineSpans("***bold italic***"),
+        )
+        assertEquals(
+            listOf(InlineSpan.BoldItalic(listOf(InlineSpan.Text("bold italic")))),
+            MarkdownBlockParser.parseInlineSpans("___bold italic___"),
+        )
+        assertEquals(
+            listOf(InlineSpan.Bold(listOf(InlineSpan.Text("bold")))),
+            MarkdownBlockParser.parseInlineSpans("__bold__"),
+        )
+        assertEquals(
+            listOf(InlineSpan.Italic(listOf(InlineSpan.Text("italic")))),
+            MarkdownBlockParser.parseInlineSpans("_italic_"),
+        )
+        assertEquals(
+            listOf(
+                InlineSpan.BoldItalic(listOf(InlineSpan.Text("all"))),
+                InlineSpan.Text(" "),
+                InlineSpan.BoldItalic(listOf(InlineSpan.Text("three"))),
+                InlineSpan.Text(" "),
+                InlineSpan.Bold(listOf(InlineSpan.Text("two"))),
+                InlineSpan.Text(" "),
+                InlineSpan.Italic(listOf(InlineSpan.Text("one"))),
+            ),
+            MarkdownBlockParser.parseInlineSpans("***all*** ___three___ __two__ _one_"),
+        )
+    }
+
+    @Test
+    fun parseInlineSpansKeepsUnderscoreIdentifiersPlainText() {
+        assertEquals(
+            listOf(InlineSpan.Text("snake_case_identifier")),
+            MarkdownBlockParser.parseInlineSpans("snake_case_identifier"),
+        )
+        assertEquals(
+            listOf(InlineSpan.Text("foo_bar_baz")),
+            MarkdownBlockParser.parseInlineSpans("foo_bar_baz"),
+        )
+        assertEquals(
+            listOf(InlineSpan.Text("a__bold__b and a_italic_b")),
+            MarkdownBlockParser.parseInlineSpans("a__bold__b and a_italic_b"),
+        )
+        assertEquals(
+            listOf(
+                InlineSpan.Text("Keep snake_case_identifier and foo_bar_baz beside "),
+                InlineSpan.Italic(listOf(InlineSpan.Text("real"))),
+                InlineSpan.Text("."),
+            ),
+            MarkdownBlockParser.parseInlineSpans("Keep snake_case_identifier and foo_bar_baz beside _real_."),
+        )
+    }
+
+    // --- Link Sanitization ---
+
+    @Test
+    fun sanitizeLinkUrlAcceptsSafeSchemesAndRejectsUnsafeSchemesAndControlChars() {
+        val safeUrls = listOf(
+            "https://example.com" to "https://example.com",
+            "https://example.com:8443/path?a=1&b=2#top" to "https://example.com:8443/path?a=1&b=2#top",
+            "http://localhost:8080/notes" to "http://localhost:8080/notes",
+            "mailto:user@example.com" to "mailto:user@example.com",
+            "mailto:user@example.com?subject=Hello" to "mailto:user@example.com?subject=Hello",
+            "  https://example.com/trimmed  " to "https://example.com/trimmed",
+            "HTTPS://EXAMPLE.COM/doc" to "HTTPS://EXAMPLE.COM/doc",
+        )
+        for ((input, expected) in safeUrls) {
+            assertEquals("Expected safe URL for <$input>", expected, MarkdownBlockParser.sanitizeLinkUrl(input))
+            assertTrue("Expected isSafeLinkUrl=true for <$input>", MarkdownBlockParser.isSafeLinkUrl(input))
+        }
+
+        val unsafeUrls = listOf(
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "content://com.android.contacts/data/1",
+            "vbscript:msgbox(1)",
+            "https://example.com/has space",
+            "https://exa\tmple.com",
+            "https://example.com\n",
+            "https://example.com\r\n",
+            "https://example.com\u0000",
+            "https://\u200Bexample.com",
+            "https://example.com\\path",
+            "https://user@example.com",
+            "https://example.com:99999",
+            "mailto:not-an-email",
+        )
+        for (input in unsafeUrls) {
+            assertNull("Expected null for unsafe URL <$input>", MarkdownBlockParser.sanitizeLinkUrl(input))
+            assertFalse("Expected isSafeLinkUrl=false for unsafe URL <$input>", MarkdownBlockParser.isSafeLinkUrl(input))
+        }
+    }
+
+    @Test
+    fun parseInlineSpansDegradesUnsafeMarkdownLinksToPlainText() {
+        val markdown = listOf(
+            "[Docs](https://example.com/docs)",
+            "[Local](http://localhost:8080)",
+            "[Mail](mailto:hi@example.com)",
+            "[Js](javascript:alert(1))",
+            "[Data](data:text/html,<script>alert(1)</script>)",
+            "[File](file:///etc/passwd)",
+            "[Content](content://provider/item)",
+            "[Ctrl](https://exa\tmple.com)",
+            "[Space](https://example.com/a b)",
+        ).joinToString(" ")
+
+        val spans = MarkdownBlockParser.parseInlineSpans(markdown)
+        val links = spans.filterIsInstance<InlineSpan.Link>()
+        assertEquals(
+            listOf(
+                InlineSpan.Link("Docs", "https://example.com/docs"),
+                InlineSpan.Link("Local", "http://localhost:8080"),
+                InlineSpan.Link("Mail", "mailto:hi@example.com"),
+            ),
+            links,
+        )
+        val text = spans.filterIsInstance<InlineSpan.Text>().joinToString("") { it.text }
+        for (label in listOf("Js", "Data", "File", "Content", "Ctrl", "Space")) {
+            assertTrue("Expected degraded label '$label' in text: $text", text.contains(label))
+        }
+    }
+
+    // --- Localized Callout Titles ---
+
+    @Test
+    fun localizedCalloutTitleSupportsEnglishAndRussianForAllCalloutTags() {
+        val ru = Locale("ru", "RU")
+        val en = Locale.ENGLISH
+
+        assertEquals("Note", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "NOTE", en))
+        assertEquals("Заметка", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "NOTE", ru))
+
+        assertEquals("Tip", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.TIP, "TIP", en))
+        assertEquals("Совет", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.TIP, "TIP", ru))
+
+        assertEquals("Important", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "IMPORTANT", en))
+        assertEquals("Важно", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "IMPORTANT", ru))
+
+        assertEquals("Warning", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "WARNING", en))
+        assertEquals("Внимание", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "WARNING", ru))
+        assertEquals("Warning", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "WARN", en))
+        assertEquals("Внимание", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "WARN", ru))
+
+        assertEquals("Caution", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "CAUTION", en))
+        assertEquals("Осторожно", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "CAUTION", ru))
+
+        assertEquals("Важно", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "important", ru))
+        assertEquals("Осторожно", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "caution", ru))
+        assertEquals("Совет", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.TIP, "UNKNOWN", ru))
+        assertEquals("Warning", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.WARN, "UNKNOWN", en))
+    }
+
+    @Test
+    fun parseBlocksPreservesImportantAndCautionCalloutTags() {
+        val markdown = listOf(
+            "> [!IMPORTANT]",
+            "> Read carefully.",
+            "> [!CAUTION]",
+            "> Irreversible action.",
+        ).joinToString("\n")
+
+        val blocks = MarkdownBlockParser.parseBlocks(markdown)
+        assertEquals(
+            listOf(
+                MarkdownBlock.Callout(CalloutKind.NOTE, "Important", "Read carefully.", 0, tag = "IMPORTANT"),
+                MarkdownBlock.Callout(CalloutKind.WARN, "Caution", "Irreversible action.", 2, tag = "CAUTION"),
+            ),
+            blocks,
+        )
     }
 }

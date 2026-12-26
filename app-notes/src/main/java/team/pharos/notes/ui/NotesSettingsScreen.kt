@@ -1,6 +1,5 @@
 package team.pharos.notes.ui
 
-import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,21 +36,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import androidx.core.net.toUri
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Locale
 import team.pharos.common.SupportLinks
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
-import team.pharos.design.components.PharosSupportBanner
+import team.pharos.design.components.PharosUpdatesSettingsSection
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -63,64 +62,24 @@ private val ExternalIconSize = 18.dp
 private val SegmentedTrackPadding = 3.dp
 private val SegmentedItemSpacing = 2.dp
 private val SegmentedItemVerticalPadding = 6.dp
+private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
+private const val SUPPORT_DOMAIN_PREFIX = "app."
 
-private const val SUPPORT_DOMAIN_FALLBACK = "app.lava.top"
-private const val SUPPORT_PREFS_NAME = "pharos_notes_support_prefs"
-private const val KEY_SUPPORT_FIRST_LAUNCH_MS = "first_launch_ms"
-private const val KEY_SUPPORT_LAUNCH_COUNT = "launch_count"
-private const val KEY_SUPPORT_DISMISSED_FOREVER = "dismissed_forever"
-private const val KEY_SUPPORT_LATER_UNTIL_MS = "later_until_ms"
-private const val SUPPORT_MIN_LAUNCHES = 5
-private const val SUPPORT_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
-
-private object NotesSupportBannerGate {
-    private val sessionLaunchRecorded = AtomicBoolean(false)
-
-    fun evaluateAndRecordSession(
-        context: Context,
-        nowMs: Long = System.currentTimeMillis()
-    ): Boolean {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        val storedFirstLaunch = prefs.getLong(KEY_SUPPORT_FIRST_LAUNCH_MS, 0L)
-        val firstLaunch = if (storedFirstLaunch > 0L) storedFirstLaunch else nowMs
-        val currentLaunches = prefs.getInt(KEY_SUPPORT_LAUNCH_COUNT, 0)
-        val launchCount = if (sessionLaunchRecorded.compareAndSet(false, true)) {
-            val incremented = currentLaunches + 1
-            prefs.edit {
-                if (storedFirstLaunch <= 0L) {
-                    putLong(KEY_SUPPORT_FIRST_LAUNCH_MS, firstLaunch)
-                }
-                putInt(KEY_SUPPORT_LAUNCH_COUNT, incremented)
-            }
-            incremented
+@Composable
+private fun rememberIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
         } else {
-            if (storedFirstLaunch <= 0L) {
-                prefs.edit { putLong(KEY_SUPPORT_FIRST_LAUNCH_MS, firstLaunch) }
-            }
-            currentLaunches
+            configuration.locales[0]
         }
-        val dismissedForever = prefs.getBoolean(KEY_SUPPORT_DISMISSED_FOREVER, false)
-        val laterUntil = prefs.getLong(KEY_SUPPORT_LATER_UNTIL_MS, 0L)
-        val elapsed = (nowMs - firstLaunch).coerceAtLeast(0L)
-        return !dismissedForever &&
-            launchCount >= SUPPORT_MIN_LAUNCHES &&
-            elapsed >= SUPPORT_COOLDOWN_MS &&
-            nowMs >= laterUntil
-    }
-
-    fun deferPrompt(context: Context, nowMs: Long = System.currentTimeMillis()) {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { putLong(KEY_SUPPORT_LATER_UNTIL_MS, nowMs + SUPPORT_COOLDOWN_MS) }
-    }
-
-    fun dismissForever(context: Context) {
-        val prefs = (context.applicationContext ?: context)
-            .getSharedPreferences(SUPPORT_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { putBoolean(KEY_SUPPORT_DISMISSED_FOREVER, true) }
+        locale.language.equals("ru", ignoreCase = true)
     }
 }
+
+private fun settingsText(isRu: Boolean, ru: String, en: String): String =
+    if (isRu) ru else en
 
 @Composable
 fun NotesSettingsScreen(
@@ -147,13 +106,20 @@ fun NotesSettingsScreen(
     onOpenAuditLog: () -> Unit,
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenHelpGuide: () -> Unit = {},
+    onOpenMarkdownCheatSheet: () -> Unit = {},
+    updateIntervalDays: Int = 7,
+    updateLastCheckedMillis: Long = 0L,
+    isCheckingUpdate: Boolean = false,
+    updateStatusMessage: String? = null,
+    onUpdateIntervalChange: (Int) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
 ) {
-    val context = LocalContext.current
+    val haptics = rememberPharosHaptics()
+    val isRu = rememberIsRussian()
     val safeTrashedCount = trashedCount.coerceAtLeast(0)
-    var showSupportBanner by remember(context) {
-        mutableStateOf(NotesSupportBannerGate.evaluateAndRecordSession(context))
-    }
     var showEmptyTrashConfirm by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -166,74 +132,123 @@ fun NotesSettingsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
+        // (1) Appearance
         AppearanceSection(
+            isRu = isRu,
             themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
+            onThemeModeChange = { mode ->
+                haptics.tick()
+                onThemeModeChange(mode)
+            },
             dynamicColor = dynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
+            onDynamicColorChange = { enabled ->
+                haptics.tick()
+                onDynamicColorChange(enabled)
+            },
             hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = onHapticsEnabledChange,
+            onHapticsEnabledChange = { enabled ->
+                haptics.tick()
+                onHapticsEnabledChange(enabled)
+            },
             useMasonryGrid = useMasonryGrid,
-            onUseMasonryGridChange = onUseMasonryGridChange
+            onUseMasonryGridChange = { enabled ->
+                haptics.tick()
+                onUseMasonryGridChange(enabled)
+            }
         )
 
+        // (2) Notes, editor & notebooks
         NotesAndExportSection(
+            isRu = isRu,
             notesCount = notesCount,
             archivedCount = archivedCount,
             trashedCount = safeTrashedCount,
             lockedCount = lockedCount,
-            onOpenGraph = onOpenGraph,
-            onExportAllZip = onExportAllZip,
-            onRequestEmptyTrash = { showEmptyTrashConfirm = true }
+            onOpenGraph = {
+                haptics.tick()
+                onOpenGraph()
+            },
+            onOpenMarkdownCheatSheet = {
+                haptics.tick()
+                onOpenMarkdownCheatSheet()
+            },
+            onExportAllZip = {
+                haptics.tick()
+                onExportAllZip()
+            },
+            onRequestEmptyTrash = {
+                haptics.warning()
+                showEmptyTrashConfirm = true
+            }
         )
 
-        PrivacyAndBackupSection(
+        // (3) Privacy & data + Updates
+        PrivacyAndDataSection(
+            isRu = isRu,
             isOfflineFlavor = isOfflineFlavor,
-            onOpenVaultBackup = onOpenVaultBackup,
-            onOpenCloudSync = onOpenCloudSync,
-            onOpenAuditLog = onOpenAuditLog
+            onOpenVaultBackup = {
+                haptics.tick()
+                onOpenVaultBackup()
+            },
+            onOpenCloudSync = {
+                haptics.tick()
+                onOpenCloudSync()
+            },
+            onOpenAuditLog = {
+                haptics.tick()
+                onOpenAuditLog()
+            }
         )
 
-        if (showSupportBanner) {
-            PharosSupportBanner(
-                title = stringResource(R.string.notes_settings_support_banner_title),
-                body = stringResource(R.string.notes_settings_support_banner_body),
-                ctaLabel = stringResource(R.string.notes_settings_support_banner_cta),
-                dismissLabel = stringResource(R.string.notes_settings_support_banner_dismiss_forever),
-                laterLabel = stringResource(R.string.notes_settings_support_banner_later),
-                onSupport = onOpenDonation,
-                onDismissForever = {
-                    NotesSupportBannerGate.dismissForever(context)
-                    showSupportBanner = false
-                },
-                onLater = {
-                    NotesSupportBannerGate.deferPrompt(context)
-                    showSupportBanner = false
-                }
-            )
-        }
+        PharosUpdatesSettingsSection(
+            isOfflineEdition = isOfflineFlavor,
+            intervalDays = updateIntervalDays,
+            lastCheckedMillis = updateLastCheckedMillis,
+            isChecking = isCheckingUpdate,
+            statusMessage = updateStatusMessage,
+            onIntervalChange = onUpdateIntervalChange,
+            onCheckNow = onCheckUpdateNow,
+            onOpenReleasesPage = onOpenReleasesPage
+        )
 
-        SupportAndAboutSection(
+        // (4) Support & about
+        ProjectAndSupportSection(
+            isRu = isRu,
             editionLabel = editionLabel,
             versionName = versionName,
-            onOpenDonation = onOpenDonation,
-            onOpenAbout = onOpenAbout
+            onOpenHelpGuide = {
+                haptics.tick()
+                onOpenHelpGuide()
+            },
+            onOpenDonation = {
+                haptics.tick()
+                onOpenDonation()
+            },
+            onOpenAbout = {
+                haptics.tick()
+                onOpenAbout()
+            }
         )
     }
 
     if (showEmptyTrashConfirm && safeTrashedCount > 0) {
         EmptyTrashConfirmDialog(
             onConfirm = {
+                haptics.warning()
                 showEmptyTrashConfirm = false
                 onEmptyTrash()
             },
-            onDismiss = { showEmptyTrashConfirm = false }
+            onDismiss = {
+                haptics.tick()
+                showEmptyTrashConfirm = false
+            }
         )
     }
 }
 
 @Composable
 private fun AppearanceSection(
+    isRu: Boolean,
     themeMode: PharosThemeMode,
     onThemeModeChange: (PharosThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -243,7 +258,7 @@ private fun AppearanceSection(
     useMasonryGrid: Boolean,
     onUseMasonryGridChange: (Boolean) -> Unit
 ) {
-    PharosGroupedSection(title = stringResource(R.string.notes_settings_section_appearance)) {
+    PharosGroupedSection(title = settingsText(isRu, "Оформление", "Appearance")) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -289,11 +304,13 @@ private fun AppearanceSection(
 
 @Composable
 private fun NotesAndExportSection(
+    isRu: Boolean,
     notesCount: Int,
     archivedCount: Int,
     trashedCount: Int,
     lockedCount: Int,
     onOpenGraph: () -> Unit,
+    onOpenMarkdownCheatSheet: () -> Unit,
     onExportAllZip: () -> Unit,
     onRequestEmptyTrash: () -> Unit
 ) {
@@ -308,6 +325,17 @@ private fun NotesAndExportSection(
             subtitle = stringResource(R.string.notes_settings_graph_desc),
             trailing = { RowChevronIcon() },
             onClick = onOpenGraph
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = settingsText(isRu, "Справочник Markdown", "Markdown cheat sheet"),
+            subtitle = settingsText(
+                isRu,
+                "Примеры заголовков, списков, врезок, таблиц и ссылок",
+                "Examples of headings, lists, callouts, tables, and links"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenMarkdownCheatSheet
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -348,7 +376,8 @@ private fun NotesAndExportSection(
 }
 
 @Composable
-private fun PrivacyAndBackupSection(
+private fun PrivacyAndDataSection(
+    isRu: Boolean,
     isOfflineFlavor: Boolean,
     onOpenVaultBackup: () -> Unit,
     onOpenCloudSync: () -> Unit,
@@ -360,7 +389,7 @@ private fun PrivacyAndBackupSection(
         stringResource(R.string.notes_settings_cloud_sync_desc)
     }
 
-    PharosGroupedSection(title = stringResource(R.string.notes_settings_section_privacy)) {
+    PharosGroupedSection(title = settingsText(isRu, "Приватность и данные", "Privacy & data")) {
         PharosListRow(
             title = stringResource(R.string.notes_settings_vault_backup),
             subtitle = stringResource(R.string.notes_settings_vault_backup_desc),
@@ -385,9 +414,11 @@ private fun PrivacyAndBackupSection(
 }
 
 @Composable
-private fun SupportAndAboutSection(
+private fun ProjectAndSupportSection(
+    isRu: Boolean,
     editionLabel: String,
     versionName: String,
+    onOpenHelpGuide: () -> Unit,
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
@@ -395,11 +426,25 @@ private fun SupportAndAboutSection(
         SupportLinks.DONATION_URL
             .toUri()
             .host
+            ?.removePrefix(SUPPORT_DOMAIN_PREFIX)
             ?.takeIf(String::isNotBlank)
             ?: SUPPORT_DOMAIN_FALLBACK
     }
 
-    PharosGroupedSection(title = stringResource(R.string.notes_settings_section_support)) {
+    PharosGroupedSection(
+        title = settingsText(isRu, "Поддержка и о приложении", "Support & about")
+    ) {
+        PharosListRow(
+            title = settingsText(isRu, "Справка и руководство", "Help & guide"),
+            subtitle = settingsText(
+                isRu,
+                "Markdown, вики-ссылки, защита заметок, экспорт и приватность",
+                "Markdown, wikilinks, locked notes, export, and privacy"
+            ),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenHelpGuide
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.notes_settings_support),
             subtitle = stringResource(R.string.notes_settings_support_desc),
@@ -423,13 +468,8 @@ private fun SupportAndAboutSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = stringResource(R.string.notes_settings_edition),
-            meta = editionLabel
-        )
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.notes_settings_version),
-            meta = versionName
+            title = settingsText(isRu, "Сборка", "Build"),
+            meta = "$versionName · $editionLabel"
         )
     }
 }

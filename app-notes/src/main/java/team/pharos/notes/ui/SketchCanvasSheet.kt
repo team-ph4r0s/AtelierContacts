@@ -71,6 +71,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
@@ -318,7 +320,12 @@ fun SketchCanvasSheetContent(
                     text = stringResource(R.string.notes_sketch_empty_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = EmptyHintColor,
-                    modifier = Modifier.align(Alignment.Center),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = PharosSpacing.md),
                 )
             }
         }
@@ -358,7 +365,8 @@ fun SketchCanvasSheetContent(
                         redoStack = emptyList()
                         activeStroke = null
                         haptics.confirm()
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                 ) {
                     Text(
                         text = stringResource(R.string.notes_sketch_clear_confirm),
@@ -367,7 +375,10 @@ fun SketchCanvasSheetContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                TextButton(
+                    onClick = { showClearDialog = false },
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                ) {
                     Text(text = stringResource(R.string.notes_sketch_cancel))
                 }
             },
@@ -388,7 +399,11 @@ private fun SketchHeaderBar(
             .heightIn(min = PharosSpacing.listRowMinHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onDismiss, enabled = !isSaving) {
+        IconButton(
+            onClick = onDismiss,
+            enabled = !isSaving,
+            modifier = Modifier.size(PharosSpacing.minTouchTarget),
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(R.string.notes_sketch_close),
@@ -398,6 +413,8 @@ private fun SketchHeaderBar(
             text = stringResource(R.string.notes_sketch_title),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = PharosSpacing.xs),
@@ -407,7 +424,7 @@ private fun SketchHeaderBar(
             enabled = canSave,
             shape = RoundedCornerShape(PharosCornerRadius.pill),
             contentPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
-            modifier = Modifier.heightIn(min = 40.dp),
+            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
         ) {
             if (isSaving) {
                 CircularProgressIndicator(
@@ -419,6 +436,8 @@ private fun SketchHeaderBar(
                 Text(
                     text = stringResource(R.string.notes_sketch_save),
                     style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -486,19 +505,31 @@ private fun SketchToolAndHistoryRow(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onUndo, enabled = canUndo) {
+            IconButton(
+                onClick = onUndo,
+                enabled = canUndo,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = stringResource(R.string.notes_sketch_undo),
                 )
             }
-            IconButton(onClick = onRedo, enabled = canRedo) {
+            IconButton(
+                onClick = onRedo,
+                enabled = canRedo,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Redo,
                     contentDescription = stringResource(R.string.notes_sketch_redo),
                 )
             }
-            IconButton(onClick = onClear, enabled = canClear) {
+            IconButton(
+                onClick = onClear,
+                enabled = canClear,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget),
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = stringResource(R.string.notes_sketch_clear),

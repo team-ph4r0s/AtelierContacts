@@ -1154,7 +1154,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 }.getOrElse { error -> Result.failure(error) }
                 result.onSuccess { count ->
                     showSnackbar(
-                        ru = "Резервная копия сохранена (объектов: $count)",
+                        ru = "Резервная копия сохранена (элементов: $count)",
                         en = "Encrypted backup saved ($count items)",
                     )
                 }.onFailure {
@@ -1190,7 +1190,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     refreshSearchIfActive()
                     _uiState.update { it.copy(isLoading = false) }
                     showSnackbar(
-                        ru = "Восстановлено объектов: $count",
+                        ru = "Восстановлено элементов: $count",
                         en = "Restored $count items",
                     )
                 }.onFailure { error ->
@@ -1313,12 +1313,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                                 refreshSyncState(passphraseConfigured = true, isBusy = false)
                                 if (conflictCount > 0) {
                                     showSnackbar(
-                                        ru = "Синхронизация завершена (объектов: $itemCount, конфликтов: $conflictCount)",
+                                        ru = "Синхронизация завершена (элементов: $itemCount, конфликтов: $conflictCount)",
                                         en = "Sync completed ($itemCount items, $conflictCount conflicts)",
                                     )
                                 } else {
                                     showSnackbar(
-                                        ru = "Синхронизация завершена (объектов: $itemCount)",
+                                        ru = "Синхронизация завершена (элементов: $itemCount)",
                                         en = "Sync completed ($itemCount items)",
                                     )
                                 }
@@ -1373,8 +1373,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             )
         } else {
             showSnackbar(
-                ru = "Вход в облачные сервисы не настроен в этой сборке. Используйте локальную папку или копию .phvault.",
-                en = "Cloud sign-in is not configured in this build. Use a local folder or .phvault backup.",
+                ru = "Вход в облако не подключён. Используйте локальную папку или зашифрованную копию .phvault.",
+                en = "Cloud sign-in is not connected. Use a local folder or encrypted .phvault backup.",
             )
         }
     }

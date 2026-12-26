@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">PharosNotes</string>
-    <string name="app_tagline">Plain Markdown notes with encrypted backups.</string>
-    <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -11,7 +9,7 @@
     <string name="notes_tab_archive">Archive</string>
     <string name="notes_tab_settings">Settings</string>
 
-    <!-- Notes list (W3) -->
+    <!-- Notes list -->
     <string name="notes_list_action_archive">Archive</string>
     <string name="notes_list_action_delete_permanently">Delete permanently</string>
     <string name="notes_list_action_more">More options</string>
@@ -63,7 +61,7 @@
     <string name="notes_list_tags_overflow">+%1$d</string>
     <string name="notes_list_untitled">Untitled</string>
 
-    <!-- Note editor (W4) -->
+    <!-- Note editor -->
     <string name="notes_editor_add">Add</string>
     <string name="notes_editor_add_tag">Add tag</string>
     <string name="notes_editor_add_tag_title">Add tag</string>
@@ -140,7 +138,7 @@
     <string name="notes_editor_unpin">Unpin</string>
     <string name="notes_editor_unsaved_status">Unsaved changes</string>
 
-    <!-- Notebooks (W5) -->
+    <!-- Notebooks -->
     <string name="notes_notebooks_new">New notebook</string>
     <string name="notes_notebooks_edit_title">Edit notebook</string>
     <string name="notes_notebooks_new_title">New notebook</string>
@@ -159,14 +157,14 @@
     <string name="notes_notebooks_cancel">Cancel</string>
     <string name="notes_notebooks_delete">Delete</string>
 
-    <!-- Unlock dialog (W5) -->
+    <!-- Unlock dialog -->
     <string name="notes_unlock_dialog_title">Unlock note</string>
     <string name="notes_unlock_dialog_desc">Enter the passphrase to decrypt “%1$s”.</string>
     <string name="notes_unlock_dialog_confirm">Unlock</string>
     <string name="notes_unlock_dialog_wrong_passphrase">Incorrect passphrase</string>
     <string name="notes_unlock_dialog_error">Could not unlock note</string>
 
-    <!-- Settings (W5) -->
+    <!-- Settings -->
     <string name="notes_settings_section_appearance">Appearance</string>
     <string name="notes_settings_theme_label">Theme</string>
     <string name="notes_settings_theme_system">System</string>
@@ -175,12 +173,10 @@
     <string name="notes_settings_theme_amoled">AMOLED</string>
     <string name="notes_settings_dynamic_color">Dynamic color</string>
     <string name="notes_settings_haptics">Haptic feedback</string>
-    <string name="notes_settings_section_data">Storage</string>
     <string name="notes_settings_empty_trash">Empty trash</string>
     <string name="notes_settings_empty_trash_confirm_title">Empty trash?</string>
     <string name="notes_settings_empty_trash_confirm_body">Permanently delete all notes in trash? This cannot be undone.</string>
     <string name="notes_settings_empty_trash_confirm_action">Empty trash</string>
-    <string name="notes_settings_section_project">Project</string>
     <string name="notes_settings_edition">Edition</string>
     <string name="notes_settings_version">Version</string>
     <string name="notes_settings_about">About &amp; license</string>
@@ -249,7 +245,6 @@
     <string name="notes_voice_tap_to_record">Tap to record</string>
     <string name="notes_voice_tap_to_stop">Tap to stop</string>
     <string name="notes_voice_preview_play">Play preview</string>
-    <string name="notes_voice_preview_stop">Stop preview</string>
     <string name="notes_voice_discard">Discard</string>
     <string name="notes_voice_save">Save memo</string>
     <string name="notes_voice_meta_summary">%1$s · %2$s</string>
@@ -262,7 +257,7 @@
     <string name="notes_revisions_count_label">%1$d saved</string>
     <string name="notes_revisions_close">Close</string>
     <string name="notes_revisions_empty_title">No revision history</string>
-    <string name="notes_revisions_empty_desc">Snapshots are saved automatically as you edit or restore this note.</string>
+    <string name="notes_revisions_empty_desc">Previous versions are saved automatically as you edit or restore this note.</string>
     <string name="notes_revisions_untitled">Untitled</string>
     <string name="notes_revisions_empty_body">Empty note</string>
     <string name="notes_revisions_time_today">Today, %1$s</string>
@@ -272,7 +267,7 @@
     <string name="notes_revisions_collapse">Show less</string>
     <string name="notes_revisions_restore">Restore</string>
     <string name="notes_revisions_restore_title">Restore this revision?</string>
-    <string name="notes_revisions_restore_message">Current note content will be replaced with the version from %1$s. A snapshot of your current note is saved automatically before restoring.</string>
+    <string name="notes_revisions_restore_message">Current note content will be replaced with the version from %1$s. A copy of your current note is saved automatically before restoring.</string>
     <string name="notes_revisions_restore_confirm">Restore</string>
     <string name="notes_revisions_cancel">Cancel</string>
     <string name="notes_autocomplete_tag_pill">#%1$s</string>
@@ -297,18 +292,18 @@
     <string name="notes_editor_attachment_delete">Remove</string>
     <string name="notes_editor_attachment_open_error">Could not open attachment</string>
 
-    <!-- Notes list layout (W5) -->
+    <!-- Notes list layout -->
     <string name="notes_list_view_grid">Switch to grid view</string>
     <string name="notes_list_view_list">Switch to list view</string>
 
-    <!-- Editor backlinks & export (W5) -->
+    <!-- Editor backlinks & export -->
     <string name="notes_editor_backlinks_graph">Backlinks &amp; graph</string>
     <string name="notes_editor_export_md">Export Markdown (.md)</string>
     <string name="notes_editor_export_txt">Export plain text (.txt)</string>
     <string name="notes_editor_export_html">Export HTML (.html)</string>
     <string name="notes_editor_export_pdf">Export PDF (.pdf)</string>
 
-    <!-- Knowledge graph & backlinks (W1) -->
+    <!-- Knowledge graph & backlinks -->
     <string name="notes_graph_title">Knowledge graph</string>
     <string name="notes_graph_close">Close graph</string>
     <string name="notes_graph_empty_title">No notes to map yet</string>
@@ -329,7 +324,7 @@
     <string name="notes_graph_outgoing_title">Outgoing links (%1$d)</string>
     <string name="notes_graph_no_outgoing">This note does not link to other notes yet.</string>
 
-    <!-- Note templates (W1) -->
+    <!-- Note templates -->
     <string name="notes_templates_title">Templates</string>
     <string name="notes_templates_subtitle">Start a new note from a structured Markdown layout</string>
     <string name="notes_templates_close">Close templates</string>
@@ -348,7 +343,7 @@
     <string name="notes_templates_adr_title">Architecture decision</string>
     <string name="notes_templates_adr_desc">Context, decision, alternatives, and consequences</string>
 
-    <!-- Settings extended (W4) -->
+    <!-- Settings extended -->
     <string name="notes_settings_masonry_grid">Masonry grid</string>
     <string name="notes_settings_masonry_grid_desc">Display notes in a 2-column staggered layout</string>
     <string name="notes_settings_section_notes_export">Notes &amp; export</string>
@@ -362,7 +357,7 @@
     <string name="notes_settings_section_privacy">Privacy &amp; backup</string>
     <string name="notes_settings_vault_backup">Encrypted vault backup</string>
     <string name="notes_settings_vault_backup_desc">Passphrase-protected .phvault archive</string>
-    <string name="notes_settings_cloud_sync">E2EE cloud sync</string>
+    <string name="notes_settings_cloud_sync">Encrypted cloud sync</string>
     <string name="notes_settings_cloud_sync_desc">Encrypted sync via local folder, WebDAV, or cloud storage</string>
     <string name="notes_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
     <string name="notes_settings_audit_log">Network audit log</string>
@@ -376,12 +371,12 @@
     <string name="notes_settings_support_desc">Voluntary support for independent development</string>
     <string name="notes_settings_about_license_desc">GPL-3.0 §7(b) terms, source code, and privacy guarantees</string>
 
-    <!-- Vault backup & passphrase dialogs (W5) -->
+    <!-- Vault backup & passphrase dialogs -->
     <string name="notes_action_close">Close</string>
     <string name="notes_vault_dialog_title">Encrypted backup (.phvault)</string>
     <string name="notes_vault_dialog_body">Backups are encrypted locally with a passphrase that never leaves this device.</string>
     <string name="notes_vault_action_export">Export encrypted backup</string>
-    <string name="notes_vault_action_export_desc">Save notebooks, notes, and locked note payloads</string>
+    <string name="notes_vault_action_export_desc">Save notebooks, notes, and locked notes</string>
     <string name="notes_vault_action_import">Import encrypted backup</string>
     <string name="notes_vault_action_import_desc">Restore from a .phvault archive</string>
     <string name="notes_passphrase_export_title">Encrypt backup</string>
@@ -389,7 +384,6 @@
     <string name="notes_passphrase_import_title">Decrypt backup</string>
     <string name="notes_passphrase_import_body">Enter the passphrase used to encrypt this .phvault file.</string>
     <string name="notes_passphrase_sync_title">Sync passphrase</string>
-    <string name="notes_passphrase_sync_body">Kept in memory only to encrypt your sync snapshot (at least %1$d characters).</string>
     <string name="notes_passphrase_label">Passphrase</string>
     <string name="notes_passphrase_confirm_label">Confirm passphrase</string>
     <string name="notes_passphrase_mismatch">Passphrases do not match</string>

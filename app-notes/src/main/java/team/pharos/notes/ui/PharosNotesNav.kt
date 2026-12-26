@@ -80,6 +80,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,6 +127,7 @@ import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.haptics.rememberPharosHaptics
@@ -138,6 +140,7 @@ import team.pharos.interop.PharosDeepLink
 import team.pharos.notes.BuildConfig
 import team.pharos.notes.R
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
+import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.Notebook
@@ -145,10 +148,20 @@ import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.export.NoteExportEngine
 import team.pharos.notes.sync.NotesSyncController
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val FLAVOR_OFFLINE = "offline"
+private const val PHAROS_NOTES_REPO_NAME = "PharosNotes"
+private const val PHAROS_NOTES_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosNotes/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosNotes/"
 private const val DEFAULT_ZIP_FILENAME = "pharos-notes.zip"
 private const val DEFAULT_VAULT_FILENAME = "pharos-notes.phvault"
 private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
@@ -405,6 +418,7 @@ private fun PharosNotesAppImpl(
     onDeepLinkConsumed: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -414,6 +428,25 @@ private fun PharosNotesAppImpl(
     val displayedNotes = remember(uiState) { computeDisplayedNotes(uiState) }
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_NOTES_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = PersistentNetworkAudit.getOrCreate(appContext),
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var editingNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
@@ -422,6 +455,9 @@ private fun PharosNotesAppImpl(
     var latestEditorPlaintext by remember { mutableStateOf("") }
 
     var showTemplatesSheet by rememberSaveable { mutableStateOf(false) }
+    var showMarkdownCheatSheet by rememberSaveable { mutableStateOf(false) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
+    var previewAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
     var showGraph by rememberSaveable { mutableStateOf(false) }
     var graphFocusNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
@@ -692,6 +728,92 @@ private fun PharosNotesAppImpl(
     val linkCopiedMessage = stringResource(R.string.notes_snackbar_link_copied)
     val copiedMessage = stringResource(R.string.notes_snackbar_copied)
 
+    val showNotice: (String) -> Unit = { message ->
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+    val openLinkWithFallback: (String) -> Unit = { url ->
+        if (!openExternalUrl(context, url)) {
+            showNotice(linkCopiedMessage)
+        }
+    }
+
+    val updateUpToDateMsg = navLocalized(
+        ru = "Установлена актуальная версия",
+        en = "You're up to date",
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        ru = "Проверка обновлений отключена в офлайн-версии",
+        en = "Update checks are disabled in the offline edition",
+    )
+    val updateCheckFailedMsg = navLocalized(
+        ru = "Не удалось проверить обновления. Попробуйте позже.",
+        en = "Could not check for updates. Please try again later.",
+    )
+    val updateSkippedMsg = navLocalized(
+        ru = "Проверка обновлений пропущена по расписанию",
+        en = "Update check skipped by schedule",
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        ru = "Недопустимая ссылка на релиз",
+        en = "Invalid release link",
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    ru = "Доступно обновление: $versionLabel",
+                    en = "Update available: $versionLabel",
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showNotice(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showNotice(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    updateChecker.checkIfScheduled(updatePreferences)
+                }
+                latestHandleUpdateOutcome(outcome, false)
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
+
     val notesLabel = stringResource(R.string.notes_tab_notes)
     val notebooksLabel = stringResource(R.string.notes_tab_notebooks)
     val archiveLabel = stringResource(R.string.notes_tab_archive)
@@ -747,6 +869,8 @@ private fun PharosNotesAppImpl(
 
     val closeEditor: () -> Unit = {
         viewModel.closeEditorSession(currentEditingNoteId)
+        previewAttachment = null
+        showMarkdownCheatSheet = false
         showEditor = false
         editingNoteId = null
         editingNote = null
@@ -758,6 +882,10 @@ private fun PharosNotesAppImpl(
     val clearAllOverlays: () -> Unit = {
         showAuditLog = false
         showCloudSync = false
+        showHelpGuide = false
+        showMarkdownCheatSheet = false
+        previewAttachment = null
+        pendingUpdateRelease = null
         showGraph = false
         graphFocusNoteId = null
         showTemplatesSheet = false
@@ -976,6 +1104,13 @@ private fun PharosNotesAppImpl(
             }
         }
 
+        showHelpGuide -> {
+            BackHandler { showHelpGuide = false }
+            NotesHelpGuideScreen(
+                onBack = { showHelpGuide = false },
+            )
+        }
+
         else -> {
             Box(modifier = Modifier.fillMaxSize()) {
                 PharosScaffold(
@@ -1174,11 +1309,43 @@ private fun PharosNotesAppImpl(
                                         showAuditLog = true
                                     },
                                     onOpenDonation = {
-                                        if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
-                                            scope.launch { snackbarHostState.showSnackbar(linkCopiedMessage) }
-                                        }
+                                        openLinkWithFallback(SupportLinks.DONATION_URL)
                                     },
                                     onOpenAbout = { showAboutSheet = true },
+                                    onOpenHelpGuide = { showHelpGuide = true },
+                                    onOpenMarkdownCheatSheet = { showMarkdownCheatSheet = true },
+                                    updateIntervalDays = updateIntervalDays,
+                                    updateLastCheckedMillis = updateLastCheckedMillis,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    updateStatusMessage = updateStatusMessage,
+                                    onUpdateIntervalChange = { days ->
+                                        updatePreferences.setIntervalDays(days)
+                                        updateIntervalDays = updatePreferences.getIntervalDays()
+                                    },
+                                    onCheckUpdateNow = {
+                                        if (isOfflineFlavor) {
+                                            updateStatusMessage = updateOfflineDisabledMsg
+                                        } else if (!isCheckingUpdate) {
+                                            scope.launch {
+                                                isCheckingUpdate = true
+                                                try {
+                                                    val outcome = withContext(Dispatchers.IO) {
+                                                        val result = updateChecker.checkForUpdate()
+                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                        }
+                                                        result
+                                                    }
+                                                    latestHandleUpdateOutcome(outcome, true)
+                                                } finally {
+                                                    isCheckingUpdate = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOpenReleasesPage = {
+                                        openLinkWithFallback(PHAROS_NOTES_RELEASES_URL)
+                                    },
                                 )
                             }
                         }
@@ -1279,6 +1446,13 @@ private fun PharosNotesAppImpl(
                         onOpenBacklinks = {
                             graphFocusNoteId = (latestEditorNote ?: activeEditingNote)?.id?.takeIf { it > 0L }
                             showGraph = true
+                        },
+                        onOpenMarkdownCheatSheet = {
+                            haptics.tick()
+                            showMarkdownCheatSheet = true
+                        },
+                        onPreviewAttachment = { attachment ->
+                            previewAttachment = attachment
                         },
                         onError = { message ->
                             scope.launch { snackbarHostState.showSnackbar(message) }
@@ -1618,6 +1792,75 @@ private fun PharosNotesAppImpl(
             )
         }
     }
+
+    if (showMarkdownCheatSheet) {
+        MarkdownCheatSheetBottomSheet(
+            onDismiss = { showMarkdownCheatSheet = false },
+            onCopyFeedback = { showNotice(copiedMessage) },
+        )
+    }
+
+    previewAttachment?.let { attachment ->
+        AttachmentViewerDialog(
+            attachment = attachment,
+            onDismiss = { previewAttachment = null },
+            onDelete = {
+                previewAttachment = null
+                viewModel.deleteAttachment(attachment)
+            },
+        )
+    }
+
+    val activeUpdateRelease = pendingUpdateRelease
+    if (activeUpdateRelease != null) {
+        PharosUpdateChangelogDialog(
+            currentVersion = BuildConfig.VERSION_NAME,
+            releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+            releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+            publishedAt = activeUpdateRelease.publishedAtIso,
+            changelogText = activeUpdateRelease.sanitizedChangelog,
+            onOpenRelease = {
+                val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                pendingUpdateRelease = null
+                if (safeUrl == null) {
+                    showNotice(updateInvalidUrlMsg)
+                } else {
+                    openLinkWithFallback(safeUrl)
+                }
+            },
+            onSkipVersion = {
+                updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                pendingUpdateRelease = null
+            },
+            onDismiss = {
+                pendingUpdateRelease = null
+            },
+        )
+    }
+}
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = Uri.parse(trimmed)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 @Composable
