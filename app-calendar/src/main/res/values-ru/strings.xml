@@ -62,6 +62,7 @@
     <string name="tab_grid">Сетка</string>
     <string name="tab_settings">Настройки</string>
     <string name="action_add_event">Добавить событие</string>
+    <string name="action_find_free_time">Свободное время</string>
     <string name="action_jump_today">К сегодняшнему дню</string>
     <string name="action_close">Закрыть</string>
     <string name="grid_placeholder_title">Почасовая сетка</string>
@@ -203,4 +204,45 @@
     <string name="editor_delete_dialog_message">Запись будет навсегда удалена из локального календаря.</string>
     <string name="editor_discard_dialog_title">Отбросить изменения?</string>
     <string name="editor_discard_dialog_message">Несохранённые изменения будут потеряны.</string>
+
+    <string name="free_slots_close_cd">Закрыть</string>
+    <string name="free_slots_duration_hours">%1$d ч</string>
+    <string name="free_slots_duration_hours_minutes">%1$d ч %2$d мин</string>
+    <string name="free_slots_duration_minutes">%1$d мин</string>
+    <string name="free_slots_empty_description">Попробуйте меньшую длительность, другие часы или больший период.</string>
+    <string name="free_slots_empty_expand_range">Искать за 14 дн.</string>
+    <string name="free_slots_empty_title">Свободные интервалы не найдены</string>
+    <string name="free_slots_preset_afternoon">День</string>
+    <string name="free_slots_preset_chip_label">%1$s · %2$s</string>
+    <string name="free_slots_preset_evening">Вечер</string>
+    <string name="free_slots_preset_morning">Утро</string>
+    <string name="free_slots_preset_standard">Стандарт</string>
+    <string name="free_slots_range_days">%1$d дн.</string>
+    <string name="free_slots_section_duration">Длительность</string>
+    <string name="free_slots_section_hours">Часы</string>
+    <string name="free_slots_section_range">Период</string>
+    <string name="free_slots_section_results">Свободные интервалы</string>
+    <string name="free_slots_slot_a11y">%1$s, %2$s, свободно %3$s</string>
+    <string name="free_slots_subtitle">Нажмите на интервал, чтобы создать событие.</string>
+    <string name="free_slots_time_range">%1$s–%2$s</string>
+    <string name="free_slots_title">Поиск свободного времени</string>
+    <string name="free_slots_today">Сегодня</string>
+    <string name="free_slots_tomorrow">Завтра</string>
+
+    <string name="quick_entry_title">Быстрое добавление</string>
+    <string name="quick_entry_input_placeholder">Встреча завтра 14:30 @Офис</string>
+    <string name="quick_entry_syntax_hint">Укажите дату, время, 30м, @место, каждый день, задача:, напомни за 15 мин</string>
+    <string name="quick_entry_clear_input_cd">Очистить текст</string>
+    <string name="quick_entry_summary_pair">%1$s · %2$s</string>
+    <string name="quick_entry_time_range">%1$s–%2$s</string>
+    <string name="quick_entry_duration_minutes">%1$d мин</string>
+    <string name="quick_entry_duration_hours">%1$d ч</string>
+    <string name="quick_entry_duration_hours_minutes">%1$d ч %2$d мин</string>
+    <string name="quick_entry_templates_label">Шаблоны</string>
+    <string name="quick_entry_save_template">Сохранить шаблон</string>
+    <string name="quick_entry_delete_template_cd">Удалить шаблон %1$s</string>
+    <string name="quick_entry_delete_template_title">Удалить шаблон?</string>
+    <string name="quick_entry_delete_template_message">«%1$s» будет удалён из быстрых шаблонов.</string>
+    <string name="quick_entry_more_options">Подробнее</string>
+    <string name="quick_entry_action_add">Добавить</string>
 </resources>

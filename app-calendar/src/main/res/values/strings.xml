@@ -62,6 +62,7 @@
     <string name="tab_grid">Grid</string>
     <string name="tab_settings">Settings</string>
     <string name="action_add_event">Add event</string>
+    <string name="action_find_free_time">Find free time</string>
     <string name="action_jump_today">Jump to today</string>
     <string name="action_close">Close</string>
     <string name="grid_placeholder_title">Week grid view</string>
@@ -203,4 +204,45 @@
     <string name="editor_delete_dialog_message">This removes it permanently from your local calendar.</string>
     <string name="editor_discard_dialog_title">Discard changes?</string>
     <string name="editor_discard_dialog_message">Your unsaved edits will be lost.</string>
+
+    <string name="free_slots_close_cd">Close</string>
+    <string name="free_slots_duration_hours">%1$dh</string>
+    <string name="free_slots_duration_hours_minutes">%1$dh %2$dm</string>
+    <string name="free_slots_duration_minutes">%1$dm</string>
+    <string name="free_slots_empty_description">Try a shorter duration, a wider time window, or more days.</string>
+    <string name="free_slots_empty_expand_range">Search 14 days</string>
+    <string name="free_slots_empty_title">No free slots found</string>
+    <string name="free_slots_preset_afternoon">Afternoon</string>
+    <string name="free_slots_preset_chip_label">%1$s · %2$s</string>
+    <string name="free_slots_preset_evening">Evening</string>
+    <string name="free_slots_preset_morning">Morning</string>
+    <string name="free_slots_preset_standard">Standard</string>
+    <string name="free_slots_range_days">%1$d days</string>
+    <string name="free_slots_section_duration">Duration</string>
+    <string name="free_slots_section_hours">Hours</string>
+    <string name="free_slots_section_range">Search range</string>
+    <string name="free_slots_section_results">Available slots</string>
+    <string name="free_slots_slot_a11y">%1$s, %2$s, %3$s free</string>
+    <string name="free_slots_subtitle">Tap a slot to schedule an event.</string>
+    <string name="free_slots_time_range">%1$s–%2$s</string>
+    <string name="free_slots_title">Find free time</string>
+    <string name="free_slots_today">Today</string>
+    <string name="free_slots_tomorrow">Tomorrow</string>
+
+    <string name="quick_entry_title">Quick add</string>
+    <string name="quick_entry_input_placeholder">Meeting tomorrow 14:30 @Office</string>
+    <string name="quick_entry_syntax_hint">Try date, time, 30m, @location, daily, todo:, or remind 15m</string>
+    <string name="quick_entry_clear_input_cd">Clear text</string>
+    <string name="quick_entry_summary_pair">%1$s · %2$s</string>
+    <string name="quick_entry_time_range">%1$s–%2$s</string>
+    <string name="quick_entry_duration_minutes">%1$d min</string>
+    <string name="quick_entry_duration_hours">%1$d hr</string>
+    <string name="quick_entry_duration_hours_minutes">%1$d hr %2$d min</string>
+    <string name="quick_entry_templates_label">Templates</string>
+    <string name="quick_entry_save_template">Save as template</string>
+    <string name="quick_entry_delete_template_cd">Delete template %1$s</string>
+    <string name="quick_entry_delete_template_title">Delete template?</string>
+    <string name="quick_entry_delete_template_message">“%1$s” will be removed from quick templates.</string>
+    <string name="quick_entry_more_options">More options</string>
+    <string name="quick_entry_action_add">Add</string>
 </resources>

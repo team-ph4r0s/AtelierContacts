@@ -250,8 +250,8 @@ fun EventEditorScreen(
     }
 
     val isReadOnly = initialEvent != null && initialEvent.source != CalendarSource.LOCAL
-    val isEditing = initialEvent != null
-    val canDelete = initialEvent != null && initialEvent.source == CalendarSource.LOCAL && onDelete != null
+    val isEditing = initialEvent != null && initialEvent.id.isNotEmpty()
+    val canDelete = isEditing && initialEvent?.source == CalendarSource.LOCAL && onDelete != null
 
     val defaultCalendarName = stringResource(R.string.editor_default_calendar_name)
     val fallbackLocalCalendar = remember(defaultCalendarName) {

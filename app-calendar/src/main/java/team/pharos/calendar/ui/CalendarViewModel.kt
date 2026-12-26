@@ -31,6 +31,7 @@ import team.pharos.calendar.core.CalendarSource
 import team.pharos.calendar.core.IcsCodec
 import team.pharos.calendar.core.expandAll
 import team.pharos.calendar.data.CalendarRepository
+import team.pharos.calendar.data.EventTemplateEntity
 import team.pharos.calendar.data.PharosCalendarDatabase
 import team.pharos.calendar.data.formatLocalCalendarId
 import team.pharos.calendar.data.parseLocalEventId
@@ -484,6 +485,54 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         pendingSnackbarMessage = message
                     )
                 }
+            }
+        }
+    }
+
+    fun saveTemplate(template: EventTemplateEntity) {
+        val trimmed = template.title.trim()
+        if (trimmed.isEmpty()) {
+            postSnackbar(
+                ru = "Введите название шаблона",
+                en = "Enter a template title"
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                dao.upsertTemplate(
+                    template.copy(
+                        title = trimmed,
+                        durationMinutes = template.durationMinutes.coerceAtLeast(15)
+                    )
+                )
+                postSnackbar(
+                    ru = "Шаблон сохранён",
+                    en = "Template saved"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось сохранить шаблон",
+                    en = "Failed to save template"
+                )
+            }
+        }
+    }
+
+    fun deleteTemplate(template: EventTemplateEntity) {
+        if (template.id <= 0L) return
+        viewModelScope.launch {
+            try {
+                dao.deleteTemplate(template.id)
+                postSnackbar(
+                    ru = "Шаблон удалён",
+                    en = "Template deleted"
+                )
+            } catch (_: Exception) {
+                postSnackbar(
+                    ru = "Не удалось удалить шаблон",
+                    en = "Failed to delete template"
+                )
             }
         }
     }

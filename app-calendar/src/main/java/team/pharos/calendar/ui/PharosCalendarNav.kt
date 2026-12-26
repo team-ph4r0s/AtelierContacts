@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
@@ -69,7 +70,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.launch
 import team.pharos.calendar.BuildConfig
 import team.pharos.calendar.R
@@ -114,6 +117,8 @@ fun PharosCalendarApp(
 
     var showYearHeatmap by rememberSaveable { mutableStateOf(false) }
     var showDatePickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showQuickEntrySheet by rememberSaveable { mutableStateOf(false) }
+    var showFreeSlotFinderSheet by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var selectedOccurrence by remember { mutableStateOf<ExpandedOccurrence?>(null) }
     var showEditor by remember { mutableStateOf(false) }
@@ -240,6 +245,19 @@ fun PharosCalendarApp(
                             IconButton(
                                 onClick = {
                                     haptics.tick()
+                                    showFreeSlotFinderSheet = true
+                                },
+                                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EventAvailable,
+                                    contentDescription = stringResource(R.string.action_find_free_time),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
                                     viewModel.goToToday()
                                 },
                                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
@@ -274,7 +292,7 @@ fun PharosCalendarApp(
                     FloatingActionButton(
                         onClick = {
                             haptics.tick()
-                            openEditor(null, uiState.selectedDate, null)
+                            showQuickEntrySheet = true
                         },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -475,6 +493,59 @@ fun PharosCalendarApp(
                 },
                 onDismiss = { selectedOccurrence = null },
                 onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
+        }
+    }
+
+    if (showQuickEntrySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showQuickEntrySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            QuickEntrySheetContent(
+                anchorDate = uiState.selectedDate,
+                templates = uiState.templates,
+                calendars = uiState.calendars,
+                defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
+                onSaveEvent = { event ->
+                    haptics.tick()
+                    viewModel.saveEvent(event)
+                    showQuickEntrySheet = false
+                },
+                onOpenFullEditor = { prefill ->
+                    haptics.tick()
+                    showQuickEntrySheet = false
+                    openEditor(prefill.copy(id = ""), uiState.selectedDate, null)
+                },
+                onSaveTemplate = viewModel::saveTemplate,
+                onDeleteTemplate = viewModel::deleteTemplate,
+                onDismiss = { showQuickEntrySheet = false }
+            )
+        }
+    }
+
+    if (showFreeSlotFinderSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFreeSlotFinderSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            FreeSlotFinderSheetContent(
+                occurrences = uiState.expandedOccurrences,
+                anchorDate = uiState.selectedDate,
+                onSelectSlot = { slot ->
+                    haptics.tick()
+                    showFreeSlotFinderSheet = false
+                    val startZdt = Instant.ofEpochMilli(slot.startEpochMillis)
+                        .atZone(ZoneId.systemDefault())
+                    openEditor(
+                        null,
+                        startZdt.toLocalDate(),
+                        startZdt.hour * 60 + startZdt.minute
+                    )
+                },
+                onDismiss = { showFreeSlotFinderSheet = false }
             )
         }
     }
