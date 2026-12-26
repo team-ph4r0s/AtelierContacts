@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import team.pharos.common.PharosStrictMode
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosDesignPreferences
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private var initialDialNumber by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             initialDialNumber = extractDialNumber(intent)

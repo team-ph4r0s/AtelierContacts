@@ -57,7 +57,8 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             if (signingKeystorePath && signingStorePassword && signingKeyAlias && signingKeyPassword) {
                 signingConfig signingConfigs.release
             }

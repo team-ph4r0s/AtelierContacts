@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import team.pharos.common.PharosStrictMode
 import team.pharos.contacts.ui.ContactsViewModel
 import team.pharos.contacts.ui.PharosContactsApp
 import team.pharos.contacts.widget.FavoritesWidgetProvider
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
     private var initialContactId by mutableStateOf<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         initialContactId = extractContactId(intent)
         enableEdgeToEdge()
