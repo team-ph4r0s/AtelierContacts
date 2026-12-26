@@ -1,0 +1,326 @@
+package team.pharos.interop
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.CharBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import team.pharos.crypto.CryptoVaultEngine
+import team.pharos.crypto.DecryptionAuthException
+import team.pharos.crypto.PharosVaultStream
+
+data class SuiteModuleSnapshot(
+    val appId: String,
+    val schemaVersion: Int,
+    val payload: ByteArray,
+    val sha256Hex: String
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SuiteModuleSnapshot) return false
+        return appId == other.appId &&
+            schemaVersion == other.schemaVersion &&
+            payload.contentEquals(other.payload) &&
+            sha256Hex == other.sha256Hex
+    }
+
+    override fun hashCode(): Int {
+        var result = appId.hashCode()
+        result = 31 * result + schemaVersion
+        result = 31 * result + payload.contentHashCode()
+        result = 31 * result + sha256Hex.hashCode()
+        return result
+    }
+}
+
+data class PharosSuiteBackup(
+    val createdAtEpochMillis: Long,
+    val suiteVersion: String,
+    val modules: List<SuiteModuleSnapshot>
+)
+
+/**
+ * Pure-Kotlin binary codec for unified Pharos Suite backups (`PHSTE1`).
+ *
+ * Plaintext layout (big-endian):
+ * - Header: `MAGIC("PHSTE1", 6B) | VERSION(2B) | FLAGS(2B) | CREATED_AT_MS(8B) |`
+ *   `SUITE_VERSION_LEN(2B) | SUITE_VERSION_UTF8 | MODULE_COUNT(4B)`
+ * - Repeated `MODULE_COUNT` times, sorted by `appId`:
+ *   `APP_ID_LEN(2B) | APP_ID_UTF8 | SCHEMA_VERSION(4B) | PAYLOAD_LEN(4B) |`
+ *   `SHA256_DIGEST(32B) | PAYLOAD`
+ *
+ * Encrypted vault containers wrap the `PHSTE1` payload inside a `PHAR02`
+ * streaming AES-256-GCM envelope via [PharosVaultStream].
+ */
+object PharosSuiteBackupCodec {
+    const val MAGIC_TEXT = "PHSTE1"
+    const val FORMAT_VERSION = 1
+    const val MAX_MODULES = 16
+    const val MAX_TOTAL_PAYLOAD_BYTES = 64 * 1024 * 1024
+    const val MIN_PASSPHRASE_LENGTH = 8
+
+    val KNOWN_MODULE_IDS = setOf("contacts", "dialer", "calendar", "notes", "clock", "files")
+
+    private const val EXPECTED_FLAGS = 0
+    private const val SHA256_BYTES = 32
+    private const val MAX_SUITE_VERSION_BYTES = 128
+    private const val MAX_APP_ID_BYTES = 128
+    private const val HEADER_FIXED_BYTES = 6 + 2 + 2 + 8 + 2 + 4
+    private const val MODULE_FIXED_BYTES = 2 + 4 + 4 + SHA256_BYTES
+    private const val UNSIGNED_SHORT_MAX = 0xFFFF
+
+    private val MAGIC_BYTES = MAGIC_TEXT.toByteArray(Charsets.US_ASCII)
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+    private class PreparedModule(
+        val appIdBytes: ByteArray,
+        val schemaVersion: Int,
+        val digest: ByteArray,
+        val payload: ByteArray
+    )
+
+    fun sha256Hex(bytes: ByteArray): String = bytesToHex(sha256Bytes(bytes))
+
+    fun encodePlain(backup: PharosSuiteBackup): ByteArray {
+        require(backup.createdAtEpochMillis >= 0L) { "createdAtEpochMillis must be non-negative" }
+        require(backup.modules.size <= MAX_MODULES) {
+            "Module count ${backup.modules.size} exceeds max $MAX_MODULES"
+        }
+
+        val suiteVersionBytes = encodeUtf8Strict(backup.suiteVersion, "suiteVersion")
+        require(suiteVersionBytes.size <= MAX_SUITE_VERSION_BYTES) {
+            "suiteVersion exceeds max length $MAX_SUITE_VERSION_BYTES bytes"
+        }
+
+        val sortedModules = backup.modules.sortedBy { it.appId }
+        val seenIds = HashSet<String>(sortedModules.size)
+        val prepared = ArrayList<PreparedModule>(sortedModules.size)
+        var totalPayloadBytes = 0L
+        var totalEncodedBytes = HEADER_FIXED_BYTES.toLong() + suiteVersionBytes.size.toLong()
+
+        for (module in sortedModules) {
+            require(module.appId.isNotBlank()) { "Module appId must not be blank" }
+            require(seenIds.add(module.appId)) { "Duplicate module appId: '${module.appId}'" }
+            require(module.schemaVersion >= 0) {
+                "Negative schemaVersion for module '${module.appId}': ${module.schemaVersion}"
+            }
+
+            val appIdBytes = encodeUtf8Strict(module.appId, "appId")
+            require(appIdBytes.size in 1..MAX_APP_ID_BYTES) {
+                "Module appId '${module.appId}' exceeds max length $MAX_APP_ID_BYTES bytes"
+            }
+
+            totalPayloadBytes += module.payload.size.toLong()
+            require(totalPayloadBytes <= MAX_TOTAL_PAYLOAD_BYTES.toLong()) {
+                "Total payload size exceeds max $MAX_TOTAL_PAYLOAD_BYTES bytes"
+            }
+
+            val digest = sha256Bytes(module.payload)
+            if (module.sha256Hex.isNotEmpty()) {
+                val computedHex = bytesToHex(digest)
+                require(module.sha256Hex.equals(computedHex, ignoreCase = true)) {
+                    "SHA-256 mismatch for module '${module.appId}'"
+                }
+            }
+
+            totalEncodedBytes += MODULE_FIXED_BYTES.toLong() +
+                appIdBytes.size.toLong() +
+                module.payload.size.toLong()
+            require(totalEncodedBytes <= Int.MAX_VALUE.toLong()) {
+                "Encoded suite backup exceeds supported buffer size"
+            }
+
+            prepared.add(PreparedModule(appIdBytes, module.schemaVersion, digest, module.payload))
+        }
+
+        val buffer = ByteBuffer.allocate(totalEncodedBytes.toInt()).order(ByteOrder.BIG_ENDIAN)
+        buffer.put(MAGIC_BYTES)
+        buffer.putShort(FORMAT_VERSION.toShort())
+        buffer.putShort(EXPECTED_FLAGS.toShort())
+        buffer.putLong(backup.createdAtEpochMillis)
+        buffer.putShort(suiteVersionBytes.size.toShort())
+        buffer.put(suiteVersionBytes)
+        buffer.putInt(prepared.size)
+
+        for (module in prepared) {
+            buffer.putShort(module.appIdBytes.size.toShort())
+            buffer.put(module.appIdBytes)
+            buffer.putInt(module.schemaVersion)
+            buffer.putInt(module.payload.size)
+            buffer.put(module.digest)
+            buffer.put(module.payload)
+        }
+
+        return buffer.array()
+    }
+
+    fun decodePlain(bytes: ByteArray): PharosSuiteBackup {
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+
+        requireRemaining(buffer, MAGIC_BYTES.size, "magic")
+        val magic = ByteArray(MAGIC_BYTES.size)
+        buffer.get(magic)
+        require(magic.contentEquals(MAGIC_BYTES)) { "Invalid suite backup magic" }
+
+        requireRemaining(buffer, 2 + 2 + 8 + 2, "header")
+        val version = buffer.short.toInt() and UNSIGNED_SHORT_MAX
+        require(version == FORMAT_VERSION) { "Unsupported suite backup format version: $version" }
+
+        val flags = buffer.short.toInt() and UNSIGNED_SHORT_MAX
+        require(flags == EXPECTED_FLAGS) { "Unsupported suite backup flags: $flags" }
+
+        val createdAtEpochMillis = buffer.long
+        require(createdAtEpochMillis >= 0L) { "Negative createdAtEpochMillis in suite backup" }
+
+        val suiteVersionLen = buffer.short.toInt() and UNSIGNED_SHORT_MAX
+        require(suiteVersionLen <= MAX_SUITE_VERSION_BYTES) {
+            "suiteVersion exceeds max length $MAX_SUITE_VERSION_BYTES bytes"
+        }
+        requireRemaining(buffer, suiteVersionLen, "suiteVersion")
+        val suiteVersionBytes = ByteArray(suiteVersionLen)
+        buffer.get(suiteVersionBytes)
+        val suiteVersion = decodeUtf8Strict(suiteVersionBytes, "suiteVersion")
+
+        requireRemaining(buffer, 4, "moduleCount")
+        val moduleCount = buffer.int
+        require(moduleCount in 0..MAX_MODULES) {
+            "Invalid module count $moduleCount (expected 0..$MAX_MODULES)"
+        }
+
+        val modules = ArrayList<SuiteModuleSnapshot>(moduleCount)
+        val seenIds = HashSet<String>(moduleCount)
+        var totalPayloadBytes = 0L
+
+        for (index in 0 until moduleCount) {
+            requireRemaining(buffer, 2, "module[$index].appIdLen")
+            val appIdLen = buffer.short.toInt() and UNSIGNED_SHORT_MAX
+            require(appIdLen in 1..MAX_APP_ID_BYTES) {
+                "Invalid module appId length: $appIdLen"
+            }
+
+            requireRemaining(buffer, appIdLen, "module[$index].appId")
+            val appIdBytes = ByteArray(appIdLen)
+            buffer.get(appIdBytes)
+            val appId = decodeUtf8Strict(appIdBytes, "module[$index].appId")
+            require(appId.isNotBlank()) { "Module appId must not be blank" }
+            require(seenIds.add(appId)) { "Duplicate module appId: '$appId'" }
+
+            requireRemaining(buffer, 4 + 4 + SHA256_BYTES, "module[$index].metadata")
+            val schemaVersion = buffer.int
+            require(schemaVersion >= 0) {
+                "Negative schemaVersion for module '$appId': $schemaVersion"
+            }
+
+            val payloadLen = buffer.int
+            require(payloadLen >= 0) { "Negative payload length for module '$appId'" }
+            totalPayloadBytes += payloadLen.toLong()
+            require(totalPayloadBytes <= MAX_TOTAL_PAYLOAD_BYTES.toLong()) {
+                "Total payload size exceeds max $MAX_TOTAL_PAYLOAD_BYTES bytes"
+            }
+
+            val expectedDigest = ByteArray(SHA256_BYTES)
+            buffer.get(expectedDigest)
+
+            requireRemaining(buffer, payloadLen, "module[$index].payload")
+            val payload = ByteArray(payloadLen)
+            buffer.get(payload)
+
+            val actualDigest = sha256Bytes(payload)
+            require(MessageDigest.isEqual(expectedDigest, actualDigest)) {
+                "SHA-256 integrity check failed for module '$appId'"
+            }
+
+            modules.add(
+                SuiteModuleSnapshot(
+                    appId = appId,
+                    schemaVersion = schemaVersion,
+                    payload = payload,
+                    sha256Hex = bytesToHex(actualDigest)
+                )
+            )
+        }
+
+        require(!buffer.hasRemaining()) {
+            "Unexpected trailing bytes in suite backup (${buffer.remaining()} extra)"
+        }
+
+        return PharosSuiteBackup(
+            createdAtEpochMillis = createdAtEpochMillis,
+            suiteVersion = suiteVersion,
+            modules = modules
+        )
+    }
+
+    fun encryptSuiteVault(backup: PharosSuiteBackup, passphrase: CharArray): ByteArray {
+        require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
+            "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
+        val passphraseCopy = passphrase.copyOf()
+        var plainBytes = ByteArray(0)
+        return try {
+            plainBytes = encodePlain(backup)
+            PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
+        } finally {
+            passphraseCopy.fill('\u0000')
+            plainBytes.fill(0)
+        }
+    }
+
+    fun decryptSuiteVault(vaultBytes: ByteArray, passphrase: CharArray): PharosSuiteBackup {
+        val passphraseCopy = passphrase.copyOf()
+        var plainBytes = ByteArray(0)
+        return try {
+            if (!CryptoVaultEngine.isPhar02(vaultBytes)) {
+                throw DecryptionAuthException("Unsupported suite vault format")
+            }
+            plainBytes = PharosVaultStream.decryptBytes(vaultBytes, passphraseCopy)
+            decodePlain(plainBytes)
+        } finally {
+            passphraseCopy.fill('\u0000')
+            plainBytes.fill(0)
+        }
+    }
+
+    private fun requireRemaining(buffer: ByteBuffer, count: Int, field: String) {
+        require(count >= 0 && buffer.remaining() >= count) {
+            "Truncated suite backup while reading $field"
+        }
+    }
+
+    private fun sha256Bytes(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val value = bytes[i].toInt() and 0xFF
+            chars[i * 2] = HEX_DIGITS[value ushr 4]
+            chars[i * 2 + 1] = HEX_DIGITS[value and 0x0F]
+        }
+        return String(chars)
+    }
+
+    private fun encodeUtf8Strict(value: String, field: String): ByteArray {
+        val encoder = Charsets.UTF_8.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            val encoded = encoder.encode(CharBuffer.wrap(value))
+            ByteArray(encoded.remaining()).also(encoded::get)
+        } catch (error: CharacterCodingException) {
+            throw IllegalArgumentException("Invalid UTF-8 in $field", error)
+        }
+    }
+
+    private fun decodeUtf8Strict(bytes: ByteArray, field: String): String {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (error: CharacterCodingException) {
+            throw IllegalArgumentException("Invalid UTF-8 in $field", error)
+        }
+    }
+}

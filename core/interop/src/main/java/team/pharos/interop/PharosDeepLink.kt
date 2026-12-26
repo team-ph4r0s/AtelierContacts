@@ -1,0 +1,242 @@
+package team.pharos.interop
+
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
+
+const val UNIFIED_SCHEME = "pharos"
+const val MAX_URI_LENGTH = 512
+const val MAX_PARAM_LENGTH = 256
+
+sealed interface PharosDeepLink {
+    val app: PharosSuiteApp
+
+    data class OpenContact(val contactLookupOrId: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.CONTACTS
+    }
+
+    data class CreateContact(val phone: String? = null, val name: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.CONTACTS
+    }
+
+    data class DialNumber(val phone: String) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.DIALER
+    }
+
+    data class OpenRecordings(val filterPhone: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.DIALER
+    }
+
+    data class OpenCalendarDate(val epochDay: Long? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.CALENDAR
+    }
+
+    data class CreateCalendarEvent(val title: String? = null, val epochDay: Long? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.CALENDAR
+    }
+
+    data class OpenNote(val noteUid: String? = null, val title: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.NOTES
+    }
+
+    data class CreateNote(val title: String? = null, val body: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.NOTES
+    }
+
+    data class OpenClockTab(val tab: String = "alarms") : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.CLOCK
+    }
+
+    data class OpenFilesPath(val relativePath: String? = null) : PharosDeepLink {
+        override val app: PharosSuiteApp = PharosSuiteApps.FILES
+    }
+}
+
+object PharosDeepLinkParser {
+    private const val UTF8 = "UTF-8"
+    private const val SCHEME_SEPARATOR = "://"
+    private const val APP_SCHEME_PREFIX = "pharos-"
+    private const val DEFAULT_CLOCK_TAB = "alarms"
+
+    fun toUnifiedUri(link: PharosDeepLink): String {
+        val (path, query) = encodeTarget(link)
+        return "$UNIFIED_SCHEME://${link.app.id}/$path$query"
+    }
+
+    fun toAppUri(link: PharosDeepLink): String {
+        val (path, query) = encodeTarget(link)
+        return "${link.app.deepLinkScheme}://$path$query"
+    }
+
+    fun parse(rawUri: String): PharosDeepLink? {
+        if (rawUri.isBlank() || rawUri.length > MAX_URI_LENGTH) return null
+        if (hasControlChars(rawUri) || rawUri.contains('#')) return null
+
+        val schemeSepIdx = rawUri.indexOf(SCHEME_SEPARATOR)
+        if (schemeSepIdx <= 0) return null
+
+        val scheme = rawUri.substring(0, schemeSepIdx).lowercase(Locale.ROOT)
+        val remainder = rawUri.substring(schemeSepIdx + SCHEME_SEPARATOR.length)
+        val querySepIdx = remainder.indexOf('?')
+        val authorityAndPath = if (querySepIdx >= 0) remainder.substring(0, querySepIdx) else remainder
+        val rawQuery = if (querySepIdx >= 0) remainder.substring(querySepIdx + 1) else null
+
+        val (app, path) = resolveAppAndPath(scheme, authorityAndPath) ?: return null
+        val params = parseQuery(rawQuery) ?: return null
+
+        return buildLink(app, path, params)
+    }
+
+    private fun encodeTarget(link: PharosDeepLink): Pair<String, String> = when (link) {
+        is PharosDeepLink.OpenContact -> "open" to buildQuery("id" to link.contactLookupOrId)
+        is PharosDeepLink.CreateContact -> "new" to buildQuery("phone" to link.phone, "name" to link.name)
+        is PharosDeepLink.DialNumber -> "dial" to buildQuery("phone" to link.phone)
+        is PharosDeepLink.OpenRecordings -> "recordings" to buildQuery("phone" to link.filterPhone)
+        is PharosDeepLink.OpenCalendarDate -> "date" to buildQuery("day" to link.epochDay?.toString())
+        is PharosDeepLink.CreateCalendarEvent -> "new" to buildQuery(
+            "title" to link.title,
+            "day" to link.epochDay?.toString()
+        )
+        is PharosDeepLink.OpenNote -> "open" to buildQuery("uid" to link.noteUid, "title" to link.title)
+        is PharosDeepLink.CreateNote -> "new" to buildQuery("title" to link.title, "body" to link.body)
+        is PharosDeepLink.OpenClockTab -> "tab" to buildQuery("name" to link.tab)
+        is PharosDeepLink.OpenFilesPath -> "browse" to buildQuery("path" to link.relativePath)
+    }
+
+    private fun buildQuery(vararg entries: Pair<String, String?>): String {
+        val encoded = entries.mapNotNull { (key, value) ->
+            if (value == null) {
+                null
+            } else {
+                "${encode(key)}=${encode(value)}"
+            }
+        }
+        return if (encoded.isEmpty()) "" else "?${encoded.joinToString("&")}"
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, UTF8)
+
+    private fun decode(value: String): String? = try {
+        URLDecoder.decode(value, UTF8)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun resolveAppAndPath(scheme: String, authorityAndPath: String): Pair<PharosSuiteApp, String>? {
+        return when {
+            scheme == UNIFIED_SCHEME -> {
+                val slashIdx = authorityAndPath.indexOf('/')
+                if (slashIdx <= 0) return null
+                val appId = authorityAndPath.substring(0, slashIdx).lowercase(Locale.ROOT)
+                val path = authorityAndPath.substring(slashIdx + 1).trimEnd('/').lowercase(Locale.ROOT)
+                if (path.isEmpty() || path.contains('/')) return null
+                val app = PharosSuiteApps.byId(appId) ?: return null
+                app to path
+            }
+            scheme.startsWith(APP_SCHEME_PREFIX) -> {
+                val app = PharosSuiteApps.all.firstOrNull { it.deepLinkScheme == scheme } ?: return null
+                val path = authorityAndPath.trimEnd('/').lowercase(Locale.ROOT)
+                if (path.isEmpty() || path.contains('/')) return null
+                app to path
+            }
+            else -> null
+        }
+    }
+
+    private fun parseQuery(rawQuery: String?): Map<String, String>? {
+        if (rawQuery.isNullOrEmpty()) return emptyMap()
+        val parsed = linkedMapOf<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx <= 0) return null
+            val rawKey = pair.substring(0, eqIdx)
+            val rawValue = pair.substring(eqIdx + 1)
+            val key = decode(rawKey) ?: return null
+            val value = decode(rawValue) ?: return null
+            if (key.length > MAX_PARAM_LENGTH || value.length > MAX_PARAM_LENGTH) return null
+            if (hasControlChars(key) || hasControlChars(value)) return null
+            if (parsed.containsKey(key)) return null
+            parsed[key] = value
+        }
+        return parsed.toMap()
+    }
+
+    private fun buildLink(app: PharosSuiteApp, path: String, params: Map<String, String>): PharosDeepLink? {
+        return when (app.id) {
+            PharosSuiteApps.CONTACTS.id -> when (path) {
+                "open" -> PharosDeepLink.OpenContact(contactLookupOrId = params.optional("id"))
+                "new" -> PharosDeepLink.CreateContact(
+                    phone = params.optional("phone"),
+                    name = params.optional("name")
+                )
+                else -> null
+            }
+            PharosSuiteApps.DIALER.id -> when (path) {
+                "dial" -> {
+                    val phone = params.optional("phone")?.takeIf { it.isNotBlank() } ?: return null
+                    PharosDeepLink.DialNumber(phone = phone)
+                }
+                "recordings" -> PharosDeepLink.OpenRecordings(filterPhone = params.optional("phone"))
+                else -> null
+            }
+            PharosSuiteApps.CALENDAR.id -> when (path) {
+                "date" -> {
+                    val epochDay = parseOptionalEpochDay(params["day"]) ?: return null
+                    PharosDeepLink.OpenCalendarDate(epochDay = epochDay.value)
+                }
+                "new" -> {
+                    val epochDay = parseOptionalEpochDay(params["day"]) ?: return null
+                    PharosDeepLink.CreateCalendarEvent(
+                        title = params.optional("title"),
+                        epochDay = epochDay.value
+                    )
+                }
+                else -> null
+            }
+            PharosSuiteApps.NOTES.id -> when (path) {
+                "open" -> PharosDeepLink.OpenNote(
+                    noteUid = params.optional("uid"),
+                    title = params.optional("title")
+                )
+                "new" -> PharosDeepLink.CreateNote(
+                    title = params.optional("title"),
+                    body = params.optional("body")
+                )
+                else -> null
+            }
+            PharosSuiteApps.CLOCK.id -> when (path) {
+                "tab" -> PharosDeepLink.OpenClockTab(tab = params.optional("name") ?: DEFAULT_CLOCK_TAB)
+                else -> null
+            }
+            PharosSuiteApps.FILES.id -> when (path) {
+                "browse" -> {
+                    val relativePath = params.optional("path")
+                    if (relativePath != null && !isSafeRelativePath(relativePath)) return null
+                    PharosDeepLink.OpenFilesPath(relativePath = relativePath)
+                }
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    private fun Map<String, String>.optional(key: String): String? = this[key]?.takeIf { it.isNotEmpty() }
+
+    private data class OptionalLong(val value: Long?)
+
+    private fun parseOptionalEpochDay(raw: String?): OptionalLong? {
+        if (raw.isNullOrEmpty()) return OptionalLong(null)
+        val parsed = raw.toLongOrNull() ?: return null
+        return OptionalLong(parsed)
+    }
+
+    private fun isSafeRelativePath(path: String): Boolean {
+        if (path.startsWith('/') || path.startsWith('\\')) return false
+        if (path.contains('\\') || path.contains(':')) return false
+        return path.split('/').none { it == ".." }
+    }
+
+    private fun hasControlChars(text: String): Boolean =
+        text.any { it in '\u0000'..'\u001F' || it == '\u007F' }
+}

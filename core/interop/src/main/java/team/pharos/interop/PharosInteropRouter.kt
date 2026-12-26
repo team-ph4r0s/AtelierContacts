@@ -1,0 +1,61 @@
+package team.pharos.interop
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+
+object PharosInteropRouter {
+    fun buildIntent(link: PharosDeepLink, useUnifiedScheme: Boolean = true): Intent {
+        val uri = if (useUnifiedScheme) {
+            PharosDeepLinkParser.toUnifiedUri(link)
+        } else {
+            PharosDeepLinkParser.toAppUri(link)
+        }
+        return Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+            .setPackage(link.app.packageId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun isAppInstalled(context: Context, app: PharosSuiteApp): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    app.packageId,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(app.packageId, 0)
+            }
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    fun open(context: Context, link: PharosDeepLink): Boolean {
+        val packageManager = context.packageManager
+        val primaryIntent = buildIntent(link, useUnifiedScheme = true)
+        val intentToStart = if (primaryIntent.resolveActivity(packageManager) != null) {
+            primaryIntent
+        } else {
+            val fallbackIntent = buildIntent(link, useUnifiedScheme = false)
+            if (fallbackIntent.resolveActivity(packageManager) != null) {
+                fallbackIntent
+            } else {
+                return false
+            }
+        }
+        return try {
+            context.startActivity(intentToStart)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+}
