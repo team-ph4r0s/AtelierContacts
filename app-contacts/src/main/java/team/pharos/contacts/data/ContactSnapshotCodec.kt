@@ -11,7 +11,8 @@ import team.pharos.common.PostalAddressEntry
  * Avoids Android's stubbed `org.json` runtime so JVM unit tests execute cleanly.
  */
 object ContactSnapshotCodec {
-    private const val MAX_PAYLOAD_CHARS = 10 * 1024 * 1024
+    const val MAX_PAYLOAD_CHARS = 32 * 1024 * 1024
+    const val MAX_CONTACTS = 25_000
     private const val MAX_DEPTH = 16
     private const val HEX_CHARS = "0123456789abcdef"
 
@@ -32,11 +33,17 @@ object ContactSnapshotCodec {
     }
 
     fun encodeList(contacts: List<ContactRecord>): String {
+        require(contacts.size <= MAX_CONTACTS) {
+            "Contact snapshot exceeds maximum count of $MAX_CONTACTS"
+        }
         val sb = StringBuilder(64 + contacts.size * 256)
         sb.append('[')
         contacts.forEachIndexed { index, contact ->
             if (index > 0) sb.append(',')
             writeContact(sb, contact)
+            require(sb.length <= MAX_PAYLOAD_CHARS) {
+                "Contact snapshot JSON exceeds maximum length of $MAX_PAYLOAD_CHARS characters"
+            }
         }
         sb.append(']')
         return sb.toString()
@@ -216,13 +223,25 @@ object ContactSnapshotCodec {
         fun isAtEnd(): Boolean = pos >= input.length
 
         fun skipWhitespace() {
-            while (pos < input.length && input[pos] in " \t\r\n") {
-                pos++
+            while (pos < input.length) {
+                val ch = input[pos]
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                    pos++
+                } else {
+                    break
+                }
             }
         }
 
         fun readContactList(depth: Int): List<ContactRecord> {
-            return readArray(depth) { itemDepth -> readContact(itemDepth) }
+            var count = 0
+            return readArray(depth) { itemDepth ->
+                count++
+                require(count <= MAX_CONTACTS) {
+                    "Contact snapshot exceeds maximum count of $MAX_CONTACTS"
+                }
+                readContact(itemDepth)
+            }
         }
 
         fun readContact(depth: Int): ContactRecord {

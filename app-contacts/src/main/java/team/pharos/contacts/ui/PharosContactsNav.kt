@@ -2,6 +2,7 @@ package team.pharos.contacts.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.content.pm.PackageManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.provider.ContactsContract
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +55,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,8 +79,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
+import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.contacts.BuildConfig
@@ -92,6 +100,8 @@ import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.DeepLinkEvent
+import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
 import team.pharos.sync.ui.WebDavDialog
@@ -118,13 +128,14 @@ fun PharosContactsApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
-    initialContactId: Long? = null
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
+    onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
+    val haptics = rememberPharosHaptics()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val blockedNumbers by viewModel.blockedNumbers.collectAsStateWithLifecycle()
     val duplicateClusters by viewModel.duplicateClusters.collectAsStateWithLifecycle()
@@ -151,9 +162,14 @@ fun PharosContactsApp(
     var showAboutSheet by remember { mutableStateOf(false) }
     var showSimImportSheet by remember { mutableStateOf(false) }
     var detailContactId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var consumedInitialContactId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingOpenContactTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var editingContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var editorPrefillContact by remember { mutableStateOf<ContactRecord?>(null) }
     var isCreatingContact by remember { mutableStateOf(false) }
+    var editorSessionKey by remember { mutableLongStateOf(0L) }
+    var canWriteContacts by remember {
+        mutableStateOf(hasWriteContactsPermission(context))
+    }
     var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
     var ringtoneTargetContact by remember { mutableStateOf<ContactRecord?>(null) }
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
@@ -182,11 +198,39 @@ fun PharosContactsApp(
     val isEditorOpen = isCreatingContact || editingContact != null
 
     val latestHasRequested by rememberUpdatedState(hasRequestedPermission)
+    val latestAllContacts by rememberUpdatedState(uiState.allContacts)
+    val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
     val refreshPermissionStatus = remember(context, viewModel) {
         { requested: Boolean ->
             val status = resolveContactsPermissionStatus(context, requested)
+            canWriteContacts = hasWriteContactsPermission(context)
             viewModel.onPermissionStatusChanged(status)
         }
+    }
+
+    val clearAllOverlays = {
+        showDeleteDialog = false
+        showAboutSheet = false
+        showSimImportSheet = false
+        showQrForContact = null
+        ringtoneTargetContact = null
+        showDuplicates = false
+        showTrash = false
+        showVaultBackup = false
+        showCloudSync = false
+        showAuditLog = false
+        showWebDavDialog = false
+        webDavTestState = WebDavTestState.Idle
+        showSyncPassphraseDialog = false
+        pendingVaultExportPassphrase?.fill('\u0000')
+        pendingVaultExportPassphrase = null
+        pendingVaultImportPassphrase?.fill('\u0000')
+        pendingVaultImportPassphrase = null
+        detailContactId = null
+        editingContact = null
+        editorPrefillContact = null
+        isCreatingContact = false
+        viewModel.clearSelection()
     }
 
     val calendarPermissionDeniedMsg = stringResource(R.string.birthdays_sync_unavailable)
@@ -282,6 +326,7 @@ fun PharosContactsApp(
 
     BackHandler(enabled = isEditorOpen) {
         editingContact = null
+        editorPrefillContact = null
         isCreatingContact = false
     }
 
@@ -321,12 +366,70 @@ fun PharosContactsApp(
         refreshPermissionStatus(latestHasRequested)
     }
 
-    LaunchedEffect(initialContactId, uiState.allContacts) {
-        val targetId = initialContactId ?: return@LaunchedEffect
-        if (targetId == consumedInitialContactId) return@LaunchedEffect
-        if (uiState.allContacts.any { it.id == targetId }) {
-            detailContactId = targetId
-            consumedInitialContactId = targetId
+    LaunchedEffect(deepLinkEvent?.id) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        clearAllOverlays()
+        pendingOpenContactTarget = null
+        viewModel.selectTab(PharosContactsTab.CONTACTS)
+        when (val link = event.link) {
+            is PharosDeepLink.CreateContact -> {
+                val cleanName = link.name?.trim().orEmpty()
+                val cleanPhone = link.phone?.trim()?.takeIf { it.isNotEmpty() }
+                val prefill = if (cleanName.isNotEmpty() || cleanPhone != null) {
+                    ContactRecord(
+                        id = 0L,
+                        displayName = cleanName,
+                        phones = if (cleanPhone != null) listOf(cleanPhone) else emptyList(),
+                        phoneEntries = if (cleanPhone != null) {
+                            listOf(
+                                PhoneEntry(
+                                    number = cleanPhone,
+                                    type = ContactFieldType.MOBILE,
+                                    isPrimary = true
+                                )
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    )
+                } else {
+                    null
+                }
+                editorSessionKey += 1L
+                editorPrefillContact = prefill
+                editingContact = null
+                isCreatingContact = true
+            }
+
+            is PharosDeepLink.OpenContact -> {
+                val target = link.contactLookupOrId?.trim()?.takeIf { it.isNotEmpty() }
+                if (target != null) {
+                    val match = findContactByLookupOrId(latestAllContacts, target)
+                    if (match != null) {
+                        detailContactId = match.id
+                    } else {
+                        pendingOpenContactTarget = target
+                    }
+                }
+            }
+
+            else -> Unit
+        }
+        latestOnDeepLinkConsumed(event.id)
+    }
+
+    LaunchedEffect(pendingOpenContactTarget, uiState.allContacts, uiState.isLoading, uiState.permissionStatus) {
+        val target = pendingOpenContactTarget ?: return@LaunchedEffect
+        val match = findContactByLookupOrId(uiState.allContacts, target)
+        if (match != null) {
+            detailContactId = match.id
+            pendingOpenContactTarget = null
+        } else if (
+            uiState.permissionStatus == ContactsPermissionStatus.GRANTED &&
+            !uiState.isLoading &&
+            uiState.allContacts.isNotEmpty()
+        ) {
+            pendingOpenContactTarget = null
         }
     }
 
@@ -344,6 +447,7 @@ fun PharosContactsApp(
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val shortcutRequestedMsg = stringResource(R.string.contact_shortcut_requested)
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
+    val writePermissionRequiredMsg = stringResource(R.string.permission_denied_retry_desc)
 
     LaunchedEffect(uiState.pendingSnackbarMessage, uiState.canUndo) {
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
@@ -428,6 +532,9 @@ fun PharosContactsApp(
                     FloatingActionButton(
                         onClick = {
                             haptics.tick()
+                            pendingOpenContactTarget = null
+                            editorSessionKey += 1L
+                            editorPrefillContact = null
                             editingContact = null
                             isCreatingContact = true
                         },
@@ -452,6 +559,7 @@ fun PharosContactsApp(
                 val nextTab = tabFromId(nextId)
                 if (nextTab != selectedTab) {
                     haptics.tick()
+                    pendingOpenContactTarget = null
                     viewModel.selectTab(nextTab)
                 }
             }
@@ -478,6 +586,7 @@ fun PharosContactsApp(
                                     if (uiState.isMultiSelectActive) {
                                         viewModel.toggleSelection(contact.id)
                                     } else {
+                                        pendingOpenContactTarget = null
                                         detailContactId = contact.id
                                     }
                                 },
@@ -690,6 +799,8 @@ fun PharosContactsApp(
                 isBlocked = isBlocked,
                 onBack = { detailContactId = null },
                 onEdit = {
+                    editorSessionKey += 1L
+                    editorPrefillContact = null
                     isCreatingContact = false
                     editingContact = detailContact
                 },
@@ -737,18 +848,39 @@ fun PharosContactsApp(
         }
 
         if (isEditorOpen) {
-            ContactEditorScreen(
-                initialContact = editingContact,
-                onSave = { contact, photoBytes ->
-                    viewModel.saveContact(contact, photoBytes)
-                    editingContact = null
-                    isCreatingContact = false
-                },
-                onCancel = {
-                    editingContact = null
-                    isCreatingContact = false
-                }
-            )
+            val activeEditorContact = if (isCreatingContact) editorPrefillContact else editingContact
+            key(editorSessionKey) {
+                ContactEditorScreen(
+                    initialContact = activeEditorContact,
+                    sessionKey = editorSessionKey,
+                    canWriteContacts = canWriteContacts,
+                    onRequestWritePermission = {
+                        scope.launch { snackbarHostState.showSnackbar(writePermissionRequiredMsg) }
+                        permissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CONTACTS))
+                    },
+                    onSave = { contact, photoBytes, removePhoto ->
+                        editingContact = null
+                        editorPrefillContact = null
+                        isCreatingContact = false
+                        if (removePhoto && contact.id > 0L && hasWriteContactsPermission(context)) {
+                            val resolver = context.applicationContext.contentResolver
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    deleteContactPhoto(resolver, contact)
+                                }
+                                viewModel.saveContact(contact, photoBytes)
+                            }
+                        } else {
+                            viewModel.saveContact(contact, photoBytes)
+                        }
+                    },
+                    onCancel = {
+                        editingContact = null
+                        editorPrefillContact = null
+                        isCreatingContact = false
+                    }
+                )
+            }
         }
 
         if (hasOverlayScreen) {
@@ -1108,6 +1240,54 @@ private fun SyncPassphrasePromptDialog(
             }
         }
     )
+}
+
+private fun hasWriteContactsPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.WRITE_CONTACTS
+    ) == PackageManager.PERMISSION_GRANTED
+
+private fun findContactByLookupOrId(
+    contacts: List<ContactRecord>,
+    lookupOrId: String
+): ContactRecord? {
+    val trimmed = lookupOrId.trim()
+    if (trimmed.isEmpty()) return null
+    val numericId = trimmed.toLongOrNull()?.takeIf { it > 0L }
+    if (numericId != null) {
+        contacts.firstOrNull { it.id == numericId }?.let { return it }
+    }
+    return contacts.firstOrNull { contact ->
+        !contact.lookupKey.isNullOrBlank() && contact.lookupKey == trimmed
+    }
+}
+
+private fun deleteContactPhoto(resolver: ContentResolver, contact: ContactRecord): Boolean {
+    if (contact.id <= 0L) return false
+    val rawContactId = contact.rawContactId?.takeIf { it > 0L } ?: runCatching {
+        resolver.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts._ID),
+            "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+            arrayOf(contact.id.toString()),
+            "${ContactsContract.RawContacts._ID} ASC"
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0).takeIf { it > 0L } else null
+        }
+    }.getOrNull() ?: return false
+
+    return runCatching {
+        val deleted = resolver.delete(
+            ContactsContract.Data.CONTENT_URI,
+            "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+            arrayOf(
+                rawContactId.toString(),
+                ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
+            )
+        )
+        deleted > 0
+    }.getOrDefault(false)
 }
 
 private fun resolveContactsPermissionStatus(

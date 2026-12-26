@@ -14,6 +14,21 @@ object ContactsSearchFilter {
     private const val DEFAULT_UNNAMED_RU = "Без имени"
     private const val DEFAULT_UNNAMED_EN = "Unnamed"
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private const val MIN_PATRONYMIC_LENGTH = 5
+    private val PATRONYMIC_SUFFIXES = listOf(
+        "ович",
+        "евич",
+        "ьевич",
+        "ич",
+        "овна",
+        "евна",
+        "ьевна",
+        "инична",
+        "ична",
+        "кызы",
+        "оглы",
+        "улы"
+    )
 
     fun accountKey(account: ContactAccountInfo): String = "${account.type}::${account.name}"
 
@@ -238,7 +253,16 @@ object ContactsSearchFilter {
         if (!sortByLastName) return trimmed
         val parts = trimmed.split(WHITESPACE_REGEX).filter(String::isNotEmpty)
         if (parts.size <= 1) return trimmed
+        if (parts.size == 3 && !isRussianPatronymic(parts[1]) && isRussianPatronymic(parts[2])) {
+            return trimmed
+        }
         return "${parts.last()} ${parts.dropLast(1).joinToString(" ")}"
+    }
+
+    private fun isRussianPatronymic(token: String): Boolean {
+        val cleaned = token.trimEnd(',', '.', ';', ':').lowercase(Locale.ROOT).replace('ё', 'е')
+        if (cleaned.length < MIN_PATRONYMIC_LENGTH) return false
+        return PATRONYMIC_SUFFIXES.any { cleaned.endsWith(it) }
     }
 
     private fun comparableSortKey(displayName: String, sortByLastName: Boolean): String {

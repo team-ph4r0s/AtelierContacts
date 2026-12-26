@@ -4,9 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.core.content.edit
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -15,17 +12,23 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import team.pharos.common.ContactRecord
+import team.pharos.common.SafFileHelper
 import team.pharos.contacts.BuildConfig
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.db.NetworkAuditLogEntity
+import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.db.SyncProviderConfigEntity
 import team.pharos.sync.engine.SyncEngine
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.hlc.SharedPrefsHlcStore
+import team.pharos.sync.model.SyncConflict
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.providers.ProtonDriveSafBridge
@@ -43,7 +46,8 @@ class ContactsSyncController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val databaseProvider: () -> SyncDatabase = {
         SyncDatabase.getInstance(context.applicationContext)
-    }
+    },
+    private val hlcStore: HlcStore = SharedPrefsHlcStore(context.applicationContext)
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -99,19 +103,9 @@ class ContactsSyncController(
         val passphraseCopy = passphrase.copyOf()
         var encryptedBytes = ByteArray(0)
         try {
-            encryptedBytes = exportEncryptedVault(contacts, passphraseCopy)
-            val resolver = appContext.contentResolver
-            val outputStream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (_: IllegalArgumentException) {
-                resolver.openOutputStream(uri, "w")
-            } catch (_: UnsupportedOperationException) {
-                resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
-
-            outputStream.use { stream ->
-                stream.write(encryptedBytes)
-                stream.flush()
+            SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
+                encryptedBytes = exportEncryptedVault(contacts, passphraseCopy)
+                encryptedBytes
             }
             Result.success(contacts.size)
         } catch (cancelled: CancellationException) {
@@ -132,11 +126,7 @@ class ContactsSyncController(
         val passphraseCopy = passphrase.copyOf()
         var rawBytes = ByteArray(0)
         try {
-            val resolver = appContext.contentResolver
-            val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IOException("Unable to open selected file"))
-
-            rawBytes = inputStream.use { stream -> readBoundedBytes(stream) }
+            rawBytes = SafFileHelper.readBoundedBytes(appContext.contentResolver, uri, MAX_VAULT_BYTES)
             val contacts = importEncryptedVault(rawBytes, passphraseCopy)
             Result.success(contacts)
         } catch (cancelled: CancellationException) {
@@ -293,8 +283,8 @@ class ContactsSyncController(
         val remoteEndpoint = when (configuredProvider) {
             SyncProviderType.PROTON_DRIVE_BRIDGE -> safUri?.lastPathSegment
             SyncProviderType.WEBDAV -> storedConfig?.remoteEndpoint
-            SyncProviderType.GOOGLE_DRIVE -> if (isGoogleDriveOAuthConfigured) null else OAUTH_MISSING_LABEL
-            SyncProviderType.YANDEX_DISK -> if (isYandexDiskOAuthConfigured) null else OAUTH_MISSING_LABEL
+            SyncProviderType.GOOGLE_DRIVE -> null
+            SyncProviderType.YANDEX_DISK -> null
             SyncProviderType.SYSTEM_LOCAL, null -> null
         }
 
@@ -336,14 +326,23 @@ class ContactsSyncController(
 
             if (!ProtonDriveSafBridge.hasPersistedPermission(appContext, folderUri)) {
                 return@withContext SyncResult.Failure(
-                    message = "Folder access permission is missing. Choose the sync folder again."
+                    message = STORAGE_ERROR_MESSAGE,
+                    requiresReauth = true,
+                    reason = SyncFailureReason.STORAGE_ERROR
                 ) to contacts
             }
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
+            runCatching { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+                clock.seed(persisted)
+            }
+
+            val localByEntityId = LinkedHashMap<String, ContactRecord>(contacts.size)
             val localEntities = contacts.mapIndexed { index, contact ->
-                val entityId = if (contact.id != 0L) contact.id.toString() else "local-$index"
+                val baseEntityId = ContactSyncAdapter.resolveStableEntityId(contact, fallbackIndex = index)
+                val entityId = ensureUniqueEntityId(baseEntityId, localByEntityId)
+                localByEntityId[entityId] = contact
                 ContactSyncAdapter.toSyncEntity(
                     contact = contact,
                     hlc = clock.tick().toString(),
@@ -359,56 +358,128 @@ class ContactsSyncController(
             val engine = SyncEngine(
                 appId = APP_ID,
                 deviceId = deviceId,
-                clock = clock
+                clock = clock,
+                hlcStore = hlcStore
             )
 
-            val (result, mergedEntities) = engine.synchronize(
+            val (rawResult, mergedEntities) = engine.synchronize(
                 localEntities = localEntities,
                 remoteStorage = bridge,
                 passphraseProvider = { passphraseCopy.copyOf() }
             )
 
-            val mergedContacts = mergedEntities.mapIndexedNotNull { index, entity ->
-                ContactSyncAdapter.fromSyncEntity(entity, fallbackId = (index + 1).toLong())
-            }
+            when (rawResult) {
+                is SyncResult.Success -> {
+                    val mergedContacts = mergedEntities.mapNotNull { entity ->
+                        ContactSyncAdapter.fromSyncEntity(
+                            entity = entity,
+                            fallbackId = 0L,
+                            existingLocal = localByEntityId[entity.entityId]
+                        )
+                    }
+                    val now = System.currentTimeMillis()
+                    saveLastSyncEpochMillis(now)
+                    if (!rawResult.snapshotHash.isNullOrBlank()) {
+                        saveLastSnapshotHash(rawResult.snapshotHash)
+                    }
+                    if (rawResult.conflicts.isNotEmpty()) {
+                        runCatching {
+                            syncDao().upsertConflicts(rawResult.conflicts.map { it.toEntity(APP_ID) })
+                        }
+                    }
+                    persistSafConfigCheckpoint(
+                        folderUri = folderUri,
+                        lastSyncMillis = now,
+                        snapshotHash = rawResult.snapshotHash
+                    )
+                    rawResult to mergedContacts
+                }
 
-            if (result is SyncResult.Success) {
-                val now = System.currentTimeMillis()
-                saveLastSyncEpochMillis(now)
-                persistSafConfigCheckpoint(folderUri = folderUri, lastSyncMillis = now)
+                is SyncResult.Failure -> mapSyncFailure(rawResult) to contacts
+                is SyncResult.Skipped -> rawResult to contacts
             }
-
-            result to mergedContacts
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Folder access permission was revoked") to contacts
+            SyncResult.Failure(
+                message = "Folder access permission was revoked",
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to contacts
         } catch (_: Exception) {
-            SyncResult.Failure("Folder sync failed") to contacts
+            SyncResult.Failure(
+                message = DEFAULT_SYNC_FAILED_MESSAGE,
+                reason = SyncFailureReason.UNKNOWN
+            ) to contacts
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
         }
     }
 
-    private suspend fun persistSafConfigCheckpoint(folderUri: Uri, lastSyncMillis: Long) {
+    private fun ensureUniqueEntityId(
+        baseEntityId: String,
+        existing: Map<String, ContactRecord>
+    ): String {
+        if (baseEntityId !in existing) return baseEntityId
+        var suffix = 2
+        while ("$baseEntityId#$suffix" in existing) {
+            suffix++
+        }
+        return "$baseEntityId#$suffix"
+    }
+
+    private fun mapSyncFailure(failure: SyncResult.Failure): SyncResult.Failure {
+        val message = when (failure.reason) {
+            SyncFailureReason.AUTH_FAILED -> WRONG_PASSPHRASE_MESSAGE
+            SyncFailureReason.CORRUPT_SNAPSHOT -> CORRUPT_SNAPSHOT_MESSAGE
+            SyncFailureReason.APP_MISMATCH -> APP_MISMATCH_MESSAGE
+            SyncFailureReason.UPLOAD_FAILED -> UPLOAD_FAILED_MESSAGE
+            SyncFailureReason.REAUTH_REQUIRED -> REAUTH_REQUIRED_MESSAGE
+            SyncFailureReason.NETWORK_ERROR -> NETWORK_ERROR_MESSAGE
+            SyncFailureReason.STORAGE_ERROR -> STORAGE_ERROR_MESSAGE
+            SyncFailureReason.UNKNOWN -> failure.message.ifBlank { DEFAULT_SYNC_FAILED_MESSAGE }
+        }
+        return failure.copy(message = message)
+    }
+
+    private suspend fun persistSafConfigCheckpoint(
+        folderUri: Uri,
+        lastSyncMillis: Long,
+        snapshotHash: String?
+    ) {
         runCatching {
             val dao = syncDao()
             val existing = dao.getProviderConfig(APP_ID)
-            dao.upsertProviderConfig(
-                SyncProviderConfigEntity(
+            val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }
+                ?: getLastSnapshotHash()
+                ?: existing?.lastSnapshotHash
+            if (existing != null &&
+                existing.providerType == SyncProviderType.PROTON_DRIVE_BRIDGE.name &&
+                existing.safTreeUri == folderUri.toString() &&
+                existing.enabled
+            ) {
+                dao.updateSyncCheckpoint(
                     appId = APP_ID,
-                    providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
-                    enabled = true,
-                    remoteEndpoint = folderUri.lastPathSegment,
-                    safTreeUri = folderUri.toString(),
-                    autoSyncWifiOnly = isWifiOnly(),
-                    autoSyncChargingOnly = isChargingOnly(),
-                    intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
                     lastSyncMillis = lastSyncMillis,
-                    lastSnapshotHash = getLastSnapshotHash() ?: existing?.lastSnapshotHash
+                    lastSnapshotHash = resolvedHash
                 )
-            )
+            } else {
+                dao.upsertProviderConfig(
+                    SyncProviderConfigEntity(
+                        appId = APP_ID,
+                        providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
+                        enabled = true,
+                        remoteEndpoint = folderUri.lastPathSegment,
+                        safTreeUri = folderUri.toString(),
+                        autoSyncWifiOnly = isWifiOnly(),
+                        autoSyncChargingOnly = isChargingOnly(),
+                        intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
+                        lastSyncMillis = lastSyncMillis,
+                        lastSnapshotHash = resolvedHash
+                    )
+                )
+            }
         }
     }
 
@@ -421,22 +492,6 @@ class ContactsSyncController(
 
     private fun syncDao(): SyncDao = databaseProvider().syncDao()
 
-    private fun readBoundedBytes(stream: InputStream): ByteArray {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(IO_BUFFER_BYTES)
-        var total = 0L
-        while (true) {
-            val read = stream.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > MAX_VAULT_BYTES) {
-                throw IOException("Encrypted vault exceeds maximum allowed size")
-            }
-            output.write(buffer, 0, read)
-        }
-        return output.toByteArray()
-    }
-
     companion object {
         const val APP_ID = "contacts"
         const val MIN_PASSPHRASE_LENGTH = 8
@@ -445,9 +500,16 @@ class ContactsSyncController(
 
         private const val FLAVOR_OFFLINE = "offline"
         private const val MAX_VAULT_BYTES = 64L * 1024L * 1024L
-        private const val IO_BUFFER_BYTES = 8 * 1024
         private const val DEFAULT_INTERVAL_MINUTES = 60
-        private const val OAUTH_MISSING_LABEL = "OAuth client ID not configured"
+
+        private const val WRONG_PASSPHRASE_MESSAGE = "Incorrect sync passphrase"
+        private const val CORRUPT_SNAPSHOT_MESSAGE = "Sync snapshot is invalid or corrupted"
+        private const val APP_MISMATCH_MESSAGE = "Sync snapshot belongs to a different app"
+        private const val UPLOAD_FAILED_MESSAGE = "Failed to write encrypted sync snapshot"
+        private const val REAUTH_REQUIRED_MESSAGE = "Sign in again to continue syncing"
+        private const val NETWORK_ERROR_MESSAGE = "Network error while syncing"
+        private const val STORAGE_ERROR_MESSAGE = "Folder access permission is missing. Choose the sync folder again."
+        private const val DEFAULT_SYNC_FAILED_MESSAGE = "Folder sync failed"
 
         private const val PREFS_NAME = "pharos_contacts_sync_prefs"
         private const val KEY_PROVIDER_TYPE = "provider_type"
@@ -472,4 +534,17 @@ private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAud
     providerType = providerType,
     blocked = blocked,
     errorNote = errorNote
+)
+
+private fun SyncConflict.toEntity(appId: String): SyncConflictEntity = SyncConflictEntity(
+    id = id,
+    appId = appId,
+    entityId = entityId,
+    entityType = entityType,
+    fieldName = fieldName,
+    localValue = localValue.value,
+    localHlc = localValue.hlc,
+    remoteValue = remoteValue.value,
+    remoteHlc = remoteValue.hlc,
+    detectedAtMillis = detectedAtMillis
 )

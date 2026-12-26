@@ -1,9 +1,12 @@
 package team.pharos.contacts.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,7 +15,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.time.LocalDate
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,9 +32,12 @@ import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.DuplicateCluster
 import team.pharos.common.DuplicateDetector
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
 import team.pharos.common.NameAndNoteNormalizer
 import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.R
 import team.pharos.contacts.core.VCardParser
 import team.pharos.contacts.core.VCardSerializer
@@ -62,7 +67,20 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     private val undoRepository = ContactUndoRepository(dao)
     val syncController = ContactsSyncController(application)
 
-    private val _uiState = MutableStateFlow(ContactsUiState())
+    private val viewPrefs = application.getSharedPreferences(CONTACTS_PREFS_NAME, Context.MODE_PRIVATE)
+    private val initialSortByLastName = viewPrefs.getBoolean(KEY_SORT_BY_LAST_NAME, false)
+    private val initialSelectedAccountKey = viewPrefs.getString(KEY_SELECTED_ACCOUNT_KEY, null)
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+
+    private val _uiState = MutableStateFlow(
+        ContactsUiState(
+            canWriteContacts = hasWriteContactsPermission(),
+            activeFilter = if (initialSelectedAccountKey != null) ContactFilter.ACCOUNT else ContactFilter.ALL,
+            selectedAccountKey = initialSelectedAccountKey,
+            sortByLastName = initialSortByLastName
+        )
+    )
     val uiState: StateFlow<ContactsUiState> = _uiState.asStateFlow()
 
     private val _duplicateClusters = MutableStateFlow<List<DuplicateCluster>>(emptyList())
@@ -121,12 +139,26 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     private var refreshJob: Job? = null
     private var filterJob: Job? = null
 
+    private val saveContactGuard = KeyedActionGuard<Long>()
+    private val deleteSelectedGuard = IdempotentActionGuard()
+    private val deleteContactGuard = KeyedActionGuard<Long>()
+    private val mergeClusterGuard = IdempotentActionGuard()
+    private val restoreTrashGuard = KeyedActionGuard<Long>()
+    private val undoGuard = IdempotentActionGuard()
+    private val toggleFavoriteGuard = KeyedActionGuard<Long>()
+    private val simImportGuard = IdempotentActionGuard()
+    private val simLoadGuard = IdempotentActionGuard()
+    private val backupGuard = IdempotentActionGuard()
+    private val safSyncGuard = IdempotentActionGuard()
+    private val birthdaySyncGuard = IdempotentActionGuard()
+
     init {
         undoRepository.observeUndoHistory()
             .onEach { history ->
                 _uiState.update { it.copy(canUndo = history.isNotEmpty()) }
             }
             .launchIn(viewModelScope)
+        purgeExpiredTrashAsync()
         refreshSyncSetupState()
         recordLaunchAndEvaluateSupportBanner()
     }
@@ -135,10 +167,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(activeTab = tab) }
     }
 
-    fun onPermissionStatusChanged(status: ContactsPermissionStatus) {
+    fun onPermissionStatusChanged(
+        status: ContactsPermissionStatus,
+        hasWritePermission: Boolean = hasWriteContactsPermission()
+    ) {
         _uiState.update { state ->
             state.copy(
                 permissionStatus = status,
+                canWriteContacts = hasWritePermission,
                 isLoading = if (status == ContactsPermissionStatus.GRANTED) state.isLoading else false
             )
         }
@@ -151,9 +187,23 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    undoRepository.purgeExpiredTrash()
+                }
+            }
+            val writeGranted = hasWriteContactsPermission()
             when (val result = repository.loadAll()) {
                 is ContactsLoadResult.Loaded -> {
                     val snapshot = _uiState.value
+                    val hasSelectedAccount = snapshot.selectedAccountKey != null &&
+                        result.accounts.isNotEmpty() &&
+                        result.accounts.none { ContactsSearchFilter.accountKey(it) == snapshot.selectedAccountKey }
+                    val effectiveFilter = if (hasSelectedAccount) ContactFilter.ALL else snapshot.activeFilter
+                    val effectiveAccountKey = if (hasSelectedAccount) null else snapshot.selectedAccountKey
+                    if (hasSelectedAccount) {
+                        viewPrefs.edit { remove(KEY_SELECTED_ACCOUNT_KEY) }
+                    }
                     val computed = withContext(Dispatchers.Default) {
                         val contacts = result.contacts
                         val attentionIds = contacts.asSequence()
@@ -165,9 +215,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         val sections = ContactsSearchFilter.buildSections(
                             contacts = contacts,
                             query = snapshot.searchQuery,
-                            filter = snapshot.activeFilter,
+                            filter = effectiveFilter,
                             selectedGroupTitle = snapshot.selectedGroupTitle,
-                            selectedAccountKey = snapshot.selectedAccountKey,
+                            selectedAccountKey = effectiveAccountKey,
                             sortByLastName = snapshot.sortByLastName,
                             attentionIds = attentionIds
                         )
@@ -188,6 +238,17 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             isLoading = false,
                             errorMessage = null,
                             permissionStatus = ContactsPermissionStatus.GRANTED,
+                            canWriteContacts = writeGranted,
+                            activeFilter = if (hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
+                                ContactFilter.ALL
+                            } else {
+                                state.activeFilter
+                            },
+                            selectedAccountKey = if (hasSelectedAccount && state.selectedAccountKey == snapshot.selectedAccountKey) {
+                                null
+                            } else {
+                                state.selectedAccountKey
+                            },
                             allContacts = result.contacts,
                             groups = result.groups,
                             accounts = result.accounts,
@@ -204,9 +265,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
                     val latest = _uiState.value
                     if (latest.searchQuery != snapshot.searchQuery ||
-                        latest.activeFilter != snapshot.activeFilter ||
+                        latest.activeFilter != effectiveFilter ||
                         latest.selectedGroupTitle != snapshot.selectedGroupTitle ||
-                        latest.selectedAccountKey != snapshot.selectedAccountKey ||
+                        latest.selectedAccountKey != effectiveAccountKey ||
                         latest.sortByLastName != snapshot.sortByLastName
                     ) {
                         recomputeSectionsAsync()
@@ -223,6 +284,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         state.copy(
                             isLoading = false,
                             permissionStatus = nextPermission,
+                            canWriteContacts = writeGranted,
                             errorMessage = null
                         )
                     }
@@ -232,6 +294,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update { state ->
                         state.copy(
                             isLoading = false,
+                            canWriteContacts = writeGranted,
                             errorMessage = result.message
                         )
                     }
@@ -250,18 +313,40 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         groupTitle: String? = null,
         accountKey: String? = null
     ) {
+        val nextAccountKey = if (filter == ContactFilter.ACCOUNT) {
+            accountKey?.trim()?.takeIf(String::isNotEmpty)
+        } else {
+            null
+        }
+        val nextFilter = if (filter == ContactFilter.ACCOUNT && nextAccountKey == null) {
+            ContactFilter.ALL
+        } else {
+            filter
+        }
+        viewPrefs.edit {
+            if (nextAccountKey == null) {
+                remove(KEY_SELECTED_ACCOUNT_KEY)
+            } else {
+                putString(KEY_SELECTED_ACCOUNT_KEY, nextAccountKey)
+            }
+        }
         _uiState.update { state ->
             state.copy(
-                activeFilter = filter,
-                selectedGroupTitle = if (filter == ContactFilter.GROUP) groupTitle else null,
-                selectedAccountKey = if (filter == ContactFilter.ACCOUNT) accountKey else null
+                activeFilter = nextFilter,
+                selectedGroupTitle = if (nextFilter == ContactFilter.GROUP) groupTitle else null,
+                selectedAccountKey = nextAccountKey
             )
         }
         recomputeSectionsAsync()
     }
 
     fun toggleSortByLastName() {
-        _uiState.update { it.copy(sortByLastName = !it.sortByLastName) }
+        var nextSort = false
+        _uiState.update { state ->
+            nextSort = !state.sortByLastName
+            state.copy(sortByLastName = nextSort)
+        }
+        viewPrefs.edit { putBoolean(KEY_SORT_BY_LAST_NAME, nextSort) }
         recomputeSectionsAsync()
     }
 
@@ -302,26 +387,37 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleFavorite(contact: ContactRecord) {
         viewModelScope.launch {
-            val updated = contact.copy(favorite = !contact.favorite)
-            val result = withContext(Dispatchers.IO) {
-                writeManager.updateContactResult(updated)
-            }
-            when (result) {
-                is WriteResult.Success -> {
+            toggleFavoriteGuard.runOrSkip(contact.id) {
+                val updated = contact.copy(favorite = !contact.favorite)
+                val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
-                        undoRepository.recordUndo(UNDO_FAVORITE, contact)
+                        writeManager.updateContactResult(updated)
                     }
-                    val message = if (updated.favorite) {
-                        localized("Добавлено в избранное", "Added to favorites")
-                    } else {
-                        localized("Убрано из избранного", "Removed from favorites")
-                    }
-                    _uiState.update { it.copy(pendingSnackbarMessage = message) }
-                    refreshContacts()
+                }.getOrElse { error ->
+                    WriteResult.Failure(
+                        message = error.message ?: localized("Не удалось обновить контакт", "Failed to update contact"),
+                        cause = error
+                    )
                 }
+                when (result) {
+                    is WriteResult.Success -> {
+                        runCatchingCancellable {
+                            withContext(Dispatchers.IO) {
+                                undoRepository.recordUndo(UNDO_FAVORITE, contact)
+                            }
+                        }
+                        val message = if (updated.favorite) {
+                            localized("Добавлено в избранное", "Added to favorites")
+                        } else {
+                            localized("Убрано из избранного", "Removed from favorites")
+                        }
+                        _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                        refreshContacts()
+                    }
 
-                is WriteResult.Failure -> {
-                    _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                    is WriteResult.Failure -> {
+                        _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                    }
                 }
             }
         }
@@ -377,81 +473,111 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         if (targets.isEmpty()) return
 
         viewModelScope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                val removed = ArrayList<ContactRecord>(targets.size)
-                for (contact in targets) {
-                    val trashId = undoRepository.moveToTrash(contact)
-                    val ok = writeManager.deleteContact(contact.id)
-                    if (ok) {
-                        removed.add(contact)
-                    } else {
-                        dao.deleteTrashedContact(trashId)
+            deleteSelectedGuard.runOrSkip {
+                val deleted = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val removed = ArrayList<ContactRecord>(targets.size)
+                        for (contact in targets) {
+                            val trashId = undoRepository.moveToTrash(contact)
+                            val ok = writeManager.deleteContact(contact.id)
+                            if (ok) {
+                                removed.add(contact)
+                            } else {
+                                dao.deleteTrashedContact(trashId)
+                            }
+                        }
+                        if (removed.isNotEmpty()) {
+                            undoRepository.recordUndoBatch(UNDO_DELETE, removed)
+                        }
+                        removed
                     }
-                }
-                if (removed.isNotEmpty()) {
-                    undoRepository.recordUndoBatch(UNDO_DELETE, removed)
-                }
-                removed
-            }
+                }.getOrDefault(emptyList())
 
-            clearSelection()
-            val message = if (deleted.isNotEmpty()) {
-                localized(
-                    "Перемещено в корзину: ${deleted.size}",
-                    "Moved to trash: ${deleted.size}"
-                )
-            } else {
-                localized("Не удалось удалить контакты", "Failed to delete contacts")
-            }
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
-            if (deleted.isNotEmpty()) {
-                refreshContacts()
+                clearSelection()
+                val message = if (deleted.isNotEmpty()) {
+                    localized(
+                        "Перемещено в корзину: ${deleted.size}",
+                        "Moved to trash: ${deleted.size}"
+                    )
+                } else {
+                    localized("Не удалось удалить контакты", "Failed to delete contacts")
+                }
+                _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                if (deleted.isNotEmpty()) {
+                    refreshContacts()
+                }
             }
         }
     }
 
-    fun saveContact(contact: ContactRecord, photoBytes: ByteArray?) {
+    fun saveContact(
+        contact: ContactRecord,
+        photoBytes: ByteArray?,
+        removePhoto: Boolean = false
+    ) {
+        val guardKey = if (contact.id > 0L) contact.id else NEW_CONTACT_GUARD_KEY
         viewModelScope.launch {
-            val isCreate = contact.id <= 0L
-            val originalSnapshot = if (!isCreate) {
-                _uiState.value.allContacts.firstOrNull { it.id == contact.id } ?: contact
-            } else {
-                null
-            }
-            val result = withContext(Dispatchers.IO) {
-                val writeResult = if (isCreate) {
-                    writeManager.createContact(contact)
+            saveContactGuard.runOrSkip(guardKey) {
+                val isCreate = contact.id <= 0L
+                val originalSnapshot = if (!isCreate) {
+                    _uiState.value.allContacts.firstOrNull { it.id == contact.id } ?: contact
                 } else {
-                    writeManager.updateContactResult(contact)
+                    null
                 }
-                if (writeResult is WriteResult.Success) {
-                    if (originalSnapshot != null) {
-                        undoRepository.recordUndo(UNDO_EDIT, originalSnapshot)
-                    }
-                    if (photoBytes != null && photoBytes.isNotEmpty()) {
-                        val targetContactId = if (writeResult.contactId > 0L) {
-                            writeResult.contactId
+                val result = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val writeResult = if (isCreate) {
+                            writeManager.createContact(contact)
                         } else {
-                            contact.id
+                            writeManager.updateContactResult(contact)
                         }
-                        val rawContactId = contact.rawContactId?.takeIf { it > 0L }
-                            ?: resolveRawContactId(targetContactId)
-                        if (rawContactId != null) {
-                            writeManager.updateContactPhoto(rawContactId, photoBytes)
+                        if (writeResult is WriteResult.Success) {
+                            if (originalSnapshot != null) {
+                                undoRepository.recordUndo(UNDO_EDIT, originalSnapshot)
+                            }
+                            val targetContactId = if (writeResult.contactId > 0L) {
+                                writeResult.contactId
+                            } else {
+                                contact.id
+                            }
+                            val shouldRemovePhoto = removePhoto || (
+                                !isCreate &&
+                                    (photoBytes == null || photoBytes.isEmpty()) &&
+                                    !originalSnapshot?.photoUri.isNullOrBlank() &&
+                                    contact.photoUri.isNullOrBlank()
+                                )
+                            if (photoBytes != null && photoBytes.isNotEmpty()) {
+                                val rawContactId = contact.rawContactId?.takeIf { it > 0L }
+                                    ?: resolveRawContactId(targetContactId)
+                                if (rawContactId != null) {
+                                    writeManager.updateContactPhoto(rawContactId, photoBytes)
+                                }
+                            } else if (shouldRemovePhoto) {
+                                val rawContactId = contact.rawContactId?.takeIf { it > 0L }
+                                    ?: resolveRawContactId(targetContactId)
+                                if (rawContactId != null) {
+                                    deleteContactPhoto(rawContactId)
+                                }
+                            }
                         }
+                        writeResult
                     }
+                }.getOrElse { error ->
+                    WriteResult.Failure(
+                        message = error.message ?: localized("Не удалось сохранить контакт", "Failed to save contact"),
+                        cause = error
+                    )
                 }
-                writeResult
-            }
-            when (result) {
-                is WriteResult.Success -> {
-                    val savedMsg = getApplication<Application>().getString(R.string.contact_saved)
-                    _uiState.update { it.copy(pendingSnackbarMessage = savedMsg) }
-                    refreshContacts()
-                }
+                when (result) {
+                    is WriteResult.Success -> {
+                        val savedMsg = getApplication<Application>().getString(R.string.contact_saved)
+                        _uiState.update { it.copy(pendingSnackbarMessage = savedMsg) }
+                        refreshContacts()
+                    }
 
-                is WriteResult.Failure -> {
-                    _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                    is WriteResult.Failure -> {
+                        _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                    }
                 }
             }
         }
@@ -459,25 +585,29 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteContactToTrash(contact: ContactRecord) {
         viewModelScope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                val trashId = undoRepository.moveToTrash(contact)
-                val ok = writeManager.deleteContact(contact.id)
-                if (ok) {
-                    undoRepository.recordUndo(UNDO_DELETE, contact)
-                    true
+            deleteContactGuard.runOrSkip(contact.id) {
+                val deleted = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val trashId = undoRepository.moveToTrash(contact)
+                        val ok = writeManager.deleteContact(contact.id)
+                        if (ok) {
+                            undoRepository.recordUndo(UNDO_DELETE, contact)
+                            true
+                        } else {
+                            dao.deleteTrashedContact(trashId)
+                            false
+                        }
+                    }
+                }.getOrDefault(false)
+                val message = if (deleted) {
+                    getApplication<Application>().getString(R.string.contact_deleted)
                 } else {
-                    dao.deleteTrashedContact(trashId)
-                    false
+                    localized("Не удалось удалить контакт", "Failed to delete contact")
                 }
-            }
-            val message = if (deleted) {
-                getApplication<Application>().getString(R.string.contact_deleted)
-            } else {
-                localized("Не удалось удалить контакт", "Failed to delete contact")
-            }
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
-            if (deleted) {
-                refreshContacts()
+                _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                if (deleted) {
+                    refreshContacts()
+                }
             }
         }
     }
@@ -535,38 +665,59 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun undoLastAction() {
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                val entry = undoRepository.popLatestUndo() ?: return@withContext null
-                val (operationType, contacts) = entry
-                var restoredCount = 0
-                for (contact in contacts) {
-                    val result = when (operationType) {
-                        UNDO_DELETE -> writeManager.createContact(contact)
-                        UNDO_MERGE -> {
-                            val updated = writeManager.updateContactResult(contact)
-                            if (updated is WriteResult.Success) updated else writeManager.createContact(contact)
+            undoGuard.runOrSkip {
+                val outcome = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val entry = undoRepository.popLatestUndo() ?: return@withContext null
+                        val (operationType, contacts) = entry
+                        val remainingTrash = if (operationType == UNDO_DELETE) {
+                            dao.getTrash().toMutableList()
+                        } else {
+                            mutableListOf()
                         }
-                        else -> writeManager.updateContactResult(contact)
+                        var restoredCount = 0
+                        for (contact in contacts) {
+                            val result = when (operationType) {
+                                UNDO_DELETE -> writeManager.createContact(contact)
+                                UNDO_MERGE -> {
+                                    val updated = writeManager.updateContactResult(contact)
+                                    if (updated is WriteResult.Success) updated else writeManager.createContact(contact)
+                                }
+                                else -> writeManager.updateContactResult(contact)
+                            }
+                            if (result is WriteResult.Success) {
+                                restoredCount++
+                                if (operationType == UNDO_DELETE && remainingTrash.isNotEmpty()) {
+                                    val matchIndex = remainingTrash.indexOfFirst { row ->
+                                        contact.id > 0L && row.originalContactId == contact.id
+                                    }.takeIf { it >= 0 }
+                                        ?: remainingTrash.indexOfFirst { row ->
+                                            contact.id <= 0L && row.displayName == contact.displayName
+                                        }
+                                    if (matchIndex >= 0) {
+                                        val matched = remainingTrash.removeAt(matchIndex)
+                                        dao.deleteTrashedContact(matched.trashId)
+                                    }
+                                }
+                            }
+                        }
+                        restoredCount to contacts.size
                     }
-                    if (result is WriteResult.Success) {
-                        restoredCount++
-                    }
-                }
-                restoredCount to contacts.size
-            } ?: return@launch
+                }.getOrNull() ?: return@runOrSkip
 
-            val (restoredCount, totalCount) = outcome
-            val message = if (restoredCount > 0) {
-                localized(
-                    "Отменено изменений: $restoredCount из $totalCount",
-                    "Undone: $restoredCount of $totalCount"
-                )
-            } else {
-                localized("Не удалось отменить действие", "Failed to undo action")
-            }
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
-            if (restoredCount > 0) {
-                refreshContacts()
+                val (restoredCount, totalCount) = outcome
+                val message = if (restoredCount > 0) {
+                    localized(
+                        "Отменено изменений: $restoredCount из $totalCount",
+                        "Undone: $restoredCount of $totalCount"
+                    )
+                } else {
+                    localized("Не удалось отменить действие", "Failed to undo action")
+                }
+                _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                if (restoredCount > 0) {
+                    refreshContacts()
+                }
             }
         }
     }
@@ -654,34 +805,43 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         if (cluster.contacts.isEmpty()) return
         val preMergeSnapshots = cluster.contacts.toList()
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                val keeperId = mergedContact.id.takeIf { candidateId ->
-                    candidateId > 0L && preMergeSnapshots.any { it.id == candidateId }
-                } ?: preMergeSnapshots.first().id
-                val keeperBase = preMergeSnapshots.firstOrNull { it.id == keeperId }
-                    ?: preMergeSnapshots.first()
-                val normalizedMerged = mergedContact.copy(
-                    id = keeperId,
-                    rawContactId = mergedContact.rawContactId ?: keeperBase.rawContactId
-                )
-                val duplicateIdsToRemove = preMergeSnapshots
-                    .map(ContactRecord::id)
-                    .filter { it > 0L && it != keeperId }
-                    .distinct()
-                val writeResult = writeManager.mergeCluster(normalizedMerged, duplicateIdsToRemove)
-                if (writeResult is WriteResult.Success) {
-                    undoRepository.recordUndoBatch(UNDO_MERGE, preMergeSnapshots)
+            mergeClusterGuard.runOrSkip {
+                val outcome = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val keeperId = mergedContact.id.takeIf { candidateId ->
+                            candidateId > 0L && preMergeSnapshots.any { it.id == candidateId }
+                        } ?: preMergeSnapshots.first().id
+                        val keeperBase = preMergeSnapshots.firstOrNull { it.id == keeperId }
+                            ?: preMergeSnapshots.first()
+                        val normalizedMerged = mergedContact.copy(
+                            id = keeperId,
+                            rawContactId = mergedContact.rawContactId ?: keeperBase.rawContactId
+                        )
+                        val duplicateIdsToRemove = preMergeSnapshots
+                            .map(ContactRecord::id)
+                            .filter { it > 0L && it != keeperId }
+                            .distinct()
+                        val writeResult = writeManager.mergeCluster(normalizedMerged, duplicateIdsToRemove)
+                        if (writeResult is WriteResult.Success) {
+                            undoRepository.recordUndoBatch(UNDO_MERGE, preMergeSnapshots)
+                        }
+                        writeResult
+                    }
+                }.getOrElse { error ->
+                    WriteResult.Failure(
+                        message = error.message ?: localized("Не удалось объединить контакты", "Failed to merge contacts"),
+                        cause = error
+                    )
                 }
-                writeResult
-            }
-            when (outcome) {
-                is WriteResult.Success -> {
-                    postSnackbar(getStringRes(R.string.duplicates_merged))
-                    refreshContacts()
-                }
+                when (outcome) {
+                    is WriteResult.Success -> {
+                        postSnackbar(getStringRes(R.string.duplicates_merged))
+                        refreshContacts()
+                    }
 
-                is WriteResult.Failure -> {
-                    postSnackbar(outcome.message)
+                    is WriteResult.Failure -> {
+                        postSnackbar(outcome.message)
+                    }
                 }
             }
         }
@@ -689,25 +849,34 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     fun restoreTrashedContact(trashId: Long) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val snapshot = undoRepository.restoreFromTrash(trashId)
-                    ?: return@withContext WriteResult.Failure(
-                        localized("Запись в корзине не найдена", "Trash item not found")
+            restoreTrashGuard.runOrSkip(trashId) {
+                val result = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val snapshot = undoRepository.restoreFromTrash(trashId)
+                            ?: return@withContext WriteResult.Failure(
+                                localized("Запись в корзине не найдена", "Trash item not found")
+                            )
+                        val writeResult = writeManager.createContact(snapshot)
+                        if (writeResult is WriteResult.Failure) {
+                            undoRepository.moveToTrash(snapshot)
+                        }
+                        writeResult
+                    }
+                }.getOrElse { error ->
+                    WriteResult.Failure(
+                        message = error.message ?: localized("Не удалось восстановить контакт", "Failed to restore contact"),
+                        cause = error
                     )
-                val writeResult = writeManager.createContact(snapshot)
-                if (writeResult is WriteResult.Failure) {
-                    undoRepository.moveToTrash(snapshot)
                 }
-                writeResult
-            }
-            when (result) {
-                is WriteResult.Success -> {
-                    postSnackbar(getStringRes(R.string.trash_restored))
-                    refreshContacts()
-                }
+                when (result) {
+                    is WriteResult.Success -> {
+                        postSnackbar(getStringRes(R.string.trash_restored))
+                        refreshContacts()
+                    }
 
-                is WriteResult.Failure -> {
-                    postSnackbar(result.message)
+                    is WriteResult.Failure -> {
+                        postSnackbar(result.message)
+                    }
                 }
             }
         }
@@ -731,81 +900,76 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun exportVCardToUri(uri: Uri) {
-        if (_isBackupBusy.value) return
         val contactsSnapshot = _uiState.value.allContacts
         viewModelScope.launch {
-            _isBackupBusy.value = true
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    val bytes = VCardSerializer.serialize(contactsSnapshot)
-                    val resolver = getApplication<Application>().contentResolver
-                    val outputStream = try {
-                        resolver.openOutputStream(uri, "wt")
-                    } catch (_: IllegalArgumentException) {
-                        resolver.openOutputStream(uri, "w")
-                    } catch (_: UnsupportedOperationException) {
-                        resolver.openOutputStream(uri, "w")
-                    } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
-                    outputStream.use { stream ->
-                        stream.write(bytes)
-                        stream.flush()
+            backupGuard.runOrSkip {
+                _isBackupBusy.value = true
+                val result = try {
+                    runCatchingCancellable {
+                        withContext(Dispatchers.IO) {
+                            val bytes = VCardSerializer.serialize(contactsSnapshot)
+                            val resolver = getApplication<Application>().contentResolver
+                            val outputStream = try {
+                                resolver.openOutputStream(uri, "wt")
+                            } catch (_: IllegalArgumentException) {
+                                resolver.openOutputStream(uri, "w")
+                            } catch (_: UnsupportedOperationException) {
+                                resolver.openOutputStream(uri, "w")
+                            } ?: throw IOException("Unable to open destination file")
+                            outputStream.use { stream ->
+                                stream.write(bytes)
+                                stream.flush()
+                            }
+                            contactsSnapshot.size
+                        }
                     }
-                    Result.success(contactsSnapshot.size)
+                } finally {
+                    _isBackupBusy.value = false
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Result.failure(error)
-            } finally {
-                _isBackupBusy.value = false
-            }
-            result.onSuccess {
-                val message = getStringRes(R.string.vcard_exported)
-                _backupStatusMessage.value = message
-                postSnackbar(message)
-            }.onFailure { error ->
-                val message = error.message ?: localized("Не удалось экспортировать vCard", "Failed to export vCard")
-                _backupStatusMessage.value = message
-                postSnackbar(message)
+                result.onSuccess {
+                    val message = getStringRes(R.string.vcard_exported)
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }.onFailure { error ->
+                    val message = error.message ?: localized("Не удалось экспортировать vCard", "Failed to export vCard")
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }
             }
         }
     }
 
     fun importVCardFromUri(uri: Uri) {
-        if (_isBackupBusy.value) return
+        val existingSnapshot = _uiState.value.allContacts
         viewModelScope.launch {
-            _isBackupBusy.value = true
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    val resolver = getApplication<Application>().contentResolver
-                    val inputStream = resolver.openInputStream(uri)
-                        ?: return@withContext Result.failure(IOException("Unable to open selected file"))
-                    val rawBytes = inputStream.use { readBoundedVCardBytes(it) }
-                    val parsed = VCardParser.parse(rawBytes)
-                    var inserted = 0
-                    for (contact in parsed) {
-                        if (writeManager.createContact(contact) is WriteResult.Success) {
-                            inserted++
+            backupGuard.runOrSkip {
+                _isBackupBusy.value = true
+                val result = try {
+                    runCatchingCancellable {
+                        withContext(Dispatchers.IO) {
+                            val resolver = getApplication<Application>().contentResolver
+                            val inputStream = resolver.openInputStream(uri)
+                                ?: throw IOException("Unable to open selected file")
+                            val rawBytes = inputStream.use { readBoundedVCardBytes(it) }
+                            val parsed = VCardParser.parse(rawBytes)
+                            importContactsWithDedupe(parsed, existingSnapshot)
                         }
                     }
-                    Result.success(inserted)
+                } finally {
+                    _isBackupBusy.value = false
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Result.failure(error)
-            } finally {
-                _isBackupBusy.value = false
-            }
-            result.onSuccess {
-                val message = getStringRes(R.string.vcard_imported)
-                _backupStatusMessage.value = message
-                postSnackbar(message)
-                refreshContacts()
-            }.onFailure { error ->
-                val message = error.message ?: localized("Не удалось импортировать vCard", "Failed to import vCard")
-                _backupStatusMessage.value = message
-                postSnackbar(message)
+                result.onSuccess { summary ->
+                    val message = formatImportMessage(getStringRes(R.string.vcard_imported), summary)
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                    if (summary.inserted > 0) {
+                        refreshContacts()
+                    }
+                }.onFailure { error ->
+                    val message = error.message ?: localized("Не удалось импортировать vCard", "Failed to import vCard")
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }
             }
         }
     }
@@ -813,27 +977,30 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     fun exportVaultToUri(uri: Uri, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         passphrase.fill('\u0000')
-        if (_isBackupBusy.value) {
-            passphraseCopy.fill('\u0000')
-            return
-        }
         val contactsSnapshot = _uiState.value.allContacts
         val job = viewModelScope.launch {
-            _isBackupBusy.value = true
-            val result = try {
-                syncController.exportToSaf(uri, contactsSnapshot, passphraseCopy)
-            } finally {
-                passphraseCopy.fill('\u0000')
-                _isBackupBusy.value = false
+            val executed = backupGuard.runOrSkip {
+                _isBackupBusy.value = true
+                val result = try {
+                    runCatchingCancellable {
+                        syncController.exportToSaf(uri, contactsSnapshot, passphraseCopy).getOrThrow()
+                    }
+                } finally {
+                    passphraseCopy.fill('\u0000')
+                    _isBackupBusy.value = false
+                }
+                result.onSuccess {
+                    val message = getStringRes(R.string.vault_exported)
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }.onFailure { error ->
+                    val message = error.message ?: localized("Не удалось сохранить архив", "Failed to save encrypted backup")
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }
             }
-            result.onSuccess {
-                val message = getStringRes(R.string.vault_exported)
-                _backupStatusMessage.value = message
-                postSnackbar(message)
-            }.onFailure { error ->
-                val message = error.message ?: localized("Не удалось сохранить архив", "Failed to save encrypted backup")
-                _backupStatusMessage.value = message
-                postSnackbar(message)
+            if (executed == null) {
+                passphraseCopy.fill('\u0000')
             }
         }
         job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
@@ -842,38 +1009,36 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     fun importVaultFromUri(uri: Uri, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         passphrase.fill('\u0000')
-        if (_isBackupBusy.value) {
-            passphraseCopy.fill('\u0000')
-            return
-        }
+        val existingSnapshot = _uiState.value.allContacts
         val job = viewModelScope.launch {
-            _isBackupBusy.value = true
-            val result = try {
-                val importedResult = syncController.importFromSaf(uri, passphraseCopy)
-                importedResult.mapCatching { contacts ->
-                    withContext(Dispatchers.IO) {
-                        var inserted = 0
-                        for (contact in contacts) {
-                            if (writeManager.createContact(contact) is WriteResult.Success) {
-                                inserted++
-                            }
+            val executed = backupGuard.runOrSkip {
+                _isBackupBusy.value = true
+                val result = try {
+                    runCatchingCancellable {
+                        val contacts = syncController.importFromSaf(uri, passphraseCopy).getOrThrow()
+                        withContext(Dispatchers.IO) {
+                            importContactsWithDedupe(contacts, existingSnapshot)
                         }
-                        inserted
                     }
+                } finally {
+                    passphraseCopy.fill('\u0000')
+                    _isBackupBusy.value = false
                 }
-            } finally {
-                passphraseCopy.fill('\u0000')
-                _isBackupBusy.value = false
+                result.onSuccess { summary ->
+                    val message = formatImportMessage(getStringRes(R.string.vault_imported), summary)
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                    if (summary.inserted > 0) {
+                        refreshContacts()
+                    }
+                }.onFailure { error ->
+                    val message = error.message ?: localized("Не удалось импортировать архив", "Failed to import encrypted backup")
+                    _backupStatusMessage.value = message
+                    postSnackbar(message)
+                }
             }
-            result.onSuccess {
-                val message = getStringRes(R.string.vault_imported)
-                _backupStatusMessage.value = message
-                postSnackbar(message)
-                refreshContacts()
-            }.onFailure { error ->
-                val message = error.message ?: localized("Не удалось импортировать архив", "Failed to import encrypted backup")
-                _backupStatusMessage.value = message
-                postSnackbar(message)
+            if (executed == null) {
+                passphraseCopy.fill('\u0000')
             }
         }
         job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
@@ -906,31 +1071,65 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         }
         val contactsSnapshot = _uiState.value.allContacts
         val job = viewModelScope.launch {
-            _syncSetupState.update { it.copy(isBusy = true, inlineError = null) }
-            val outcome = try {
-                syncController.syncWithSafBridge(contactsSnapshot, passphraseCopy)
-            } finally {
-                passphraseCopy.fill('\u0000')
-            }
-            val (syncResult, _) = outcome
-            when (syncResult) {
-                is SyncResult.Success -> {
-                    val message = getStringRes(R.string.sync_completed)
-                    postSnackbar(message)
-                    refreshSyncSetupState(passphraseConfigured = true, inlineError = null)
-                    refreshContacts()
+            val executed = safSyncGuard.runOrSkip {
+                _syncSetupState.update { it.copy(isBusy = true, inlineError = null) }
+                val outcomeResult = try {
+                    runCatchingCancellable {
+                        syncController.syncWithSafBridge(contactsSnapshot, passphraseCopy)
+                    }
+                } finally {
+                    passphraseCopy.fill('\u0000')
                 }
-
-                is SyncResult.Skipped -> {
-                    postSnackbar(syncResult.reason)
-                    refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.reason)
-                }
-
-                is SyncResult.Failure -> {
+                val outcome = outcomeResult.getOrElse { error ->
+                    _syncSetupState.update { it.copy(isBusy = false) }
                     val message = getStringRes(R.string.sync_failed)
                     postSnackbar(message)
-                    refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.message)
+                    refreshSyncSetupState(
+                        passphraseConfigured = true,
+                        inlineError = error.message ?: message
+                    )
+                    return@runOrSkip
                 }
+                val (syncResult, mergedContacts) = outcome
+                when (syncResult) {
+                    is SyncResult.Success -> {
+                        val applySummary = runCatchingCancellable {
+                            withContext(Dispatchers.IO) {
+                                applyMergedSyncContacts(contactsSnapshot, mergedContacts)
+                            }
+                        }.getOrElse {
+                            ImportSummary()
+                        }
+                        val baseMessage = getStringRes(R.string.sync_completed)
+                        val message = if (
+                            applySummary.inserted > 0 ||
+                            applySummary.updated > 0 ||
+                            applySummary.skippedDuplicates > 0 ||
+                            applySummary.failed > 0
+                        ) {
+                            formatImportMessage(baseMessage, applySummary)
+                        } else {
+                            baseMessage
+                        }
+                        postSnackbar(message)
+                        refreshSyncSetupState(passphraseConfigured = true, inlineError = null)
+                        refreshContacts()
+                    }
+
+                    is SyncResult.Skipped -> {
+                        postSnackbar(syncResult.reason)
+                        refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.reason)
+                    }
+
+                    is SyncResult.Failure -> {
+                        val message = getStringRes(R.string.sync_failed)
+                        postSnackbar(message)
+                        refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.message)
+                    }
+                }
+            }
+            if (executed == null) {
+                passphraseCopy.fill('\u0000')
             }
         }
         job.invokeOnCompletion { passphraseCopy.fill('\u0000') }
@@ -975,57 +1174,95 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadSimContacts() {
-        if (_isSimLoading.value) return
         val existingContacts = _uiState.value.allContacts
         viewModelScope.launch {
-            _isSimLoading.value = true
-            val result = try {
-                SimContactsReader(getApplication<Application>().contentResolver)
-                    .readContacts(existingContacts)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                SimReadResult.Unavailable(error.message.orEmpty())
-            } finally {
-                _isSimLoading.value = false
+            simLoadGuard.runOrSkip {
+                _isSimLoading.value = true
+                val result = try {
+                    runCatchingCancellable {
+                        SimContactsReader(getApplication<Application>().contentResolver)
+                            .readContacts(existingContacts)
+                    }.getOrElse { error ->
+                        SimReadResult.Unavailable(error.message.orEmpty())
+                    }
+                } finally {
+                    _isSimLoading.value = false
+                }
+                _simReadResult.value = result
             }
-            _simReadResult.value = result
         }
     }
 
     fun importSimContacts(items: List<SimContactItem>) {
         if (items.isEmpty()) return
+        val existingSnapshot = _uiState.value.allContacts
         viewModelScope.launch {
-            val importedCount = withContext(Dispatchers.IO) {
-                var inserted = 0
-                for (item in items) {
-                    val cleanPhone = item.phone.trim()
-                    if (cleanPhone.isEmpty()) continue
-                    val record = ContactRecord(
-                        id = 0L,
-                        displayName = item.name.trim(),
-                        phones = listOf(cleanPhone),
-                        phoneEntries = listOf(
-                            PhoneEntry(
-                                number = cleanPhone,
-                                type = ContactFieldType.MOBILE,
-                                isPrimary = true
+            simImportGuard.runOrSkip {
+                val summary = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        val knownKeys = existingSnapshot.mapTo(HashSet(), ::contactDedupKey)
+                        val knownPhones = existingSnapshot
+                            .flatMap(::normalizedPhonesOf)
+                            .toMutableSet()
+                        var inserted = 0
+                        var skippedDuplicates = 0
+                        var failed = 0
+                        for (item in items) {
+                            val cleanPhone = item.phone.trim()
+                            if (cleanPhone.isEmpty()) {
+                                failed++
+                                continue
+                            }
+                            val cleanName = item.name.trim()
+                            val record = ContactRecord(
+                                id = 0L,
+                                displayName = cleanName,
+                                phones = listOf(cleanPhone),
+                                phoneEntries = listOf(
+                                    PhoneEntry(
+                                        number = cleanPhone,
+                                        type = ContactFieldType.MOBILE,
+                                        isPrimary = true
+                                    )
+                                )
                             )
+                            val key = contactDedupKey(record)
+                            val normPhone = PhoneNormalizer.normalize(cleanPhone) ?: cleanPhone
+                            val isDup = key in knownKeys || (cleanName.isEmpty() && normPhone in knownPhones)
+                            if (isDup) {
+                                skippedDuplicates++
+                                continue
+                            }
+                            if (writeManager.createContact(record) is WriteResult.Success) {
+                                inserted++
+                                knownKeys.add(key)
+                                knownPhones.add(normPhone)
+                            } else {
+                                failed++
+                            }
+                        }
+                        ImportSummary(
+                            inserted = inserted,
+                            skippedDuplicates = skippedDuplicates,
+                            failed = failed
                         )
-                    )
-                    if (writeManager.createContact(record) is WriteResult.Success) {
-                        inserted++
                     }
+                }.getOrElse {
+                    ImportSummary(failed = items.size)
                 }
-                inserted
-            }
-            val message = getApplication<Application>().getString(
-                R.string.sim_contacts_imported,
-                importedCount
-            )
-            postSnackbar(message)
-            if (importedCount > 0) {
-                refreshContacts()
+                val baseMessage = getApplication<Application>().getString(
+                    R.string.sim_contacts_imported,
+                    summary.inserted
+                )
+                val message = formatImportMessage(
+                    baseMessage,
+                    summary,
+                    includeInsertedCount = false
+                )
+                postSnackbar(message)
+                if (summary.inserted > 0) {
+                    refreshContacts()
+                }
             }
         }
     }
@@ -1034,16 +1271,20 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         val contactsSnapshot = _uiState.value.allContacts
         val year = LocalDate.now().year
         viewModelScope.launch {
-            val syncedCount = withContext(Dispatchers.IO) {
-                BirthdayCalendarSyncManager(getApplication<Application>().contentResolver)
-                    .syncAllBirthdays(contactsSnapshot, year)
+            birthdaySyncGuard.runOrSkip {
+                val syncedCount = runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        BirthdayCalendarSyncManager(getApplication<Application>().contentResolver)
+                            .syncAllBirthdays(contactsSnapshot, year)
+                    }
+                }.getOrDefault(0)
+                val message = if (syncedCount > 0) {
+                    getApplication<Application>().getString(R.string.birthdays_synced, syncedCount)
+                } else {
+                    getStringRes(R.string.birthdays_sync_unavailable)
+                }
+                postSnackbar(message)
             }
-            val message = if (syncedCount > 0) {
-                getApplication<Application>().getString(R.string.birthdays_synced, syncedCount)
-            } else {
-                getStringRes(R.string.birthdays_sync_unavailable)
-            }
-            postSnackbar(message)
         }
     }
 
@@ -1099,6 +1340,209 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun purgeExpiredTrashAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatchingCancellable {
+                undoRepository.purgeExpiredTrash()
+            }
+        }
+    }
+
+    private fun hasWriteContactsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            getApplication<Application>(),
+            Manifest.permission.WRITE_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun deleteContactPhoto(rawContactId: Long): Boolean {
+        if (rawContactId <= 0L) return false
+        val resolver = getApplication<Application>().contentResolver
+        return runCatchingCancellable {
+            resolver.delete(
+                ContactsContract.Data.CONTENT_URI,
+                "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(rawContactId.toString(), ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE)
+            ) > 0
+        }.getOrDefault(false)
+    }
+
+    private fun importContactsWithDedupe(
+        candidates: List<ContactRecord>,
+        existing: List<ContactRecord>
+    ): ImportSummary {
+        val knownKeys = existing.mapTo(HashSet(), ::contactDedupKey)
+        val knownPhones = existing.flatMap(::normalizedPhonesOf).toMutableSet()
+        var inserted = 0
+        var skippedDuplicates = 0
+        var failed = 0
+        for (contact in candidates) {
+            if (isContactEmpty(contact)) {
+                failed++
+                continue
+            }
+            val phones = normalizedPhonesOf(contact)
+            val key = contactDedupKey(contact)
+            val isDup = key in knownKeys || (contact.displayName.isBlank() && phones.isNotEmpty() && phones.all { it in knownPhones })
+            if (isDup) {
+                skippedDuplicates++
+                continue
+            }
+            if (writeManager.createContact(contact) is WriteResult.Success) {
+                inserted++
+                knownKeys.add(key)
+                knownPhones.addAll(phones)
+            } else {
+                failed++
+            }
+        }
+        return ImportSummary(
+            inserted = inserted,
+            skippedDuplicates = skippedDuplicates,
+            failed = failed
+        )
+    }
+
+    private fun applyMergedSyncContacts(
+        existingContacts: List<ContactRecord>,
+        mergedContacts: List<ContactRecord>
+    ): ImportSummary {
+        if (mergedContacts.isEmpty()) return ImportSummary()
+        val existingById = existingContacts.associateBy(ContactRecord::id)
+        val knownKeys = existingContacts.mapTo(HashSet(), ::contactDedupKey)
+        val knownPhones = existingContacts.flatMap(::normalizedPhonesOf).toMutableSet()
+        var inserted = 0
+        var updated = 0
+        var skippedDuplicates = 0
+        var failed = 0
+
+        for (merged in mergedContacts) {
+            if (isContactEmpty(merged)) {
+                failed++
+                continue
+            }
+            val existing = existingById[merged.id]
+            val matchesExistingIdentity = existing != null && contactsShareIdentity(existing, merged)
+            if (matchesExistingIdentity && existing != null) {
+                if (!hasSyncedFieldsChanged(existing, merged)) {
+                    continue
+                }
+                val toUpdate = merged.copy(
+                    id = existing.id,
+                    rawContactId = existing.rawContactId,
+                    accountName = existing.accountName,
+                    accountType = existing.accountType,
+                    photoUri = existing.photoUri,
+                    ringtoneUri = existing.ringtoneUri,
+                    groups = if (merged.groups.isEmpty()) existing.groups else merged.groups,
+                    tags = if (merged.tags.isEmpty()) existing.tags else merged.tags
+                )
+                if (writeManager.updateContactResult(toUpdate) is WriteResult.Success) {
+                    updated++
+                    knownKeys.add(contactDedupKey(toUpdate))
+                    knownPhones.addAll(normalizedPhonesOf(toUpdate))
+                } else {
+                    failed++
+                }
+            } else {
+                val phones = normalizedPhonesOf(merged)
+                val key = contactDedupKey(merged)
+                val isDup = key in knownKeys || (merged.displayName.isBlank() && phones.isNotEmpty() && phones.all { it in knownPhones })
+                if (isDup) {
+                    skippedDuplicates++
+                    continue
+                }
+                if (writeManager.createContact(merged.copy(id = 0L)) is WriteResult.Success) {
+                    inserted++
+                    knownKeys.add(key)
+                    knownPhones.addAll(phones)
+                } else {
+                    failed++
+                }
+            }
+        }
+        return ImportSummary(
+            inserted = inserted,
+            updated = updated,
+            skippedDuplicates = skippedDuplicates,
+            failed = failed
+        )
+    }
+
+    private fun contactsShareIdentity(existing: ContactRecord, candidate: ContactRecord): Boolean {
+        val existingName = existing.displayName.trim().lowercase(Locale.ROOT)
+        val candidateName = candidate.displayName.trim().lowercase(Locale.ROOT)
+        if (existingName.isNotEmpty() && existingName == candidateName) return true
+        val existingPhones = normalizedPhonesOf(existing).toSet()
+        val candidatePhones = normalizedPhonesOf(candidate)
+        if (existingPhones.isNotEmpty() && candidatePhones.any { it in existingPhones }) return true
+        val existingEmails = normalizedEmailsOf(existing).toSet()
+        val candidateEmails = normalizedEmailsOf(candidate)
+        return existingEmails.isNotEmpty() && candidateEmails.any { it in existingEmails }
+    }
+
+    private fun hasSyncedFieldsChanged(existing: ContactRecord, merged: ContactRecord): Boolean {
+        if (existing.displayName.trim() != merged.displayName.trim()) return true
+        if (normalizedPhonesOf(existing) != normalizedPhonesOf(merged)) return true
+        if (normalizedEmailsOf(existing) != normalizedEmailsOf(merged)) return true
+        if (existing.note.trim() != merged.note.trim()) return true
+        if (existing.organization.trim() != merged.organization.trim()) return true
+        if (existing.title.trim() != merged.title.trim()) return true
+        if (existing.birthday?.trim().orEmpty() != merged.birthday?.trim().orEmpty()) return true
+        if (existing.favorite != merged.favorite) return true
+        if (existing.addresses != merged.addresses) return true
+        return existing.websites != merged.websites
+    }
+
+    private fun isContactEmpty(contact: ContactRecord): Boolean =
+        contact.displayName.isBlank() &&
+            contact.effectivePhones().none { it.number.isNotBlank() } &&
+            contact.effectiveEmails().none { it.address.isNotBlank() }
+
+    private fun normalizedPhonesOf(contact: ContactRecord): List<String> =
+        contact.effectivePhones()
+            .mapNotNull { entry ->
+                PhoneNormalizer.normalize(entry.number) ?: entry.number.trim().takeIf(String::isNotEmpty)
+            }
+            .distinct()
+            .sorted()
+
+    private fun normalizedEmailsOf(contact: ContactRecord): List<String> =
+        contact.effectiveEmails()
+            .mapNotNull { entry ->
+                entry.address.trim().lowercase(Locale.ROOT).takeIf(String::isNotEmpty)
+            }
+            .distinct()
+            .sorted()
+
+    private fun contactDedupKey(contact: ContactRecord): String {
+        val normName = contact.displayName.trim().lowercase(Locale.ROOT)
+        val phones = normalizedPhonesOf(contact).joinToString(",")
+        val emails = normalizedEmailsOf(contact).joinToString(",")
+        return "$normName|$phones|$emails"
+    }
+
+    private fun formatImportMessage(
+        baseTitle: String,
+        summary: ImportSummary,
+        includeInsertedCount: Boolean = true
+    ): String {
+        val parts = buildList {
+            if (includeInsertedCount) {
+                add(localized("добавлено: ${summary.inserted}", "added: ${summary.inserted}"))
+            }
+            if (summary.updated > 0) {
+                add(localized("обновлено: ${summary.updated}", "updated: ${summary.updated}"))
+            }
+            if (summary.skippedDuplicates > 0) {
+                add(localized("дубли: ${summary.skippedDuplicates}", "duplicates skipped: ${summary.skippedDuplicates}"))
+            }
+            if (summary.failed > 0) {
+                add(localized("пропущено: ${summary.failed}", "skipped: ${summary.failed}"))
+            }
+        }
+        return if (parts.isEmpty()) baseTitle else "$baseTitle (${parts.joinToString(", ")})"
+    }
+
     private fun resolveRawContactId(contactId: Long): Long? {
         if (contactId <= 0L) return null
         val resolver = getApplication<Application>().contentResolver
@@ -1141,6 +1585,13 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     private fun localized(ru: String, en: String): String =
         if (Locale.getDefault().language == "ru") ru else en
 
+    private data class ImportSummary(
+        val inserted: Int = 0,
+        val updated: Int = 0,
+        val skippedDuplicates: Int = 0,
+        val failed: Int = 0
+    )
+
     private data class ComputedContacts(
         val attentionIds: Set<Long>,
         val duplicateClusters: List<DuplicateCluster>,
@@ -1155,8 +1606,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         const val UNDO_DELETE = "delete"
         const val UNDO_MERGE = "merge"
         const val UNDO_CLEANUP = "cleanup"
+        const val NEW_CONTACT_GUARD_KEY = -1L
         const val MAX_VCARD_BYTES = 4 * 1024 * 1024
         const val IO_BUFFER_BYTES = 8 * 1024
+        const val CONTACTS_PREFS_NAME = "pharos_contacts_prefs"
+        const val KEY_SORT_BY_LAST_NAME = "sort_by_last_name"
+        const val KEY_SELECTED_ACCOUNT_KEY = "selected_account_key"
         const val SUPPORT_PREFS_NAME = "pharos_support_prefs"
         const val KEY_SUPPORT_DISMISSED_FOREVER = "dismissed_forever"
         const val KEY_SUPPORT_LAST_SHOWN_OR_LATER_MILLIS = "last_shown_or_later_millis"

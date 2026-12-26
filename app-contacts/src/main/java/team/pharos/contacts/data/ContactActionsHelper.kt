@@ -20,10 +20,13 @@ import java.net.URI
 import java.util.Locale
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.R
 
 object ContactActionsHelper {
     const val SHARE_CACHE_DIR = "shared"
+    const val SHARED_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
 
     private const val MAX_FILE_NAME_LENGTH = 48
     private const val MAX_QR_VCARD_BYTES = 400
@@ -234,35 +237,53 @@ object ContactActionsHelper {
 
     fun shareVCard(context: Context, contact: ContactRecord, vCardText: String): Boolean {
         if (vCardText.isBlank()) return false
-        return runCatching {
+        return runCatchingCancellable {
             val baseName = sanitizeFileName(contact.displayName, "contact")
-            val file = createSharedCacheFile(context, "$baseName.vcf") ?: return@runCatching false
+            val file = createSharedCacheFile(context, "$baseName.vcf") ?: return@runCatchingCancellable false
             file.writeText(vCardText, Charsets.UTF_8)
-            shareCacheFile(
+            val shared = shareCacheFile(
                 context = context,
                 file = file,
                 mimeType = "text/x-vcard",
                 chooserTitle = contact.displayName.ifBlank { null }
             )
+            if (!shared) {
+                runCatching { file.delete() }
+            }
+            shared
         }.getOrDefault(false)
     }
 
     fun shareQrBitmap(context: Context, displayName: String, bitmap: Bitmap): Boolean {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return false
-        return runCatching {
+        return runCatchingCancellable {
             val baseName = sanitizeFileName(displayName, "contact_qr")
-            val file = createSharedCacheFile(context, "$baseName.png") ?: return@runCatching false
+            val file = createSharedCacheFile(context, "$baseName.png") ?: return@runCatchingCancellable false
             val saved = FileOutputStream(file).use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
-            if (!saved) return@runCatching false
-            shareCacheFile(
+            if (!saved) {
+                runCatching { file.delete() }
+                return@runCatchingCancellable false
+            }
+            val shared = shareCacheFile(
                 context = context,
                 file = file,
                 mimeType = "image/png",
                 chooserTitle = displayName.ifBlank { null }
             )
+            if (!shared) {
+                runCatching { file.delete() }
+            }
+            shared
         }.getOrDefault(false)
+    }
+
+    fun cleanupSharedCache(context: Context, maxAgeMs: Long = SHARED_CACHE_MAX_AGE_MS): Int {
+        return runCatchingCancellable {
+            val dir = File(context.cacheDir, SHARE_CACHE_DIR)
+            SafFileHelper.cleanupSharedCache(cacheDir = dir, maxAgeMs = maxAgeMs)
+        }.getOrDefault(0)
     }
 
     fun pinContactShortcut(context: Context, contact: ContactRecord): Boolean {
@@ -387,6 +408,7 @@ object ContactActionsHelper {
     }
 
     private fun createSharedCacheFile(context: Context, fileName: String): File? {
+        cleanupSharedCache(context)
         val dir = File(context.cacheDir, SHARE_CACHE_DIR)
         if (!dir.exists() && !dir.mkdirs()) return null
         val dirCanonical = dir.canonicalFile

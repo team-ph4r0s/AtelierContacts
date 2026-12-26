@@ -14,9 +14,9 @@ import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Data
 import android.provider.ContactsContract.Groups
 import android.provider.ContactsContract.RawContacts
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactGroupInfo
@@ -25,6 +25,7 @@ import team.pharos.common.EmailEntry
 import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.PostalAddressEntry
+import team.pharos.common.runCatchingCancellable
 
 sealed class ContactsLoadResult {
     data class Loaded(
@@ -41,13 +42,16 @@ sealed class ContactsLoadResult {
     ) : ContactsLoadResult()
 }
 
-class ContactsRepository(private val resolver: ContentResolver?) {
+class ContactsRepository(
+    private val resolver: ContentResolver?,
+    private val unnamedContactLabel: String = defaultUnnamedContactLabel()
+) {
 
     suspend fun loadAll(): ContactsLoadResult = withContext(Dispatchers.IO) {
         val contentResolver = resolver
             ?: return@withContext ContactsLoadResult.Error("ContentResolver is unavailable")
 
-        try {
+        runCatchingCancellable {
             val builders = queryContacts(contentResolver, contactId = null)
             val groups = queryGroups(contentResolver, groupIds = null)
             val groupTitlesById = HashMap<Long, String>(groups.size)
@@ -79,15 +83,15 @@ class ContactsRepository(private val resolver: ContentResolver?) {
                 groups = groups,
                 accounts = accounts
             )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            ContactsLoadResult.PermissionRequired
-        } catch (t: Exception) {
-            ContactsLoadResult.Error(
-                message = t.message?.takeIf { it.isNotBlank() } ?: "Failed to load contacts",
-                cause = t
-            )
+        }.getOrElse { error ->
+            if (error is SecurityException) {
+                ContactsLoadResult.PermissionRequired
+            } else {
+                ContactsLoadResult.Error(
+                    message = error.message?.takeIf { it.isNotBlank() } ?: "Failed to load contacts",
+                    cause = error
+                )
+            }
         }
     }
 
@@ -98,12 +102,16 @@ class ContactsRepository(private val resolver: ContentResolver?) {
     }
 
     suspend fun loadContactById(contactId: Long): ContactRecord? = withContext(Dispatchers.IO) {
-        if (contactId <= 0L) return@withContext null
-        val contentResolver = resolver ?: return@withContext null
+        loadContactByIdSync(contactId)
+    }
 
-        try {
+    fun loadContactByIdSync(contactId: Long): ContactRecord? {
+        if (contactId <= 0L) return null
+        val contentResolver = resolver ?: return null
+
+        return runCatchingCancellable {
             val builders = queryContacts(contentResolver, contactId = contactId)
-            val builder = builders[contactId] ?: return@withContext null
+            val builder = builders[contactId] ?: return@runCatchingCancellable null
             val rawGroupIds = queryDataBulk(
                 resolver = contentResolver,
                 builders = builders,
@@ -117,13 +125,7 @@ class ContactsRepository(private val resolver: ContentResolver?) {
                 }
             }
             builder.build()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SecurityException) {
-            null
-        } catch (_: Exception) {
-            null
-        }
+        }.getOrNull()
     }
 
     private fun queryContacts(
@@ -151,6 +153,7 @@ class ContactsRepository(private val resolver: ContentResolver?) {
             val nameIdx = cursor.getColumnIndex(Contacts.DISPLAY_NAME_PRIMARY)
             val starredIdx = cursor.getColumnIndex(Contacts.STARRED)
             val photoIdx = cursor.getColumnIndex(Contacts.PHOTO_THUMBNAIL_URI)
+            val photoUriIdx = cursor.getColumnIndex(Contacts.PHOTO_URI)
             val ringtoneIdx = cursor.getColumnIndex(Contacts.CUSTOM_RINGTONE)
             if (idIdx < 0) return result
 
@@ -160,13 +163,15 @@ class ContactsRepository(private val resolver: ContentResolver?) {
                 val displayName = cursor.stringOrNull(nameIdx)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
-                    ?: DEFAULT_UNNAMED_CONTACT
+                    ?: unnamedContactLabel
+                val photoUri = cursor.stringOrNull(photoIdx)?.takeIf { it.isNotEmpty() }
+                    ?: cursor.stringOrNull(photoUriIdx)?.takeIf { it.isNotEmpty() }
                 result[id] = MutableContactBuilder(
                     id = id,
                     displayName = displayName,
                     lookupKey = cursor.stringOrNull(lookupIdx)?.takeIf { it.isNotEmpty() },
                     favorite = cursor.intOrZero(starredIdx) == 1,
-                    photoUri = cursor.stringOrNull(photoIdx)?.takeIf { it.isNotEmpty() },
+                    photoUri = photoUri,
                     ringtoneUri = cursor.stringOrNull(ringtoneIdx)?.takeIf { it.isNotEmpty() }
                 )
             }
@@ -525,7 +530,7 @@ class ContactsRepository(private val resolver: ContentResolver?) {
             ringtoneUri = ringtoneUri,
             addresses = addresses.toList(),
             websites = websites.toList(),
-            groups = groups,
+            groups = groups.toSet(),
             phoneEntries = phoneEntries.values.toList(),
             emailEntries = emailEntries.values.toList()
         )
@@ -535,8 +540,10 @@ class ContactsRepository(private val resolver: ContentResolver?) {
     private data class EmailKey(val address: String, val type: ContactFieldType, val label: String?)
 
     private companion object {
-        const val DEFAULT_UNNAMED_CONTACT = "Без имени"
         const val MAX_SQL_IN_PARAMS = 500
+
+        fun defaultUnnamedContactLabel(): String =
+            if (Locale.getDefault().language.equals("ru", ignoreCase = true)) "Без имени" else "Unnamed contact"
 
         val CONTACTS_PROJECTION = arrayOf(
             Contacts._ID,
@@ -544,6 +551,7 @@ class ContactsRepository(private val resolver: ContentResolver?) {
             Contacts.DISPLAY_NAME_PRIMARY,
             Contacts.STARRED,
             Contacts.PHOTO_THUMBNAIL_URI,
+            Contacts.PHOTO_URI,
             Contacts.CUSTOM_RINGTONE
         )
 

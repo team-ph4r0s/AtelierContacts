@@ -26,7 +26,7 @@ class VCardAndInputSanitizationSecurityTest {
 
     @Test
     fun malformedLargePayloadIsRejected() {
-        val huge = ByteArray(4 * 1024 * 1024 + 1) { 'A'.code.toByte() }
+        val huge = ByteArray(VCardParser.MAX_VCARD_BYTES + 1) { 'A'.code.toByte() }
         var rejected = false
         try {
             VCardParser.parse(huge)

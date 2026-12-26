@@ -37,6 +37,7 @@ data class ContactSection(
 data class ContactsUiState(
     val activeTab: PharosContactsTab = PharosContactsTab.CONTACTS,
     val permissionStatus: ContactsPermissionStatus = ContactsPermissionStatus.NOT_REQUESTED,
+    val canWriteContacts: Boolean = true,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val allContacts: List<ContactRecord> = emptyList(),
@@ -58,4 +59,7 @@ data class ContactsUiState(
     val pendingSnackbarMessage: String? = null,
     val canUndo: Boolean = false,
     val sortByLastName: Boolean = false
-)
+) {
+    val isReadOnly: Boolean
+        get() = permissionStatus == ContactsPermissionStatus.GRANTED && !canWriteContacts
+}

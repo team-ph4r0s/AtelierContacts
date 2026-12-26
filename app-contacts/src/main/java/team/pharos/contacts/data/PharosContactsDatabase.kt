@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -24,7 +25,10 @@ data class ContactTriageStateEntity(
     val cleanedAt: Long? = null
 )
 
-@Entity(tableName = "undo_operations")
+@Entity(
+    tableName = "undo_operations",
+    indices = [Index(value = ["createdAt"])]
+)
 data class UndoOperationLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val operationType: String,
@@ -35,10 +39,20 @@ data class UndoOperationLogEntity(
 @Entity(tableName = "custom_tags")
 data class CustomTagEntity(@PrimaryKey val tag: String)
 
-@Entity(primaryKeys = ["contactId", "tag"], tableName = "contact_tag_cross_ref")
+@Entity(
+    primaryKeys = ["contactId", "tag"],
+    tableName = "contact_tag_cross_ref",
+    indices = [Index(value = ["tag"])]
+)
 data class ContactTagCrossRef(val contactId: Long, val tag: String)
 
-@Entity(tableName = "trashed_contacts")
+@Entity(
+    tableName = "trashed_contacts",
+    indices = [
+        Index(value = ["deletedAtMillis"]),
+        Index(value = ["originalContactId"])
+    ]
+)
 data class TrashedContactEntity(
     @PrimaryKey(autoGenerate = true) val trashId: Long = 0,
     val originalContactId: Long,
@@ -54,7 +68,11 @@ data class BlockedNumberEntity(
     val addedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(primaryKeys = ["contactId", "noteId"], tableName = "contact_note_links")
+@Entity(
+    primaryKeys = ["contactId", "noteId"],
+    tableName = "contact_note_links",
+    indices = [Index(value = ["noteId"])]
+)
 data class ContactNoteLinkEntity(
     val contactId: Long,
     val noteId: String,
@@ -132,8 +150,18 @@ interface PharosContactsDao {
     @Query("SELECT * FROM trashed_contacts WHERE trashId = :trashId")
     suspend fun getTrashedContact(trashId: Long): TrashedContactEntity?
 
+    @Query(
+        "SELECT * FROM trashed_contacts " +
+            "WHERE originalContactId = :originalContactId " +
+            "ORDER BY deletedAtMillis DESC, trashId DESC LIMIT 1"
+    )
+    suspend fun getTrashedContactByOriginalId(originalContactId: Long): TrashedContactEntity?
+
     @Insert
     suspend fun insertTrashedContact(entry: TrashedContactEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrashedContact(entry: TrashedContactEntity): Long
 
     @Query("DELETE FROM trashed_contacts WHERE trashId = :trashId")
     suspend fun deleteTrashedContact(trashId: Long): Int
@@ -239,7 +267,7 @@ interface PharosContactsDao {
         BlockedNumberEntity::class,
         ContactNoteLinkEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(PharosContactsConverters::class)
@@ -282,6 +310,31 @@ abstract class PharosContactsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_undo_operations_createdAt` " +
+                        "ON `undo_operations` (`createdAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trashed_contacts_deletedAtMillis` " +
+                        "ON `trashed_contacts` (`deletedAtMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trashed_contacts_originalContactId` " +
+                        "ON `trashed_contacts` (`originalContactId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_contact_tag_cross_ref_tag` " +
+                        "ON `contact_tag_cross_ref` (`tag`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_contact_note_links_noteId` " +
+                        "ON `contact_note_links` (`noteId`)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: PharosContactsDatabase? = null
 
@@ -292,7 +345,7 @@ abstract class PharosContactsDatabase : RoomDatabase() {
                     PharosContactsDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { created ->
                         instance = created

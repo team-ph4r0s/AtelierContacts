@@ -115,20 +115,23 @@ private const val INITIAL_ROW_ID = 1L
 @Composable
 fun ContactEditorScreen(
     initialContact: ContactRecord?,
-    onSave: (contact: ContactRecord, photoBytes: ByteArray?) -> Unit,
+    onSave: (contact: ContactRecord, photoBytes: ByteArray?, removePhoto: Boolean) -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sessionKey: Any? = initialContact,
+    canWriteContacts: Boolean = true,
+    onRequestWritePermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
-    val isEditing = initialContact != null
+    val isEditing = initialContact != null && initialContact.id > 0L
 
-    val initialSnapshot = remember(initialContact) {
+    val initialSnapshot = remember(sessionKey) {
         EditorSnapshot.fromContact(initialContact)
     }
 
-    var nextRowId by remember(initialContact) {
+    var nextRowId by remember(sessionKey) {
         mutableLongStateOf(
             INITIAL_ROW_ID +
                 initialSnapshot.phones.size +
@@ -139,40 +142,41 @@ fun ContactEditorScreen(
         )
     }
 
-    var displayName by remember(initialContact) { mutableStateOf(initialSnapshot.displayName) }
-    var organization by remember(initialContact) { mutableStateOf(initialSnapshot.organization) }
-    var jobTitle by remember(initialContact) { mutableStateOf(initialSnapshot.jobTitle) }
-    var birthday by remember(initialContact) { mutableStateOf(initialSnapshot.birthday) }
-    var note by remember(initialContact) { mutableStateOf(initialSnapshot.note) }
-    var favorite by remember(initialContact) { mutableStateOf(initialSnapshot.favorite) }
+    var displayName by remember(sessionKey) { mutableStateOf(initialSnapshot.displayName) }
+    var organization by remember(sessionKey) { mutableStateOf(initialSnapshot.organization) }
+    var jobTitle by remember(sessionKey) { mutableStateOf(initialSnapshot.jobTitle) }
+    var birthday by remember(sessionKey) { mutableStateOf(initialSnapshot.birthday) }
+    var note by remember(sessionKey) { mutableStateOf(initialSnapshot.note) }
+    var favorite by remember(sessionKey) { mutableStateOf(initialSnapshot.favorite) }
 
-    var phones by remember(initialContact) {
+    var phones by remember(sessionKey) {
         mutableStateOf(
             initialSnapshot.phones.ifEmpty {
                 listOf(EditablePhoneRow(id = 1L, number = "", type = ContactFieldType.MOBILE))
             }
         )
     }
-    var emails by remember(initialContact) {
+    var emails by remember(sessionKey) {
         mutableStateOf(
             initialSnapshot.emails.ifEmpty {
                 listOf(EditableEmailRow(id = 2L, address = "", type = ContactFieldType.HOME))
             }
         )
     }
-    var addresses by remember(initialContact) { mutableStateOf(initialSnapshot.addresses) }
-    var websites by remember(initialContact) { mutableStateOf(initialSnapshot.websites) }
+    var addresses by remember(sessionKey) { mutableStateOf(initialSnapshot.addresses) }
+    var websites by remember(sessionKey) { mutableStateOf(initialSnapshot.websites) }
 
-    var photoPreview by remember(initialContact) { mutableStateOf<ImageBitmap?>(null) }
-    var pendingPhotoBytes by remember(initialContact) { mutableStateOf<ByteArray?>(null) }
-    var photoRemoved by remember(initialContact) { mutableStateOf(false) }
-    var isProcessingPhoto by remember(initialContact) { mutableStateOf(false) }
+    var photoPreview by remember(sessionKey) { mutableStateOf<ImageBitmap?>(null) }
+    var pendingPhotoBytes by remember(sessionKey) { mutableStateOf<ByteArray?>(null) }
+    var photoRemoved by remember(sessionKey) { mutableStateOf(false) }
+    var isProcessingPhoto by remember(sessionKey) { mutableStateOf(false) }
+    var isSubmitting by remember(sessionKey) { mutableStateOf(false) }
 
-    var showValidationError by remember(initialContact) { mutableStateOf(false) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showValidationError by remember(sessionKey) { mutableStateOf(false) }
+    var showDiscardDialog by remember(sessionKey) { mutableStateOf(false) }
+    var showDatePicker by remember(sessionKey) { mutableStateOf(false) }
 
-    LaunchedEffect(initialContact?.photoUri) {
+    LaunchedEffect(sessionKey, initialContact?.photoUri) {
         val uriString = initialContact?.photoUri?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val loaded = loadPreviewBitmapFromUri(context.contentResolver, uriString)
         if (!photoRemoved && pendingPhotoBytes == null && loaded != null) {
@@ -226,18 +230,25 @@ fun ContactEditorScreen(
     }
 
     val attemptCancel = {
-        if (isDirty) {
-            showDiscardDialog = true
-        } else {
-            onCancel()
+        if (!isSubmitting) {
+            if (isDirty) {
+                showDiscardDialog = true
+            } else {
+                onCancel()
+            }
         }
     }
 
-    BackHandler(enabled = isDirty) {
+    BackHandler(enabled = isDirty && !isSubmitting) {
         showDiscardDialog = true
     }
 
-    val attemptSave = {
+    fun attemptSave() {
+        if (isSubmitting || isProcessingPhoto) return
+        if (!canWriteContacts) {
+            onRequestWritePermission()
+            return
+        }
         val trimmedName = displayName.trim()
         val cleanedPhones = phones
             .mapNotNull { row ->
@@ -270,54 +281,58 @@ fun ContactEditorScreen(
 
         if (trimmedName.isEmpty() && cleanedPhones.isEmpty() && cleanedEmails.isEmpty()) {
             showValidationError = true
-        } else {
-            showValidationError = false
-            val cleanedAddresses = addresses
-                .mapNotNull { row ->
-                    val formatted = row.formatted.trim()
-                    if (formatted.isEmpty()) {
-                        null
-                    } else {
-                        PostalAddressEntry(
-                            formatted = formatted,
-                            type = row.type,
-                            label = row.label
-                        )
-                    }
-                }
-            val cleanedWebsites = websites
-                .map { it.url.trim() }
-                .filter { it.isNotEmpty() }
-            val resolvedPhotoUri = when {
-                photoRemoved -> null
-                else -> initialContact?.photoUri
-            }
-            val savedContact = ContactRecord(
-                id = initialContact?.id ?: 0L,
-                displayName = trimmedName,
-                phones = cleanedPhones.map { it.number },
-                emails = cleanedEmails.map { it.address },
-                note = note.trim(),
-                organization = organization.trim(),
-                title = jobTitle.trim(),
-                birthday = birthday?.trim()?.takeIf { it.isNotEmpty() },
-                favorite = favorite,
-                tags = initialContact?.tags ?: emptySet(),
-                rawContactId = initialContact?.rawContactId,
-                lookupKey = initialContact?.lookupKey,
-                accountName = initialContact?.accountName,
-                accountType = initialContact?.accountType,
-                photoUri = resolvedPhotoUri,
-                ringtoneUri = initialContact?.ringtoneUri,
-                addresses = cleanedAddresses,
-                websites = cleanedWebsites,
-                groups = initialContact?.groups ?: emptySet(),
-                phoneEntries = cleanedPhones,
-                emailEntries = cleanedEmails
-            )
-            haptics.confirm()
-            onSave(savedContact, pendingPhotoBytes)
+            return
         }
+        showValidationError = false
+        isSubmitting = true
+        val cleanedAddresses = addresses
+            .mapNotNull { row ->
+                val formatted = row.formatted.trim()
+                if (formatted.isEmpty()) {
+                    null
+                } else {
+                    PostalAddressEntry(
+                        formatted = formatted,
+                        type = row.type,
+                        label = row.label
+                    )
+                }
+            }
+        val cleanedWebsites = websites
+            .map { it.url.trim() }
+            .filter { it.isNotEmpty() }
+        val shouldRemovePhoto = photoRemoved &&
+            pendingPhotoBytes == null &&
+            !initialContact?.photoUri.isNullOrBlank()
+        val resolvedPhotoUri = when {
+            photoRemoved -> null
+            else -> initialContact?.photoUri
+        }
+        val savedContact = ContactRecord(
+            id = initialContact?.id ?: 0L,
+            displayName = trimmedName,
+            phones = cleanedPhones.map { it.number },
+            emails = cleanedEmails.map { it.address },
+            note = note.trim(),
+            organization = organization.trim(),
+            title = jobTitle.trim(),
+            birthday = birthday?.trim()?.takeIf { it.isNotEmpty() },
+            favorite = favorite,
+            tags = initialContact?.tags ?: emptySet(),
+            rawContactId = initialContact?.rawContactId,
+            lookupKey = initialContact?.lookupKey,
+            accountName = initialContact?.accountName,
+            accountType = initialContact?.accountType,
+            photoUri = resolvedPhotoUri,
+            ringtoneUri = initialContact?.ringtoneUri,
+            addresses = cleanedAddresses,
+            websites = cleanedWebsites,
+            groups = initialContact?.groups ?: emptySet(),
+            phoneEntries = cleanedPhones,
+            emailEntries = cleanedEmails
+        )
+        haptics.confirm()
+        onSave(savedContact, pendingPhotoBytes, shouldRemovePhoto)
     }
 
     val hasExistingPhoto = photoPreview != null || (!photoRemoved && !initialContact?.photoUri.isNullOrBlank())
@@ -336,8 +351,8 @@ fun ContactEditorScreen(
             showBottomHairline = true,
             actions = {
                 TextButton(
-                    onClick = attemptSave,
-                    enabled = !isProcessingPhoto,
+                    onClick = ::attemptSave,
+                    enabled = !isProcessingPhoto && !isSubmitting,
                     modifier = Modifier
                         .padding(end = PharosSpacing.xs)
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)

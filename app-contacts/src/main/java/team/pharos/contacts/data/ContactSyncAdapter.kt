@@ -1,9 +1,12 @@
 package team.pharos.contacts.data
 
+import java.security.MessageDigest
+import java.util.Locale
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.EmailEntry
 import team.pharos.common.PhoneEntry
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.PostalAddressEntry
 import team.pharos.sync.model.SyncEntity
 import team.pharos.sync.model.SyncFieldValue
@@ -31,11 +34,59 @@ object ContactSyncAdapter {
     private const val MAX_FIELD_CHARS = 1_048_576
     private const val MAX_JSON_DEPTH = 8
     private const val HEX_CHARS = "0123456789abcdef"
+    private const val LOOKUP_ENTITY_PREFIX = "lk:"
+    private const val UID_ENTITY_PREFIX = "uid:"
+    private const val ENTITY_HASH_LENGTH = 32
+
+    /**
+     * Resolves a stable cross-device entity identifier that avoids colliding on device-local
+     * `ContactsProvider._ID` values.
+     *
+     * Priority: hashed `lookupKey` -> hashed normalized content UID -> local ID fallback.
+     */
+    fun resolveStableEntityId(contact: ContactRecord, fallbackIndex: Int = 0): String {
+        val lookupKey = contact.lookupKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (lookupKey != null) {
+            val digest = sha256Hex("$LOOKUP_ENTITY_PREFIX$lookupKey").take(ENTITY_HASH_LENGTH)
+            return "$LOOKUP_ENTITY_PREFIX$digest"
+        }
+
+        val normalizedName = contact.displayName.trim().lowercase(Locale.ROOT)
+        val normalizedPhones = contact.phones
+            .ifEmpty { contact.phoneEntries.map(PhoneEntry::number) }
+            .mapNotNull { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) null else PhoneNormalizer.normalize(trimmed) ?: trimmed
+            }
+            .distinct()
+            .sorted()
+        val normalizedEmails = contact.emails
+            .ifEmpty { contact.emailEntries.map(EmailEntry::address) }
+            .mapNotNull { raw ->
+                raw.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+            }
+            .distinct()
+            .sorted()
+
+        if (normalizedName.isNotEmpty() || normalizedPhones.isNotEmpty() || normalizedEmails.isNotEmpty()) {
+            val canonical = buildString {
+                append(normalizedName)
+                append('\u001F')
+                append(normalizedPhones.joinToString("\u001E"))
+                append('\u001F')
+                append(normalizedEmails.joinToString("\u001E"))
+            }
+            val digest = sha256Hex("$UID_ENTITY_PREFIX$canonical").take(ENTITY_HASH_LENGTH)
+            return "$UID_ENTITY_PREFIX$digest"
+        }
+
+        return if (contact.id > 0L) "local-${contact.id}" else "local-$fallbackIndex"
+    }
 
     fun toSyncEntity(
         contact: ContactRecord,
         hlc: String,
-        entityId: String = contact.id.toString(),
+        entityId: String = resolveStableEntityId(contact),
         deleted: Boolean = false
     ): SyncEntity {
         val phones = contact.phones.ifEmpty { contact.phoneEntries.map(PhoneEntry::number) }
@@ -66,11 +117,15 @@ object ContactSyncAdapter {
         )
     }
 
-    fun fromSyncEntity(entity: SyncEntity, fallbackId: Long = 0L): ContactRecord? {
+    fun fromSyncEntity(
+        entity: SyncEntity,
+        fallbackId: Long = 0L,
+        existingLocal: ContactRecord? = null
+    ): ContactRecord? {
         if (entity.entityType != ENTITY_TYPE || entity.deleted) return null
 
         val fields = entity.fields
-        val id = entity.entityId.toLongOrNull() ?: fallbackId
+        val id = existingLocal?.id ?: entity.entityId.toLongOrNull() ?: fallbackId
 
         val displayName = fields.activeValue(FIELD_DISPLAY_NAME).orEmpty()
         val phones = fields.activeValue(FIELD_PHONES)?.let(::decodeStringList).orEmpty()
@@ -96,10 +151,27 @@ object ContactSyncAdapter {
             birthday = birthday,
             favorite = favorite,
             tags = tags,
+            rawContactId = existingLocal?.rawContactId,
+            lookupKey = existingLocal?.lookupKey,
+            accountName = existingLocal?.accountName,
+            accountType = existingLocal?.accountType,
+            photoUri = existingLocal?.photoUri,
+            ringtoneUri = existingLocal?.ringtoneUri,
             addresses = addresses,
             websites = websites,
             groups = groups
         )
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val out = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val byte = digest[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[byte ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[byte and 0x0F]
+        }
+        return String(out)
     }
 
     private fun Map<String, SyncFieldValue>.activeValue(key: String): String? {

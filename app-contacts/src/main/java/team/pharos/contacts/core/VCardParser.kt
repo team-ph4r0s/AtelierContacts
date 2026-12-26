@@ -1,6 +1,10 @@
 package team.pharos.contacts.core
 
+import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.nio.charset.Charset
 import java.util.Base64
 import java.util.Locale
@@ -8,15 +12,68 @@ import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.EmailEntry
 import team.pharos.common.PhoneEntry
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.PostalAddressEntry
 
+/**
+ * Deduplication metadata derived from a parsed vCard entry.
+ */
+data class VCardContactMeta(
+    val uid: String? = null,
+    val displayName: String,
+    val normalizedPhones: List<String> = emptyList(),
+    val normalizedEmails: List<String> = emptyList(),
+    val hasPhoto: Boolean = false,
+    val photoRejected: Boolean = false,
+    val dedupeKey: String
+)
+
+/**
+ * Result of parsing a vCard payload with optional embedded photos and dedupe metadata.
+ */
+data class VCardParseResult(
+    val contacts: List<ContactRecord>,
+    val photos: Map<Long, ByteArray> = emptyMap(),
+    val photosByIndex: List<ByteArray?> = emptyList(),
+    val metadata: List<VCardContactMeta> = emptyList(),
+    val skippedCards: Int = 0,
+    val rejectedPhotos: Int = 0
+)
+
+/**
+ * Import plan produced by matching parsed vCards against existing contacts.
+ */
+data class VCardDedupePlan(
+    val toInsert: List<ContactRecord>,
+    val photosByIndex: List<ByteArray?> = emptyList(),
+    val skippedDuplicateCount: Int = 0,
+    val skippedCardCount: Int = 0,
+    val rejectedPhotoCount: Int = 0
+) {
+    val totalSkippedCount: Int
+        get() = skippedDuplicateCount + skippedCardCount
+}
+
+/**
+ * Streaming, bounded RFC 2426 / 6350 / 2.1 vCard parser with photo validation and dedupe helpers.
+ */
 object VCardParser {
-    private const val MAX_VCARD_BYTES = 4 * 1024 * 1024
+    const val MAX_VCARD_BYTES = 32 * 1024 * 1024
+    const val MAX_CARDS = 25_000
+    const val MAX_CARD_CHARS = 2 * 1024 * 1024
+    const val MAX_TOTAL_PHOTO_BYTES = 16 * 1024 * 1024
+    const val DEFAULT_REGION = "RU"
+
     internal const val MAX_PHOTO_BYTES = 512 * 1024
     private const val MAX_PHOTO_BASE64_CHARS = ((MAX_PHOTO_BYTES + 2) / 3) * 4
+    private const val MAX_SINGLE_PROPERTY_CHARS = 1024 * 1024
+    private const val MAX_PROPERTIES_PER_CARD = 512
+    private const val IO_BUFFER_BYTES = 8 * 1024
+
     private const val DEFAULT_DISPLAY_NAME = "Без имени"
     private const val UTF8_BOM = '\uFEFF'
     private const val DATA_URI_PREFIX = "data:"
+    private const val IMAGE_MIME_PREFIX = "image/"
     private const val BASE64_MARKER = ";base64,"
     private const val TEL_URI_PREFIX = "tel:"
     private const val MAILTO_URI_PREFIX = "mailto:"
@@ -41,7 +98,8 @@ object VCardParser {
         val types: Set<String>,
         val isPrimary: Boolean,
         val charset: Charset,
-        val isQuotedPrintable: Boolean
+        val isQuotedPrintable: Boolean,
+        val valueType: String?
     )
 
     private class CardBuilder {
@@ -57,38 +115,210 @@ object VCardParser {
         var title: String? = null
         var birthday: String? = null
         val tags = linkedSetOf<String>()
+        val groups = linkedSetOf<String>()
+        var photoBytes: ByteArray? = null
+        var photoRejected: Boolean = false
+        var rejectedPhotoCount: Int = 0
+        var propertyCount: Int = 0
+        var nonPhotoChars: Int = 0
+
+        fun isEmpty(): Boolean = formattedName.isNullOrBlank() &&
+            structuredName.isNullOrBlank() &&
+            phoneEntries.isEmpty() &&
+            emailEntries.isEmpty() &&
+            addresses.isEmpty() &&
+            websites.isEmpty() &&
+            notes.isEmpty() &&
+            organization.isNullOrBlank() &&
+            title.isNullOrBlank() &&
+            birthday.isNullOrBlank() &&
+            tags.isEmpty() &&
+            groups.isEmpty() &&
+            photoBytes == null
     }
 
+    /**
+     * Parses a vCard byte array into [ContactRecord] entries without retaining decoded photos.
+     */
     fun parse(bytes: ByteArray): List<ContactRecord> {
         require(bytes.size <= MAX_VCARD_BYTES) { "vCard payload is too large" }
-        val text = bytes.toString(Charsets.UTF_8).removePrefix(UTF8_BOM.toString())
-        val lines = unfold(text).split("\r\n", "\n")
-        val result = mutableListOf<ContactRecord>()
-        var current: CardBuilder? = null
-        var index = 0
+        return parseStream(
+            inputStream = ByteArrayInputStream(bytes),
+            maxBytes = MAX_VCARD_BYTES.toLong(),
+            retainPhotos = false,
+            defaultRegion = DEFAULT_REGION
+        ).contacts
+    }
 
-        while (index < lines.size) {
-            val rawLine = lines[index].trimEnd('\r')
-            index++
+    /**
+     * Parses a vCard stream incrementally without loading the full payload into memory.
+     */
+    @JvmOverloads
+    fun parse(
+        inputStream: InputStream,
+        maxBytes: Long = MAX_VCARD_BYTES.toLong(),
+        defaultRegion: String = DEFAULT_REGION
+    ): List<ContactRecord> = parseStream(
+        inputStream = inputStream,
+        maxBytes = maxBytes,
+        retainPhotos = false,
+        defaultRegion = defaultRegion
+    ).contacts
 
-            when {
-                rawLine.equals("BEGIN:VCARD", ignoreCase = true) -> {
-                    current = CardBuilder()
+    /**
+     * Parses a vCard byte array while retaining validated photo blobs and dedupe metadata.
+     */
+    @JvmOverloads
+    fun parseWithPhotos(
+        bytes: ByteArray,
+        defaultRegion: String = DEFAULT_REGION
+    ): VCardParseResult {
+        require(bytes.size <= MAX_VCARD_BYTES) { "vCard payload is too large" }
+        return parseStream(
+            inputStream = ByteArrayInputStream(bytes),
+            maxBytes = MAX_VCARD_BYTES.toLong(),
+            retainPhotos = true,
+            defaultRegion = defaultRegion
+        )
+    }
+
+    /**
+     * Streams a vCard [inputStream] while retaining validated photo blobs up to safe memory caps.
+     */
+    @JvmOverloads
+    fun parseWithPhotos(
+        inputStream: InputStream,
+        maxBytes: Long = MAX_VCARD_BYTES.toLong(),
+        defaultRegion: String = DEFAULT_REGION
+    ): VCardParseResult = parseStream(
+        inputStream = inputStream,
+        maxBytes = maxBytes,
+        retainPhotos = true,
+        defaultRegion = defaultRegion
+    )
+
+    /**
+     * Computes a deterministic deduplication key for a [ContactRecord].
+     */
+    @JvmOverloads
+    fun dedupeKeyFor(
+        contact: ContactRecord,
+        defaultRegion: String = DEFAULT_REGION
+    ): String {
+        val phones = contact.effectivePhones()
+            .mapNotNull { normalizePhoneKey(it.number, defaultRegion) }
+            .distinct()
+            .sorted()
+        val emails = contact.effectiveEmails()
+            .mapNotNull { normalizeEmailKey(it.address) }
+            .distinct()
+            .sorted()
+        return buildDedupeKey(contact.displayName, phones, emails)
+    }
+
+    /**
+     * Filters out contacts that already exist in [existingContacts] or repeat within [parsed].
+     */
+    @JvmOverloads
+    fun filterDuplicates(
+        parsed: VCardParseResult,
+        existingContacts: List<ContactRecord>,
+        defaultRegion: String = DEFAULT_REGION
+    ): VCardDedupePlan {
+        val defaultNameLower = DEFAULT_DISPLAY_NAME.lowercase(Locale.ROOT)
+        val existingFullKeys = HashSet<String>()
+        val existingNamePhoneKeys = HashSet<String>()
+        val existingNameEmailKeys = HashSet<String>()
+        val existingPhones = HashSet<String>()
+        val existingUnnamedPhones = HashSet<String>()
+
+        fun register(
+            nameLower: String,
+            phones: List<String>,
+            emails: List<String>,
+            fullKey: String
+        ) {
+            val isRealName = nameLower.isNotEmpty() && nameLower != defaultNameLower
+            if (phones.isNotEmpty() || emails.isNotEmpty() || isRealName) {
+                existingFullKeys.add(fullKey)
+            }
+            for (phone in phones) {
+                existingPhones.add(phone)
+                if (isRealName) {
+                    existingNamePhoneKeys.add("$nameLower|$phone")
+                } else {
+                    existingUnnamedPhones.add(phone)
                 }
-                rawLine.equals("END:VCARD", ignoreCase = true) -> {
-                    current?.let { result += toContact(it, result.size.toLong()) }
-                    current = null
-                }
-                current != null -> {
-                    val assembled = joinQuotedPrintableContinuations(rawLine, lines, index)
-                    index = assembled.nextIndex
-                    processPropertyLine(current, assembled.line)
+            }
+            if (isRealName) {
+                for (email in emails) {
+                    existingNameEmailKeys.add("$nameLower|$email")
                 }
             }
         }
-        return result
+
+        for (existing in existingContacts) {
+            val nameLower = normalizeNameKey(existing.displayName)
+            val phones = existing.effectivePhones()
+                .mapNotNull { normalizePhoneKey(it.number, defaultRegion) }
+                .distinct()
+            val emails = existing.effectiveEmails()
+                .mapNotNull { normalizeEmailKey(it.address) }
+                .distinct()
+            register(nameLower, phones, emails, buildDedupeKey(existing.displayName, phones, emails))
+        }
+
+        val toInsert = ArrayList<ContactRecord>(parsed.contacts.size)
+        val photosToInsert = ArrayList<ByteArray?>(parsed.contacts.size)
+        var skippedDuplicates = 0
+
+        for ((index, contact) in parsed.contacts.withIndex()) {
+            val meta = parsed.metadata.getOrNull(index)
+            val nameLower = normalizeNameKey(contact.displayName)
+            val isRealName = nameLower.isNotEmpty() && nameLower != defaultNameLower
+            val phones = meta?.normalizedPhones ?: contact.effectivePhones()
+                .mapNotNull { normalizePhoneKey(it.number, defaultRegion) }
+                .distinct()
+            val emails = meta?.normalizedEmails ?: contact.effectiveEmails()
+                .mapNotNull { normalizeEmailKey(it.address) }
+                .distinct()
+            val fullKey = meta?.dedupeKey ?: buildDedupeKey(contact.displayName, phones, emails)
+
+            val isDuplicate = when {
+                (phones.isNotEmpty() || emails.isNotEmpty() || isRealName) && fullKey in existingFullKeys -> true
+                phones.any { phone ->
+                    if (isRealName) {
+                        "$nameLower|$phone" in existingNamePhoneKeys || phone in existingUnnamedPhones
+                    } else {
+                        phone in existingPhones
+                    }
+                } -> true
+                isRealName && emails.any { "$nameLower|$it" in existingNameEmailKeys } -> true
+                else -> false
+            }
+
+            if (isDuplicate) {
+                skippedDuplicates++
+            } else {
+                toInsert.add(contact)
+                photosToInsert.add(parsed.photosByIndex.getOrNull(index))
+                register(nameLower, phones, emails, fullKey)
+            }
+        }
+
+        return VCardDedupePlan(
+            toInsert = toInsert,
+            photosByIndex = photosToInsert,
+            skippedDuplicateCount = skippedDuplicates,
+            skippedCardCount = parsed.skippedCards,
+            rejectedPhotoCount = parsed.rejectedPhotos
+        )
     }
 
+    /**
+     * Validates and decodes an embedded Base64 or `data:image/...;base64,...` photo value.
+     * Returns `null` when the payload is empty, oversized, malformed, or not a valid image data URI.
+     */
     internal fun parsePhotoSafely(rawValue: String): ByteArray? {
         val trimmed = rawValue.trim()
         if (trimmed.isEmpty()) return null
@@ -96,6 +326,8 @@ object VCardParser {
         val payload = if (trimmed.startsWith(DATA_URI_PREFIX, ignoreCase = true)) {
             val markerIndex = trimmed.indexOf(BASE64_MARKER, ignoreCase = true)
             if (markerIndex < 0) return null
+            val mediaType = trimmed.substring(DATA_URI_PREFIX.length, markerIndex).trim()
+            if (!mediaType.startsWith(IMAGE_MIME_PREFIX, ignoreCase = true)) return null
             trimmed.substring(markerIndex + BASE64_MARKER.length)
         } else {
             trimmed
@@ -105,60 +337,175 @@ object VCardParser {
         for (ch in payload) {
             if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue
             if (compact.length >= MAX_PHOTO_BASE64_CHARS) return null
+            if (!isValidBase64Char(ch)) return null
             compact.append(ch)
         }
-        if (compact.isEmpty()) return null
+        if (compact.isEmpty() || compact.length % 4 == 1) return null
 
         val decoded = runCatching { Base64.getDecoder().decode(compact.toString()) }.getOrNull()
             ?: return null
-        return decoded.takeIf { it.size <= MAX_PHOTO_BYTES }
+        return decoded.takeIf { it.isNotEmpty() && it.size <= MAX_PHOTO_BYTES }
     }
 
-    private data class AssembledLine(val line: String, val nextIndex: Int)
+    private fun parseStream(
+        inputStream: InputStream,
+        maxBytes: Long,
+        retainPhotos: Boolean,
+        defaultRegion: String
+    ): VCardParseResult {
+        require(maxBytes > 0L) { "maxBytes must be positive" }
+        val countingStream = BoundedCountingInputStream(inputStream, maxBytes)
+        val bufferedReader = BufferedReader(InputStreamReader(countingStream, Charsets.UTF_8), IO_BUFFER_BYTES)
+        val lineReader = LogicalLineReader(bufferedReader)
+
+        val contacts = mutableListOf<ContactRecord>()
+        val photosById = LinkedHashMap<Long, ByteArray>()
+        val photosByIndex = mutableListOf<ByteArray?>()
+        val metadata = mutableListOf<VCardContactMeta>()
+        var current: CardBuilder? = null
+        var skippedCards = 0
+        var rejectedPhotos = 0
+        var totalPhotoBytes = 0
+
+        while (true) {
+            val logical = lineReader.readLogicalLine(MAX_SINGLE_PROPERTY_CHARS) ?: break
+            val line = logical.text
+
+            when {
+                !logical.truncated && line.equals("BEGIN:VCARD", ignoreCase = true) -> {
+                    if (contacts.size >= MAX_CARDS) {
+                        throw IllegalArgumentException("vCard payload exceeds maximum card count of $MAX_CARDS")
+                    }
+                    current = CardBuilder()
+                }
+                !logical.truncated && line.equals("END:VCARD", ignoreCase = true) -> {
+                    val card = current
+                    current = null
+                    if (card != null) {
+                        rejectedPhotos += card.rejectedPhotoCount
+                        if (card.isEmpty()) {
+                            skippedCards++
+                        } else {
+                            val contact = toContact(card, contacts.size.toLong())
+                            var retainedPhoto: ByteArray? = null
+                            val photo = card.photoBytes
+                            if (retainPhotos && photo != null) {
+                                if (totalPhotoBytes + photo.size <= MAX_TOTAL_PHOTO_BYTES) {
+                                    totalPhotoBytes += photo.size
+                                    retainedPhoto = photo
+                                    photosById.putIfAbsent(contact.id, photo)
+                                } else {
+                                    rejectedPhotos++
+                                    card.photoRejected = true
+                                }
+                            }
+                            contacts += contact
+                            photosByIndex += retainedPhoto
+                            metadata += buildMetadata(card, contact, retainedPhoto != null, defaultRegion)
+                        }
+                    }
+                }
+                current != null -> {
+                    val assembled = joinQuotedPrintableContinuations(
+                        first = logical,
+                        lineReader = lineReader,
+                        maxChars = MAX_SINGLE_PROPERTY_CHARS
+                    )
+                    processPropertyLine(
+                        card = current,
+                        line = assembled.text,
+                        isTruncated = assembled.truncated,
+                        retainPhotos = retainPhotos
+                    )
+                }
+            }
+        }
+
+        return VCardParseResult(
+            contacts = contacts,
+            photos = photosById,
+            photosByIndex = photosByIndex,
+            metadata = metadata,
+            skippedCards = skippedCards,
+            rejectedPhotos = rejectedPhotos
+        )
+    }
 
     private fun joinQuotedPrintableContinuations(
-        firstLine: String,
-        lines: List<String>,
-        startIndex: Int
-    ): AssembledLine {
-        val sep = findHeaderSeparator(firstLine)
-        if (sep <= 0) return AssembledLine(firstLine, startIndex)
-        val header = parseHeader(firstLine.substring(0, sep))
-        if (!header.isQuotedPrintable || !firstLine.endsWith('=')) {
-            return AssembledLine(firstLine, startIndex)
+        first: LogicalLineReader.RawLine,
+        lineReader: LogicalLineReader,
+        maxChars: Int
+    ): LogicalLineReader.RawLine {
+        val sep = findHeaderSeparator(first.text)
+        if (sep <= 0) return first
+        val header = parseHeader(first.text.substring(0, sep))
+        if (!header.isQuotedPrintable || (!first.truncated && !first.text.endsWith('='))) {
+            return first
+        }
+        if (first.truncated) {
+            return first
         }
 
-        val builder = StringBuilder(firstLine.dropLast(1))
-        var nextIndex = startIndex
-        while (nextIndex < lines.size) {
-            val next = lines[nextIndex].trimEnd('\r')
-            if (next.equals("END:VCARD", ignoreCase = true) ||
-                next.equals("BEGIN:VCARD", ignoreCase = true)
+        var truncated = false
+        val builder = StringBuilder(first.text.dropLast(1))
+        while (true) {
+            val next = lineReader.readRawLine(maxChars) ?: break
+            if (!next.truncated && (
+                    next.text.equals("END:VCARD", ignoreCase = true) ||
+                        next.text.equals("BEGIN:VCARD", ignoreCase = true)
+                    )
             ) {
+                lineReader.pushBack(next)
                 break
             }
-            nextIndex++
-            if (next.endsWith('=')) {
-                builder.append(next.dropLast(1))
-            } else {
-                builder.append(next)
-                break
+            val endsWithSoftBreak = !next.truncated && next.text.endsWith('=')
+            if (!truncated) {
+                val contentEnd = if (endsWithSoftBreak) next.text.length - 1 else next.text.length
+                if (next.truncated || builder.length + contentEnd > maxChars) {
+                    truncated = true
+                } else if (contentEnd > 0) {
+                    builder.append(next.text, 0, contentEnd)
+                }
             }
+            if (!endsWithSoftBreak) break
         }
-        return AssembledLine(builder.toString(), nextIndex)
+        return LogicalLineReader.RawLine(builder.toString(), truncated)
     }
 
-    private fun processPropertyLine(card: CardBuilder, line: String) {
+    private fun processPropertyLine(
+        card: CardBuilder,
+        line: String,
+        isTruncated: Boolean,
+        retainPhotos: Boolean
+    ) {
         val separator = findHeaderSeparator(line)
         if (separator <= 0) return
 
         val header = parseHeader(line.substring(0, separator))
         val rawValue = line.substring(separator + 1)
+
         if (header.name == "PHOTO") {
-            // Validate size cap and Base64 integrity safely; discard decoded bytes.
-            parsePhotoSafely(rawValue)
+            if (card.photoBytes != null) return
+            val decoded = when {
+                isTruncated || header.isQuotedPrintable -> null
+                header.valueType == "URI" &&
+                    !rawValue.trimStart().startsWith(DATA_URI_PREFIX, ignoreCase = true) -> null
+                else -> parsePhotoSafely(rawValue)
+            }
+            if (decoded == null) {
+                card.rejectedPhotoCount++
+                card.photoRejected = true
+            } else if (retainPhotos) {
+                card.photoBytes = decoded
+            }
             return
         }
+
+        if (isTruncated) return
+        if (card.propertyCount >= MAX_PROPERTIES_PER_CARD) return
+        if (card.nonPhotoChars + line.length > MAX_CARD_CHARS) return
+        card.propertyCount++
+        card.nonPhotoChars += line.length
 
         val decodedRaw = if (header.isQuotedPrintable) {
             decodeQuotedPrintable(rawValue, header.charset)
@@ -204,7 +551,10 @@ object VCardParser {
                 splitUnescaped(decodedRaw, ',')
                     .map { sanitizeSingleLine(unescape(it)).trim() }
                     .filter(String::isNotEmpty)
-                    .forEach { card.tags += it }
+                    .forEach { category ->
+                        card.tags += category
+                        card.groups += category
+                    }
             }
         }
     }
@@ -272,12 +622,60 @@ object VCardParser {
             title = card.title.orEmpty(),
             birthday = card.birthday,
             tags = card.tags.toSet(),
+            groups = card.groups.toSet(),
             addresses = card.addresses.toList(),
             websites = card.websites.toList(),
             phoneEntries = card.phoneEntries.toList(),
             emailEntries = card.emailEntries.toList()
         )
     }
+
+    private fun buildMetadata(
+        card: CardBuilder,
+        contact: ContactRecord,
+        hasPhoto: Boolean,
+        defaultRegion: String
+    ): VCardContactMeta {
+        val normalizedPhones = contact.phones
+            .mapNotNull { normalizePhoneKey(it, defaultRegion) }
+            .distinct()
+        val normalizedEmails = contact.emails
+            .mapNotNull(::normalizeEmailKey)
+            .distinct()
+        return VCardContactMeta(
+            uid = card.uid,
+            displayName = contact.displayName,
+            normalizedPhones = normalizedPhones,
+            normalizedEmails = normalizedEmails,
+            hasPhoto = hasPhoto,
+            photoRejected = card.photoRejected,
+            dedupeKey = buildDedupeKey(contact.displayName, normalizedPhones, normalizedEmails)
+        )
+    }
+
+    private fun buildDedupeKey(
+        displayName: String,
+        normalizedPhones: List<String>,
+        normalizedEmails: List<String>
+    ): String {
+        val nameKey = normalizeNameKey(displayName)
+        val phoneKey = normalizedPhones.sorted().joinToString(",")
+        val emailKey = normalizedEmails.sorted().joinToString(",")
+        return "$nameKey|$phoneKey|$emailKey"
+    }
+
+    private fun normalizeNameKey(displayName: String): String =
+        displayName.trim().lowercase(Locale.ROOT)
+
+    private fun normalizePhoneKey(rawPhone: String, defaultRegion: String): String? {
+        val trimmed = rawPhone.trim()
+        if (trimmed.isEmpty()) return null
+        return PhoneNormalizer.canonicalComparisonKey(trimmed, defaultRegion)
+            ?: trimmed.filterNot(Char::isWhitespace).takeIf(String::isNotEmpty)
+    }
+
+    private fun normalizeEmailKey(rawEmail: String): String? =
+        rawEmail.trim().lowercase(Locale.ROOT).takeIf(String::isNotEmpty)
 
     private fun parseHeader(rawHeader: String): PropertyHeader {
         val parts = splitHeaderParams(rawHeader)
@@ -286,6 +684,7 @@ object VCardParser {
         var isPrimary = false
         var charset = Charsets.UTF_8
         var isQuotedPrintable = false
+        var valueType: String? = null
 
         for (index in 1 until parts.size) {
             val token = parts[index].trim()
@@ -304,6 +703,7 @@ object VCardParser {
                         }
                     "PREF" -> if (paramValue == "1") isPrimary = true
                     "CHARSET" -> charset = resolveCharset(paramValue)
+                    "VALUE" -> valueType = paramValue.uppercase(Locale.ROOT)
                     "ENCODING" -> {
                         val enc = paramValue.uppercase(Locale.ROOT)
                         if (enc == "QUOTED-PRINTABLE" || enc == "QP") {
@@ -327,7 +727,8 @@ object VCardParser {
             types = types,
             isPrimary = isPrimary,
             charset = charset,
-            isQuotedPrintable = isQuotedPrintable
+            isQuotedPrintable = isQuotedPrintable,
+            valueType = valueType
         )
     }
 
@@ -346,12 +747,6 @@ object VCardParser {
         if (cleaned.isEmpty()) return Charsets.UTF_8
         return runCatching { Charset.forName(cleaned) }.getOrDefault(Charsets.UTF_8)
     }
-
-    private fun unfold(value: String): String = value
-        .replace("\r\n ", "")
-        .replace("\r\n\t", "")
-        .replace("\n ", "")
-        .replace("\n\t", "")
 
     private fun findHeaderSeparator(line: String): Int {
         var inQuotes = false
@@ -490,10 +885,140 @@ object VCardParser {
         return out.toString()
     }
 
+    private fun isValidBase64Char(ch: Char): Boolean =
+        ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '/' || ch == '='
+
     private fun isUnsafeControlChar(ch: Char): Boolean = ch == '\u0000' ||
         (ch < ' ' && ch != '\t' && ch != '\n' && ch != '\r') ||
         ch == '\u007F'
 
     private fun String.removePrefixIgnoreCase(prefix: String): String =
         if (startsWith(prefix, ignoreCase = true)) substring(prefix.length) else this
+
+    private class BoundedCountingInputStream(
+        private val delegate: InputStream,
+        private val maxBytes: Long
+    ) : InputStream() {
+        private var bytesRead: Long = 0L
+
+        override fun read(): Int {
+            val value = delegate.read()
+            if (value >= 0) {
+                bytesRead++
+                if (bytesRead > maxBytes) {
+                    throw IllegalArgumentException("vCard payload is too large")
+                }
+            }
+            return value
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = delegate.read(b, off, len)
+            if (count > 0) {
+                bytesRead += count
+                if (bytesRead > maxBytes) {
+                    throw IllegalArgumentException("vCard payload is too large")
+                }
+            }
+            return count
+        }
+    }
+
+    private class LogicalLineReader(private val buffered: BufferedReader) {
+        data class RawLine(val text: String, val truncated: Boolean)
+
+        private var pendingChar: Int = NO_PENDING
+        private var pushedBack: RawLine? = null
+        private var isFirstPhysicalLine: Boolean = true
+
+        fun readLogicalLine(maxChars: Int): RawLine? {
+            val first = readPhysicalLine(maxChars) ?: return null
+            var truncated = first.truncated
+            var builder: StringBuilder? = null
+
+            while (true) {
+                val next = readPhysicalLine(maxChars) ?: break
+                val isContinuation = next.text.isNotEmpty() &&
+                    (next.text[0] == ' ' || next.text[0] == '\t')
+                if (!isContinuation) {
+                    pushedBack = next
+                    break
+                }
+                if (!truncated) {
+                    val active = builder ?: StringBuilder(first.text).also { builder = it }
+                    val remaining = maxChars - active.length
+                    if (remaining <= 0 || next.truncated) {
+                        truncated = true
+                    } else {
+                        val contentLen = next.text.length - 1
+                        if (contentLen > remaining) {
+                            truncated = true
+                        } else if (contentLen > 0) {
+                            active.append(next.text, 1, next.text.length)
+                        }
+                    }
+                }
+            }
+            return RawLine(builder?.toString() ?: first.text, truncated)
+        }
+
+        fun readRawLine(maxChars: Int): RawLine? = readPhysicalLine(maxChars)
+
+        fun pushBack(line: RawLine) {
+            pushedBack = line
+        }
+
+        private fun readPhysicalLine(maxChars: Int): RawLine? {
+            pushedBack?.let {
+                pushedBack = null
+                return it
+            }
+            var firstChar = readNextChar()
+            if (firstChar < 0) return null
+
+            if (isFirstPhysicalLine) {
+                isFirstPhysicalLine = false
+                if (firstChar == UTF8_BOM.code) {
+                    firstChar = readNextChar()
+                    if (firstChar < 0) return null
+                }
+            }
+
+            val sb = StringBuilder()
+            var truncated = false
+            var current = firstChar
+            while (current >= 0) {
+                if (current == '\r'.code) {
+                    val after = readNextChar()
+                    if (after != '\n'.code && after >= 0) {
+                        pendingChar = after
+                    }
+                    break
+                }
+                if (current == '\n'.code) break
+                if (!truncated) {
+                    if (sb.length >= maxChars) {
+                        truncated = true
+                    } else {
+                        sb.append(current.toChar())
+                    }
+                }
+                current = readNextChar()
+            }
+            return RawLine(sb.toString(), truncated)
+        }
+
+        private fun readNextChar(): Int {
+            if (pendingChar != NO_PENDING) {
+                val ch = pendingChar
+                pendingChar = NO_PENDING
+                return ch
+            }
+            return buffered.read()
+        }
+
+        private companion object {
+            const val NO_PENDING = -2
+        }
+    }
 }

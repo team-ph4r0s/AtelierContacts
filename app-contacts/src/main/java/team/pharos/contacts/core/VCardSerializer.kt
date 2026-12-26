@@ -1,17 +1,35 @@
 package team.pharos.contacts.core
 
+import java.io.BufferedWriter
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.util.Base64
 import java.util.Locale
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneNormalizer
 
+/**
+ * Summary returned by streaming vCard serialization.
+ */
+data class VCardSerializeResult(
+    val contactCount: Int,
+    val bytesWritten: Int,
+    val attachedPhotos: Int,
+    val skippedPhotos: Int
+)
+
+/**
+ * RFC 2426 / 6350 vCard serializer with bounded streaming output and UTF-8 safe line folding.
+ */
 object VCardSerializer {
     const val VERSION_3_0 = "3.0"
     const val VERSION_4_0 = "4.0"
 
-    private const val MAX_VCARD_BYTES = 4 * 1024 * 1024
-    private const val MAX_PHOTO_BYTES = 512 * 1024
+    const val MAX_VCARD_BYTES = 32 * 1024 * 1024
+    const val MAX_PHOTO_BYTES = 512 * 1024
+    const val MAX_TOTAL_PHOTO_BYTES = 16 * 1024 * 1024
     private const val MAX_LINE_BYTES = 75
     private const val CRLF = "\r\n"
 
@@ -28,18 +46,68 @@ object VCardSerializer {
         photos: Map<Long, ByteArray> = emptyMap(),
         version: String = VERSION_3_0
     ): ByteArray {
+        val output = ByteArrayOutputStream(minOf(maxOf(contacts.size * 256, 256), MAX_VCARD_BYTES))
+        writeTo(
+            outputStream = output,
+            contacts = contacts,
+            photos = photos,
+            version = version,
+            maxBytes = MAX_VCARD_BYTES
+        )
+        return output.toByteArray()
+    }
+
+    /**
+     * Streams serialized vCard entries to [outputStream] while enforcing [maxBytes] and photo caps.
+     */
+    @JvmOverloads
+    fun writeTo(
+        outputStream: OutputStream,
+        contacts: List<ContactRecord>,
+        photos: Map<Long, ByteArray> = emptyMap(),
+        version: String = VERSION_3_0,
+        maxBytes: Int = MAX_VCARD_BYTES
+    ): VCardSerializeResult {
         require(version == VERSION_3_0 || version == VERSION_4_0) {
             "Unsupported vCard version: $version"
         }
+        require(maxBytes > 0) { "maxBytes must be positive" }
         val isV4 = version == VERSION_4_0
-        val body = buildString {
-            contacts.forEach { contact ->
-                appendContact(this, contact, photos[contact.id], version, isV4)
+        val boundedStream = BoundedOutputStream(outputStream, maxBytes.toLong())
+        val writer = BufferedWriter(OutputStreamWriter(boundedStream, Charsets.UTF_8))
+        val cardBuffer = StringBuilder(512)
+        var attachedPhotos = 0
+        var skippedPhotos = 0
+        var totalPhotoBytes = 0
+
+        contacts.forEach { contact ->
+            cardBuffer.setLength(0)
+            val candidatePhoto = photos[contact.id]
+            val photoToWrite = when {
+                candidatePhoto == null -> null
+                candidatePhoto.isNotEmpty() &&
+                    candidatePhoto.size <= MAX_PHOTO_BYTES &&
+                    totalPhotoBytes + candidatePhoto.size <= MAX_TOTAL_PHOTO_BYTES -> {
+                    totalPhotoBytes += candidatePhoto.size
+                    attachedPhotos++
+                    candidatePhoto
+                }
+                else -> {
+                    skippedPhotos++
+                    null
+                }
             }
+            appendContact(cardBuffer, contact, photoToWrite, version, isV4)
+            writer.write(cardBuffer.toString())
         }
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_VCARD_BYTES) { "vCard payload is too large" }
-        return bytes
+        writer.flush()
+
+        return VCardSerializeResult(
+            contactCount = contacts.size,
+            bytesWritten = boundedStream.bytesWritten.toInt(),
+            attachedPhotos = attachedPhotos,
+            skippedPhotos = skippedPhotos
+        )
     }
 
     private fun appendContact(
@@ -84,15 +152,20 @@ object VCardSerializer {
             appendFolded(out, "NOTE:${escape(contact.note)}")
         }
 
-        val tags = contact.tags
-            .map { stripUnsafeControlChars(it).trim() }
-            .filter(String::isNotEmpty)
-            .distinct()
-        if (tags.isNotEmpty()) {
-            appendFolded(out, "CATEGORIES:${tags.joinToString(",", transform = ::escape)}")
+        val categories = linkedSetOf<String>()
+        contact.tags.forEach { raw ->
+            val cleaned = stripUnsafeControlChars(raw).trim()
+            if (cleaned.isNotEmpty()) categories += cleaned
+        }
+        contact.groups.forEach { raw ->
+            val cleaned = stripUnsafeControlChars(raw).trim()
+            if (cleaned.isNotEmpty()) categories += cleaned
+        }
+        if (categories.isNotEmpty()) {
+            appendFolded(out, "CATEGORIES:${categories.joinToString(",", transform = ::escape)}")
         }
 
-        if (photoBytes != null && photoBytes.isNotEmpty() && photoBytes.size <= MAX_PHOTO_BYTES) {
+        if (photoBytes != null) {
             appendPhoto(out, photoBytes, isV4)
         }
 
@@ -202,16 +275,15 @@ object VCardSerializer {
     }
 
     internal fun foldLine(line: String, maxBytes: Int = MAX_LINE_BYTES): String {
-        if (line.toByteArray(Charsets.UTF_8).size <= maxBytes) return line
-        val out = StringBuilder(line.length + 16)
+        if (fitsInUtf8Bytes(line, maxBytes)) return line
+        val out = StringBuilder(line.length + (line.length / maxBytes) * 3 + 16)
         var currentBytes = 0
         var index = 0
 
         while (index < line.length) {
             val codePoint = line.codePointAt(index)
             val charCount = Character.charCount(codePoint)
-            val chunk = line.substring(index, index + charCount)
-            val chunkBytes = chunk.toByteArray(Charsets.UTF_8).size
+            val chunkBytes = utf8ByteLength(codePoint)
 
             if (currentBytes + chunkBytes > maxBytes && currentBytes > 1) {
                 if (hasOddTrailingBackslashes(out) && out.length > 1) {
@@ -223,11 +295,55 @@ object VCardSerializer {
                 continue
             }
 
-            out.append(chunk)
+            out.append(line, index, index + charCount)
             currentBytes += chunkBytes
             index += charCount
         }
         return out.toString()
+    }
+
+    private fun fitsInUtf8Bytes(value: String, maxBytes: Int): Boolean {
+        if (value.length > maxBytes) return false
+        var bytes = 0
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            bytes += utf8ByteLength(codePoint)
+            if (bytes > maxBytes) return false
+            index += Character.charCount(codePoint)
+        }
+        return true
+    }
+
+    private fun utf8ByteLength(codePoint: Int): Int = when {
+        codePoint <= 0x7F -> 1
+        codePoint <= 0x7FF -> 2
+        codePoint <= 0xFFFF -> 3
+        else -> 4
+    }
+
+    private class BoundedOutputStream(
+        private val delegate: OutputStream,
+        private val maxBytes: Long
+    ) : OutputStream() {
+        var bytesWritten: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            bytesWritten++
+            ensureWithinLimit()
+            delegate.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            bytesWritten += len
+            ensureWithinLimit()
+            delegate.write(b, off, len)
+        }
+
+        private fun ensureWithinLimit() {
+            require(bytesWritten <= maxBytes) { "vCard payload is too large" }
+        }
     }
 
     private fun hasOddTrailingBackslashes(buffer: CharSequence): Boolean {

@@ -17,18 +17,24 @@ import team.pharos.contacts.ui.PharosContactsApp
 import team.pharos.contacts.widget.FavoritesWidgetProvider
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
-    private var initialContactId by mutableStateOf<Long?>(null)
+    private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
-        initialContactId = extractContactId(intent)
+        if (savedInstanceState == null) {
+            extractDeepLink(intent)?.let { link ->
+                pendingDeepLink = DeepLinkEvent.next(link)
+            }
+        }
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
@@ -42,8 +48,10 @@ class MainActivity : ComponentActivity() {
             PharosTheme(
                 accent = PharosAppAccent.COBALT,
                 mode = themeMode,
-                dynamicColor = dynamicColor
+                dynamicColor = dynamicColor,
+                hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 PharosContactsApp(
                     viewModel = contactsViewModel,
                     themeMode = themeMode,
@@ -66,7 +74,12 @@ class MainActivity : ComponentActivity() {
                         prefs.dynamicColor = next
                         haptics.tick()
                     },
-                    initialContactId = initialContactId
+                    deepLinkEvent = pendingDeepLink,
+                    onDeepLinkConsumed = { eventId ->
+                        if (pendingDeepLink?.id == eventId) {
+                            pendingDeepLink = null
+                        }
+                    }
                 )
             }
         }
@@ -75,24 +88,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractContactId(intent)?.let { contactId ->
-            initialContactId = contactId
+        extractDeepLink(intent)?.let { link ->
+            pendingDeepLink = DeepLinkEvent.next(link)
         }
     }
 
-    private fun extractContactId(intent: Intent?): Long? {
+    private fun extractDeepLink(intent: Intent?): PharosDeepLink? {
         if (intent == null) return null
         val widgetContactId = intent
             .getLongExtra(FavoritesWidgetProvider.EXTRA_CONTACT_ID, -1L)
             .takeIf { it > 0L }
-        if (widgetContactId != null) return widgetContactId
+        if (widgetContactId != null) {
+            return PharosDeepLink.OpenContact(contactLookupOrId = widgetContactId.toString())
+        }
 
         val rawUri = intent.dataString ?: return null
         val deepLink = PharosDeepLinkParser.parse(rawUri) ?: return null
         return when (deepLink) {
-            is PharosDeepLink.OpenContact ->
-                deepLink.contactLookupOrId?.toLongOrNull()?.takeIf { it > 0L }
-            is PharosDeepLink.CreateContact -> null
+            is PharosDeepLink.OpenContact -> deepLink
+            is PharosDeepLink.CreateContact -> deepLink
             else -> null
         }
     }

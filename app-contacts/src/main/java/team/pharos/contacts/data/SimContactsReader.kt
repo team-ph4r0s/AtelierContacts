@@ -10,15 +10,41 @@ import kotlinx.coroutines.withContext
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneNormalizer
 
+/**
+ * Normalized SIM directory entry with deduplication metadata.
+ */
 data class SimContactItem(
     val id: String,
     val name: String,
     val phone: String,
-    val alreadyExists: Boolean
+    val alreadyExists: Boolean,
+    val normalizedPhone: String? = null,
+    val dedupeKey: String = ""
 )
 
+/**
+ * Filtered SIM import plan exposing counts of skipped existing, duplicate, and invalid entries.
+ */
+data class SimImportPlan(
+    val toImport: List<SimContactItem>,
+    val skippedExistingCount: Int,
+    val skippedDuplicateCount: Int,
+    val skippedInvalidCount: Int
+) {
+    val totalSkippedCount: Int
+        get() = skippedExistingCount + skippedDuplicateCount + skippedInvalidCount
+}
+
+/**
+ * Outcome of querying the device SIM card contacts directory.
+ */
 sealed class SimReadResult {
-    data class Success(val contacts: List<SimContactItem>) : SimReadResult()
+    data class Success(
+        val contacts: List<SimContactItem>,
+        val existingCount: Int = contacts.count(SimContactItem::alreadyExists),
+        val newCount: Int = contacts.count { !it.alreadyExists },
+        val skippedDuplicateCount: Int = 0
+    ) : SimReadResult()
     data object Empty : SimReadResult()
     data class Unavailable(val reason: String) : SimReadResult()
 }
@@ -27,6 +53,11 @@ internal data class RawSimEntry(
     val sourceId: String,
     val name: String,
     val phone: String
+)
+
+internal data class NormalizedSimBatch(
+    val items: List<SimContactItem>,
+    val skippedDuplicateCount: Int
 )
 
 class SimContactsReader(
@@ -87,12 +118,21 @@ class SimContactsReader(
             }
         }
 
-        val items = normalizeAndDeduplicateSimEntries(
+        val batch = normalizeAndDeduplicateSimBatch(
             rawEntries = collectedEntries,
             existingContacts = existingContacts,
             defaultRegion = defaultRegion
         )
-        if (items.isEmpty()) SimReadResult.Empty else SimReadResult.Success(items)
+        if (batch.items.isEmpty()) {
+            SimReadResult.Empty
+        } else {
+            SimReadResult.Success(
+                contacts = batch.items,
+                existingCount = batch.items.count(SimContactItem::alreadyExists),
+                newCount = batch.items.count { !it.alreadyExists },
+                skippedDuplicateCount = batch.skippedDuplicateCount
+            )
+        }
     }
 
     private fun readEntriesFromCursor(
@@ -152,6 +192,50 @@ class SimContactsReader(
             "content://icc/adn/subId"
         )
 
+        /**
+         * Filters selected SIM entries against [existingContacts] and in-batch duplicates
+         * so re-imports never silently create duplicate contacts.
+         */
+        @JvmOverloads
+        fun planImport(
+            items: List<SimContactItem>,
+            existingContacts: List<ContactRecord> = emptyList(),
+            defaultRegion: String = DEFAULT_REGION
+        ): SimImportPlan {
+            val existingKeys = collectExistingPhoneKeys(existingContacts, defaultRegion)
+            val seenPhoneKeys = HashSet<String>()
+            val toImport = ArrayList<SimContactItem>(items.size)
+            var skippedExisting = 0
+            var skippedDuplicates = 0
+            var skippedInvalid = 0
+
+            for (item in items) {
+                val cleanPhone = item.phone.trim()
+                if (cleanPhone.isEmpty()) {
+                    skippedInvalid++
+                    continue
+                }
+                val phoneKey = simPhoneKey(cleanPhone, defaultRegion)
+                val alreadyInBook = item.alreadyExists || phoneKey in existingKeys
+                if (alreadyInBook) {
+                    skippedExisting++
+                    continue
+                }
+                if (!seenPhoneKeys.add(phoneKey)) {
+                    skippedDuplicates++
+                    continue
+                }
+                toImport.add(item)
+            }
+
+            return SimImportPlan(
+                toImport = toImport,
+                skippedExistingCount = skippedExisting,
+                skippedDuplicateCount = skippedDuplicates,
+                skippedInvalidCount = skippedInvalid
+            )
+        }
+
         private const val COLUMN_ID = "_id"
         private val NAME_COLUMNS = arrayOf("name", "tag")
         private val PHONE_COLUMNS = arrayOf("number", "anr")
@@ -172,53 +256,81 @@ internal fun normalizeAndDeduplicateSimEntries(
     rawEntries: List<RawSimEntry>,
     existingContacts: List<ContactRecord>,
     defaultRegion: String = SimContactsReader.DEFAULT_REGION
-): List<SimContactItem> {
-    if (rawEntries.isEmpty()) return emptyList()
+): List<SimContactItem> = normalizeAndDeduplicateSimBatch(
+    rawEntries = rawEntries,
+    existingContacts = existingContacts,
+    defaultRegion = defaultRegion
+).items
 
-    val existingNormalizedPhones = HashSet<String>()
-    for (contact in existingContacts) {
-        for (phoneEntry in contact.effectivePhones()) {
-            val normalized = PhoneNormalizer.normalize(phoneEntry.number, defaultRegion)
-            if (normalized != null) {
-                existingNormalizedPhones.add(normalized)
-            }
-        }
-    }
+internal fun normalizeAndDeduplicateSimBatch(
+    rawEntries: List<RawSimEntry>,
+    existingContacts: List<ContactRecord>,
+    defaultRegion: String = SimContactsReader.DEFAULT_REGION
+): NormalizedSimBatch {
+    if (rawEntries.isEmpty()) return NormalizedSimBatch(emptyList(), skippedDuplicateCount = 0)
+
+    val existingPhoneKeys = collectExistingPhoneKeys(existingContacts, defaultRegion)
 
     val seenKeys = HashSet<String>()
     val usedIds = HashSet<String>()
     val result = ArrayList<SimContactItem>(rawEntries.size)
+    var skippedDuplicates = 0
 
     for ((index, entry) in rawEntries.withIndex()) {
         val trimmedPhone = entry.phone.trim()
         if (trimmedPhone.isEmpty()) continue
         val trimmedName = entry.name.trim()
 
-        val normalizedPhone = PhoneNormalizer.normalize(trimmedPhone, defaultRegion)
+        val normalizedPhone = PhoneNormalizer.canonicalComparisonKey(trimmedPhone, defaultRegion)
         val dedupPhoneKey = normalizedPhone ?: trimmedPhone.filterNot(Char::isWhitespace)
         val dedupKey = "${trimmedName.lowercase(Locale.ROOT)}|$dedupPhoneKey"
-        if (!seenKeys.add(dedupKey)) continue
+        if (!seenKeys.add(dedupKey)) {
+            skippedDuplicates++
+            continue
+        }
 
         val baseId = entry.sourceId.takeIf { it.isNotBlank() } ?: "sim_$index"
         val uniqueId = if (usedIds.add(baseId)) baseId else "${baseId}_$index"
         usedIds.add(uniqueId)
 
-        val alreadyExists = normalizedPhone != null && normalizedPhone in existingNormalizedPhones
+        val alreadyExists = dedupPhoneKey in existingPhoneKeys
         result.add(
             SimContactItem(
                 id = uniqueId,
                 name = trimmedName,
                 phone = trimmedPhone,
-                alreadyExists = alreadyExists
+                alreadyExists = alreadyExists,
+                normalizedPhone = normalizedPhone,
+                dedupeKey = dedupKey
             )
         )
     }
 
-    return result.sortedWith(
+    val sorted = result.sortedWith(
         compareBy<SimContactItem>(
             { it.name.isBlank() },
             { it.name.lowercase(Locale.ROOT) },
             { it.phone }
         )
     )
+    return NormalizedSimBatch(items = sorted, skippedDuplicateCount = skippedDuplicates)
 }
+
+private fun collectExistingPhoneKeys(
+    existingContacts: List<ContactRecord>,
+    defaultRegion: String
+): HashSet<String> {
+    val keys = HashSet<String>()
+    for (contact in existingContacts) {
+        for (phoneEntry in contact.effectivePhones()) {
+            val clean = phoneEntry.number.trim()
+            if (clean.isEmpty()) continue
+            keys.add(simPhoneKey(clean, defaultRegion))
+        }
+    }
+    return keys
+}
+
+private fun simPhoneKey(rawPhone: String, defaultRegion: String): String =
+    PhoneNormalizer.canonicalComparisonKey(rawPhone, defaultRegion)
+        ?: rawPhone.filterNot(Char::isWhitespace)

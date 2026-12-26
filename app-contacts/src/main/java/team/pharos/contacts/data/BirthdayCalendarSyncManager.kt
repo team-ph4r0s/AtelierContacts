@@ -1,16 +1,22 @@
 package team.pharos.contacts.data
 
+import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.CalendarContract
+import androidx.core.content.ContextCompat
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.MonthDay
 import java.time.Year
+import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import java.util.Locale
-import java.util.TimeZone
 import team.pharos.common.ContactRecord
+import team.pharos.common.runCatchingCancellable
+import team.pharos.contacts.R
 
 enum class BirthdayBucket {
     TODAY,
@@ -142,109 +148,163 @@ data class BirthdayEvent(
     val age: Int?
 )
 
-class BirthdayCalendarSyncManager(private val resolver: ContentResolver) {
+class BirthdayCalendarSyncManager(
+    private val resolver: ContentResolver,
+    private val context: Context? = null,
+    private val birthdayLabelProvider: (() -> String)? = null
+) {
+    fun hasWriteCalendarPermission(): Boolean {
+        val ctx = context ?: return true
+        return ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.WRITE_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasReadCalendarPermission(): Boolean {
+        val ctx = context ?: return true
+        return ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun computeAllDayUtcBounds(date: LocalDate): Pair<Long, Long> {
+        val startUtcMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val endUtcMillis = date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        return startUtcMillis to endUtcMillis
+    }
+
     fun eventFor(contact: ContactRecord, currentYear: Int): BirthdayEvent? {
         val (birthYear, month, day) = BirthdaysHelper.parseBirthday(contact.birthday) ?: return null
         val monthDay = String.format(Locale.ROOT, "%02d-%02d", month, day)
+        val label = resolveBirthdayLabel()
+        val displayName = contact.displayName.trim()
+        val title = if (displayName.isNotEmpty()) "$label: $displayName" else label
         return BirthdayEvent(
             contactId = contact.id,
-            title = "День рождения: ${contact.displayName}",
+            title = title,
             monthDay = monthDay,
-            age = birthYear?.let { currentYear - it }
+            age = birthYear?.let { (currentYear - it).takeIf { age -> age >= 0 } }
         )
     }
 
-    fun upsert(event: BirthdayEvent, calendarId: Long, year: Int): Boolean = runCatching {
-        val (_, month, day) = BirthdaysHelper.parseBirthday("--${event.monthDay}")
-            ?: return@runCatching false
-        val marker = "$EVENT_UID_PREFIX${event.contactId}"
-        val startDate = BirthdaysHelper.resolveDateInYear(month, day, year)
-        val values = ContentValues().apply {
-            put(CalendarContract.Events.CALENDAR_ID, calendarId)
-            put(CalendarContract.Events.TITLE, event.title)
-            put(CalendarContract.Events.DESCRIPTION, event.age?.let { "Возраст: $it" }.orEmpty())
-            put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getTimeZone("UTC").id)
-            put(CalendarContract.Events.RRULE, "FREQ=YEARLY")
-            put(CalendarContract.Events.DTSTART, startDate.toEpochDay() * MILLIS_PER_DAY)
-            put(CalendarContract.Events.DTEND, startDate.plusDays(1).toEpochDay() * MILLIS_PER_DAY)
-            put(CalendarContract.Events.UID_2445, marker)
-        }
-        val existingId = resolver.query(
-            CalendarContract.Events.CONTENT_URI,
-            arrayOf(CalendarContract.Events._ID),
-            "${CalendarContract.Events.UID_2445} = ?",
-            arrayOf(marker),
-            null
-        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
-        if (existingId == null) {
-            resolver.insert(CalendarContract.Events.CONTENT_URI, values) != null
-        } else {
-            resolver.update(
+    fun upsert(event: BirthdayEvent, calendarId: Long, year: Int): Boolean {
+        if (!hasWriteCalendarPermission()) return false
+        return runCatchingCancellable {
+            val (_, month, day) = BirthdaysHelper.parseBirthday("--${event.monthDay}")
+                ?: return@runCatchingCancellable false
+            val marker = "$EVENT_UID_PREFIX${event.contactId}"
+            val startDate = BirthdaysHelper.resolveDateInYear(month, day, year)
+            val (startUtcMillis, endUtcMillis) = computeAllDayUtcBounds(startDate)
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                put(CalendarContract.Events.TITLE, event.title)
+                put(CalendarContract.Events.DESCRIPTION, "")
+                put(CalendarContract.Events.ALL_DAY, 1)
+                put(CalendarContract.Events.EVENT_TIMEZONE, UTC_TIMEZONE_ID)
+                put(CalendarContract.Events.RRULE, RRULE_YEARLY)
+                put(CalendarContract.Events.DTSTART, startUtcMillis)
+                put(CalendarContract.Events.DTEND, endUtcMillis)
+                put(CalendarContract.Events.UID_2445, marker)
+            }
+            val existingId = resolver.query(
                 CalendarContract.Events.CONTENT_URI,
-                values,
-                "${CalendarContract.Events._ID} = ?",
-                arrayOf(existingId.toString())
-            ) == 1
-        }
-    }.getOrDefault(false)
+                arrayOf(CalendarContract.Events._ID),
+                "${CalendarContract.Events.UID_2445} = ?",
+                arrayOf(marker),
+                null
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+            if (existingId == null) {
+                resolver.insert(CalendarContract.Events.CONTENT_URI, values) != null
+            } else {
+                resolver.update(
+                    CalendarContract.Events.CONTENT_URI,
+                    values,
+                    "${CalendarContract.Events._ID} = ?",
+                    arrayOf(existingId.toString())
+                ) == 1
+            }
+        }.getOrDefault(false)
+    }
 
-    fun findPrimaryWritableCalendarId(): Long? = runCatching {
-        val projection = arrayOf(
-            CalendarContract.Calendars._ID,
-            CalendarContract.Calendars.IS_PRIMARY,
-            CalendarContract.Calendars.VISIBLE
-        )
-        val selection = "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
-        val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
+    fun findPrimaryWritableCalendarId(): Long? {
+        if (!hasReadCalendarPermission()) return null
+        return runCatchingCancellable {
+            val projection = arrayOf(
+                CalendarContract.Calendars._ID,
+                CalendarContract.Calendars.IS_PRIMARY,
+                CalendarContract.Calendars.VISIBLE
+            )
+            val selection = "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
+            val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
 
-        resolver.query(
-            CalendarContract.Calendars.CONTENT_URI,
-            projection,
-            selection,
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            var fallbackId: Long? = null
-            var visibleId: Long? = null
-            var primaryId: Long? = null
+            resolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                var fallbackId: Long? = null
+                var visibleId: Long? = null
+                var primaryId: Long? = null
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(0)
-                val isPrimary = cursor.getInt(1) == 1
-                val isVisible = cursor.getInt(2) == 1
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val isPrimary = cursor.getInt(1) == 1
+                    val isVisible = cursor.getInt(2) == 1
 
-                if (isPrimary && isVisible) {
-                    return@use id
+                    if (isPrimary && isVisible) {
+                        return@use id
+                    }
+                    if (isPrimary && primaryId == null) {
+                        primaryId = id
+                    }
+                    if (isVisible && visibleId == null) {
+                        visibleId = id
+                    }
+                    if (fallbackId == null) {
+                        fallbackId = id
+                    }
                 }
-                if (isPrimary && primaryId == null) {
-                    primaryId = id
-                }
-                if (isVisible && visibleId == null) {
-                    visibleId = id
-                }
-                if (fallbackId == null) {
-                    fallbackId = id
+
+                primaryId ?: visibleId ?: fallbackId
+            }
+        }.getOrNull()
+    }
+
+    fun syncAllBirthdays(contacts: List<ContactRecord>, year: Int): Int {
+        if (!hasWriteCalendarPermission()) return 0
+        return runCatchingCancellable {
+            val calendarId = findPrimaryWritableCalendarId() ?: return@runCatchingCancellable 0
+            var syncedCount = 0
+            for (contact in contacts) {
+                val event = eventFor(contact, year) ?: continue
+                if (upsert(event, calendarId, year)) {
+                    syncedCount++
                 }
             }
+            syncedCount
+        }.getOrDefault(0)
+    }
 
-            primaryId ?: visibleId ?: fallbackId
+    private fun resolveBirthdayLabel(): String {
+        birthdayLabelProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        context?.let { ctx ->
+            runCatchingCancellable { ctx.getString(R.string.detail_section_birthday) }
+                .getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return it }
         }
-    }.getOrNull()
-
-    fun syncAllBirthdays(contacts: List<ContactRecord>, year: Int): Int = runCatching {
-        val calendarId = findPrimaryWritableCalendarId() ?: return@runCatching 0
-        var syncedCount = 0
-        for (contact in contacts) {
-            val event = eventFor(contact, year) ?: continue
-            if (upsert(event, calendarId, year)) {
-                syncedCount++
-            }
-        }
-        syncedCount
-    }.getOrDefault(0)
+        return DEFAULT_BIRTHDAY_LABEL
+    }
 
     private companion object {
         const val EVENT_UID_PREFIX = "pharos_contact_birthday_"
-        const val MILLIS_PER_DAY = 86_400_000L
+        const val UTC_TIMEZONE_ID = "UTC"
+        const val RRULE_YEARLY = "FREQ=YEARLY"
+        const val DEFAULT_BIRTHDAY_LABEL = "Birthday"
     }
 }
