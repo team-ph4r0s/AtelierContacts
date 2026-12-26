@@ -15,5 +15,8 @@ signing/
 *.jks
 *.keystore
 *.p12
+.env
+dist/
+SHA256SUMS.txt
 /gitmeta/
 /.git/

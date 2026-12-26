@@ -11,9 +11,9 @@ Source repository: `https://github.com/team-ph4r0s/AtelierContacts`.
 
 ## Flavor isolation and manifest boundaries
 
-- **Zero permissions in core modules**: all 5 `:core:*` `src/main/AndroidManifest.xml` files declare no permissions.
+- **Minimal permissions in core modules**: `:core:design`, `:core:common`, `:core:sync`, and `:core:interop` `src/main/AndroidManifest.xml` files declare no permissions. `:core:crypto` declares local-only `USE_BIOMETRIC` and `USE_FINGERPRINT` (`maxSdkVersion="28"`) required by `BiometricVaultHelper` for device-local biometric unlock.
 - **Zero restricted permissions in base app manifests**: all 6 `:app-*` `src/main/AndroidManifest.xml` files declare zero `INTERNET`, zero `ACCESS_NETWORK_STATE`, zero `USE_EXACT_ALARM`, and zero `MANAGE_EXTERNAL_STORAGE`.
-- **`offline` flavor**: has no `src/offline/AndroidManifest.xml` overlay adding network permissions; offline builds cannot perform network requests.
+- **`offline` flavor**: `src/offline/AndroidManifest.xml` explicitly removes transitive `ACCESS_NETWORK_STATE` (from `androidx.work:work-runtime`) and `INTERNET` via `tools:node="remove"`. Merged offline APKs are verified with `scripts/verify_release_apks.ps1` (`aapt2 dump permissions`) to guarantee zero network permissions.
 - **`standard` flavor**: adds `INTERNET` and `ACCESS_NETWORK_STATE` via `src/standard/AndroidManifest.xml` solely for explicit, opt-in E2EE cloud sync.
 - **`FileProvider` scoping**: `:app-contacts`, `:app-dialer`, `:app-calendar`, `:app-notes`, and `:app-files` register `androidx.core.content.FileProvider` (`${applicationId}.fileprovider`) with `android:exported="false"` and `android:grantUriPermissions="true"`. `:app-clock` declares no `FileProvider`.
 - **No third-party telemetry**: zero Firebase, Google Play Services, analytics SDKs, advertising IDs, or remote crash reporters.
