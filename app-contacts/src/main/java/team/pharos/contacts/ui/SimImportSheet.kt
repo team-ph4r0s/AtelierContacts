@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.SimCardAlert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,10 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -49,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.contacts.R
 import team.pharos.contacts.data.SimContactItem
 import team.pharos.contacts.data.SimReadResult
@@ -71,6 +76,11 @@ private val RowDividerIndent = PharosSpacing.md + 40.dp
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val BadgeShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val WARNING_BG_ALPHA = 0.12f
+
+private val StringSetSaver = listSaver<Set<String>, String>(
+    save = { it.toList() },
+    restore = { it.toSet() }
+)
 
 @Composable
 fun SimImportSheetContent(
@@ -120,6 +130,9 @@ fun SimImportSheetContent(
             simReadResult is SimReadResult.Success -> {
                 SimContactsChecklistContent(
                     contacts = simReadResult.contacts,
+                    existingCount = simReadResult.existingCount,
+                    newCount = simReadResult.newCount,
+                    skippedDuplicateCount = simReadResult.skippedDuplicateCount,
                     onImportSelected = onImportSelected,
                     onDismiss = onDismiss
                 )
@@ -262,23 +275,62 @@ private fun SimEmptyContent(onDismiss: () -> Unit) {
 @Composable
 private fun SimContactsChecklistContent(
     contacts: List<SimContactItem>,
+    existingCount: Int,
+    newCount: Int,
+    skippedDuplicateCount: Int,
     onImportSelected: (List<SimContactItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
     val haptics = rememberPharosHaptics()
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
+
+    val safeExistingCount = existingCount.coerceAtLeast(0)
+    val safeNewCount = newCount.coerceAtLeast(0)
+    val safeSkippedDuplicates = skippedDuplicateCount.coerceAtLeast(0)
+    val canFilterNewOnly = safeExistingCount > 0 && safeNewCount > 0
+
     val newIds = remember(contacts) {
         contacts.asSequence()
             .filterNot(SimContactItem::alreadyExists)
             .map(SimContactItem::id)
             .toSet()
     }
-    var selectedIds by remember(contacts) { mutableStateOf(newIds) }
+    val validIds = remember(contacts) {
+        contacts.mapTo(HashSet(contacts.size), SimContactItem::id)
+    }
+    val contactsSignature = remember(contacts) {
+        "${contacts.size}:${contacts.joinToString("|") { it.id }.hashCode()}"
+    }
 
-    val selectedCount = selectedIds.size
+    var showOnlyNew by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(contactsSignature, stateSaver = StringSetSaver) {
+        mutableStateOf(newIds)
+    }
+
+    val effectiveSelectedIds = remember(selectedIds, validIds) {
+        selectedIds.filterTo(LinkedHashSet()) { it in validIds }
+    }
+    val visibleContacts = remember(contacts, showOnlyNew, canFilterNewOnly) {
+        if (showOnlyNew && canFilterNewOnly) {
+            contacts.filterNot(SimContactItem::alreadyExists)
+        } else {
+            contacts
+        }
+    }
+
+    val selectedCount = effectiveSelectedIds.size
     val allSelectableAreSelected = if (newIds.isNotEmpty()) {
-        newIds.all { it in selectedIds }
+        newIds.all { it in effectiveSelectedIds }
     } else {
-        selectedIds.size == contacts.size
+        effectiveSelectedIds.size == contacts.size
     }
 
     Spacer(modifier = Modifier.height(PharosSpacing.xxs))
@@ -290,14 +342,41 @@ private fun SimContactsChecklistContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = stringResource(R.string.sim_import_summary, newIds.size, contacts.size),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = formatSimSummary(
+                    newCount = safeNewCount,
+                    existingCount = safeExistingCount,
+                    skippedDuplicateCount = safeSkippedDuplicates,
+                    isRussian = isRussian
+                ),
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (canFilterNewOnly) {
+                FilterChip(
+                    selected = showOnlyNew,
+                    onClick = {
+                        haptics.tick()
+                        showOnlyNew = !showOnlyNew
+                    },
+                    label = {
+                        Text(
+                            text = if (isRussian) "Только новые" else "Only new",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                )
+            }
+        }
 
         TextButton(
             onClick = {
@@ -333,23 +412,23 @@ private fun SimContactsChecklistContent(
         contentPadding = PaddingValues(vertical = PharosSpacing.xxs)
     ) {
         itemsIndexed(
-            items = contacts,
+            items = visibleContacts,
             key = { _, item -> item.id }
         ) { index, item ->
-            val isSelected = item.id in selectedIds
+            val isSelected = item.id in effectiveSelectedIds
             SimContactRow(
                 item = item,
                 isSelected = isSelected,
                 onToggle = { checked ->
                     haptics.tick()
                     selectedIds = if (checked) {
-                        selectedIds + item.id
+                        effectiveSelectedIds + item.id
                     } else {
-                        selectedIds - item.id
+                        effectiveSelectedIds - item.id
                     }
                 }
             )
-            if (index < contacts.lastIndex) {
+            if (index < visibleContacts.lastIndex) {
                 PharosInsetDivider(startIndent = RowDividerIndent)
             }
         }
@@ -384,7 +463,7 @@ private fun SimContactsChecklistContent(
         Button(
             onClick = {
                 haptics.confirm()
-                onImportSelected(contacts.filter { it.id in selectedIds })
+                onImportSelected(contacts.filter { it.id in effectiveSelectedIds })
             },
             enabled = selectedCount > 0,
             shape = ControlShape,
@@ -399,6 +478,28 @@ private fun SimContactsChecklistContent(
             )
         }
     }
+}
+
+private fun formatSimSummary(
+    newCount: Int,
+    existingCount: Int,
+    skippedDuplicateCount: Int,
+    isRussian: Boolean
+): String {
+    val parts = buildList {
+        if (isRussian) {
+            add("Новых: $newCount")
+            if (existingCount > 0) add("Уже есть: $existingCount")
+            if (skippedDuplicateCount > 0) add("Дубликатов: $skippedDuplicateCount")
+        } else {
+            add("$newCount new")
+            if (existingCount > 0) add("$existingCount saved")
+            if (skippedDuplicateCount > 0) {
+                add(if (skippedDuplicateCount == 1) "1 duplicate skipped" else "$skippedDuplicateCount duplicates skipped")
+            }
+        }
+    }
+    return parts.joinToString(" · ")
 }
 
 @Composable

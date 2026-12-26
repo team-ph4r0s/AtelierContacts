@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,6 +50,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +66,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,10 +87,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.EmailEntry
@@ -119,6 +128,7 @@ fun ContactEditorScreen(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     sessionKey: Any? = initialContact,
+    availableGroups: List<String> = emptyList(),
     canWriteContacts: Boolean = true,
     onRequestWritePermission: () -> Unit = {}
 ) {
@@ -131,7 +141,7 @@ fun ContactEditorScreen(
         EditorSnapshot.fromContact(initialContact)
     }
 
-    var nextRowId by remember(sessionKey) {
+    var nextRowId by rememberSaveable(sessionKey) {
         mutableLongStateOf(
             INITIAL_ROW_ID +
                 initialSnapshot.phones.size +
@@ -142,39 +152,47 @@ fun ContactEditorScreen(
         )
     }
 
-    var displayName by remember(sessionKey) { mutableStateOf(initialSnapshot.displayName) }
-    var organization by remember(sessionKey) { mutableStateOf(initialSnapshot.organization) }
-    var jobTitle by remember(sessionKey) { mutableStateOf(initialSnapshot.jobTitle) }
-    var birthday by remember(sessionKey) { mutableStateOf(initialSnapshot.birthday) }
-    var note by remember(sessionKey) { mutableStateOf(initialSnapshot.note) }
-    var favorite by remember(sessionKey) { mutableStateOf(initialSnapshot.favorite) }
+    var displayName by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.displayName) }
+    var organization by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.organization) }
+    var jobTitle by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.jobTitle) }
+    var birthday by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.birthday) }
+    var note by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.note) }
+    var favorite by rememberSaveable(sessionKey) { mutableStateOf(initialSnapshot.favorite) }
 
-    var phones by remember(sessionKey) {
+    var phones by rememberSaveable(sessionKey, stateSaver = PhoneRowsSaver) {
         mutableStateOf(
             initialSnapshot.phones.ifEmpty {
                 listOf(EditablePhoneRow(id = 1L, number = "", type = ContactFieldType.MOBILE))
             }
         )
     }
-    var emails by remember(sessionKey) {
+    var emails by rememberSaveable(sessionKey, stateSaver = EmailRowsSaver) {
         mutableStateOf(
             initialSnapshot.emails.ifEmpty {
                 listOf(EditableEmailRow(id = 2L, address = "", type = ContactFieldType.HOME))
             }
         )
     }
-    var addresses by remember(sessionKey) { mutableStateOf(initialSnapshot.addresses) }
-    var websites by remember(sessionKey) { mutableStateOf(initialSnapshot.websites) }
+    var addresses by rememberSaveable(sessionKey, stateSaver = AddressRowsSaver) {
+        mutableStateOf(initialSnapshot.addresses)
+    }
+    var websites by rememberSaveable(sessionKey, stateSaver = WebsiteRowsSaver) {
+        mutableStateOf(initialSnapshot.websites)
+    }
+    var groups by rememberSaveable(sessionKey, stateSaver = StringListSaver) {
+        mutableStateOf(initialSnapshot.groups)
+    }
+    var newGroupDraft by rememberSaveable(sessionKey) { mutableStateOf("") }
 
     var photoPreview by remember(sessionKey) { mutableStateOf<ImageBitmap?>(null) }
     var pendingPhotoBytes by remember(sessionKey) { mutableStateOf<ByteArray?>(null) }
-    var photoRemoved by remember(sessionKey) { mutableStateOf(false) }
+    var photoRemoved by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var isProcessingPhoto by remember(sessionKey) { mutableStateOf(false) }
     var isSubmitting by remember(sessionKey) { mutableStateOf(false) }
 
-    var showValidationError by remember(sessionKey) { mutableStateOf(false) }
-    var showDiscardDialog by remember(sessionKey) { mutableStateOf(false) }
-    var showDatePicker by remember(sessionKey) { mutableStateOf(false) }
+    var showValidationError by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showDiscardDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable(sessionKey) { mutableStateOf(false) }
 
     LaunchedEffect(sessionKey, initialContact?.photoUri) {
         val uriString = initialContact?.photoUri?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
@@ -212,6 +230,7 @@ fun ContactEditorScreen(
         emails,
         addresses,
         websites,
+        groups,
         pendingPhotoBytes,
         photoRemoved
     ) {
@@ -226,7 +245,8 @@ fun ContactEditorScreen(
             normalizePhoneRows(phones) != normalizePhoneRows(initialSnapshot.phones) ||
             normalizeEmailRows(emails) != normalizeEmailRows(initialSnapshot.emails) ||
             normalizeAddressRows(addresses) != normalizeAddressRows(initialSnapshot.addresses) ||
-            normalizeWebsiteRows(websites) != normalizeWebsiteRows(initialSnapshot.websites)
+            normalizeWebsiteRows(websites) != normalizeWebsiteRows(initialSnapshot.websites) ||
+            normalizeGroupSet(groups) != normalizeGroupSet(initialSnapshot.groups)
     }
 
     val attemptCancel = {
@@ -308,6 +328,11 @@ fun ContactEditorScreen(
             photoRemoved -> null
             else -> initialContact?.photoUri
         }
+        val cleanedGroups = groups
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinctBy { it.lowercase(Locale.ROOT) }
+            .toSet()
         val savedContact = ContactRecord(
             id = initialContact?.id ?: 0L,
             displayName = trimmedName,
@@ -327,7 +352,7 @@ fun ContactEditorScreen(
             ringtoneUri = initialContact?.ringtoneUri,
             addresses = cleanedAddresses,
             websites = cleanedWebsites,
-            groups = initialContact?.groups ?: emptySet(),
+            groups = cleanedGroups,
             phoneEntries = cleanedPhones,
             emailEntries = cleanedEmails
         )
@@ -690,6 +715,31 @@ fun ContactEditorScreen(
                             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
                     )
                 }
+            }
+
+            PharosGroupedSection(
+                title = stringResource(R.string.detail_section_groups)
+            ) {
+                GroupsEditorSection(
+                    selectedGroups = groups,
+                    availableGroups = availableGroups,
+                    draftGroup = newGroupDraft,
+                    onDraftGroupChange = { newGroupDraft = it },
+                    onAddGroup = { rawTitle ->
+                        val cleaned = rawTitle.trim()
+                        if (cleaned.isEmpty()) return@GroupsEditorSection
+                        val exists = groups.any { it.equals(cleaned, ignoreCase = true) }
+                        if (!exists) {
+                            groups = groups + cleaned
+                        }
+                        if (rawTitle == newGroupDraft) {
+                            newGroupDraft = ""
+                        }
+                    },
+                    onRemoveGroup = { title ->
+                        groups = groups.filterNot { it.equals(title, ignoreCase = true) }
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(PharosSpacing.lg))
@@ -1236,6 +1286,116 @@ private data class EditableWebsiteRow(
     val url: String
 )
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupsEditorSection(
+    selectedGroups: List<String>,
+    availableGroups: List<String>,
+    draftGroup: String,
+    onDraftGroupChange: (String) -> Unit,
+    onAddGroup: (String) -> Unit,
+    onRemoveGroup: (String) -> Unit
+) {
+    val suggestedGroups = remember(availableGroups, selectedGroups) {
+        val selectedLower = selectedGroups.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        availableGroups
+            .map(String::trim)
+            .filter { it.isNotEmpty() && it.lowercase(Locale.ROOT) !in selectedLower }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(PharosSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+    ) {
+        if (selectedGroups.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                selectedGroups.forEach { group ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { onRemoveGroup(group) },
+                        label = { Text(group) },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = editorLocalized("Удалить группу", "Remove group"),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            OutlinedTextField(
+                value = draftGroup,
+                onValueChange = onDraftGroupChange,
+                label = { Text(editorLocalized("Добавить группу или метку", "Add group or label")) },
+                singleLine = true,
+                shape = FieldShape,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (draftGroup.trim().isNotEmpty()) {
+                            onAddGroup(draftGroup)
+                        }
+                    }
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            FilledTonalButton(
+                onClick = { onAddGroup(draftGroup) },
+                enabled = draftGroup.trim().isNotEmpty(),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(editorLocalized("Добавить", "Add"))
+            }
+        }
+
+        if (suggestedGroups.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                suggestedGroups.forEach { suggestion ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAddGroup(suggestion) },
+                        label = { Text(suggestion) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun editorLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language == "ru") ru else en
+
 private data class EditorSnapshot(
     val displayName: String,
     val organization: String,
@@ -1246,7 +1406,8 @@ private data class EditorSnapshot(
     val phones: List<EditablePhoneRow>,
     val emails: List<EditableEmailRow>,
     val addresses: List<EditableAddressRow>,
-    val websites: List<EditableWebsiteRow>
+    val websites: List<EditableWebsiteRow>,
+    val groups: List<String>
 ) {
     companion object {
         fun fromContact(contact: ContactRecord?): EditorSnapshot {
@@ -1261,7 +1422,8 @@ private data class EditorSnapshot(
                     phones = emptyList(),
                     emails = emptyList(),
                     addresses = emptyList(),
-                    websites = emptyList()
+                    websites = emptyList(),
+                    groups = emptyList()
                 )
             }
             var seq = INITIAL_ROW_ID
@@ -1294,6 +1456,11 @@ private data class EditorSnapshot(
             val websites = contact.websites.map { url ->
                 EditableWebsiteRow(id = seq++, url = url)
             }
+            val groups = contact.groups
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .sorted()
             return EditorSnapshot(
                 displayName = contact.displayName,
                 organization = contact.organization,
@@ -1304,11 +1471,150 @@ private data class EditorSnapshot(
                 phones = phones,
                 emails = emails,
                 addresses = addresses,
-                websites = websites
+                websites = websites,
+                groups = groups
             )
         }
     }
 }
+
+private val StringListSaver: Saver<List<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toList() }
+)
+
+private val PhoneRowsSaver: Saver<List<EditablePhoneRow>, String> = Saver(
+    save = { rows ->
+        JSONArray().apply {
+            rows.forEach { row ->
+                put(
+                    JSONObject().apply {
+                        put("id", row.id)
+                        put("number", row.number)
+                        put("type", row.type.name)
+                        if (row.label != null) put("label", row.label)
+                        put("isPrimary", row.isPrimary)
+                    }
+                )
+            }
+        }.toString()
+    },
+    restore = { encoded ->
+        runCatching {
+            val array = JSONArray(encoded)
+            List(array.length()) { index ->
+                val obj = array.getJSONObject(index)
+                EditablePhoneRow(
+                    id = obj.optLong("id", index + INITIAL_ROW_ID),
+                    number = obj.optString("number", ""),
+                    type = runCatching {
+                        ContactFieldType.valueOf(obj.optString("type", ContactFieldType.MOBILE.name))
+                    }.getOrDefault(ContactFieldType.MOBILE),
+                    label = if (obj.has("label") && !obj.isNull("label")) obj.getString("label") else null,
+                    isPrimary = obj.optBoolean("isPrimary", false)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+)
+
+private val EmailRowsSaver: Saver<List<EditableEmailRow>, String> = Saver(
+    save = { rows ->
+        JSONArray().apply {
+            rows.forEach { row ->
+                put(
+                    JSONObject().apply {
+                        put("id", row.id)
+                        put("address", row.address)
+                        put("type", row.type.name)
+                        if (row.label != null) put("label", row.label)
+                        put("isPrimary", row.isPrimary)
+                    }
+                )
+            }
+        }.toString()
+    },
+    restore = { encoded ->
+        runCatching {
+            val array = JSONArray(encoded)
+            List(array.length()) { index ->
+                val obj = array.getJSONObject(index)
+                EditableEmailRow(
+                    id = obj.optLong("id", index + INITIAL_ROW_ID),
+                    address = obj.optString("address", ""),
+                    type = runCatching {
+                        ContactFieldType.valueOf(obj.optString("type", ContactFieldType.HOME.name))
+                    }.getOrDefault(ContactFieldType.HOME),
+                    label = if (obj.has("label") && !obj.isNull("label")) obj.getString("label") else null,
+                    isPrimary = obj.optBoolean("isPrimary", false)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+)
+
+private val AddressRowsSaver: Saver<List<EditableAddressRow>, String> = Saver(
+    save = { rows ->
+        JSONArray().apply {
+            rows.forEach { row ->
+                put(
+                    JSONObject().apply {
+                        put("id", row.id)
+                        put("formatted", row.formatted)
+                        put("type", row.type.name)
+                        if (row.label != null) put("label", row.label)
+                    }
+                )
+            }
+        }.toString()
+    },
+    restore = { encoded ->
+        runCatching {
+            val array = JSONArray(encoded)
+            List(array.length()) { index ->
+                val obj = array.getJSONObject(index)
+                EditableAddressRow(
+                    id = obj.optLong("id", index + INITIAL_ROW_ID),
+                    formatted = obj.optString("formatted", ""),
+                    type = runCatching {
+                        ContactFieldType.valueOf(obj.optString("type", ContactFieldType.HOME.name))
+                    }.getOrDefault(ContactFieldType.HOME),
+                    label = if (obj.has("label") && !obj.isNull("label")) obj.getString("label") else null
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+)
+
+private val WebsiteRowsSaver: Saver<List<EditableWebsiteRow>, String> = Saver(
+    save = { rows ->
+        JSONArray().apply {
+            rows.forEach { row ->
+                put(
+                    JSONObject().apply {
+                        put("id", row.id)
+                        put("url", row.url)
+                    }
+                )
+            }
+        }.toString()
+    },
+    restore = { encoded ->
+        runCatching {
+            val array = JSONArray(encoded)
+            List(array.length()) { index ->
+                val obj = array.getJSONObject(index)
+                EditableWebsiteRow(
+                    id = obj.optLong("id", index + INITIAL_ROW_ID),
+                    url = obj.optString("url", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+)
+
+private fun normalizeGroupSet(groups: List<String>): Set<String> =
+    groups.map { it.trim().lowercase(Locale.ROOT) }.filter(String::isNotEmpty).toSet()
 
 private data class ProcessedPhoto(
     val preview: ImageBitmap,

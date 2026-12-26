@@ -1,5 +1,9 @@
 package team.pharos.contacts.ui
 
+import android.content.ContentResolver
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -52,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,17 +65,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.DateTimeFormatters
@@ -97,6 +106,10 @@ private val QuickActionIconSize = 20.dp
 private val QuickActionMinHeight = 62.dp
 private val HairlineWidth = 0.5.dp
 private const val DISABLED_ACTION_ALPHA = 0.42f
+private const val MAX_CONTACT_PHOTO_PX = 384
+private const val MAX_CONTACT_PHOTO_BYTES = 4 * 1024 * 1024
+private const val MAX_PHOTO_CACHE_KB = 6 * 1024
+private const val MAX_PLAUSIBLE_AGE_YEARS = 120
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val TagShape = RoundedCornerShape(PharosCornerRadius.chip)
 
@@ -147,6 +160,7 @@ fun ContactDetailScreen(
     }
     val primaryPhone = phones.firstOrNull { it.isPrimary }?.number ?: phones.firstOrNull()?.number
     val birthdayText = contact.birthday?.trim().orEmpty()
+    val heroPhoto = rememberContactPhotoBitmap(contact.photoUri)
 
     Column(
         modifier = modifier
@@ -162,8 +176,6 @@ fun ContactDetailScreen(
                 onToggleFavorite()
             },
             onEdit = onEdit,
-            onShareVCard = onShareVCard,
-            onShareText = onShareText,
             onPinShortcut = onPinShortcut,
             onPickRingtone = onPickRingtone,
             onToggleBlock = {
@@ -189,6 +201,7 @@ fun ContactDetailScreen(
             DetailHero(
                 name = displayName,
                 subtitle = heroSubtitle,
+                photo = heroPhoto,
                 isFavorite = contact.favorite
             )
 
@@ -272,8 +285,6 @@ private fun DetailTopBar(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEdit: () -> Unit,
-    onShareVCard: () -> Unit,
-    onShareText: () -> Unit,
     onPinShortcut: () -> Unit,
     onPickRingtone: () -> Unit,
     onToggleBlock: () -> Unit,
@@ -328,22 +339,6 @@ private fun DetailTopBar(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.detail_share_vcard)) },
-                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onShareVCard()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.detail_share_text)) },
-                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onShareText()
-                        }
-                    )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.detail_pin_shortcut)) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null) },
@@ -434,6 +429,7 @@ private fun BlockedBanner() {
 private fun DetailHero(
     name: String,
     subtitle: String?,
+    photo: ImageBitmap?,
     isFavorite: Boolean
 ) {
     Column(
@@ -446,6 +442,7 @@ private fun DetailHero(
         PharosAvatar(
             name = name,
             size = HeroAvatarSize,
+            photo = photo,
             isStarred = isFavorite
         )
         Column(
@@ -831,7 +828,7 @@ private fun DetailIconRow(
     onLongClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
-    val hapticFeedback = LocalHapticFeedback.current
+    val haptics = rememberPharosHaptics()
     val interactionModifier = if (onClick != null || onLongClick != null) {
         Modifier.combinedClickable(
             role = if (onClick != null) Role.Button else null,
@@ -839,7 +836,7 @@ private fun DetailIconRow(
             onClick = { onClick?.invoke() },
             onLongClick = if (onLongClick != null) {
                 {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.confirm()
                     onLongClick()
                 }
             } else {
@@ -964,6 +961,7 @@ private fun formatBirthdaySubtitle(
 ): String? {
     val daysUntil = DateTimeFormatters.daysUntilBirthday(birthdayIso, today) ?: return null
     val turningAge = DateTimeFormatters.ageOnNextBirthday(birthdayIso, today)
+        ?.takeIf { it in 1..MAX_PLAUSIBLE_AGE_YEARS }
     val isRussian = locale.language.equals("ru", ignoreCase = true)
 
     val countdown = when (daysUntil) {
@@ -993,4 +991,76 @@ private fun resolveRussianDayWord(days: Int): String {
         mod10 in 2..4 -> "дня"
         else -> "дней"
     }
+}
+
+private data class CachedContactPhoto(
+    val image: ImageBitmap,
+    val sizeKb: Int
+)
+
+private val ContactPhotoCache = object : LruCache<String, CachedContactPhoto>(MAX_PHOTO_CACHE_KB) {
+    override fun sizeOf(key: String, value: CachedContactPhoto): Int = value.sizeKb
+}
+
+@Composable
+internal fun rememberContactPhotoBitmap(photoUri: String?): ImageBitmap? {
+    val context = LocalContext.current
+    val normalizedUri = photoUri?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    val cached = remember(normalizedUri) { ContactPhotoCache.get(normalizedUri)?.image }
+    var image by remember(normalizedUri) { mutableStateOf(cached) }
+
+    LaunchedEffect(normalizedUri) {
+        if (image != null) return@LaunchedEffect
+        val loaded = loadContactPhotoBitmap(context.contentResolver, normalizedUri)
+        if (loaded != null) {
+            ContactPhotoCache.put(normalizedUri, loaded)
+            image = loaded.image
+        }
+    }
+    return image
+}
+
+private suspend fun loadContactPhotoBitmap(
+    resolver: ContentResolver,
+    uriString: String
+): CachedContactPhoto? = withContext(Dispatchers.IO) {
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return@withContext null
+    if (scheme != ContentResolver.SCHEME_CONTENT && scheme != ContentResolver.SCHEME_FILE) {
+        return@withContext null
+    }
+    val bytes = runCatching {
+        resolver.openInputStream(uri)?.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_CONTACT_PHOTO_BYTES) return@use null
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray().takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull() ?: return@withContext null
+
+    val bitmap = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+        var sampleSize = 1
+        while (
+            bounds.outWidth / sampleSize > MAX_CONTACT_PHOTO_PX * 2 ||
+            bounds.outHeight / sampleSize > MAX_CONTACT_PHOTO_PX * 2
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+    }.getOrNull() ?: return@withContext null
+
+    val sizeKb = (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+    CachedContactPhoto(image = bitmap.asImageBitmap(), sizeKb = sizeKb)
 }

@@ -173,6 +173,7 @@ fun DuplicatesScreen(
     }
 
     if (activeCluster != null && activeCluster.contacts.isNotEmpty()) {
+        var mergeDispatched by remember(activeCluster) { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = { selectedCluster = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -181,6 +182,8 @@ fun DuplicatesScreen(
             DuplicateMergePreviewSheetContent(
                 cluster = activeCluster,
                 onConfirmMerge = { mergedContact ->
+                    if (mergeDispatched) return@DuplicateMergePreviewSheetContent
+                    mergeDispatched = true
                     haptics.confirm()
                     selectedCluster = null
                     onMergeCluster(activeCluster, mergedContact)
@@ -275,19 +278,25 @@ private fun ClusterAvatarStack(
     contacts: List<ContactRecord>,
     unnamedFallback: String
 ) {
-    val firstName = contacts.firstOrNull()?.displayName?.trim()?.ifBlank { unnamedFallback } ?: unnamedFallback
-    val secondName = contacts.getOrNull(1)?.displayName?.trim()?.ifBlank { unnamedFallback }
+    val firstContact = contacts.firstOrNull()
+    val secondContact = contacts.getOrNull(1)
+    val firstName = firstContact?.displayName?.trim()?.ifBlank { unnamedFallback } ?: unnamedFallback
+    val secondName = secondContact?.displayName?.trim()?.ifBlank { unnamedFallback }
+    val firstPhoto = rememberContactPhotoBitmap(firstContact?.photoUri)
+    val secondPhoto = rememberContactPhotoBitmap(secondContact?.photoUri)
 
     Box(modifier = Modifier.size(AvatarStackSize)) {
         if (secondName != null) {
             PharosAvatar(
                 name = secondName,
                 size = StackedAvatarSecondarySize,
+                photo = secondPhoto,
                 modifier = Modifier.align(Alignment.TopStart)
             )
             PharosAvatar(
                 name = firstName,
                 size = StackedAvatarPrimarySize,
+                photo = firstPhoto,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .border(
@@ -300,6 +309,7 @@ private fun ClusterAvatarStack(
             PharosAvatar(
                 name = firstName,
                 size = AvatarStackSize,
+                photo = firstPhoto,
                 modifier = Modifier.align(Alignment.Center)
             )
         }
@@ -320,6 +330,9 @@ private fun DuplicateMergePreviewSheetContent(
     }
     var selectedName by remember(cluster) {
         mutableStateOf(defaultMerged.displayName)
+    }
+    var isMerging by remember(cluster) {
+        mutableStateOf(false)
     }
     val previewMerged = remember(cluster, selectedName) {
         DuplicateDetector.merge(
@@ -399,6 +412,7 @@ private fun DuplicateMergePreviewSheetContent(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
+                enabled = !isMerging,
                 shape = ControlShape,
                 modifier = Modifier
                     .weight(1f)
@@ -411,7 +425,12 @@ private fun DuplicateMergePreviewSheetContent(
                 )
             }
             Button(
-                onClick = { onConfirmMerge(previewMerged) },
+                onClick = {
+                    if (isMerging) return@Button
+                    isMerging = true
+                    onConfirmMerge(previewMerged)
+                },
+                enabled = !isMerging,
                 shape = ControlShape,
                 modifier = Modifier
                     .weight(1f)
@@ -561,9 +580,11 @@ private fun MergedResultPreview(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                 ) {
+                    val previewPhoto = rememberContactPhotoBitmap(contact.photoUri)
                     PharosAvatar(
                         name = displayName,
                         size = PreviewAvatarSize,
+                        photo = previewPhoto,
                         isStarred = contact.favorite
                     )
                     Column(

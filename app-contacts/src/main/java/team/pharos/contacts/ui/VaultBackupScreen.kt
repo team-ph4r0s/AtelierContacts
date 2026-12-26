@@ -20,7 +20,6 @@ import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiOff
@@ -37,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,10 +81,15 @@ fun VaultBackupScreen(
     onExportVCard: () -> Unit,
     onImportVCard: () -> Unit,
     onOpenCloudSync: () -> Unit,
-    onOpenAuditLog: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
+    onOpenAuditLog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var activeDialogMode by remember { mutableStateOf<VaultPassphraseMode?>(null) }
+    // Store only the non-secret dialog mode name; passphrases stay strictly in-memory.
+    var activeDialogModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeDialogMode = activeDialogModeName?.let { saved ->
+        VaultPassphraseMode.entries.firstOrNull { it.name == saved }
+    }
 
     PharosScaffold(
         modifier = modifier,
@@ -135,8 +140,12 @@ fun VaultBackupScreen(
                 item(key = "encrypted_vault") {
                     EncryptedVaultSection(
                         isBusy = isBusy,
-                        onExportClick = { activeDialogMode = VaultPassphraseMode.EXPORT },
-                        onImportClick = { activeDialogMode = VaultPassphraseMode.IMPORT }
+                        onExportClick = {
+                            if (!isBusy) activeDialogModeName = VaultPassphraseMode.EXPORT.name
+                        },
+                        onImportClick = {
+                            if (!isBusy) activeDialogModeName = VaultPassphraseMode.IMPORT.name
+                        }
                     )
                 }
 
@@ -149,12 +158,11 @@ fun VaultBackupScreen(
                     )
                 }
 
-                item(key = "cloud_sync_and_audit") {
-                    SyncAndAuditSection(
+                item(key = "sync_section") {
+                    SyncSection(
                         isOfflineFlavor = isOfflineFlavor,
                         isBusy = isBusy,
-                        onOpenCloudSync = onOpenCloudSync,
-                        onOpenAuditLog = onOpenAuditLog
+                        onOpenCloudSync = onOpenCloudSync
                     )
                 }
             }
@@ -165,9 +173,14 @@ fun VaultBackupScreen(
     if (dialogMode != null) {
         VaultPassphraseDialog(
             mode = dialogMode,
-            onDismiss = { activeDialogMode = null },
+            isBusy = isBusy,
+            onDismiss = { activeDialogModeName = null },
             onConfirm = { passphrase ->
-                activeDialogMode = null
+                if (isBusy) {
+                    passphrase.fill('\u0000')
+                    return@VaultPassphraseDialog
+                }
+                activeDialogModeName = null
                 when (dialogMode) {
                     VaultPassphraseMode.EXPORT -> onExportVault(passphrase)
                     VaultPassphraseMode.IMPORT -> onImportVault(passphrase)
@@ -266,11 +279,10 @@ private fun VCardTransferSection(
 }
 
 @Composable
-private fun SyncAndAuditSection(
+private fun SyncSection(
     isOfflineFlavor: Boolean,
     isBusy: Boolean,
-    onOpenCloudSync: () -> Unit,
-    onOpenAuditLog: () -> Unit
+    onOpenCloudSync: () -> Unit
 ) {
     val extended = PharosTheme.colors
     val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
@@ -305,30 +317,17 @@ private fun SyncAndAuditSection(
                 modifier = Modifier.alpha(rowAlpha)
             )
         }
-        PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-        PharosListRow(
-            title = stringResource(R.string.vault_audit_log_title),
-            subtitle = stringResource(R.string.vault_audit_log_subtitle),
-            leading = {
-                ActionIconPlate(
-                    icon = Icons.Rounded.VerifiedUser,
-                    containerColor = extended.surfaceSubtle,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            trailing = { ChevronIcon() },
-            onClick = if (isBusy) null else onOpenAuditLog,
-            modifier = Modifier.alpha(rowAlpha)
-        )
     }
 }
 
 @Composable
 private fun VaultPassphraseDialog(
     mode: VaultPassphraseMode,
+    isBusy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
+    // Keep passphrases strictly in-memory; never persist them in Bundle.
     var passphraseText by remember(mode) { mutableStateOf("") }
     var confirmText by remember(mode) { mutableStateOf("") }
     var passphraseVisible by remember(mode) { mutableStateOf(false) }
@@ -463,6 +462,7 @@ private fun VaultPassphraseDialog(
         },
         confirmButton = {
             TextButton(
+                enabled = !isBusy,
                 onClick = {
                     val validationError = when (mode) {
                         VaultPassphraseMode.EXPORT -> when {

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -45,6 +47,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import java.util.Locale
 import team.pharos.common.ContactRecord
 import team.pharos.common.ContactSuggestion
 import team.pharos.common.NameAndNoteNormalizer
@@ -63,12 +67,20 @@ import team.pharos.design.tokens.PharosTextStyles
 private const val MAX_PREVIEW_ITEMS = 12
 private const val MAX_PHONE_CHANGES_PER_ROW = 2
 private const val TRANSFORM_ARROW = " \u2192 "
+private const val DEFAULT_UNNAMED_RU = "Без имени"
+private const val DEFAULT_UNNAMED_EN = "Unnamed"
 
 private val OverviewIconSize = 22.dp
 private val IconSlotSpacing = 14.dp
 private val IconDividerIndent = 52.dp
 private val PreviewAvatarSize = 38.dp
+private val PreviewRowDividerIndent = PharosSpacing.md + PreviewAvatarSize + IconSlotSpacing
 private val ExpandIconSize = 20.dp
+
+private enum class PendingBatchApply {
+    PHONE_FORMAT,
+    NAME_CLEANUP
+}
 
 private data class PhoneFormatChange(
     val raw: String,
@@ -103,19 +115,32 @@ fun HygieneScreen(
 ) {
     val haptics = rememberPharosHaptics()
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+        locale.language.equals("ru", ignoreCase = true)
+    }
 
     val phoneFixItems = remember(contacts) { collectPhoneFixItems(contacts) }
     val nameSuggestionItems = remember(contacts) { collectNameSuggestionItems(contacts) }
     val incompleteContacts = remember(contacts) { collectIncompleteContacts(contacts) }
+    val attentionContactCount = remember(phoneFixItems, nameSuggestionItems, incompleteContacts) {
+        buildSet {
+            phoneFixItems.forEach { add(it.contact.id) }
+            nameSuggestionItems.forEach { add(it.contact.id) }
+            incompleteContacts.forEach { add(it.id) }
+        }.size
+    }
 
-    val isAllClean = duplicateClusterCount == 0 &&
-        phoneFixItems.isEmpty() &&
-        nameSuggestionItems.isEmpty() &&
-        incompleteContacts.isEmpty()
+    val isAllClean = duplicateClusterCount == 0 && attentionContactCount == 0
 
     var phoneListExpanded by rememberSaveable { mutableStateOf(true) }
     var nameListExpanded by rememberSaveable { mutableStateOf(true) }
     var incompleteListExpanded by rememberSaveable { mutableStateOf(true) }
+    var showAllPhoneItems by rememberSaveable { mutableStateOf(false) }
+    var showAllNameItems by rememberSaveable { mutableStateOf(false) }
+    var showAllIncompleteItems by rememberSaveable { mutableStateOf(false) }
+    var pendingBatchApply by remember { mutableStateOf<PendingBatchApply?>(null) }
 
     Column(
         modifier = modifier
@@ -146,7 +171,17 @@ fun HygieneScreen(
             return@Column
         }
 
-        PharosGroupedSection(title = stringResource(R.string.hygiene_section_overview)) {
+        val overviewTitle = if (attentionContactCount > 0) {
+            val suffix = if (isRussian) {
+                "внимание: $attentionContactCount"
+            } else {
+                "$attentionContactCount need attention"
+            }
+            "${stringResource(R.string.hygiene_section_overview)} · $suffix"
+        } else {
+            stringResource(R.string.hygiene_section_overview)
+        }
+        PharosGroupedSection(title = overviewTitle) {
             OverviewNavigationRow(
                 icon = Icons.Rounded.ContentCopy,
                 title = stringResource(R.string.hygiene_title_duplicates),
@@ -165,8 +200,8 @@ fun HygieneScreen(
                     null
                 },
                 onAction = {
-                    haptics.confirm()
-                    onApplyPhoneFormatFixes(phoneFixItems.map { it.contact })
+                    haptics.tick()
+                    pendingBatchApply = PendingBatchApply.PHONE_FORMAT
                 }
             )
             PharosInsetDivider(startIndent = IconDividerIndent)
@@ -181,8 +216,8 @@ fun HygieneScreen(
                     null
                 },
                 onAction = {
-                    haptics.confirm()
-                    onApplyNameSuggestions(nameSuggestionItems.map { it.contact })
+                    haptics.tick()
+                    pendingBatchApply = PendingBatchApply.NAME_CLEANUP
                 }
             )
             PharosInsetDivider(startIndent = IconDividerIndent)
@@ -203,7 +238,10 @@ fun HygieneScreen(
         }
 
         if (phoneFixItems.isNotEmpty()) {
-            val preview = remember(phoneFixItems) { phoneFixItems.take(MAX_PREVIEW_ITEMS) }
+            val hasMore = phoneFixItems.size > MAX_PREVIEW_ITEMS
+            val visibleItems = remember(phoneFixItems, showAllPhoneItems) {
+                if (showAllPhoneItems) phoneFixItems else phoneFixItems.take(MAX_PREVIEW_ITEMS)
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 CollapsibleSectionHeader(
                     title = stringResource(R.string.hygiene_section_phone_items),
@@ -213,7 +251,7 @@ fun HygieneScreen(
                 )
                 if (phoneListExpanded) {
                     PharosGroupedSection {
-                        preview.forEachIndexed { index, item ->
+                        visibleItems.forEachIndexed { index, item ->
                             PhoneFixPreviewRow(
                                 item = item,
                                 unnamedLabel = unnamedLabel,
@@ -224,9 +262,21 @@ fun HygieneScreen(
                                     onApplySinglePhoneFix(item.contact)
                                 }
                             )
-                            if (index < preview.lastIndex) {
-                                PharosInsetDivider(startIndent = PharosSpacing.md)
+                            if (index < visibleItems.lastIndex) {
+                                PharosInsetDivider(startIndent = PreviewRowDividerIndent)
                             }
+                        }
+                        if (hasMore) {
+                            PharosInsetDivider(startIndent = PharosSpacing.md)
+                            ShowAllToggleRow(
+                                totalCount = phoneFixItems.size,
+                                showingAll = showAllPhoneItems,
+                                isRussian = isRussian,
+                                onToggle = {
+                                    haptics.tick()
+                                    showAllPhoneItems = !showAllPhoneItems
+                                }
+                            )
                         }
                     }
                 }
@@ -234,8 +284,9 @@ fun HygieneScreen(
         }
 
         if (nameSuggestionItems.isNotEmpty()) {
-            val preview = remember(nameSuggestionItems) {
-                nameSuggestionItems.take(MAX_PREVIEW_ITEMS)
+            val hasMore = nameSuggestionItems.size > MAX_PREVIEW_ITEMS
+            val visibleItems = remember(nameSuggestionItems, showAllNameItems) {
+                if (showAllNameItems) nameSuggestionItems else nameSuggestionItems.take(MAX_PREVIEW_ITEMS)
             }
             val notePrefix = stringResource(R.string.hygiene_note_prefix)
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -247,9 +298,10 @@ fun HygieneScreen(
                 )
                 if (nameListExpanded) {
                     PharosGroupedSection {
-                        preview.forEachIndexed { index, item ->
+                        visibleItems.forEachIndexed { index, item ->
                             NameSuggestionPreviewRow(
                                 item = item,
+                                unnamedLabel = unnamedLabel,
                                 notePrefix = notePrefix,
                                 applyLabel = stringResource(R.string.hygiene_apply),
                                 onOpen = { onOpenContact(item.contact) },
@@ -258,9 +310,21 @@ fun HygieneScreen(
                                     onApplySingleNameFix(item.contact)
                                 }
                             )
-                            if (index < preview.lastIndex) {
-                                PharosInsetDivider(startIndent = PharosSpacing.md)
+                            if (index < visibleItems.lastIndex) {
+                                PharosInsetDivider(startIndent = PreviewRowDividerIndent)
                             }
+                        }
+                        if (hasMore) {
+                            PharosInsetDivider(startIndent = PharosSpacing.md)
+                            ShowAllToggleRow(
+                                totalCount = nameSuggestionItems.size,
+                                showingAll = showAllNameItems,
+                                isRussian = isRussian,
+                                onToggle = {
+                                    haptics.tick()
+                                    showAllNameItems = !showAllNameItems
+                                }
+                            )
                         }
                     }
                 }
@@ -268,10 +332,12 @@ fun HygieneScreen(
         }
 
         if (incompleteContacts.isNotEmpty()) {
-            val preview = remember(incompleteContacts) {
-                incompleteContacts.take(MAX_PREVIEW_ITEMS)
+            val hasMore = incompleteContacts.size > MAX_PREVIEW_ITEMS
+            val visibleItems = remember(incompleteContacts, showAllIncompleteItems) {
+                if (showAllIncompleteItems) incompleteContacts else incompleteContacts.take(MAX_PREVIEW_ITEMS)
             }
             val missingSubtitle = stringResource(R.string.hygiene_missing_contact_info)
+            val missingNameLabel = if (isRussian) "Нет имени" else "Missing name"
             Column(modifier = Modifier.fillMaxWidth()) {
                 CollapsibleSectionHeader(
                     title = stringResource(R.string.hygiene_section_incomplete_items),
@@ -281,15 +347,24 @@ fun HygieneScreen(
                 )
                 if (incompleteListExpanded) {
                     PharosGroupedSection {
-                        preview.forEachIndexed { index, contact ->
+                        visibleItems.forEachIndexed { index, contact ->
                             val resolvedName = contact.displayName.trim().ifBlank { unnamedLabel }
+                            val photo = rememberContactPhotoBitmap(contact.photoUri)
+                            val missingInfo = hasNoContactInfo(contact)
+                            val unnamed = isUnnamedDisplayName(contact.displayName)
+                            val subtitle = when {
+                                missingInfo && unnamed -> "$missingSubtitle · $missingNameLabel"
+                                missingInfo -> missingSubtitle
+                                else -> missingNameLabel
+                            }
                             PharosListRow(
                                 title = resolvedName,
-                                subtitle = missingSubtitle,
+                                subtitle = subtitle,
                                 leading = {
                                     PharosAvatar(
                                         name = resolvedName,
                                         size = PreviewAvatarSize,
+                                        photo = photo,
                                         isStarred = contact.favorite
                                     )
                                 },
@@ -302,14 +377,93 @@ fun HygieneScreen(
                                 },
                                 onClick = { onOpenContact(contact) }
                             )
-                            if (index < preview.lastIndex) {
+                            if (index < visibleItems.lastIndex) {
                                 PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
                             }
+                        }
+                        if (hasMore) {
+                            PharosInsetDivider(startIndent = PharosSpacing.md)
+                            ShowAllToggleRow(
+                                totalCount = incompleteContacts.size,
+                                showingAll = showAllIncompleteItems,
+                                isRussian = isRussian,
+                                onToggle = {
+                                    haptics.tick()
+                                    showAllIncompleteItems = !showAllIncompleteItems
+                                }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    val activeBatchApply = pendingBatchApply
+    if (activeBatchApply != null) {
+        val targetCount = when (activeBatchApply) {
+            PendingBatchApply.PHONE_FORMAT -> phoneFixItems.size
+            PendingBatchApply.NAME_CLEANUP -> nameSuggestionItems.size
+        }
+        val title = when (activeBatchApply) {
+            PendingBatchApply.PHONE_FORMAT -> if (isRussian) {
+                "Форматировать все номера?"
+            } else {
+                "Format all phone numbers?"
+            }
+            PendingBatchApply.NAME_CLEANUP -> if (isRussian) {
+                "Очистить все имена?"
+            } else {
+                "Clean up all names?"
+            }
+        }
+        val message = when (activeBatchApply) {
+            PendingBatchApply.PHONE_FORMAT -> if (isRussian) {
+                "Изменения будут применены к контактам: $targetCount. Исходные значения сохранятся в истории отмен."
+            } else {
+                "Formatting changes will be applied to $targetCount contacts. Original values are saved in undo history."
+            }
+            PendingBatchApply.NAME_CLEANUP -> if (isRussian) {
+                "Предложения будут применены к контактам: $targetCount. Исходные значения сохранятся в истории отмен."
+            } else {
+                "Name suggestions will be applied to $targetCount contacts. Original values are saved in undo history."
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingBatchApply = null },
+            title = { Text(text = title) },
+            text = { Text(text = message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingBatchApply = null
+                        haptics.confirm()
+                        when (activeBatchApply) {
+                            PendingBatchApply.PHONE_FORMAT -> {
+                                if (phoneFixItems.isNotEmpty()) {
+                                    onApplyPhoneFormatFixes(phoneFixItems.map { it.contact })
+                                }
+                            }
+                            PendingBatchApply.NAME_CLEANUP -> {
+                                if (nameSuggestionItems.isNotEmpty()) {
+                                    onApplyNameSuggestions(nameSuggestionItems.map { it.contact })
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.hygiene_apply_all),
+                        color = PharosTheme.colors.accentInk
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBatchApply = null }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 
@@ -499,6 +653,34 @@ private fun CollapsibleSectionHeader(
 }
 
 @Composable
+private fun ShowAllToggleRow(
+    totalCount: Int,
+    showingAll: Boolean,
+    isRussian: Boolean,
+    onToggle: () -> Unit
+) {
+    val label = if (showingAll) {
+        if (isRussian) "Свернуть" else "Show less"
+    } else {
+        if (isRussian) "Показать все ($totalCount)" else "Show all ($totalCount)"
+    }
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .padding(horizontal = PharosSpacing.xs)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = PharosTheme.colors.accentInk,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun PhoneFixPreviewRow(
     item: PhoneFixItem,
     unnamedLabel: String,
@@ -507,6 +689,7 @@ private fun PhoneFixPreviewRow(
     onApply: () -> Unit
 ) {
     val resolvedName = item.contact.displayName.trim().ifBlank { unnamedLabel }
+    val photo = rememberContactPhotoBitmap(item.contact.photoUri)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -520,6 +703,13 @@ private fun PhoneFixPreviewRow(
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PharosAvatar(
+            name = resolvedName,
+            size = PreviewAvatarSize,
+            photo = photo,
+            isStarred = item.contact.favorite
+        )
+        Spacer(modifier = Modifier.width(IconSlotSpacing))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -559,11 +749,14 @@ private fun PhoneFixPreviewRow(
 @Composable
 private fun NameSuggestionPreviewRow(
     item: NameSuggestionItem,
+    unnamedLabel: String,
     notePrefix: String,
     applyLabel: String,
     onOpen: () -> Unit,
     onApply: () -> Unit
 ) {
+    val resolvedName = item.contact.displayName.trim().ifBlank { unnamedLabel }
+    val photo = rememberContactPhotoBitmap(item.contact.photoUri)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -577,6 +770,13 @@ private fun NameSuggestionPreviewRow(
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PharosAvatar(
+            name = resolvedName,
+            size = PreviewAvatarSize,
+            photo = photo,
+            isStarred = item.contact.favorite
+        )
+        Spacer(modifier = Modifier.width(IconSlotSpacing))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -616,22 +816,22 @@ private fun NameSuggestionPreviewRow(
 private fun collectPhoneFixItems(contacts: List<ContactRecord>): List<PhoneFixItem> =
     contacts.mapNotNull { contact ->
         val changes = contact.effectivePhones().mapNotNull { entry ->
-            val raw = entry.number
-            if (raw.isBlank()) return@mapNotNull null
-            val normalized = PhoneNormalizer.normalize(raw) ?: return@mapNotNull null
-            if (normalized == raw) return@mapNotNull null
-            PhoneFormatChange(raw = raw, normalized = normalized)
+            val trimmed = entry.number.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val normalized = PhoneNormalizer.normalize(trimmed) ?: return@mapNotNull null
+            if (normalized == trimmed) return@mapNotNull null
+            PhoneFormatChange(raw = trimmed, normalized = normalized)
         }
         if (changes.isEmpty()) null else PhoneFixItem(contact = contact, changes = changes)
     }
 
 private fun collectNameSuggestionItems(contacts: List<ContactRecord>): List<NameSuggestionItem> =
     contacts.mapNotNull { contact ->
-        val rawName = contact.displayName
-        if (rawName.isBlank()) return@mapNotNull null
-        val suggestion = NameAndNoteNormalizer.suggest(rawName)
+        val trimmedName = contact.displayName.trim()
+        if (isUnnamedDisplayName(trimmedName)) return@mapNotNull null
+        val suggestion = NameAndNoteNormalizer.suggest(trimmedName)
         if (suggestion.score > 0) {
-            NameSuggestionItem(contact = contact, rawName = rawName, suggestion = suggestion)
+            NameSuggestionItem(contact = contact, rawName = trimmedName, suggestion = suggestion)
         } else {
             null
         }
@@ -639,6 +839,16 @@ private fun collectNameSuggestionItems(contacts: List<ContactRecord>): List<Name
 
 private fun collectIncompleteContacts(contacts: List<ContactRecord>): List<ContactRecord> =
     contacts.filter { contact ->
-        contact.effectivePhones().none { it.number.isNotBlank() } &&
-            contact.effectiveEmails().none { it.address.isNotBlank() }
+        isUnnamedDisplayName(contact.displayName) || hasNoContactInfo(contact)
     }
+
+private fun isUnnamedDisplayName(rawName: String): Boolean {
+    val trimmed = rawName.trim()
+    return trimmed.isEmpty() ||
+        trimmed.equals(DEFAULT_UNNAMED_RU, ignoreCase = true) ||
+        trimmed.equals(DEFAULT_UNNAMED_EN, ignoreCase = true)
+}
+
+private fun hasNoContactInfo(contact: ContactRecord): Boolean =
+    contact.effectivePhones().none { it.number.isNotBlank() } &&
+        contact.effectiveEmails().none { it.address.isNotBlank() }

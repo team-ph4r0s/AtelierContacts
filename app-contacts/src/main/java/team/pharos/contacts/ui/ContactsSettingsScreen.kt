@@ -36,12 +36,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import java.util.Locale
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.SupportLinks
 import team.pharos.contacts.R
@@ -49,6 +51,7 @@ import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.PharosSupportBanner
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -63,6 +66,7 @@ private val SegmentedItemVerticalPadding = 6.dp
 private const val SUPPORT_DOMAIN_PREFIX = "app."
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun ContactsSettingsScreen(
     editionLabel: String,
@@ -78,16 +82,19 @@ fun ContactsSettingsScreen(
     accounts: List<ContactAccountInfo>,
     selectedAccountKey: String?,
     onSelectAccountFilter: (String?) -> Unit,
-    onOpenSimImport: () -> Unit,
-    onOpenBackupSync: () -> Unit,
-    onOpenAuditLog: () -> Unit,
+    onOpenSimImport: () -> Unit = {},
+    onOpenBackupSync: () -> Unit = {},
+    onOpenAuditLog: () -> Unit = {},
     onOpenSupportUrl: () -> Unit,
     onOpenAbout: () -> Unit,
     showSupportBanner: Boolean,
     onSupportBannerLater: () -> Unit,
     onSupportBannerDismissForever: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTransferHub: () -> Unit = {}
 ) {
+    val haptics = rememberPharosHaptics()
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -112,11 +119,20 @@ fun ContactsSettingsScreen(
 
         AppearanceSection(
             themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
+            onThemeModeChange = { mode ->
+                haptics.tick()
+                onThemeModeChange(mode)
+            },
             dynamicColor = dynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
+            onDynamicColorChange = { enabled ->
+                haptics.tick()
+                onDynamicColorChange(enabled)
+            },
             hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = onHapticsEnabledChange
+            onHapticsEnabledChange = { enabled ->
+                haptics.tick()
+                onHapticsEnabledChange(enabled)
+            }
         )
 
         ContactsSection(
@@ -124,13 +140,21 @@ fun ContactsSettingsScreen(
             onToggleSortByLastName = onToggleSortByLastName,
             accounts = accounts,
             selectedAccountKey = selectedAccountKey,
-            onSelectAccountFilter = onSelectAccountFilter,
-            onOpenSimImport = onOpenSimImport
+            onSelectAccountFilter = { key ->
+                haptics.tick()
+                onSelectAccountFilter(key)
+            }
         )
 
         DataAndPrivacySection(
-            onOpenBackupSync = onOpenBackupSync,
-            onOpenAuditLog = onOpenAuditLog
+            onOpenTransferHub = {
+                haptics.tick()
+                onOpenTransferHub()
+            },
+            onOpenAuditLog = {
+                haptics.tick()
+                onOpenAuditLog()
+            }
         )
 
         ProjectAndSupportSection(
@@ -203,8 +227,7 @@ private fun ContactsSection(
     onToggleSortByLastName: () -> Unit,
     accounts: List<ContactAccountInfo>,
     selectedAccountKey: String?,
-    onSelectAccountFilter: (String?) -> Unit,
-    onOpenSimImport: () -> Unit
+    onSelectAccountFilter: (String?) -> Unit
 ) {
     PharosGroupedSection(title = stringResource(R.string.settings_contacts_section)) {
         PharosListRow(
@@ -230,14 +253,6 @@ private fun ContactsSection(
                 onSelectAccountFilter = onSelectAccountFilter
             )
         }
-
-        PharosInsetDivider(startIndent = PharosSpacing.md)
-        PharosListRow(
-            title = stringResource(R.string.settings_sim_import),
-            subtitle = stringResource(R.string.settings_sim_import_desc),
-            trailing = { RowChevronIcon() },
-            onClick = onOpenSimImport
-        )
     }
 }
 
@@ -357,15 +372,27 @@ private fun AccountMenuOption(
 
 @Composable
 private fun DataAndPrivacySection(
-    onOpenBackupSync: () -> Unit,
+    onOpenTransferHub: () -> Unit,
     onOpenAuditLog: () -> Unit
 ) {
+    val isRu = isSettingsRussianLocale()
+    val transferTitle = if (isRu) {
+        "Импорт, экспорт и копии"
+    } else {
+        "Import, export & backups"
+    }
+    val transferSubtitle = if (isRu) {
+        "vCard (.vcf), SIM-карта, зашифрованные копии и синхронизация"
+    } else {
+        "vCard (.vcf), SIM card, encrypted vault, and sync"
+    }
+
     PharosGroupedSection(title = stringResource(R.string.settings_data_privacy_section)) {
         PharosListRow(
-            title = stringResource(R.string.settings_backup_sync),
-            subtitle = stringResource(R.string.settings_backup_sync_desc),
+            title = transferTitle,
+            subtitle = transferSubtitle,
             trailing = { RowChevronIcon() },
-            onClick = onOpenBackupSync
+            onClick = onOpenTransferHub
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -501,3 +528,14 @@ private fun RowChevronIcon() {
 
 private fun ContactAccountInfo.displayLabel(): String =
     name.ifBlank { type }
+
+@Composable
+private fun isSettingsRussianLocale(): Boolean {
+    val configuration = LocalConfiguration.current
+    val locale = if (configuration.locales.isEmpty) {
+        Locale.getDefault()
+    } else {
+        configuration.locales[0]
+    }
+    return locale.language.equals("ru", ignoreCase = true)
+}

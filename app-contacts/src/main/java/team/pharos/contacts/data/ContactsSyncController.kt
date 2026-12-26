@@ -402,7 +402,7 @@ class ContactsSyncController(
             throw cancelled
         } catch (_: SecurityException) {
             SyncResult.Failure(
-                message = "Folder access permission was revoked",
+                message = "Folder access was removed. Choose the sync folder again.",
                 requiresReauth = true,
                 reason = SyncFailureReason.STORAGE_ERROR
             ) to contacts
@@ -438,9 +438,17 @@ class ContactsSyncController(
             SyncFailureReason.REAUTH_REQUIRED -> REAUTH_REQUIRED_MESSAGE
             SyncFailureReason.NETWORK_ERROR -> NETWORK_ERROR_MESSAGE
             SyncFailureReason.STORAGE_ERROR -> STORAGE_ERROR_MESSAGE
-            SyncFailureReason.UNKNOWN -> failure.message.ifBlank { DEFAULT_SYNC_FAILED_MESSAGE }
+            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
         }
         return failure.copy(message = message)
+    }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return DEFAULT_SYNC_FAILED_MESSAGE
+        }
+        return trimmed
     }
 
     private suspend fun persistSafConfigCheckpoint(
@@ -502,14 +510,15 @@ class ContactsSyncController(
         private const val MAX_VAULT_BYTES = 64L * 1024L * 1024L
         private const val DEFAULT_INTERVAL_MINUTES = 60
 
-        private const val WRONG_PASSPHRASE_MESSAGE = "Incorrect sync passphrase"
-        private const val CORRUPT_SNAPSHOT_MESSAGE = "Sync snapshot is invalid or corrupted"
-        private const val APP_MISMATCH_MESSAGE = "Sync snapshot belongs to a different app"
-        private const val UPLOAD_FAILED_MESSAGE = "Failed to write encrypted sync snapshot"
-        private const val REAUTH_REQUIRED_MESSAGE = "Sign in again to continue syncing"
-        private const val NETWORK_ERROR_MESSAGE = "Network error while syncing"
-        private const val STORAGE_ERROR_MESSAGE = "Folder access permission is missing. Choose the sync folder again."
-        private const val DEFAULT_SYNC_FAILED_MESSAGE = "Folder sync failed"
+        private const val WRONG_PASSPHRASE_MESSAGE = "Incorrect sync passphrase. Please try again."
+        private const val CORRUPT_SNAPSHOT_MESSAGE = "The backup file could not be read or appears damaged."
+        private const val APP_MISMATCH_MESSAGE = "This backup belongs to a different app."
+        private const val UPLOAD_FAILED_MESSAGE = "Couldn't save your encrypted backup to the sync folder."
+        private const val REAUTH_REQUIRED_MESSAGE = "Sign in again to continue syncing."
+        private const val NETWORK_ERROR_MESSAGE = "Couldn't reach the sync service. Check your connection and try again."
+        private const val STORAGE_ERROR_MESSAGE = "Folder access is missing. Choose the sync folder again."
+        private const val DEFAULT_SYNC_FAILED_MESSAGE = "Sync didn't finish. Please try again."
+        private val TECHNICAL_JARGON_REGEX = Regex("\\b(SAF|OAuth|E2EE)\\b", RegexOption.IGNORE_CASE)
 
         private const val PREFS_NAME = "pharos_contacts_sync_prefs"
         private const val KEY_PROVIDER_TYPE = "provider_type"

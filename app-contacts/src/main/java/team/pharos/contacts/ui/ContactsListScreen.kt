@@ -1,5 +1,10 @@
 package team.pharos.contacts.ui
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,19 +40,24 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,9 +68,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +87,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.ContactAccountInfo
 import team.pharos.common.ContactGroupInfo
 import team.pharos.common.ContactRecord
@@ -99,6 +119,23 @@ private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val MIN_LETTERS_FOR_RAIL = 4
 private const val SWIPE_BG_ALPHA = 0.16f
 private const val SELECTED_ROW_BG_ALPHA = 0.55f
+private const val MAX_THUMBNAIL_DIMENSION_PX = 168
+private const val MAX_THUMBNAIL_RAW_BYTES = 4 * 1024 * 1024
+private const val PHOTO_CACHE_MAX_KB = 6 * 1024
+private const val PHOTO_READ_BUFFER_BYTES = 8 * 1024
+private const val BYTES_PER_KB = 1024
+private val HairlineStrokeWidth = 0.5.dp
+
+private class CachedContactThumbnail(
+    val bitmap: ImageBitmap?,
+    val sizeKb: Int
+)
+
+private val contactPhotoThumbnailCache =
+    object : LruCache<String, CachedContactThumbnail>(PHOTO_CACHE_MAX_KB) {
+        override fun sizeOf(key: String, value: CachedContactThumbnail): Int =
+            value.sizeKb.coerceAtLeast(1)
+    }
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -112,9 +149,12 @@ fun ContactsListScreen(
     onSmsClick: (String) -> Unit,
     onToggleFavorite: (ContactRecord) -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTransferHub: () -> Unit = {},
+    onExportSelectedVcf: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
+    val isRu = isRussianLocale()
 
     Column(
         modifier = modifier
@@ -173,6 +213,11 @@ fun ContactsListScreen(
                         icon = Icons.Rounded.PersonOutline,
                         title = stringResource(R.string.contacts_empty_title),
                         description = stringResource(R.string.contacts_empty_desc),
+                        actionLabel = if (isRu) "Импортировать" else "Import",
+                        onAction = {
+                            haptics.tick()
+                            onOpenTransferHub()
+                        },
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
@@ -199,6 +244,79 @@ fun ContactsListScreen(
                         onToggleSelection = onToggleSelection,
                         onCallClick = onCallClick,
                         onSmsClick = onSmsClick
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.isMultiSelectActive,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            ContactsMultiSelectActionBar(
+                selectedCount = uiState.selectedIds.size,
+                exportLabel = if (isRu) "Экспорт (.vcf)" else "Export (.vcf)",
+                onExportSelectedVcf = {
+                    haptics.confirm()
+                    onExportSelectedVcf()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContactsMultiSelectActionBar(
+    selectedCount: Int,
+    exportLabel: String,
+    onExportSelectedVcf: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = PharosTheme.colors.accentSoft
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(
+                thickness = HairlineStrokeWidth,
+                color = PharosTheme.colors.hairline
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.selected_contacts_count,
+                        selectedCount,
+                        selectedCount
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(PharosSpacing.sm))
+                FilledTonalButton(
+                    onClick = onExportSelectedVcf,
+                    enabled = selectedCount > 0,
+                    shape = RoundedCornerShape(PharosCornerRadius.control),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = exportLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -894,9 +1012,11 @@ private fun ContactRowContent(
                 )
             }
         } else {
+            val photoThumbnail = rememberContactThumbnail(contact.photoUri)
             PharosAvatar(
                 name = contact.displayName,
                 size = AvatarSize,
+                photo = photoThumbnail,
                 isStarred = contact.favorite
             )
         }
@@ -1121,4 +1241,117 @@ private fun formatAndHighlightPhone(
         highlightBackground = highlightBackground,
         highlightColor = highlightColor
     )
+}
+
+@Composable
+private fun isRussianLocale(): Boolean {
+    val configuration = LocalConfiguration.current
+    val locale = if (configuration.locales.isEmpty) {
+        Locale.getDefault()
+    } else {
+        configuration.locales[0]
+    }
+    return locale.language.equals("ru", ignoreCase = true)
+}
+
+@Composable
+private fun rememberContactThumbnail(photoUri: String?): ImageBitmap? {
+    val uriKey = photoUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val context = LocalContext.current
+    val appResolver = remember(context) {
+        (context.applicationContext ?: context).contentResolver
+    }
+    val cachedEntry = remember(uriKey) {
+        contactPhotoThumbnailCache.get(uriKey)
+    }
+    var thumbnail by remember(uriKey) {
+        mutableStateOf(cachedEntry?.bitmap)
+    }
+
+    LaunchedEffect(uriKey, appResolver) {
+        if (cachedEntry != null) {
+            thumbnail = cachedEntry.bitmap
+            return@LaunchedEffect
+        }
+        val loaded = loadContactThumbnailFromContentUri(appResolver, uriKey)
+        val sizeKb = loaded?.let { image ->
+            ((image.width * image.height * 4) / BYTES_PER_KB).coerceAtLeast(1)
+        } ?: 1
+        contactPhotoThumbnailCache.put(
+            uriKey,
+            CachedContactThumbnail(bitmap = loaded, sizeKb = sizeKb)
+        )
+        thumbnail = loaded
+    }
+
+    return thumbnail
+}
+
+private suspend fun loadContactThumbnailFromContentUri(
+    resolver: ContentResolver,
+    uriString: String
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
+    if (!isLocalContentUri(uri)) return@withContext null
+    val bytes = readBoundedContentBytes(resolver, uri) ?: return@withContext null
+    val decoded = decodeThumbnailBitmap(bytes, MAX_THUMBNAIL_DIMENSION_PX) ?: return@withContext null
+    val scaled = downscaleThumbnailIfNeeded(decoded, MAX_THUMBNAIL_DIMENSION_PX)
+    scaled.asImageBitmap()
+}
+
+private fun isLocalContentUri(uri: Uri): Boolean {
+    val scheme = uri.scheme ?: return false
+    return scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true) &&
+        !uri.authority.isNullOrBlank()
+}
+
+private fun readBoundedContentBytes(resolver: ContentResolver, uri: Uri): ByteArray? = runCatching {
+    resolver.openInputStream(uri)?.use { stream ->
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(PHOTO_READ_BUFFER_BYTES)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_THUMBNAIL_RAW_BYTES) return@runCatching null
+            output.write(buffer, 0, read)
+        }
+        output.toByteArray().takeIf { it.isNotEmpty() }
+    }
+}.getOrNull()
+
+private fun decodeThumbnailBitmap(bytes: ByteArray, maxDimension: Int): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+    var sampleSize = 1
+    while (
+        bounds.outWidth / sampleSize > maxDimension * 2 ||
+        bounds.outHeight / sampleSize > maxDimension * 2
+    ) {
+        sampleSize *= 2
+    }
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+}.getOrNull()
+
+private fun downscaleThumbnailIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {
+    val largest = max(bitmap.width, bitmap.height)
+    if (largest <= maxDimension) return bitmap
+    val ratio = maxDimension.toFloat() / largest.toFloat()
+    val targetWidth = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+    val targetHeight = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+    return runCatching {
+        val scaled = Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        if (scaled !== bitmap) {
+            bitmap.recycle()
+        }
+        scaled
+    }.getOrDefault(bitmap)
 }

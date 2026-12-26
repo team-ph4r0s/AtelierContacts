@@ -52,11 +52,13 @@ data class ContactsUiState(
     val visibleCount: Int = 0,
     val favoritesCount: Int = 0,
     val needsAttentionCount: Int = 0,
+    val hygieneAttentionCount: Int = 0,
     val duplicateClusterCount: Int = 0,
     val birthdayCount: Int = 0,
     val selectedIds: Set<Long> = emptySet(),
     val isMultiSelectActive: Boolean = false,
     val pendingSnackbarMessage: String? = null,
+    val snackbarIsUndoable: Boolean = false,
     val canUndo: Boolean = false,
     val sortByLastName: Boolean = false
 ) {

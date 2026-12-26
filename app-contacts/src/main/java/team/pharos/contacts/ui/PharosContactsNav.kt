@@ -79,6 +79,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +93,7 @@ import team.pharos.contacts.BuildConfig
 import team.pharos.contacts.R
 import team.pharos.contacts.core.VCardSerializer
 import team.pharos.contacts.data.ContactActionsHelper
+import team.pharos.contacts.data.ContactsSyncController
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
@@ -102,13 +105,24 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
+import team.pharos.sync.SyncState
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
+import team.pharos.sync.ui.SyncSetupUiState
+import team.pharos.sync.ui.SyncStrings
 import team.pharos.sync.ui.WebDavDialog
 import team.pharos.sync.ui.WebDavTestState
 
 private const val PERMISSION_PREFS_NAME = "pharos_contacts_permissions"
 private const val KEY_CONTACTS_PERMISSION_REQUESTED = "contacts_permission_requested"
+private const val VAULT_ACTION_EXPORT = "EXPORT"
+private const val VAULT_ACTION_IMPORT = "IMPORT"
+private const val UNDO_OP_EDIT = "edit"
+
+private data class SnackbarPayload(
+    val message: String,
+    val isUndoable: Boolean
+)
 
 private val CONTACTS_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -117,6 +131,9 @@ private val CONTACTS_PERMISSIONS = arrayOf(
 
 private fun tabFromId(id: String): PharosContactsTab =
     PharosContactsTab.entries.firstOrNull { it.name == id } ?: PharosContactsTab.CONTACTS
+
+private fun navLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language == "ru") ru else en
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,30 +175,45 @@ fun PharosContactsApp(
     }
 
     val selectedTab = uiState.activeTab
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var showAboutSheet by remember { mutableStateOf(false) }
-    var showSimImportSheet by remember { mutableStateOf(false) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
+    var showSimImportSheet by rememberSaveable { mutableStateOf(false) }
     var detailContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingOpenContactTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingContact by remember { mutableStateOf<ContactRecord?>(null) }
     var editorPrefillContact by remember { mutableStateOf<ContactRecord?>(null) }
-    var isCreatingContact by remember { mutableStateOf(false) }
-    var editorSessionKey by remember { mutableLongStateOf(0L) }
+    var isCreatingContact by rememberSaveable { mutableStateOf(false) }
+    var editorSessionKey by rememberSaveable { mutableLongStateOf(0L) }
     var canWriteContacts by remember {
         mutableStateOf(hasWriteContactsPermission(context))
     }
+    var showQrContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showQrForContact by remember { mutableStateOf<ContactRecord?>(null) }
-    var ringtoneTargetContact by remember { mutableStateOf<ContactRecord?>(null) }
+    var ringtoneTargetContactId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
+    var showTransferHub by rememberSaveable { mutableStateOf(false) }
     var showVaultBackup by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
-    var showWebDavDialog by remember { mutableStateOf(false) }
+    var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
     var webDavTestState by remember { mutableStateOf<WebDavTestState>(WebDavTestState.Idle) }
-    var showSyncPassphraseDialog by remember { mutableStateOf(false) }
+    var showSyncPassphraseDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingVaultDialogAction by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportSelectedIds by rememberSaveable { mutableStateOf<LongArray?>(null) }
+    var pendingExportSelectedUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingVaultExportPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var pendingVaultImportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var lastObservedUndoId by remember { mutableStateOf<Long?>(undoHistory.firstOrNull()?.id) }
+    var hasUndoBaseline by remember { mutableStateOf(undoHistory.isNotEmpty()) }
+
+    LaunchedEffect(undoHistory, uiState.pendingSnackbarMessage) {
+        if (!hasUndoBaseline && undoHistory.isNotEmpty() && uiState.pendingSnackbarMessage == null) {
+            lastObservedUndoId = undoHistory.firstOrNull()?.id
+            hasUndoBaseline = true
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -195,10 +227,17 @@ fun PharosContactsApp(
     val detailContact = detailContactId?.let { targetId ->
         uiState.allContacts.firstOrNull { it.id == targetId }
     }
-    val isEditorOpen = isCreatingContact || editingContact != null
+    val activeEditingContact = editingContact
+        ?: editingContactId?.let { targetId ->
+            uiState.allContacts.firstOrNull { it.id == targetId }
+        }
+    val isEditorOpen = isCreatingContact || editingContactId != null
 
     val latestHasRequested by rememberUpdatedState(hasRequestedPermission)
     val latestAllContacts by rememberUpdatedState(uiState.allContacts)
+    val latestSelectedIds by rememberUpdatedState(uiState.selectedIds)
+    val latestCanUndo by rememberUpdatedState(uiState.canUndo)
+    val latestUndoHistory by rememberUpdatedState(undoHistory)
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
     val refreshPermissionStatus = remember(context, viewModel) {
         { requested: Boolean ->
@@ -208,25 +247,41 @@ fun PharosContactsApp(
         }
     }
 
+    val showNotice: (String) -> Unit = { message ->
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = null,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
     val clearAllOverlays = {
         showDeleteDialog = false
         showAboutSheet = false
         showSimImportSheet = false
+        showQrContactId = null
         showQrForContact = null
-        ringtoneTargetContact = null
+        ringtoneTargetContactId = null
         showDuplicates = false
         showTrash = false
+        showTransferHub = false
         showVaultBackup = false
         showCloudSync = false
         showAuditLog = false
         showWebDavDialog = false
         webDavTestState = WebDavTestState.Idle
         showSyncPassphraseDialog = false
+        pendingVaultDialogAction = null
+        pendingExportSelectedIds = null
+        pendingExportSelectedUri = null
         pendingVaultExportPassphrase?.fill('\u0000')
         pendingVaultExportPassphrase = null
         pendingVaultImportPassphrase?.fill('\u0000')
         pendingVaultImportPassphrase = null
         detailContactId = null
+        editingContactId = null
         editingContact = null
         editorPrefillContact = null
         isCreatingContact = false
@@ -240,7 +295,7 @@ fun PharosContactsApp(
         if (granted) {
             viewModel.syncBirthdaysToCalendar()
         } else {
-            scope.launch { snackbarHostState.showSnackbar(calendarPermissionDeniedMsg) }
+            showNotice(calendarPermissionDeniedMsg)
         }
     }
 
@@ -255,8 +310,9 @@ fun PharosContactsApp(
     val ringtoneLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val target = ringtoneTargetContact
-        ringtoneTargetContact = null
+        val targetId = ringtoneTargetContactId
+        ringtoneTargetContactId = null
+        val target = targetId?.let { id -> latestAllContacts.firstOrNull { it.id == id } }
         if (result.resultCode == Activity.RESULT_OK && target != null) {
             val pickedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
@@ -273,6 +329,56 @@ fun PharosContactsApp(
     ) { uri ->
         if (uri != null) {
             viewModel.exportVCardToUri(uri)
+        }
+    }
+
+    val vCardExportedLabel = stringResource(R.string.vcard_exported)
+    val vCardExportFailedMsg = navLocalized(
+        "Не удалось экспортировать выбранные контакты",
+        "Failed to export selected contacts"
+    )
+    val noSelectedContactsMsg = navLocalized(
+        "Выберите контакты для экспорта",
+        "Select contacts to export"
+    )
+    val vaultPassphraseReenterMsg = navLocalized(
+        "Повторите ввод парольной фразы для сохранения или восстановления копии",
+        "Re-enter the passphrase to continue with the backup file"
+    )
+
+    val exportSelectedVCardLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/x-vcard")
+    ) { uri ->
+        val targetIds = pendingExportSelectedIds?.toSet() ?: latestSelectedIds
+        pendingExportSelectedIds = null
+        if (uri == null) {
+            pendingExportSelectedUri = null
+            return@rememberLauncherForActivityResult
+        }
+        val contactsToExport = latestAllContacts.filter { it.id in targetIds }
+        if (contactsToExport.isEmpty()) {
+            pendingExportSelectedUri = null
+            showNotice(noSelectedContactsMsg)
+            return@rememberLauncherForActivityResult
+        }
+        pendingExportSelectedUri = uri.toString()
+        val resolver = context.applicationContext.contentResolver
+        scope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        writeVCardSelectionToUri(resolver, uri, contactsToExport)
+                    }
+                }
+            } finally {
+                pendingExportSelectedUri = null
+            }
+            result.onSuccess { count ->
+                viewModel.clearSelection()
+                showNotice("$vCardExportedLabel ($count)")
+            }.onFailure { error ->
+                showNotice(error.message?.takeIf { it.isNotBlank() } ?: vCardExportFailedMsg)
+            }
         }
     }
 
@@ -297,6 +403,9 @@ fun PharosContactsApp(
             }
         } else {
             passphrase?.fill('\u0000')
+            if (uri != null) {
+                showNotice(vaultPassphraseReenterMsg)
+            }
         }
     }
 
@@ -313,6 +422,9 @@ fun PharosContactsApp(
             }
         } else {
             passphrase?.fill('\u0000')
+            if (uri != null) {
+                showNotice(vaultPassphraseReenterMsg)
+            }
         }
     }
 
@@ -324,13 +436,25 @@ fun PharosContactsApp(
         }
     }
 
+    val requestExportSelectedVcf = {
+        val ids = uiState.selectedIds.toLongArray()
+        if (ids.isEmpty()) {
+            showNotice(noSelectedContactsMsg)
+        } else {
+            pendingExportSelectedIds = ids
+            pendingExportSelectedUri = null
+            exportSelectedVCardLauncher.launch("pharos-contacts-selected.vcf")
+        }
+    }
+
     BackHandler(enabled = isEditorOpen) {
+        editingContactId = null
         editingContact = null
         editorPrefillContact = null
         isCreatingContact = false
     }
 
-    BackHandler(enabled = !isEditorOpen && detailContact != null && showQrForContact == null) {
+    BackHandler(enabled = !isEditorOpen && detailContact != null && showQrContactId == null && showQrForContact == null) {
         detailContactId = null
     }
 
@@ -350,14 +474,21 @@ fun PharosContactsApp(
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && showTrash
+            !showVaultBackup && showTransferHub
+    ) {
+        showTransferHub = false
+    }
+
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
+            !showVaultBackup && !showTransferHub && showTrash
     ) {
         showTrash = false
     }
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && !showTrash && showDuplicates
+            !showVaultBackup && !showTransferHub && !showTrash && showDuplicates
     ) {
         showDuplicates = false
     }
@@ -397,6 +528,7 @@ fun PharosContactsApp(
                 }
                 editorSessionKey += 1L
                 editorPrefillContact = prefill
+                editingContactId = null
                 editingContact = null
                 isCreatingContact = true
             }
@@ -449,14 +581,28 @@ fun PharosContactsApp(
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
     val writePermissionRequiredMsg = stringResource(R.string.permission_denied_retry_desc)
 
-    LaunchedEffect(uiState.pendingSnackbarMessage, uiState.canUndo) {
+    LaunchedEffect(uiState.pendingSnackbarMessage) {
         val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
-        val result = snackbarHostState.showSnackbar(
+        val latestUndo = latestUndoHistory.firstOrNull()
+        val hasNewUndoEntry = latestUndo != null && latestUndo.id != lastObservedUndoId
+        lastObservedUndoId = latestUndo?.id
+        hasUndoBaseline = true
+        val payload = SnackbarPayload(
             message = message,
-            actionLabel = if (uiState.canUndo) undoLabel else null,
+            isUndoable = isUndoableSnackbarMessage(
+                message = message,
+                canUndo = latestCanUndo,
+                latestUndoOperationType = latestUndo?.operationType,
+                hasNewUndoEntry = hasNewUndoEntry,
+                context = context
+            )
+        )
+        val result = snackbarHostState.showSnackbar(
+            message = payload.message,
+            actionLabel = if (payload.isUndoable) undoLabel else null,
             duration = SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed && uiState.canUndo) {
+        if (result == SnackbarResult.ActionPerformed && payload.isUndoable && latestCanUndo) {
             viewModel.undoLastAction()
         }
         viewModel.clearSnackbar()
@@ -499,6 +645,7 @@ fun PharosContactsApp(
         isEditorOpen ||
         showDuplicates ||
         showTrash ||
+        showTransferHub ||
         showVaultBackup ||
         showCloudSync ||
         showAuditLog
@@ -535,6 +682,7 @@ fun PharosContactsApp(
                             pendingOpenContactTarget = null
                             editorSessionKey += 1L
                             editorPrefillContact = null
+                            editingContactId = null
                             editingContact = null
                             isCreatingContact = true
                         },
@@ -600,7 +748,9 @@ fun PharosContactsApp(
                                     haptics.tick()
                                     viewModel.toggleFavorite(contact)
                                 },
-                                onRefresh = { viewModel.refreshContacts() }
+                                onRefresh = { viewModel.refreshContacts() },
+                                onOpenTransferHub = { showTransferHub = true },
+                                onExportSelectedVcf = requestExportSelectedVcf
                             )
                         }
                     }
@@ -670,6 +820,7 @@ fun PharosContactsApp(
                                 viewModel.loadSimContacts()
                             },
                             onOpenBackupSync = { showVaultBackup = true },
+                            onOpenTransferHub = { showTransferHub = true },
                             onOpenAuditLog = { showAuditLog = true },
                             onOpenSupportUrl = {
                                 if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
@@ -678,7 +829,7 @@ fun PharosContactsApp(
                                         SupportLinks.DONATION_URL,
                                         SupportLinks.DONATION_URL
                                     )
-                                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                                    showNotice(copiedMsg)
                                 }
                             },
                             onOpenAbout = { showAboutSheet = true },
@@ -708,6 +859,48 @@ fun PharosContactsApp(
                 onPurgeTrashItem = viewModel::purgeTrashItem,
                 onEmptyTrash = viewModel::emptyTrash,
                 onUndoLatest = viewModel::undoLastAction
+            )
+        }
+
+        if (showTransferHub) {
+            val offlineSyncDisabledMsg = navLocalized(
+                "Сетевая синхронизация отключена в офлайн-версии. Используйте локальные файлы.",
+                "Network sync is disabled in the offline edition. Use local backup files."
+            )
+            val syncStatusSummary = remember(syncSetupState, isOfflineFlavor) {
+                buildSyncStatusSummary(syncSetupState, isOfflineFlavor)
+            }
+            TransferHubScreen(
+                contactCount = uiState.allContacts.size,
+                isBusy = isBackupBusy || isSimLoading,
+                isOfflineEdition = isOfflineFlavor,
+                lastStatusMessage = backupStatusMessage,
+                syncStatusSummary = syncStatusSummary,
+                onBack = { showTransferHub = false },
+                onImportSim = {
+                    showSimImportSheet = true
+                    viewModel.loadSimContacts()
+                },
+                onImportVcf = {
+                    importVCardLauncher.launch(arrayOf("*/*"))
+                },
+                onExportVcf = {
+                    exportVCardLauncher.launch("pharos-contacts.vcf")
+                },
+                onExportVault = {
+                    pendingVaultDialogAction = VAULT_ACTION_EXPORT
+                },
+                onRestoreVault = {
+                    pendingVaultDialogAction = VAULT_ACTION_IMPORT
+                },
+                onOpenSyncSetup = {
+                    if (isOfflineFlavor) {
+                        showNotice(offlineSyncDisabledMsg)
+                    } else {
+                        viewModel.refreshSyncSetupState()
+                        showCloudSync = true
+                    }
+                }
             )
         }
 
@@ -802,6 +995,7 @@ fun PharosContactsApp(
                     editorSessionKey += 1L
                     editorPrefillContact = null
                     isCreatingContact = false
+                    editingContactId = detailContact.id
                     editingContact = detailContact
                 },
                 onCall = { phone -> ContactActionsHelper.dial(context, phone) },
@@ -811,10 +1005,13 @@ fun PharosContactsApp(
                 onOpenWebsite = { url -> ContactActionsHelper.openWebsite(context, url) },
                 onCopy = { label, value ->
                     ContactActionsHelper.copyToClipboard(context, label, value)
-                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                    showNotice(copiedMsg)
                 },
                 onToggleFavorite = { viewModel.toggleFavorite(detailContact) },
-                onShowQr = { showQrForContact = detailContact },
+                onShowQr = {
+                    showQrContactId = detailContact.id
+                    showQrForContact = detailContact
+                },
                 onShareVCard = {
                     val vCardText = runCatching {
                         String(VCardSerializer.serialize(listOf(detailContact)), Charsets.UTF_8)
@@ -826,17 +1023,17 @@ fun PharosContactsApp(
                 onShareText = { ContactActionsHelper.shareText(context, detailContact) },
                 onPinShortcut = {
                     if (ContactActionsHelper.pinContactShortcut(context, detailContact)) {
-                        scope.launch { snackbarHostState.showSnackbar(shortcutRequestedMsg) }
+                        showNotice(shortcutRequestedMsg)
                     }
                 },
                 onPickRingtone = {
-                    ringtoneTargetContact = detailContact
+                    ringtoneTargetContactId = detailContact.id
                     runCatching {
                         ringtoneLauncher.launch(
                             ContactActionsHelper.createRingtonePickerIntent(detailContact.ringtoneUri)
                         )
                     }.onFailure {
-                        ringtoneTargetContact = null
+                        ringtoneTargetContactId = null
                     }
                 },
                 onToggleBlock = { viewModel.toggleBlockContact(detailContact) },
@@ -847,18 +1044,23 @@ fun PharosContactsApp(
             )
         }
 
-        if (isEditorOpen) {
-            val activeEditorContact = if (isCreatingContact) editorPrefillContact else editingContact
+        if (isEditorOpen && (isCreatingContact || activeEditingContact != null)) {
+            val activeEditorContact = if (isCreatingContact) editorPrefillContact else activeEditingContact
+            val availableGroups = remember(uiState.groups) {
+                uiState.groups.map { it.title.trim() }.filter(String::isNotEmpty).distinct().sorted()
+            }
             key(editorSessionKey) {
                 ContactEditorScreen(
                     initialContact = activeEditorContact,
                     sessionKey = editorSessionKey,
+                    availableGroups = availableGroups,
                     canWriteContacts = canWriteContacts,
                     onRequestWritePermission = {
-                        scope.launch { snackbarHostState.showSnackbar(writePermissionRequiredMsg) }
+                        showNotice(writePermissionRequiredMsg)
                         permissionLauncher.launch(arrayOf(Manifest.permission.WRITE_CONTACTS))
                     },
                     onSave = { contact, photoBytes, removePhoto ->
+                        editingContactId = null
                         editingContact = null
                         editorPrefillContact = null
                         isCreatingContact = false
@@ -875,6 +1077,7 @@ fun PharosContactsApp(
                         }
                     },
                     onCancel = {
+                        editingContactId = null
                         editingContact = null
                         editorPrefillContact = null
                         isCreatingContact = false
@@ -938,6 +1141,8 @@ fun PharosContactsApp(
 
     val activeQrContact = showQrForContact?.let { current ->
         uiState.allContacts.firstOrNull { it.id == current.id } ?: current
+    } ?: showQrContactId?.let { targetId ->
+        uiState.allContacts.firstOrNull { it.id == targetId }
     }
     if (activeQrContact != null) {
         val qrPayload = remember(activeQrContact) {
@@ -945,7 +1150,10 @@ fun PharosContactsApp(
         }
         val qrName = activeQrContact.displayName.ifBlank { unnamedLabel }
         ModalBottomSheet(
-            onDismissRequest = { showQrForContact = null },
+            onDismissRequest = {
+                showQrContactId = null
+                showQrForContact = null
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -954,19 +1162,41 @@ fun PharosContactsApp(
                 vCardPayload = qrPayload,
                 onCopyVCard = {
                     ContactActionsHelper.copyToClipboard(context, qrName, qrPayload)
-                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                    showNotice(copiedMsg)
                 },
                 onShareQrImage = { bitmap ->
                     ContactActionsHelper.shareQrBitmap(context, qrName, bitmap)
+                    showQrContactId = null
                     showQrForContact = null
                 },
-                onDismiss = { showQrForContact = null }
+                onDismiss = {
+                    showQrContactId = null
+                    showQrForContact = null
+                }
             )
         }
     }
 
     if (showWebDavDialog) {
-        val webDavUnavailableMessage = stringResource(R.string.sync_failed)
+        val webDavTestStatus = if (isOfflineFlavor) {
+            navLocalized(
+                "WebDAV отключён в офлайн-версии. Используйте локальные файлы .phvault или .vcf.",
+                "WebDAV is disabled in the offline edition. Use local .phvault or .vcf files instead."
+            )
+        } else {
+            navLocalized(
+                "Прямая проверка WebDAV ещё не подключена в этой сборке. Для синхронизации используйте выбранную папку (SAF) или локальные копии .phvault.",
+                "Direct WebDAV connection testing is not wired in this build yet. Use a selected sync folder (SAF) or local .phvault backups for now."
+            )
+        }
+        val webDavSaveStatus = if (isOfflineFlavor) {
+            webDavTestStatus
+        } else {
+            navLocalized(
+                "Сохранение профиля WebDAV ещё не подключено в этой сборке. Для синхронизации используйте выбранную папку (SAF).",
+                "Saving WebDAV profiles is not wired in this build yet. Use a selected sync folder (SAF) for now."
+            )
+        }
         WebDavDialog(
             testState = webDavTestState,
             onDismiss = {
@@ -974,10 +1204,33 @@ fun PharosContactsApp(
                 webDavTestState = WebDavTestState.Idle
             },
             onTestConnection = { _ ->
-                webDavTestState = WebDavTestState.Error(webDavUnavailableMessage)
+                webDavTestState = WebDavTestState.Error(webDavTestStatus)
             },
             onSave = { _ ->
-                webDavTestState = WebDavTestState.Error(webDavUnavailableMessage)
+                webDavTestState = WebDavTestState.Error(webDavSaveStatus)
+            }
+        )
+    }
+
+    val vaultAction = pendingVaultDialogAction
+    if (vaultAction == VAULT_ACTION_EXPORT || vaultAction == VAULT_ACTION_IMPORT) {
+        val isExport = vaultAction == VAULT_ACTION_EXPORT
+        TransferVaultPassphraseDialog(
+            isExport = isExport,
+            onDismiss = { pendingVaultDialogAction = null },
+            onConfirm = { passphrase ->
+                pendingVaultDialogAction = null
+                if (isExport) {
+                    pendingVaultExportPassphrase?.fill('\u0000')
+                    pendingVaultExportPassphrase = passphrase.copyOf()
+                    passphrase.fill('\u0000')
+                    exportVaultLauncher.launch("pharos-contacts.phvault")
+                } else {
+                    pendingVaultImportPassphrase?.fill('\u0000')
+                    pendingVaultImportPassphrase = passphrase.copyOf()
+                    passphrase.fill('\u0000')
+                    importVaultLauncher.launch(arrayOf("*/*"))
+                }
             }
         )
     }
@@ -1028,12 +1281,12 @@ fun PharosContactsApp(
                 onOpenUrl = { url ->
                     if (!openExternalUrl(context, url)) {
                         ContactActionsHelper.copyToClipboard(context, url, url)
-                        scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                        showNotice(copiedMsg)
                     }
                 },
                 onCopyText = { label, text ->
                     ContactActionsHelper.copyToClipboard(context, label, text)
-                    scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                    showNotice(copiedMsg)
                 }
             )
         }
@@ -1161,7 +1414,7 @@ private fun SyncPassphrasePromptDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = stringResource(R.string.vault_dialog_import_title),
+                text = navLocalized("Парольная фраза синхронизации", "Sync passphrase"),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -1169,7 +1422,10 @@ private fun SyncPassphrasePromptDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
-                    text = stringResource(R.string.vault_dialog_import_desc),
+                    text = navLocalized(
+                        "Введите парольную фразу для шифрования и расшифровки файла синхронизации в выбранной папке.",
+                        "Enter the passphrase used to encrypt and decrypt the sync file in the selected folder."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1224,7 +1480,7 @@ private fun SyncPassphrasePromptDialog(
                 }
             ) {
                 Text(
-                    text = stringResource(R.string.vault_dialog_export_action),
+                    text = navLocalized("Синхронизировать", "Sync"),
                     color = PharosTheme.colors.accentInk
                 )
             }
@@ -1240,6 +1496,239 @@ private fun SyncPassphrasePromptDialog(
             }
         }
     )
+}
+
+@Composable
+private fun TransferVaultPassphraseDialog(
+    isExport: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
+) {
+    var passphraseText by remember(isExport) { mutableStateOf("") }
+    var confirmText by remember(isExport) { mutableStateOf("") }
+    var visible by remember(isExport) { mutableStateOf(false) }
+    var errorText by remember(isExport) { mutableStateOf<String?>(null) }
+
+    val minLength = ContactsSyncController.MIN_PASSPHRASE_LENGTH
+    val minLengthError = stringResource(R.string.vault_passphrase_error_min_length, minLength)
+    val mismatchError = stringResource(R.string.vault_passphrase_error_mismatch)
+    val emptyError = stringResource(R.string.vault_passphrase_error_empty)
+
+    DisposableEffect(isExport) {
+        onDispose {
+            passphraseText = ""
+            confirmText = ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            passphraseText = ""
+            confirmText = ""
+            onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = stringResource(
+                    if (isExport) R.string.vault_dialog_export_title else R.string.vault_dialog_import_title
+                ),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                Text(
+                    text = if (isExport) {
+                        stringResource(R.string.vault_dialog_export_desc, minLength)
+                    } else {
+                        stringResource(R.string.vault_dialog_import_desc)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphraseText,
+                    onValueChange = { updated ->
+                        passphraseText = updated
+                        errorText = null
+                    },
+                    label = { Text(stringResource(R.string.vault_passphrase_label)) },
+                    singleLine = true,
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = if (isExport) ImeAction.Next else ImeAction.Done
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = stringResource(
+                                    if (visible) R.string.vault_passphrase_hide else R.string.vault_passphrase_show
+                                )
+                            )
+                        }
+                    },
+                    isError = errorText != null && !isExport,
+                    supportingText = if (errorText != null && !isExport) {
+                        { Text(errorText.orEmpty()) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isExport) {
+                    OutlinedTextField(
+                        value = confirmText,
+                        onValueChange = { updated ->
+                            confirmText = updated
+                            errorText = null
+                        },
+                        label = { Text(stringResource(R.string.vault_passphrase_confirm_label)) },
+                        singleLine = true,
+                        visualTransformation = if (visible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done
+                        ),
+                        isError = errorText != null,
+                        supportingText = if (errorText != null) {
+                            { Text(errorText.orEmpty()) }
+                        } else {
+                            { Text(stringResource(R.string.vault_passphrase_min_hint, minLength)) }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val validationError = when {
+                        passphraseText.isEmpty() -> emptyError
+                        isExport && passphraseText.length < minLength -> minLengthError
+                        isExport && passphraseText != confirmText -> mismatchError
+                        else -> null
+                    }
+                    if (validationError != null) {
+                        errorText = validationError
+                        return@TextButton
+                    }
+                    val chars = passphraseText.toCharArray()
+                    passphraseText = ""
+                    confirmText = ""
+                    onConfirm(chars)
+                }
+            ) {
+                Text(
+                    text = stringResource(
+                        if (isExport) R.string.vault_dialog_export_action else R.string.vault_dialog_import_action
+                    ),
+                    color = PharosTheme.colors.accentInk
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphraseText = ""
+                    confirmText = ""
+                    onDismiss()
+                }
+            ) {
+                Text(text = stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+private fun isUndoableSnackbarMessage(
+    message: String,
+    canUndo: Boolean,
+    latestUndoOperationType: String?,
+    hasNewUndoEntry: Boolean,
+    context: Context
+): Boolean {
+    if (!canUndo) return false
+    val normalized = message.trim()
+    if (normalized == context.getString(R.string.contact_saved)) {
+        return hasNewUndoEntry && latestUndoOperationType == UNDO_OP_EDIT
+    }
+    val undoableExact = setOf(
+        context.getString(R.string.contact_deleted),
+        context.getString(R.string.hygiene_applied),
+        context.getString(R.string.duplicates_merged),
+        "Добавлено в избранное",
+        "Убрано из избранного",
+        "Added to favorites",
+        "Removed from favorites"
+    )
+    if (normalized in undoableExact) return true
+    val undoablePrefixes = listOf(
+        "В избранное:",
+        "Убрано из избранного:",
+        "Added to favorites:",
+        "Removed from favorites:",
+        "Перемещено в корзину:",
+        "Moved to trash:"
+    )
+    return undoablePrefixes.any { normalized.startsWith(it) }
+}
+
+private fun buildSyncStatusSummary(
+    state: SyncSetupUiState,
+    isOfflineFlavor: Boolean
+): String {
+    if (isOfflineFlavor) {
+        return navLocalized("Отключена в офлайн-версии", "Disabled in offline edition")
+    }
+    val strings = SyncStrings.defaultFor()
+    val provider = state.activeProvider
+    if (!state.isConfigured || provider == null) {
+        return navLocalized("Не настроена", "Not configured")
+    }
+    val stateLabel = when (state.status.state) {
+        SyncState.UNCONFIGURED -> strings.statusDisabled
+        SyncState.IDLE -> strings.statusIdle
+        SyncState.SYNCING -> strings.statusSyncing
+        SyncState.SUCCEEDED -> strings.statusSynced
+        SyncState.OFFLINE -> strings.statusOffline
+        SyncState.FAILED -> strings.statusError
+    }
+    return "${strings.providerTitle(provider)} · $stateLabel"
+}
+
+private fun writeVCardSelectionToUri(
+    resolver: ContentResolver,
+    uri: Uri,
+    contacts: List<ContactRecord>
+): Int {
+    val bytes = VCardSerializer.serialize(contacts)
+    val outputStream = try {
+        resolver.openOutputStream(uri, "wt")
+    } catch (_: IllegalArgumentException) {
+        resolver.openOutputStream(uri, "w")
+    } catch (_: UnsupportedOperationException) {
+        resolver.openOutputStream(uri, "w")
+    } ?: throw IOException("Unable to open destination file")
+    outputStream.use { stream ->
+        stream.write(bytes)
+        stream.flush()
+    }
+    return contacts.size
 }
 
 private fun hasWriteContactsPermission(context: Context): Boolean =

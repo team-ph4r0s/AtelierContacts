@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -85,12 +85,14 @@ fun TrashAndUndoScreen(
 ) {
     val haptics = rememberPharosHaptics()
     var showEmptyDialog by remember { mutableStateOf(false) }
+    var pendingPurgeItem by remember { mutableStateOf<TrashedContactEntity?>(null) }
 
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
     val restoreLabel = stringResource(R.string.trash_restore)
     val deleteForeverDescription = stringResource(R.string.trash_delete_forever)
 
     val locale = remember { Locale.getDefault() }
+    val isRussian = locale.language.equals("ru", ignoreCase = true)
     val today = remember { LocalDate.now() }
     val timeFormatter = remember(locale) { DateTimeFormatter.ofPattern(TIME_PATTERN, locale) }
 
@@ -154,8 +156,8 @@ fun TrashAndUndoScreen(
                                 onRestoreTrash(item.trashId)
                             },
                             onPurge = {
-                                haptics.warning()
-                                onPurgeTrashItem(item.trashId)
+                                haptics.tick()
+                                pendingPurgeItem = item
                             }
                         )
                         if (index < trashedItems.lastIndex) {
@@ -218,6 +220,41 @@ fun TrashAndUndoScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEmptyDialog = false }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    val itemToPurge = pendingPurgeItem
+    if (itemToPurge != null) {
+        val targetName = itemToPurge.displayName.trim().ifBlank { unnamedLabel }
+        val purgeTitle = if (isRussian) "Удалить навсегда?" else "Delete permanently?"
+        val purgeMessage = if (isRussian) {
+            "«$targetName» будет удалён безвозвратно. Это действие нельзя отменить."
+        } else {
+            "\"$targetName\" will be permanently removed. This action cannot be undone."
+        }
+        AlertDialog(
+            onDismissRequest = { pendingPurgeItem = null },
+            title = { Text(text = purgeTitle) },
+            text = { Text(text = purgeMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingPurgeItem = null
+                        haptics.warning()
+                        onPurgeTrashItem(itemToPurge.trashId)
+                    }
+                ) {
+                    Text(
+                        text = stringResource(R.string.trash_delete_forever),
+                        color = PharosTheme.colors.danger
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPurgeItem = null }) {
                     Text(text = stringResource(R.string.action_cancel))
                 }
             }
@@ -353,7 +390,7 @@ private fun resolveUndoDescriptor(operationType: String): UndoOperationDescripto
         )
         "merge" -> UndoOperationDescriptor(
             labelRes = R.string.undo_op_merge,
-            icon = Icons.Rounded.MergeType,
+            icon = Icons.AutoMirrored.Rounded.MergeType,
             iconTint = PharosTheme.colors.accentInk
         )
         "cleanup" -> UndoOperationDescriptor(

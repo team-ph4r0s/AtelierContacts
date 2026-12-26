@@ -60,6 +60,7 @@ private val BirthdayDividerIndent = PharosSpacing.md + BirthdayAvatarSize + RowS
 private val SyncIconSize = 22.dp
 private val ChevronSize = 20.dp
 private val ActionIconSize = 20.dp
+private const val MAX_PLAUSIBLE_AGE_YEARS = 120
 
 @Composable
 fun BirthdaysScreen(
@@ -154,6 +155,7 @@ fun BirthdaysScreen(
                     items.forEachIndexed { index, item ->
                         UpcomingBirthdayRow(
                             item = item,
+                            today = today,
                             dateFormatter = dateFormatter,
                             unnamedLabel = unnamedLabel,
                             onContactClick = { onContactClick(item.contact) },
@@ -179,6 +181,7 @@ fun BirthdaysScreen(
 @Composable
 private fun UpcomingBirthdayRow(
     item: UpcomingBirthday,
+    today: LocalDate,
     dateFormatter: DateTimeFormatter,
     unnamedLabel: String,
     onContactClick: () -> Unit,
@@ -186,14 +189,18 @@ private fun UpcomingBirthdayRow(
     onSmsClick: (String) -> Unit
 ) {
     val displayName = item.contact.displayName.trim().ifBlank { unnamedLabel }
+    val photo = rememberContactPhotoBitmap(item.contact.photoUri)
     val primaryPhone = remember(item.contact.phoneEntries, item.contact.phones) {
         resolvePrimaryPhone(item.contact)
     }
     val formattedDate = remember(item.nextDate, dateFormatter) {
         dateFormatter.format(item.nextDate)
     }
-    val subtitle = if (item.birthYear != null && item.turningAge != null) {
-        "$formattedDate · ${stringResource(R.string.birthdays_turning_age, item.turningAge)}"
+    val validTurningAge = remember(item.birthYear, item.month, item.day, item.nextDate, today) {
+        resolveValidTurningAge(item, today)
+    }
+    val subtitle = if (validTurningAge != null) {
+        "$formattedDate · ${stringResource(R.string.birthdays_turning_age, validTurningAge)}"
     } else {
         formattedDate
     }
@@ -216,6 +223,7 @@ private fun UpcomingBirthdayRow(
         PharosAvatar(
             name = displayName,
             size = BirthdayAvatarSize,
+            photo = photo,
             isStarred = item.contact.favorite
         )
 
@@ -291,6 +299,16 @@ private fun formatDaysUntil(daysUntil: Int): String = when (daysUntil) {
     0 -> stringResource(R.string.birthdays_bucket_today)
     1 -> stringResource(R.string.birthdays_tomorrow)
     else -> stringResource(R.string.birthdays_in_days, daysUntil)
+}
+
+private fun resolveValidTurningAge(item: UpcomingBirthday, today: LocalDate): Int? {
+    val birthYear = item.birthYear ?: return null
+    val birthDate = runCatching {
+        BirthdaysHelper.resolveDateInYear(item.month, item.day, birthYear)
+    }.getOrNull() ?: return null
+    if (birthDate.isAfter(today)) return null
+    val age = item.nextDate.year - birthYear
+    return age.takeIf { it in 1..MAX_PLAUSIBLE_AGE_YEARS }
 }
 
 private fun resolvePrimaryPhone(contact: ContactRecord): String? {

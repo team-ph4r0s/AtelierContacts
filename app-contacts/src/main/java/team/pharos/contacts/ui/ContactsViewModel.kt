@@ -37,6 +37,7 @@ import team.pharos.common.KeyedActionGuard
 import team.pharos.common.NameAndNoteNormalizer
 import team.pharos.common.PhoneEntry
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.R
 import team.pharos.contacts.core.VCardParser
@@ -61,7 +62,10 @@ import team.pharos.sync.ui.SyncSetupUiState
 
 class ContactsViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ContactsRepository(application.contentResolver)
-    private val writeManager = ContactsSystemWriteManager(application.contentResolver)
+    private val writeManager = ContactsSystemWriteManager(
+        resolver = application.contentResolver,
+        context = application
+    )
     private val database = PharosContactsDatabase.getInstance(application)
     private val dao = database.contactsDao()
     private val undoRepository = ContactUndoRepository(dao)
@@ -209,6 +213,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         val attentionIds = contacts.asSequence()
                             .filter(ContactsSearchFilter::needsAttention)
                             .mapTo(HashSet(), ContactRecord::id)
+                        val hygieneAttentionCount = contacts.count(::needsHygieneAttention)
                         val duplicateClusters = DuplicateDetector.findClusters(contacts)
                         val favoritesCount = contacts.count(ContactRecord::favorite)
                         val birthdayCount = contacts.count { !it.birthday.isNullOrBlank() }
@@ -223,6 +228,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         )
                         ComputedContacts(
                             attentionIds = attentionIds,
+                            hygieneAttentionCount = hygieneAttentionCount,
                             duplicateClusters = duplicateClusters,
                             favoritesCount = favoritesCount,
                             birthdayCount = birthdayCount,
@@ -257,6 +263,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             visibleCount = computed.sections.sumOf { it.items.size },
                             favoritesCount = computed.favoritesCount,
                             needsAttentionCount = computed.attentionIds.size,
+                            hygieneAttentionCount = computed.hygieneAttentionCount,
                             duplicateClusterCount = computed.duplicateClusters.size,
                             birthdayCount = computed.birthdayCount,
                             selectedIds = nextSelected,
@@ -411,12 +418,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         } else {
                             localized("Убрано из избранного", "Removed from favorites")
                         }
-                        _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                        postSnackbar(message, isUndoable = true)
                         refreshContacts()
                     }
 
                     is WriteResult.Failure -> {
-                        _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                        postSnackbar(result.message, isUndoable = false)
                     }
                 }
             }
@@ -460,7 +467,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             } else {
                 localized("Изменений нет", "No changes applied")
             }
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+            postSnackbar(message, isUndoable = succeededOriginals.isNotEmpty())
             if (succeededOriginals.isNotEmpty()) {
                 refreshContacts()
             }
@@ -502,7 +509,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     localized("Не удалось удалить контакты", "Failed to delete contacts")
                 }
-                _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                postSnackbar(message, isUndoable = deleted.isNotEmpty())
                 if (deleted.isNotEmpty()) {
                     refreshContacts()
                 }
@@ -571,12 +578,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 when (result) {
                     is WriteResult.Success -> {
                         val savedMsg = getApplication<Application>().getString(R.string.contact_saved)
-                        _uiState.update { it.copy(pendingSnackbarMessage = savedMsg) }
+                        postSnackbar(savedMsg, isUndoable = originalSnapshot != null)
                         refreshContacts()
                     }
 
                     is WriteResult.Failure -> {
-                        _uiState.update { it.copy(pendingSnackbarMessage = result.message) }
+                        postSnackbar(result.message, isUndoable = false)
                     }
                 }
             }
@@ -604,7 +611,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     localized("Не удалось удалить контакт", "Failed to delete contact")
                 }
-                _uiState.update { it.copy(pendingSnackbarMessage = message) }
+                postSnackbar(message, isUndoable = deleted)
                 if (deleted) {
                     refreshContacts()
                 }
@@ -641,7 +648,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             }
             val messageRes = if (nowBlocked) R.string.contact_blocked else R.string.contact_unblocked
             val message = getApplication<Application>().getString(messageRes)
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+            postSnackbar(message, isUndoable = false)
         }
     }
 
@@ -656,7 +663,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             } else {
                 localized("Не удалось обновить мелодию", "Failed to update ringtone")
             }
-            _uiState.update { it.copy(pendingSnackbarMessage = message) }
+            postSnackbar(message, isUndoable = false)
             if (updated) {
                 refreshContacts()
             }
@@ -666,47 +673,54 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     fun undoLastAction() {
         viewModelScope.launch {
             undoGuard.runOrSkip {
-                val outcome = runCatchingCancellable {
+                var restoredCount = 0
+                var totalCount = 0
+                val undoResult = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
-                        val entry = undoRepository.popLatestUndo() ?: return@withContext null
-                        val (operationType, contacts) = entry
-                        val remainingTrash = if (operationType == UNDO_DELETE) {
-                            dao.getTrash().toMutableList()
-                        } else {
-                            mutableListOf()
-                        }
-                        var restoredCount = 0
-                        for (contact in contacts) {
-                            val result = when (operationType) {
-                                UNDO_DELETE -> writeManager.createContact(contact)
-                                UNDO_MERGE -> {
-                                    val updated = writeManager.updateContactResult(contact)
-                                    if (updated is WriteResult.Success) updated else writeManager.createContact(contact)
-                                }
-                                else -> writeManager.updateContactResult(contact)
+                        undoRepository.popLatestUndo { operationType, contacts ->
+                            totalCount = contacts.size
+                            val remainingTrash = if (operationType == UNDO_DELETE) {
+                                dao.getTrash().toMutableList()
+                            } else {
+                                mutableListOf()
                             }
-                            if (result is WriteResult.Success) {
-                                restoredCount++
-                                if (operationType == UNDO_DELETE && remainingTrash.isNotEmpty()) {
-                                    val matchIndex = remainingTrash.indexOfFirst { row ->
-                                        contact.id > 0L && row.originalContactId == contact.id
-                                    }.takeIf { it >= 0 }
-                                        ?: remainingTrash.indexOfFirst { row ->
-                                            contact.id <= 0L && row.displayName == contact.displayName
+                            var succeeded = 0
+                            for (contact in contacts) {
+                                val result = when (operationType) {
+                                    UNDO_DELETE -> writeManager.createContact(contact)
+                                    UNDO_MERGE -> {
+                                        val updated = writeManager.updateContactResult(contact)
+                                        if (updated is WriteResult.Success) updated else writeManager.createContact(contact)
+                                    }
+                                    else -> writeManager.updateContactResult(contact)
+                                }
+                                if (result is WriteResult.Success) {
+                                    succeeded++
+                                    if (operationType == UNDO_DELETE && remainingTrash.isNotEmpty()) {
+                                        val matchIndex = remainingTrash.indexOfFirst { row ->
+                                            contact.id > 0L && row.originalContactId == contact.id
+                                        }.takeIf { it >= 0 }
+                                            ?: remainingTrash.indexOfFirst { row ->
+                                                contact.id <= 0L && row.displayName == contact.displayName
+                                            }
+                                        if (matchIndex >= 0) {
+                                            val matched = remainingTrash.removeAt(matchIndex)
+                                            dao.deleteTrashedContact(matched.trashId)
                                         }
-                                    if (matchIndex >= 0) {
-                                        val matched = remainingTrash.removeAt(matchIndex)
-                                        dao.deleteTrashedContact(matched.trashId)
                                     }
                                 }
                             }
+                            restoredCount = succeeded
+                            succeeded > 0
                         }
-                        restoredCount to contacts.size
                     }
-                }.getOrNull() ?: return@runOrSkip
+                }.getOrElse { error -> Result.failure(error) }
 
-                val (restoredCount, totalCount) = outcome
-                val message = if (restoredCount > 0) {
+                if (undoResult.isFailure && undoResult.exceptionOrNull() is NoSuchElementException) {
+                    return@runOrSkip
+                }
+
+                val message = if (undoResult.isSuccess && restoredCount > 0) {
                     localized(
                         "Отменено изменений: $restoredCount из $totalCount",
                         "Undone: $restoredCount of $totalCount"
@@ -714,8 +728,8 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     localized("Не удалось отменить действие", "Failed to undo action")
                 }
-                _uiState.update { it.copy(pendingSnackbarMessage = message) }
-                if (restoredCount > 0) {
+                postSnackbar(message, isUndoable = false)
+                if (undoResult.isSuccess && restoredCount > 0) {
                     refreshContacts()
                 }
             }
@@ -750,7 +764,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 originals
             }
             if (appliedOriginals.isNotEmpty()) {
-                postSnackbar(getStringRes(R.string.hygiene_applied))
+                postSnackbar(getStringRes(R.string.hygiene_applied), isUndoable = true)
                 refreshContacts()
             } else {
                 postSnackbar(localized("Изменений нет", "No changes applied"))
@@ -793,7 +807,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 originals
             }
             if (appliedOriginals.isNotEmpty()) {
-                postSnackbar(getStringRes(R.string.hygiene_applied))
+                postSnackbar(getStringRes(R.string.hygiene_applied), isUndoable = true)
                 refreshContacts()
             } else {
                 postSnackbar(localized("Изменений нет", "No changes applied"))
@@ -835,7 +849,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 }
                 when (outcome) {
                     is WriteResult.Success -> {
-                        postSnackbar(getStringRes(R.string.duplicates_merged))
+                        postSnackbar(getStringRes(R.string.duplicates_merged), isUndoable = true)
                         refreshContacts()
                     }
 
@@ -852,15 +866,32 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             restoreTrashGuard.runOrSkip(trashId) {
                 val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
-                        val snapshot = undoRepository.restoreFromTrash(trashId)
-                            ?: return@withContext WriteResult.Failure(
-                                localized("Запись в корзине не найдена", "Trash item not found")
-                            )
-                        val writeResult = writeManager.createContact(snapshot)
-                        if (writeResult is WriteResult.Failure) {
-                            undoRepository.moveToTrash(snapshot)
+                        var writeOutcome: WriteResult? = null
+                        val restoreResult = undoRepository.restoreFromTrash(trashId) { snapshot ->
+                            val writeResult = writeManager.createContact(snapshot)
+                            writeOutcome = writeResult
+                            writeResult is WriteResult.Success
                         }
-                        writeResult
+                        restoreResult.fold(
+                            onSuccess = {
+                                writeOutcome ?: WriteResult.Success()
+                            },
+                            onFailure = { error ->
+                                writeOutcome as? WriteResult.Failure ?: WriteResult.Failure(
+                                    message = when (error) {
+                                        is NoSuchElementException -> localized(
+                                            "Запись в корзине не найдена",
+                                            "Trash item not found"
+                                        )
+                                        else -> error.message ?: localized(
+                                            "Не удалось восстановить контакт",
+                                            "Failed to restore contact"
+                                        )
+                                    },
+                                    cause = error
+                                )
+                            }
+                        )
                     }
                 }.getOrElse { error ->
                     WriteResult.Failure(
@@ -870,12 +901,12 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 }
                 when (result) {
                     is WriteResult.Success -> {
-                        postSnackbar(getStringRes(R.string.trash_restored))
+                        postSnackbar(getStringRes(R.string.trash_restored), isUndoable = false)
                         refreshContacts()
                     }
 
                     is WriteResult.Failure -> {
-                        postSnackbar(result.message)
+                        postSnackbar(result.message, isUndoable = false)
                     }
                 }
             }
@@ -900,25 +931,41 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun exportVCardToUri(uri: Uri) {
-        val contactsSnapshot = _uiState.value.allContacts
+        exportContactsToVcf(
+            uri = uri,
+            contactsSnapshot = _uiState.value.allContacts,
+            clearSelectionOnSuccess = false
+        )
+    }
+
+    fun exportSelectedContactsToVcf(uri: Uri) {
+        val state = _uiState.value
+        val selectedContacts = state.allContacts.filter { it.id in state.selectedIds }
+        if (selectedContacts.isEmpty()) {
+            postSnackbar(localized("Нет выбранных контактов", "No contacts selected"))
+            return
+        }
+        exportContactsToVcf(
+            uri = uri,
+            contactsSnapshot = selectedContacts,
+            clearSelectionOnSuccess = true
+        )
+    }
+
+    private fun exportContactsToVcf(
+        uri: Uri,
+        contactsSnapshot: List<ContactRecord>,
+        clearSelectionOnSuccess: Boolean
+    ) {
         viewModelScope.launch {
             backupGuard.runOrSkip {
                 _isBackupBusy.value = true
                 val result = try {
                     runCatchingCancellable {
                         withContext(Dispatchers.IO) {
-                            val bytes = VCardSerializer.serialize(contactsSnapshot)
                             val resolver = getApplication<Application>().contentResolver
-                            val outputStream = try {
-                                resolver.openOutputStream(uri, "wt")
-                            } catch (_: IllegalArgumentException) {
-                                resolver.openOutputStream(uri, "w")
-                            } catch (_: UnsupportedOperationException) {
-                                resolver.openOutputStream(uri, "w")
-                            } ?: throw IOException("Unable to open destination file")
-                            outputStream.use { stream ->
-                                stream.write(bytes)
-                                stream.flush()
+                            SafFileHelper.writeBytesAfterPrepare(resolver, uri) {
+                                VCardSerializer.serialize(contactsSnapshot)
                             }
                             contactsSnapshot.size
                         }
@@ -927,6 +974,9 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     _isBackupBusy.value = false
                 }
                 result.onSuccess {
+                    if (clearSelectionOnSuccess) {
+                        clearSelection()
+                    }
                     val message = getStringRes(R.string.vcard_exported)
                     _backupStatusMessage.value = message
                     postSnackbar(message)
@@ -1274,8 +1324,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             birthdaySyncGuard.runOrSkip {
                 val syncedCount = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
-                        BirthdayCalendarSyncManager(getApplication<Application>().contentResolver)
-                            .syncAllBirthdays(contactsSnapshot, year)
+                        BirthdayCalendarSyncManager(
+                            resolver = getApplication<Application>().contentResolver,
+                            context = getApplication<Application>()
+                        ).syncAllBirthdays(contactsSnapshot, year)
                     }
                 }.getOrDefault(0)
                 val message = if (syncedCount > 0) {
@@ -1311,7 +1363,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearSnackbar() {
-        _uiState.update { it.copy(pendingSnackbarMessage = null) }
+        _uiState.update { it.copy(pendingSnackbarMessage = null, snackbarIsUndoable = false) }
     }
 
     private fun recomputeSectionsAsync() {
@@ -1421,8 +1473,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 continue
             }
             val existing = existingById[merged.id]
-            val matchesExistingIdentity = existing != null && contactsShareIdentity(existing, merged)
-            if (matchesExistingIdentity && existing != null) {
+            if (existing != null && contactsShareIdentity(existing, merged)) {
                 if (!hasSyncedFieldsChanged(existing, merged)) {
                     continue
                 }
@@ -1491,6 +1542,24 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         if (existing.favorite != merged.favorite) return true
         if (existing.addresses != merged.addresses) return true
         return existing.websites != merged.websites
+    }
+
+    private fun needsHygieneAttention(contact: ContactRecord): Boolean {
+        val hasPhoneFix = contact.effectivePhones().any { entry ->
+            val raw = entry.number
+            if (raw.isBlank()) return@any false
+            val normalized = PhoneNormalizer.normalize(raw) ?: return@any false
+            normalized != raw
+        }
+        if (hasPhoneFix) return true
+
+        val rawName = contact.displayName
+        if (rawName.isNotBlank() && NameAndNoteNormalizer.suggest(rawName).score > 0) {
+            return true
+        }
+
+        return contact.effectivePhones().none { it.number.isNotBlank() } &&
+            contact.effectiveEmails().none { it.address.isNotBlank() }
     }
 
     private fun isContactEmpty(contact: ContactRecord): Boolean =
@@ -1566,17 +1635,22 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         while (true) {
             val read = stream.read(buffer)
             if (read < 0) break
-            total += read
-            if (total > MAX_VCARD_BYTES) {
+            if (read > VCardParser.MAX_VCARD_BYTES - total) {
                 throw IOException("vCard file exceeds maximum allowed size")
             }
+            total += read
             output.write(buffer, 0, read)
         }
         return output.toByteArray()
     }
 
-    private fun postSnackbar(message: String) {
-        _uiState.update { it.copy(pendingSnackbarMessage = message) }
+    private fun postSnackbar(message: String, isUndoable: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                pendingSnackbarMessage = message,
+                snackbarIsUndoable = isUndoable
+            )
+        }
     }
 
     private fun getStringRes(resId: Int): String =
@@ -1594,6 +1668,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     private data class ComputedContacts(
         val attentionIds: Set<Long>,
+        val hygieneAttentionCount: Int,
         val duplicateClusters: List<DuplicateCluster>,
         val favoritesCount: Int,
         val birthdayCount: Int,
@@ -1607,7 +1682,6 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         const val UNDO_MERGE = "merge"
         const val UNDO_CLEANUP = "cleanup"
         const val NEW_CONTACT_GUARD_KEY = -1L
-        const val MAX_VCARD_BYTES = 4 * 1024 * 1024
         const val IO_BUFFER_BYTES = 8 * 1024
         const val CONTACTS_PREFS_NAME = "pharos_contacts_prefs"
         const val KEY_SORT_BY_LAST_NAME = "sort_by_last_name"

@@ -2,6 +2,7 @@ package team.pharos.contacts.ui
 
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +34,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +57,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.contacts.R
 import team.pharos.contacts.qr.QrCodeEncoder
 import team.pharos.contacts.qr.QrMatrix
@@ -58,6 +70,7 @@ import team.pharos.design.tokens.PharosSpacing
 
 private const val DEFAULT_QUIET_ZONE_MODULES = 4
 private const val DEFAULT_BITMAP_MODULE_PX = 12
+private const val SHARE_DEBOUNCE_MS = 1000L
 private val QrCardMaxWidth = 280.dp
 private val QrCardBorderWidth = 1.dp
 private val FallbackIconSize = 48.dp
@@ -116,6 +129,25 @@ fun QrContactSheetContent(
     val qrMatrix = remember(vCardPayload) {
         runCatching { QrCodeEncoder.encode(vCardPayload) }.getOrNull()
     }
+    val scope = rememberCoroutineScope()
+    var isSharing by rememberSaveable { mutableStateOf(false) }
+    var lastShareElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isSharing, lastShareElapsedMs) {
+        if (!isSharing) return@LaunchedEffect
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (lastShareElapsedMs > 0L && now >= lastShareElapsedMs) {
+            now - lastShareElapsedMs
+        } else {
+            SHARE_DEBOUNCE_MS
+        }
+        val remaining = (SHARE_DEBOUNCE_MS - elapsed).coerceAtLeast(0L)
+        if (remaining > 0L) {
+            delay(remaining)
+        }
+        isSharing = false
+    }
+
     val titleText = stringResource(R.string.qr_title)
     val qrDescription = if (contactName.isNotBlank()) "$titleText: $contactName" else titleText
     val cardShape = RoundedCornerShape(PharosCornerRadius.surface)
@@ -213,11 +245,26 @@ fun QrContactSheetContent(
 
             Button(
                 onClick = {
-                    if (qrMatrix != null) {
-                        onShareQrImage(renderQrBitmap(qrMatrix))
+                    val matrix = qrMatrix ?: return@Button
+                    val now = SystemClock.elapsedRealtime()
+                    val withinDebounce = lastShareElapsedMs > 0L &&
+                        now >= lastShareElapsedMs &&
+                        (now - lastShareElapsedMs) < SHARE_DEBOUNCE_MS
+                    if (isSharing || withinDebounce) return@Button
+                    isSharing = true
+                    lastShareElapsedMs = now
+                    scope.launch {
+                        val bitmap = withContext(Dispatchers.Default) {
+                            runCatching { renderQrBitmap(matrix) }.getOrNull()
+                        }
+                        if (bitmap != null) {
+                            onShareQrImage(bitmap)
+                        } else {
+                            isSharing = false
+                        }
                     }
                 },
-                enabled = qrMatrix != null,
+                enabled = qrMatrix != null && !isSharing,
                 shape = buttonShape,
                 modifier = Modifier
                     .weight(1f)
