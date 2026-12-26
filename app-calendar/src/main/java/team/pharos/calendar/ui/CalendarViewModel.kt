@@ -30,7 +30,11 @@ import kotlinx.coroutines.withContext
 import team.pharos.calendar.core.CalendarDescriptor
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.CalendarSource
+import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.IcsCodec
+import team.pharos.calendar.core.PositionedTimeBlock
+import team.pharos.calendar.core.TimeGridLayoutEngine
+import team.pharos.calendar.core.TimeGridMode
 import team.pharos.calendar.core.expandAll
 import team.pharos.calendar.data.CalendarRepository
 import team.pharos.calendar.data.EventTemplateEntity
@@ -61,6 +65,52 @@ private const val MIN_SUPPORTED_YEAR = 1970
 private const val MAX_SUPPORTED_YEAR = 2100
 private const val IO_BUFFER_BYTES = 8192
 private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
+private const val MAX_CACHED_YEAR_RANGES = 5
+private const val MAX_CACHED_MONTH_GRIDS = 12
+private const val MAX_CACHED_WEEK_LAYOUTS = 8
+private const val MAX_CACHED_YEAR_HEATMAPS = 5
+
+private data class YearRangeKey(
+    val year: Int,
+    val zoneId: String
+)
+
+private data class MonthGridKey(
+    val yearMonth: YearMonth,
+    val startOnMonday: Boolean,
+    val zoneId: String
+)
+
+private data class WeekLayoutKey(
+    val weekStart: LocalDate,
+    val startOnMonday: Boolean,
+    val zoneId: String
+)
+
+private data class CachedExpansion(
+    val expandedOccurrences: List<ExpandedOccurrence>,
+    val occurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>>
+)
+
+private class BoundedLruCache<K, V>(private val maxEntries: Int) {
+    private val map = object : LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun get(key: K): V? = map[key]
+
+    @Synchronized
+    fun put(key: K, value: V) {
+        map[key] = value
+    }
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+    }
+}
 
 class CalendarViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -92,9 +142,21 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     private var refreshJob: Job? = null
     private var expansionJob: Job? = null
+    private var derivedRangeJob: Job? = null
     private var searchJob: Job? = null
+    private var dataGeneration: Long = 0L
     private var expansionVersion: Long = 0L
+    private var derivedRangeVersion: Long = 0L
     private var searchVersion: Long = 0L
+
+    private val visibleEventsCacheLock = Any()
+    private var cachedVisibleEventsGeneration: Long = -1L
+    private var cachedVisibleEvents: List<CalendarEvent>? = null
+
+    private val yearRangeCache = BoundedLruCache<YearRangeKey, CachedExpansion>(MAX_CACHED_YEAR_RANGES)
+    private val yearHeatmapCache = BoundedLruCache<YearRangeKey, Map<LocalDate, Int>>(MAX_CACHED_YEAR_HEATMAPS)
+    private val monthGridCache = BoundedLruCache<MonthGridKey, Map<LocalDate, List<ExpandedOccurrence>>>(MAX_CACHED_MONTH_GRIDS)
+    private val weekLayoutCache = BoundedLruCache<WeekLayoutKey, Map<LocalDate, List<PositionedTimeBlock>>>(MAX_CACHED_WEEK_LAYOUTS)
 
     private val eventSaveGuard = IdempotentActionGuard()
     private val eventDeleteGuard = KeyedActionGuard<Long>()
@@ -118,8 +180,15 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectTab(tab: PharosCalendarTab) {
-        _uiState.update { current ->
-            if (current.activeTab == tab) current else current.copy(activeTab = tab)
+        val current = _uiState.value
+        if (current.activeTab == tab) return
+        _uiState.update { state ->
+            if (state.activeTab == tab) state else state.copy(activeTab = tab)
+        }
+        when (tab) {
+            PharosCalendarTab.MONTH -> scheduleDerivedRangeRefresh(updateMonth = true, updateWeek = false)
+            PharosCalendarTab.GRID -> scheduleDerivedRangeRefresh(updateMonth = false, updateWeek = true)
+            PharosCalendarTab.AGENDA, PharosCalendarTab.SETTINGS -> Unit
         }
     }
 
@@ -127,7 +196,12 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         val boundedYear = date.year.coerceIn(MIN_SUPPORTED_YEAR, MAX_SUPPORTED_YEAR)
         val normalizedDate = if (date.year == boundedYear) date else date.withYear(boundedYear)
         val targetMonth = YearMonth.from(normalizedDate)
-        val yearChanged = _uiState.value.displayedYear != normalizedDate.year
+        val previous = _uiState.value
+        val startOnMonday = previous.preferences.startOnMonday
+        val yearChanged = previous.displayedYear != normalizedDate.year
+        val monthChanged = previous.displayedMonth != targetMonth
+        val weekChanged = weekStartFor(previous.selectedDate, startOnMonday) !=
+            weekStartFor(normalizedDate, startOnMonday)
         _uiState.update { current ->
             current.copy(
                 selectedDate = normalizedDate,
@@ -135,8 +209,12 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 displayedYear = normalizedDate.year
             )
         }
-        if (yearChanged) {
-            scheduleExpansion()
+        when {
+            yearChanged -> scheduleExpansion()
+            monthChanged || weekChanged -> scheduleDerivedRangeRefresh(
+                updateMonth = monthChanged,
+                updateWeek = weekChanged
+            )
         }
     }
 
@@ -151,14 +229,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         val boundedYear = candidate.year.coerceIn(MIN_SUPPORTED_YEAR, MAX_SUPPORTED_YEAR)
         val nextMonth = if (candidate.year == boundedYear) candidate else YearMonth.of(boundedYear, candidate.month)
         val yearChanged = current.displayedYear != nextMonth.year
+        val monthChanged = current.displayedMonth != nextMonth
         _uiState.update { state ->
             state.copy(
                 displayedMonth = nextMonth,
                 displayedYear = nextMonth.year
             )
         }
-        if (yearChanged) {
-            scheduleExpansion()
+        when {
+            yearChanged -> scheduleExpansion()
+            monthChanged -> scheduleDerivedRangeRefresh(updateMonth = true, updateWeek = false)
         }
     }
 
@@ -211,6 +291,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 calendars to events
             }
             result.onSuccess { (calendars, events) ->
+                invalidateAllCaches()
                 _uiState.update { state ->
                     state.copy(
                         calendars = calendars,
@@ -245,6 +326,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             previous.showSystemCalendars != sanitized.showSystemCalendars
         if (sourcesChanged) {
             refreshAll()
+        } else if (previous.startOnMonday != sanitized.startOnMonday) {
+            monthGridCache.clear()
+            weekLayoutCache.clear()
+            scheduleDerivedRangeRefresh(updateMonth = true, updateWeek = true)
         }
     }
 
@@ -572,6 +657,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleCalendarVisibility(calendar: CalendarDescriptor, visible: Boolean) {
+        invalidateAllCaches()
         _uiState.update { state ->
             state.copy(
                 calendars = state.calendars.map { item ->
@@ -1002,49 +1088,307 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun invalidateAllCaches() {
+        dataGeneration += 1L
+        expansionJob?.cancel()
+        derivedRangeJob?.cancel()
+        synchronized(visibleEventsCacheLock) {
+            cachedVisibleEventsGeneration = -1L
+            cachedVisibleEvents = null
+        }
+        yearRangeCache.clear()
+        yearHeatmapCache.clear()
+        monthGridCache.clear()
+        weekLayoutCache.clear()
+    }
+
+    private fun resolveVisibleEvents(
+        events: List<CalendarEvent>,
+        calendars: List<CalendarDescriptor>,
+        preferences: CalendarPreferences,
+        generation: Long
+    ): List<CalendarEvent> {
+        synchronized(visibleEventsCacheLock) {
+            val cached = cachedVisibleEvents
+            if (cached != null && cachedVisibleEventsGeneration == generation) {
+                return cached
+            }
+        }
+        val computed = filterVisibleEvents(events, calendars, preferences)
+        synchronized(visibleEventsCacheLock) {
+            if (generation == dataGeneration) {
+                cachedVisibleEventsGeneration = generation
+                cachedVisibleEvents = computed
+            }
+        }
+        return computed
+    }
+
+    private fun weekStartFor(date: LocalDate, startOnMonday: Boolean): LocalDate =
+        TimeGridLayoutEngine.visibleDates(date, TimeGridMode.FULL_WEEK, startOnMonday).first()
+
     private fun scheduleExpansion() {
         val snapshot = _uiState.value
         val version = ++expansionVersion
-        val windowStart = LocalDate.of(snapshot.displayedYear, 1, 1).minusMonths(1)
-        val windowEnd = LocalDate.of(snapshot.displayedYear, 12, 31).plusMonths(1)
+        val generation = dataGeneration
         val displayZone = ZoneId.systemDefault()
+        val yearKey = YearRangeKey(snapshot.displayedYear, displayZone.id)
+        val monthKey = MonthGridKey(
+            yearMonth = snapshot.displayedMonth,
+            startOnMonday = snapshot.preferences.startOnMonday,
+            zoneId = displayZone.id
+        )
+        val weekStart = weekStartFor(snapshot.selectedDate, snapshot.preferences.startOnMonday)
+        val weekKey = WeekLayoutKey(
+            weekStart = weekStart,
+            startOnMonday = snapshot.preferences.startOnMonday,
+            zoneId = displayZone.id
+        )
 
         expansionJob?.cancel()
+        val cachedExpansion = yearRangeCache.get(yearKey)
+        if (cachedExpansion != null) {
+            val cachedHeatmap = yearHeatmapCache.get(yearKey)
+            val cachedMonth = monthGridCache.get(monthKey)
+            val cachedWeek = weekLayoutCache.get(weekKey)
+            _uiState.update { state ->
+                state.copy(
+                    expandedOccurrences = cachedExpansion.expandedOccurrences,
+                    occurrencesByDate = cachedExpansion.occurrencesByDate,
+                    yearHeatmapCounts = cachedHeatmap ?: state.yearHeatmapCounts,
+                    monthOccurrencesByDate = cachedMonth ?: state.monthOccurrencesByDate,
+                    weekLayoutByDate = cachedWeek ?: state.weekLayoutByDate
+                )
+            }
+            if (cachedHeatmap == null || cachedMonth == null || cachedWeek == null) {
+                scheduleDerivedRangeRefresh(
+                    updateMonth = cachedMonth == null,
+                    updateWeek = cachedWeek == null,
+                    updateHeatmap = cachedHeatmap == null
+                )
+            }
+            scheduleSearchFilter()
+            return
+        }
+
+        val windowStart = LocalDate.of(snapshot.displayedYear, 1, 1).minusMonths(1)
+        val windowEnd = LocalDate.of(snapshot.displayedYear, 12, 31).plusMonths(1)
+
         expansionJob = viewModelScope.launch {
-            val (expanded, byDate) = withContext(Dispatchers.Default) {
+            val (expanded, byDate, heatmapCounts, monthSlice, weekLayout) = withContext(Dispatchers.Default) {
                 // Keep searchQuery strictly out of shared occurrences so FreeSlotFinder,
                 // MonthView, TimeGrid, and YearHeatmap always see every visible busy event.
-                val visibleEvents = filterVisibleEvents(
+                val visibleEvents = resolveVisibleEvents(
                     events = snapshot.allEvents,
                     calendars = snapshot.calendars,
-                    preferences = snapshot.preferences
+                    preferences = snapshot.preferences,
+                    generation = generation
                 )
                 val occurrences = expandAll(visibleEvents, windowStart, windowEnd, displayZone)
-                occurrences to occurrences.groupBy { it.displayDate }
+                val grouped = occurrences.groupBy { it.displayDate }
+                val heatmap = computeYearHeatmapCounts(snapshot.displayedYear, grouped)
+                val monthGrid = computeMonthGridSlice(
+                    month = snapshot.displayedMonth,
+                    startOnMonday = snapshot.preferences.startOnMonday,
+                    byDate = grouped
+                )
+                val weekBlocks = computeWeekLayoutIfInRange(
+                    weekStart = weekStart,
+                    startOnMonday = snapshot.preferences.startOnMonday,
+                    windowStart = windowStart,
+                    windowEnd = windowEnd,
+                    byDate = grouped,
+                    zone = displayZone
+                )
+                ExpansionPayload(occurrences, grouped, heatmap, monthGrid, weekBlocks)
             }
-            if (version != expansionVersion) return@launch
+            if (version != expansionVersion || generation != dataGeneration) return@launch
+            yearRangeCache.put(yearKey, CachedExpansion(expanded, byDate))
+            yearHeatmapCache.put(yearKey, heatmapCounts)
+            monthGridCache.put(monthKey, monthSlice)
+            if (weekLayout != null) {
+                weekLayoutCache.put(weekKey, weekLayout)
+            }
             _uiState.update { state ->
                 state.copy(
                     expandedOccurrences = expanded,
-                    occurrencesByDate = byDate
+                    occurrencesByDate = byDate,
+                    yearHeatmapCounts = heatmapCounts,
+                    monthOccurrencesByDate = monthSlice,
+                    weekLayoutByDate = weekLayout ?: emptyMap()
                 )
             }
             scheduleSearchFilter()
         }
     }
 
+    private fun scheduleDerivedRangeRefresh(
+        updateMonth: Boolean,
+        updateWeek: Boolean,
+        updateHeatmap: Boolean = false
+    ) {
+        if (!updateMonth && !updateWeek && !updateHeatmap) return
+        val snapshot = _uiState.value
+        val displayZone = ZoneId.systemDefault()
+        val yearKey = YearRangeKey(snapshot.displayedYear, displayZone.id)
+        val startOnMonday = snapshot.preferences.startOnMonday
+        val monthKey = MonthGridKey(snapshot.displayedMonth, startOnMonday, displayZone.id)
+        val weekStart = weekStartFor(snapshot.selectedDate, startOnMonday)
+        val weekKey = WeekLayoutKey(weekStart, startOnMonday, displayZone.id)
+
+        val cachedMonth = if (updateMonth) monthGridCache.get(monthKey) else null
+        val cachedWeek = if (updateWeek) weekLayoutCache.get(weekKey) else null
+        val cachedHeatmap = if (updateHeatmap) yearHeatmapCache.get(yearKey) else null
+
+        if (cachedMonth != null || cachedWeek != null || cachedHeatmap != null) {
+            _uiState.update { state ->
+                state.copy(
+                    monthOccurrencesByDate = cachedMonth ?: state.monthOccurrencesByDate,
+                    weekLayoutByDate = cachedWeek ?: state.weekLayoutByDate,
+                    yearHeatmapCounts = cachedHeatmap ?: state.yearHeatmapCounts
+                )
+            }
+        }
+
+        val needMonth = updateMonth && cachedMonth == null
+        val needWeek = updateWeek && cachedWeek == null
+        val needHeatmap = updateHeatmap && cachedHeatmap == null
+        if (!needMonth && !needWeek && !needHeatmap) return
+
+        val generation = dataGeneration
+        val version = ++derivedRangeVersion
+        val sourceByDate = yearRangeCache.get(yearKey)?.occurrencesByDate ?: snapshot.occurrencesByDate
+        val weekRangeKey = YearRangeKey(weekStart.year, displayZone.id)
+        val weekSourceByDate = yearRangeCache.get(weekRangeKey)?.occurrencesByDate ?: sourceByDate
+        val weekWindowStart = LocalDate.of(weekStart.year, 1, 1).minusMonths(1)
+        val weekWindowEnd = LocalDate.of(weekStart.year, 12, 31).plusMonths(1)
+        val weekSourceAvailable = yearRangeCache.get(weekRangeKey) != null ||
+            (weekStart.year == snapshot.displayedYear && sourceByDate.isNotEmpty())
+
+        derivedRangeJob?.cancel()
+        derivedRangeJob = viewModelScope.launch {
+            val (nextMonth, nextWeek, nextHeatmap) = withContext(Dispatchers.Default) {
+                val monthResult = if (needMonth) {
+                    computeMonthGridSlice(snapshot.displayedMonth, startOnMonday, sourceByDate)
+                } else {
+                    null
+                }
+                val weekResult = if (needWeek && weekSourceAvailable) {
+                    computeWeekLayoutIfInRange(
+                        weekStart = weekStart,
+                        startOnMonday = startOnMonday,
+                        windowStart = weekWindowStart,
+                        windowEnd = weekWindowEnd,
+                        byDate = weekSourceByDate,
+                        zone = displayZone
+                    )
+                } else {
+                    null
+                }
+                val heatmapResult = if (needHeatmap) {
+                    computeYearHeatmapCounts(snapshot.displayedYear, sourceByDate)
+                } else {
+                    null
+                }
+                Triple(monthResult, weekResult, heatmapResult)
+            }
+            if (version != derivedRangeVersion || generation != dataGeneration) return@launch
+            if (nextMonth != null && yearRangeCache.get(yearKey) != null) {
+                monthGridCache.put(monthKey, nextMonth)
+            }
+            if (nextWeek != null) {
+                weekLayoutCache.put(weekKey, nextWeek)
+            }
+            if (nextHeatmap != null && yearRangeCache.get(yearKey) != null) {
+                yearHeatmapCache.put(yearKey, nextHeatmap)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    monthOccurrencesByDate = nextMonth ?: state.monthOccurrencesByDate,
+                    weekLayoutByDate = nextWeek ?: state.weekLayoutByDate,
+                    yearHeatmapCounts = nextHeatmap ?: state.yearHeatmapCounts
+                )
+            }
+        }
+    }
+
+    private data class ExpansionPayload(
+        val expanded: List<ExpandedOccurrence>,
+        val byDate: Map<LocalDate, List<ExpandedOccurrence>>,
+        val heatmapCounts: Map<LocalDate, Int>,
+        val monthSlice: Map<LocalDate, List<ExpandedOccurrence>>,
+        val weekLayout: Map<LocalDate, List<PositionedTimeBlock>>?
+    )
+
+    private fun computeYearHeatmapCounts(
+        year: Int,
+        byDate: Map<LocalDate, List<ExpandedOccurrence>>
+    ): Map<LocalDate, Int> {
+        val counts = HashMap<LocalDate, Int>()
+        for ((date, list) in byDate) {
+            if (date.year == year && list.isNotEmpty()) {
+                counts[date] = list.size
+            }
+        }
+        return counts
+    }
+
+    private fun computeMonthGridSlice(
+        month: YearMonth,
+        startOnMonday: Boolean,
+        byDate: Map<LocalDate, List<ExpandedOccurrence>>
+    ): Map<LocalDate, List<ExpandedOccurrence>> {
+        val firstDay = month.atDay(1)
+        val lastDay = month.atEndOfMonth()
+        val gridStart = weekStartFor(firstDay, startOnMonday)
+        val gridEnd = TimeGridLayoutEngine.visibleDates(lastDay, TimeGridMode.FULL_WEEK, startOnMonday).last()
+        val slice = LinkedHashMap<LocalDate, List<ExpandedOccurrence>>()
+        var cursor = gridStart
+        while (!cursor.isAfter(gridEnd)) {
+            val dayItems = byDate[cursor]
+            if (!dayItems.isNullOrEmpty()) {
+                slice[cursor] = dayItems
+            }
+            cursor = cursor.plusDays(1)
+        }
+        return slice
+    }
+
+    private fun computeWeekLayoutIfInRange(
+        weekStart: LocalDate,
+        startOnMonday: Boolean,
+        windowStart: LocalDate,
+        windowEnd: LocalDate,
+        byDate: Map<LocalDate, List<ExpandedOccurrence>>,
+        zone: ZoneId
+    ): Map<LocalDate, List<PositionedTimeBlock>>? {
+        val weekDates = TimeGridLayoutEngine.visibleDates(weekStart, TimeGridMode.FULL_WEEK, startOnMonday)
+        val weekEnd = weekDates.last()
+        if (weekStart.isBefore(windowStart) || weekEnd.isAfter(windowEnd)) {
+            return null
+        }
+        val layout = LinkedHashMap<LocalDate, List<PositionedTimeBlock>>(weekDates.size)
+        for (date in weekDates) {
+            val dayOccurrences = byDate[date].orEmpty()
+            layout[date] = TimeGridLayoutEngine.layoutDay(date, dayOccurrences, zone)
+        }
+        return layout
+    }
+
     private fun scheduleSearchFilter() {
         val snapshot = _uiState.value
         val version = ++searchVersion
+        val generation = dataGeneration
         val locale = Locale.getDefault()
 
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             val (filteredAgenda, matchingOccurrences) = withContext(Dispatchers.Default) {
-                val visibleEvents = filterVisibleEvents(
+                val visibleEvents = resolveVisibleEvents(
                     events = snapshot.allEvents,
                     calendars = snapshot.calendars,
-                    preferences = snapshot.preferences
+                    preferences = snapshot.preferences,
+                    generation = generation
                 )
                 val normalizedQuery = snapshot.searchQuery.trim().lowercase(locale)
                 if (normalizedQuery.isEmpty()) {
@@ -1059,7 +1403,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     matchedEvents to matchedOccurrences
                 }
             }
-            if (version != searchVersion) return@launch
+            if (version != searchVersion || generation != dataGeneration) return@launch
             _uiState.update { state ->
                 state.copy(
                     filteredAgendaEvents = filteredAgenda,

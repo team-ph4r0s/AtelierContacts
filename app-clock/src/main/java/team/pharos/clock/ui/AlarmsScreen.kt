@@ -1,5 +1,6 @@
 package team.pharos.clock.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -59,6 +60,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -85,6 +88,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import team.pharos.clock.R
@@ -124,11 +128,14 @@ private val DAY_BITS_ORDER = listOf(
 )
 private const val DISABLED_ALARM_ALPHA = 0.56f
 private const val NEXT_ALARM_REFRESH_MS = 15_000L
+private const val ACTION_COOLDOWN_MS = 450L
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val TABULAR_NUMBERS = "tnum"
 private val LIST_BOTTOM_PADDING = 96.dp
 private val BORDER_WIDTH = 0.5.dp
 private val BADGE_ICON_SIZE = 14.dp
-private val TIME_FORMAT_24H = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val FORMAT_24H_BY_LOCALE = ConcurrentHashMap<Locale, DateTimeFormatter>()
+private val FORMAT_12H_BY_LOCALE = ConcurrentHashMap<Locale, DateTimeFormatter>()
 
 private data class NextAlarmSummary(
     val alarm: AlarmItem,
@@ -153,9 +160,26 @@ fun AlarmsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
-    val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
+    val locale = remember(configuration) { Locale.getDefault() }
+    val systemZone = remember(configuration) { ZoneId.systemDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+
+    val lastActionAtMs = remember { HashMap<String, Long>() }
+    val canRunAction: (String) -> Boolean = remember {
+        { actionKey ->
+            val now = SystemClock.elapsedRealtime()
+            val last = lastActionAtMs[actionKey]
+            if (last == null || now - last >= ACTION_COOLDOWN_MS) {
+                lastActionAtMs[actionKey] = now
+                true
+            } else {
+                false
+            }
+        }
+    }
 
     var nowEpochMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -175,12 +199,11 @@ fun AlarmsScreen(
         }
     }
 
-    val nextAlarm = remember(alarms, nowEpochMillis) {
-        val zone = ZoneId.systemDefault()
+    val nextAlarm = remember(alarms, nowEpochMillis, systemZone) {
         alarms.asSequence()
             .filter { it.isEnabled }
             .mapNotNull { alarm ->
-                val trigger = computeNextTriggerMillis(alarm, nowEpochMillis, zone)
+                val trigger = computeNextTriggerMillis(alarm, nowEpochMillis, systemZone)
                     ?: return@mapNotNull null
                 val (hours, minutes) = formatRemainingUntil(trigger, nowEpochMillis)
                 NextAlarmSummary(alarm, trigger, hours, minutes)
@@ -202,8 +225,10 @@ fun AlarmsScreen(
                     description = stringResource(R.string.clock_alarms_empty_description),
                     actionLabel = stringResource(R.string.clock_alarms_add_action),
                     onAction = {
-                        haptics.tick()
-                        onCreateAlarmClick()
+                        if (canRunAction("create_alarm")) {
+                            haptics.tick()
+                            onCreateAlarmClick()
+                        }
                     }
                 )
             }
@@ -218,18 +243,28 @@ fun AlarmsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
-                item(key = "next_alarm_banner") {
+                item(
+                    key = "next_alarm_banner",
+                    contentType = "next_alarm_banner"
+                ) {
                     NextAlarmBanner(
                         summary = nextAlarm,
                         use24Hour = use24Hour,
+                        locale = locale,
+                        systemZone = systemZone,
                         onOpenMathTester = {
-                            haptics.tick()
-                            showMathTester = true
+                            if (canRunAction("open_math_tester")) {
+                                haptics.tick()
+                                showMathTester = true
+                            }
                         }
                     )
                 }
 
-                item(key = "alarms_list_surface") {
+                item(
+                    key = "alarms_list_surface",
+                    contentType = "alarms_list_surface"
+                ) {
                     val isDark = PharosTheme.colors.isDark
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -241,28 +276,40 @@ fun AlarmsScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             alarms.forEachIndexed { index, alarm ->
-                                AlarmRow(
-                                    alarm = alarm,
-                                    isRu = isRu,
-                                    use24Hour = use24Hour,
-                                    nowEpochMillis = nowEpochMillis,
-                                    onClick = {
-                                        haptics.tick()
-                                        editingAlarm = alarm
-                                    },
-                                    onToggle = { enabled ->
-                                        haptics.tick()
-                                        onToggleAlarm(alarm, enabled)
-                                    },
-                                    onSkipNext = {
-                                        haptics.tick()
-                                        onSkipNextAlarm(alarm)
-                                    },
-                                    onClearSkipNext = {
-                                        haptics.tick()
-                                        onClearSkipNext(alarm)
-                                    }
-                                )
+                                val alarmKey = if (alarm.id > 0L) "id:${alarm.id}" else "uid:${alarm.uid}"
+                                key(if (alarm.id > 0L) alarm.id else alarm.uid.ifBlank { "idx_$index" }) {
+                                    AlarmRow(
+                                        alarm = alarm,
+                                        isRu = isRu,
+                                        use24Hour = use24Hour,
+                                        locale = locale,
+                                        nowEpochMillis = nowEpochMillis,
+                                        onClick = {
+                                            if (canRunAction("edit:$alarmKey")) {
+                                                haptics.tick()
+                                                editingAlarm = alarm
+                                            }
+                                        },
+                                        onToggle = { enabled ->
+                                            if (canRunAction("toggle:$alarmKey")) {
+                                                haptics.tick()
+                                                onToggleAlarm(alarm, enabled)
+                                            }
+                                        },
+                                        onSkipNext = {
+                                            if (canRunAction("skip:$alarmKey")) {
+                                                haptics.tick()
+                                                onSkipNextAlarm(alarm)
+                                            }
+                                        },
+                                        onClearSkipNext = {
+                                            if (canRunAction("skip:$alarmKey")) {
+                                                haptics.tick()
+                                                onClearSkipNext(alarm)
+                                            }
+                                        }
+                                    )
+                                }
                                 if (index < alarms.lastIndex) {
                                     PharosInsetDivider(startIndent = PharosSpacing.md)
                                 }
@@ -283,15 +330,19 @@ fun AlarmsScreen(
             use24Hour = use24Hour,
             onDismiss = { editingAlarm = null },
             onSave = { saved ->
-                haptics.confirm()
-                onSaveAlarm(saved)
-                editingAlarm = null
+                if (canRunAction("save_alarm")) {
+                    haptics.confirm()
+                    onSaveAlarm(saved)
+                    editingAlarm = null
+                }
             },
             onDelete = if (currentEditor.id > 0L) {
                 {
-                    haptics.warning()
-                    onDeleteAlarm(currentEditor.id)
-                    editingAlarm = null
+                    if (canRunAction("delete_alarm:${currentEditor.id}")) {
+                        haptics.warning()
+                        onDeleteAlarm(currentEditor.id)
+                        editingAlarm = null
+                    }
                 }
             } else {
                 null
@@ -313,10 +364,18 @@ fun AlarmsScreen(
 private fun NextAlarmBanner(
     summary: NextAlarmSummary?,
     use24Hour: Boolean,
+    locale: Locale,
+    systemZone: ZoneId,
     onOpenMathTester: () -> Unit
 ) {
     val isDark = PharosTheme.colors.isDark
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val formattedTriggerTime = remember(summary?.triggerEpochMillis, use24Hour, locale, systemZone) {
+        summary?.let { next ->
+            val triggerZoned = Instant.ofEpochMilli(next.triggerEpochMillis).atZone(systemZone)
+            formatLocalTime(triggerZoned.toLocalTime(), use24Hour, locale)
+        }
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.surface),
@@ -341,24 +400,26 @@ private fun NextAlarmBanner(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (summary != null) {
-                        val triggerZoned = Instant.ofEpochMilli(summary.triggerEpochMillis)
-                            .atZone(ZoneId.systemDefault())
-                        val formattedTime = formatLocalTime(triggerZoned.toLocalTime(), use24Hour)
+                    if (summary != null && formattedTriggerTime != null) {
                         val remainingLabel = formatRemainingText(
                             hours = summary.hoursRemaining,
                             minutes = summary.minutesRemaining
                         )
                         Text(
-                            text = stringResource(R.string.clock_alarms_next_title, formattedTime),
-                            style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
+                            text = stringResource(R.string.clock_alarms_next_title, formattedTriggerTime),
+                            style = PharosTextStyles.tabularNumberBody.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
                             color = PharosTheme.colors.accentInk,
                             maxLines = if (isLargeFontScale) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = remainingLabel,
-                            style = PharosTextStyles.tabularNumberCaption,
+                            style = PharosTextStyles.tabularNumberCaption.copy(
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
                             color = PharosTheme.colors.accentInk.copy(alpha = 0.85f),
                             maxLines = if (isLargeFontScale) 2 else 1,
                             overflow = TextOverflow.Ellipsis
@@ -427,6 +488,7 @@ private fun AlarmRow(
     alarm: AlarmItem,
     isRu: Boolean,
     use24Hour: Boolean,
+    locale: Locale,
     nowEpochMillis: Long,
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
@@ -435,8 +497,8 @@ private fun AlarmRow(
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val contentAlpha = if (alarm.isEnabled) 1f else DISABLED_ALARM_ALPHA
-    val timeText = remember(alarm.hour, alarm.minute, use24Hour) {
-        formatLocalTime(LocalTime.of(alarm.hour.coerceIn(0, 23), alarm.minute.coerceIn(0, 59)), use24Hour)
+    val timeText = remember(alarm.hour, alarm.minute, use24Hour, locale) {
+        formatLocalTime(LocalTime.of(alarm.hour.coerceIn(0, 23), alarm.minute.coerceIn(0, 59)), use24Hour, locale)
     }
     val repeatSummary = remember(alarm.repeatDaysMask, isRu) {
         formatRepeatSummary(alarm.repeatDaysMask, isRu)
@@ -466,7 +528,10 @@ private fun AlarmRow(
             ) {
                 Text(
                     text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                    style = PharosTextStyles.tabularNumberLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -654,6 +719,7 @@ private fun AlarmEditorSheet(
     }
     var dismissMode by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(initialAlarm.dismissMode) }
     var vibrate by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(initialAlarm.vibrate) }
+    var actionCommitted by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(false) }
 
     val dayLabels = listOf(
         stringResource(R.string.clock_day_mon_short),
@@ -966,25 +1032,38 @@ private fun AlarmEditorSheet(
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
             val commitSave: () -> Unit = {
-                val isExistingAlarm = initialAlarm.id > 0L
-                val scheduleChanged = initialAlarm.hour != timePickerState.hour ||
-                    initialAlarm.minute != timePickerState.minute ||
-                    initialAlarm.repeatDaysMask != repeatDaysMask
-                onSave(
-                    initialAlarm.copy(
-                        uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
-                        hour = timePickerState.hour,
-                        minute = timePickerState.minute,
-                        label = label.trim(),
-                        repeatDaysMask = repeatDaysMask,
-                        isEnabled = if (isExistingAlarm) initialAlarm.isEnabled else true,
-                        vibrate = vibrate,
-                        gradualVolumeSeconds = gradualVolumeSeconds,
-                        snoozeMinutes = snoozeMinutes,
-                        dismissMode = dismissMode,
-                        skipNextTriggerEpochMillis = if (scheduleChanged) null else initialAlarm.skipNextTriggerEpochMillis
+                if (!actionCommitted) {
+                    actionCommitted = true
+                    val isExistingAlarm = initialAlarm.id > 0L
+                    val scheduleChanged = initialAlarm.hour != timePickerState.hour ||
+                        initialAlarm.minute != timePickerState.minute ||
+                        initialAlarm.repeatDaysMask != repeatDaysMask
+                    onSave(
+                        initialAlarm.copy(
+                            uid = initialAlarm.uid.ifBlank { UUID.randomUUID().toString() },
+                            hour = timePickerState.hour,
+                            minute = timePickerState.minute,
+                            label = label.trim(),
+                            repeatDaysMask = repeatDaysMask,
+                            isEnabled = if (isExistingAlarm) initialAlarm.isEnabled else true,
+                            vibrate = vibrate,
+                            gradualVolumeSeconds = gradualVolumeSeconds,
+                            snoozeMinutes = snoozeMinutes,
+                            dismissMode = dismissMode,
+                            skipNextTriggerEpochMillis = if (scheduleChanged) null else initialAlarm.skipNextTriggerEpochMillis
+                        )
                     )
-                )
+                }
+            }
+            val commitDelete: (() -> Unit)? = if (onDelete != null) {
+                {
+                    if (!actionCommitted) {
+                        actionCommitted = true
+                        onDelete()
+                    }
+                }
+            } else {
+                null
             }
 
             if (isLargeFontScale) {
@@ -994,6 +1073,7 @@ private fun AlarmEditorSheet(
                 ) {
                     Button(
                         onClick = commitSave,
+                        enabled = !actionCommitted,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
@@ -1005,9 +1085,10 @@ private fun AlarmEditorSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (onDelete != null) {
+                    if (commitDelete != null) {
                         OutlinedButton(
-                            onClick = onDelete,
+                            onClick = commitDelete,
+                            enabled = !actionCommitted,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
@@ -1036,9 +1117,10 @@ private fun AlarmEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                 ) {
-                    if (onDelete != null) {
+                    if (commitDelete != null) {
                         OutlinedButton(
-                            onClick = onDelete,
+                            onClick = commitDelete,
+                            enabled = !actionCommitted,
                             modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                             shape = RoundedCornerShape(PharosCornerRadius.control),
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -1061,6 +1143,7 @@ private fun AlarmEditorSheet(
                     }
                     Button(
                         onClick = commitSave,
+                        enabled = !actionCommitted,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
@@ -1291,10 +1374,25 @@ private fun formatRemainingText(hours: Int, minutes: Int): String = when {
     else -> stringResource(R.string.clock_alarms_in_less_than_minute)
 }
 
-private fun formatLocalTime(time: LocalTime, use24Hour: Boolean): String {
-    return if (use24Hour) {
-        TIME_FORMAT_24H.format(time)
+private fun cachedAlarmFormatter(
+    cache: ConcurrentHashMap<Locale, DateTimeFormatter>,
+    pattern: String,
+    locale: Locale
+): DateTimeFormatter {
+    cache[locale]?.let { return it }
+    val created = DateTimeFormatter.ofPattern(pattern, locale)
+    return cache.putIfAbsent(locale, created) ?: created
+}
+
+private fun formatLocalTime(
+    time: LocalTime,
+    use24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val formatter = if (use24Hour) {
+        cachedAlarmFormatter(FORMAT_24H_BY_LOCALE, "HH:mm", locale)
     } else {
-        DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()).format(time)
+        cachedAlarmFormatter(FORMAT_12H_BY_LOCALE, "h:mm a", locale)
     }
+    return formatter.format(time)
 }

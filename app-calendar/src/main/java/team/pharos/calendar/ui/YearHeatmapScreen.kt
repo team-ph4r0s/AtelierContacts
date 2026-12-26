@@ -1,5 +1,6 @@
 package team.pharos.calendar.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -32,7 +33,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +93,10 @@ private val MinCellCornerRadius = 1.5.dp
 private val TodayBorderWidth = 1.5.dp
 private val LegendSwatchSize = 11.dp
 private val LegendSwatchCorner = 3.dp
+private const val ACTION_DEBOUNCE_MS = 450L
+
+private val MonthCardShape = RoundedCornerShape(PharosCornerRadius.control)
+private val LegendSwatchShape = RoundedCornerShape(LegendSwatchCorner)
 
 private data class MonthHeatmapData(
     val yearMonth: YearMonth,
@@ -111,7 +119,9 @@ fun YearHeatmapScreen(
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
     }
     val today = remember { LocalDate.now() }
+    val currentYearMonth = remember(today) { YearMonth.from(today) }
     val firstDayOfWeek = if (startOnMonday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY
+    var lastNavActionMs by remember { mutableLongStateOf(0L) }
 
     val months = remember(year, occurrencesByDate) {
         buildYearHeatmapData(year, occurrencesByDate)
@@ -126,7 +136,12 @@ fun YearHeatmapScreen(
         YearHeatmapTopBar(
             year = year,
             onNavigateYear = onNavigateYear,
-            onBack = onBack
+            onBack = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastNavActionMs < ACTION_DEBOUNCE_MS) return@YearHeatmapTopBar
+                lastNavActionMs = now
+                onBack()
+            }
         )
 
         BoxWithConstraints(
@@ -154,8 +169,14 @@ fun YearHeatmapScreen(
                     columns = columns,
                     firstDayOfWeek = firstDayOfWeek,
                     today = today,
+                    currentYearMonth = currentYearMonth,
                     locale = locale,
-                    onSelectMonth = onSelectMonth
+                    onSelectMonth = { yearMonth ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastNavActionMs < ACTION_DEBOUNCE_MS) return@YearHeatmapGrid
+                        lastNavActionMs = now
+                        onSelectMonth(yearMonth)
+                    }
                 )
 
                 HeatmapLegendRow()
@@ -238,6 +259,7 @@ private fun YearHeatmapGrid(
     columns: Int,
     firstDayOfWeek: DayOfWeek,
     today: LocalDate,
+    currentYearMonth: YearMonth,
     locale: Locale,
     onSelectMonth: (YearMonth) -> Unit
 ) {
@@ -257,6 +279,7 @@ private fun YearHeatmapGrid(
                         data = monthData,
                         firstDayOfWeek = firstDayOfWeek,
                         today = today,
+                        isCurrentMonth = monthData.yearMonth == currentYearMonth,
                         locale = locale,
                         onClick = { onSelectMonth(monthData.yearMonth) },
                         modifier = Modifier.weight(1f)
@@ -275,6 +298,7 @@ private fun MiniMonthCard(
     data: MonthHeatmapData,
     firstDayOfWeek: DayOfWeek,
     today: LocalDate,
+    isCurrentMonth: Boolean,
     locale: Locale,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -283,8 +307,6 @@ private fun MiniMonthCard(
     val accentColor = MaterialTheme.colorScheme.primary
     val emptyColor = PharosTheme.colors.surfaceSubtle.copy(alpha = LEVEL_ZERO_ALPHA)
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val isCurrentMonth = data.yearMonth == YearMonth.from(today)
-    val shape = RoundedCornerShape(PharosCornerRadius.control)
     val border = if (!isDark) {
         BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
     } else {
@@ -305,10 +327,10 @@ private fun MiniMonthCard(
 
     Surface(
         modifier = modifier
-            .clip(shape)
+            .clip(MonthCardShape)
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { contentDescription = summary },
-        shape = shape,
+        shape = MonthCardShape,
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -381,6 +403,10 @@ private fun MiniMonthGridCanvas(
         -1
     }
 
+    val levelOneColor = remember(accentColor) { accentColor.copy(alpha = LEVEL_ONE_ALPHA) }
+    val levelTwoThreeColor = remember(accentColor) { accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA) }
+    val levelFourPlusColor = remember(accentColor) { accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA) }
+
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val cellSize = ((maxWidth - CellGap * (DAYS_IN_WEEK - 1)) / DAYS_IN_WEEK)
             .coerceAtLeast(1.dp)
@@ -405,9 +431,15 @@ private fun MiniMonthGridCanvas(
                 val left = col * (cellSizePx + gapPx)
                 val top = row * (cellSizePx + gapPx)
                 val count = data.dayCounts[day - 1]
+                val cellColor = when {
+                    count <= 0 -> emptyColor
+                    count == 1 -> levelOneColor
+                    count in 2..3 -> levelTwoThreeColor
+                    else -> levelFourPlusColor
+                }
 
                 drawRoundRect(
-                    color = heatmapCellColor(count, accentColor, emptyColor),
+                    color = cellColor,
                     topLeft = Offset(left, top),
                     size = Size(cellSizePx, cellSizePx),
                     cornerRadius = cornerRadius
@@ -435,12 +467,18 @@ private fun HeatmapLegendRow() {
     val emptyColor = PharosTheme.colors.surfaceSubtle.copy(alpha = LEVEL_ZERO_ALPHA)
     val legendDescription = stringResource(R.string.year_heatmap_legend_description)
 
-    val items = listOf(
-        emptyColor to stringResource(R.string.year_heatmap_legend_0),
-        accentColor.copy(alpha = LEVEL_ONE_ALPHA) to stringResource(R.string.year_heatmap_legend_1),
-        accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA) to stringResource(R.string.year_heatmap_legend_2_3),
-        accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA) to stringResource(R.string.year_heatmap_legend_4_plus)
-    )
+    val label0 = stringResource(R.string.year_heatmap_legend_0)
+    val label1 = stringResource(R.string.year_heatmap_legend_1)
+    val label23 = stringResource(R.string.year_heatmap_legend_2_3)
+    val label4Plus = stringResource(R.string.year_heatmap_legend_4_plus)
+    val items = remember(accentColor, emptyColor, label0, label1, label23, label4Plus) {
+        listOf(
+            emptyColor to label0,
+            accentColor.copy(alpha = LEVEL_ONE_ALPHA) to label1,
+            accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA) to label23,
+            accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA) to label4Plus
+        )
+    }
 
     FlowRow(
         modifier = Modifier
@@ -457,16 +495,15 @@ private fun HeatmapLegendRow() {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val swatchShape = RoundedCornerShape(LegendSwatchCorner)
                 Box(
                     modifier = Modifier
                         .size(LegendSwatchSize)
-                        .clip(swatchShape)
+                        .clip(LegendSwatchShape)
                         .background(swatchColor)
                         .border(
                             width = CardBorderWidth,
                             color = PharosTheme.colors.hairline,
-                            shape = swatchShape
+                            shape = LegendSwatchShape
                         )
                 )
                 Text(
@@ -501,13 +538,6 @@ private fun buildYearHeatmapData(
         dayCounts = counts,
         totalCount = total
     )
-}
-
-private fun heatmapCellColor(count: Int, accentColor: Color, emptyColor: Color): Color = when {
-    count <= 0 -> emptyColor
-    count == 1 -> accentColor.copy(alpha = LEVEL_ONE_ALPHA)
-    count in 2..3 -> accentColor.copy(alpha = LEVEL_TWO_THREE_ALPHA)
-    else -> accentColor.copy(alpha = LEVEL_FOUR_PLUS_ALPHA)
 }
 
 private fun formatMonthLabel(month: Month, style: TextStyle, locale: Locale): String =

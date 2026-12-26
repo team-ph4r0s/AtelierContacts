@@ -49,6 +49,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,7 +90,9 @@ import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.sync.CalendarSyncController
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosOverlayHost
 import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosStateOverlayHost
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosGroupedSection
@@ -102,6 +105,7 @@ import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
@@ -136,6 +140,14 @@ private enum class PassphraseDialogMode {
     IMPORT_VAULT,
     SYNC
 }
+
+@Immutable
+private data class EditorOverlayState(
+    val sessionKey: Long,
+    val initialEvent: CalendarEvent?,
+    val initialDate: LocalDate,
+    val initialStartMinutes: Int?
+)
 
 private fun navLocalized(ru: String, en: String): String =
     if (Locale.getDefault().language == "ru") ru else en
@@ -328,6 +340,7 @@ private fun PharosCalendarAppImpl(
     var editingEvent by remember { mutableStateOf<CalendarEvent?>(null) }
     var editorInitialDate by remember { mutableStateOf(uiState.selectedDate) }
     var editorInitialStartMinutes by remember { mutableStateOf<Int?>(null) }
+    var editorSessionKey by remember { mutableLongStateOf(0L) }
     var didRequestPermissions by rememberSaveable { mutableStateOf(false) }
     var lastHandledDeepLinkId by rememberSaveable { mutableStateOf(-1L) }
 
@@ -366,10 +379,22 @@ private fun PharosCalendarAppImpl(
     }
 
     val openEditor: (CalendarEvent?, LocalDate, Int?) -> Unit = { event, date, startMinutes ->
+        editorSessionKey += 1L
         editingEvent = event
         editorInitialDate = date
         editorInitialStartMinutes = startMinutes
         showEditor = true
+    }
+
+    val editorOverlayState = if (showEditor) {
+        EditorOverlayState(
+            sessionKey = editorSessionKey,
+            initialEvent = editingEvent,
+            initialDate = editorInitialDate,
+            initialStartMinutes = editorInitialStartMinutes
+        )
+    } else {
+        null
     }
 
     val requiredPermissions = remember {
@@ -667,28 +692,294 @@ private fun PharosCalendarAppImpl(
         PharosCalendarTab.SETTINGS -> settingsLabel
     }
 
+    val hasOverlayWithSnackbar = showCloudSync || showAuditLog
+
     CompositionLocalProvider(LocalPharosHaptics provides haptics) {
-    when {
-        showAuditLog -> {
-            BackHandler { showAuditLog = false }
-            Box(modifier = Modifier.fillMaxSize()) {
-                NetworkAuditLogScreen(
-                    entries = auditEntries,
-                    onBack = { showAuditLog = false },
-                    onClearLog = viewModel::clearAuditLog
-                )
-                SnackbarHost(
-                    hostState = snackbarHostState,
+        Box(modifier = Modifier.fillMaxSize()) {
+            PharosScaffold(
+                topBar = {
+                    PharosTopBar(
+                        title = topBarTitle,
+                        showBottomHairline = uiState.activeTab != PharosCalendarTab.MONTH,
+                        actions = {
+                            if (showScheduleChrome) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        showFreeSlotFinderSheet = true
+                                    },
+                                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EventAvailable,
+                                        contentDescription = stringResource(R.string.action_find_free_time),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        viewModel.goToToday()
+                                    },
+                                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Today,
+                                        contentDescription = stringResource(R.string.action_jump_today),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            if (showHeatmapAction) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        showYearHeatmap = true
+                                    },
+                                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GridView,
+                                        contentDescription = stringResource(R.string.calendar_month_year_heatmap),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    )
+                },
+                floatingActionButton = {
+                    if (showScheduleChrome) {
+                        FloatingActionButton(
+                            onClick = {
+                                haptics.tick()
+                                showQuickEntrySheet = true
+                            },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = stringResource(R.string.action_add_event)
+                            )
+                        }
+                    }
+                },
+                snackbarHost = {
+                    if (!hasOverlayWithSnackbar) {
+                        SnackbarHost(hostState = snackbarHostState)
+                    }
+                },
+                navItems = navItems,
+                selectedNavId = uiState.activeTab.name,
+                onNavSelect = { id ->
+                    val target = PharosCalendarTab.entries.firstOrNull { it.name == id }
+                        ?: return@PharosScaffold
+                    if (target != uiState.activeTab) {
+                        haptics.tick()
+                        viewModel.selectTab(target)
+                    }
+                }
+            ) { innerPadding ->
+                PharosTabContainer(
+                    selectedTab = uiState.activeTab,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) { tab ->
+                    when (tab) {
+                        PharosCalendarTab.AGENDA -> {
+                            AgendaScreen(
+                                uiState = uiState,
+                                onSearchQueryChange = viewModel::onSearchQueryChange,
+                                onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                onToggleTask = viewModel::toggleTaskCompleted,
+                                onJumpToToday = viewModel::goToToday,
+                                onAddEventForDate = { date ->
+                                    haptics.tick()
+                                    openEditor(null, date, null)
+                                }
+                            )
+                        }
+
+                        PharosCalendarTab.MONTH -> {
+                            MonthViewScreen(
+                                uiState = uiState,
+                                onSelectDate = viewModel::selectDate,
+                                onNavigateMonth = viewModel::navigateMonth,
+                                onOpenDatePicker = { showDatePickerSheet = true },
+                                onOpenYearHeatmap = { showYearHeatmap = true },
+                                onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                onToggleTask = viewModel::toggleTaskCompleted,
+                                onAddEventForDate = { date ->
+                                    haptics.tick()
+                                    openEditor(null, date, null)
+                                }
+                            )
+                        }
+
+                        PharosCalendarTab.GRID -> {
+                            TimeGridScreen(
+                                uiState = uiState,
+                                onSelectDate = viewModel::selectDate,
+                                onEventClick = { occurrence -> selectedOccurrence = occurrence },
+                                onCreateEventAt = { date, startMinutes ->
+                                    haptics.tick()
+                                    openEditor(null, date, startMinutes)
+                                },
+                                onRescheduleEvent = viewModel::rescheduleEvent
+                            )
+                        }
+
+                        PharosCalendarTab.SETTINGS -> {
+                            CalendarSettingsScreen(
+                                editionLabel = editionLabel,
+                                versionName = BuildConfig.VERSION_NAME,
+                                isOfflineFlavor = isOfflineFlavor,
+                                preferences = uiState.preferences,
+                                onPreferencesChange = { next ->
+                                    haptics.tick()
+                                    viewModel.updatePreferences(next)
+                                },
+                                calendarsCount = uiState.calendars.size,
+                                eventsCount = uiState.allEvents.count { it.source == CalendarSource.LOCAL },
+                                themeMode = themeMode,
+                                onThemeModeChange = onThemeModeChange,
+                                dynamicColor = dynamicColor,
+                                onDynamicColorChange = onDynamicColorChange,
+                                hapticsEnabled = hapticsEnabled,
+                                onHapticsEnabledChange = onHapticsEnabledChange,
+                                onOpenCalendarManager = {
+                                    haptics.tick()
+                                    showCalendarManagerSheet = true
+                                },
+                                onImportIcs = {
+                                    haptics.tick()
+                                    importIcsLauncher.launch(ICS_IMPORT_MIME_TYPES)
+                                },
+                                onExportIcs = {
+                                    haptics.tick()
+                                    exportIcsLauncher.launch(DEFAULT_ICS_FILENAME)
+                                },
+                                onOpenCloudSync = {
+                                    haptics.tick()
+                                    viewModel.refreshSyncState(
+                                        passphraseConfigured = syncPassphrase?.isNotEmpty() == true
+                                    )
+                                    showCloudSync = true
+                                },
+                                onOpenVaultBackup = {
+                                    haptics.tick()
+                                    showVaultBackupDialog = true
+                                },
+                                onOpenAuditLog = {
+                                    haptics.tick()
+                                    showAuditLog = true
+                                },
+                                onOpenDonation = {
+                                    openLinkWithFallback(SupportLinks.DONATION_URL)
+                                },
+                                onOpenAbout = { showAboutSheet = true },
+                                onOpenHelpGuide = { showHelpGuide = true },
+                                updateIntervalDays = updateIntervalDays,
+                                updateLastCheckedMillis = updateLastCheckedMillis,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusMessage = updateStatusMessage,
+                                onUpdateIntervalChange = { days ->
+                                    updatePreferences.setIntervalDays(days)
+                                    updateIntervalDays = updatePreferences.getIntervalDays()
+                                },
+                                onCheckUpdateNow = {
+                                    if (isOfflineFlavor) {
+                                        updateStatusMessage = updateOfflineDisabledMsg
+                                    } else if (!isCheckingUpdate) {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            try {
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    val result = updateChecker.checkForUpdate()
+                                                    if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                        updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                    }
+                                                    result
+                                                }
+                                                latestHandleUpdateOutcome(outcome, true)
+                                            } finally {
+                                                isCheckingUpdate = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenReleasesPage = {
+                                    openLinkWithFallback(PHAROS_CALENDAR_RELEASES_URL)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            PharosOverlayHost(visible = showYearHeatmap) {
+                BackHandler(enabled = showYearHeatmap) { showYearHeatmap = false }
+                YearHeatmapScreen(
+                    year = uiState.displayedYear,
+                    occurrencesByDate = uiState.occurrencesByDate,
+                    startOnMonday = uiState.preferences.startOnMonday,
+                    onNavigateYear = { targetYear ->
+                        val delta = targetYear - uiState.displayedYear
+                        if (delta != 0) {
+                            haptics.tick()
+                            viewModel.navigateYear(delta)
+                        }
+                    },
+                    onSelectMonth = { yearMonth ->
+                        haptics.tick()
+                        viewModel.selectDate(yearMonth.atDay(1))
+                        viewModel.selectTab(PharosCalendarTab.MONTH)
+                        showYearHeatmap = false
+                    },
+                    onBack = { showYearHeatmap = false }
                 )
             }
-        }
 
-        showCloudSync -> {
-            BackHandler { showCloudSync = false }
-            Box(modifier = Modifier.fillMaxSize()) {
+            PharosStateOverlayHost(
+                targetState = editorOverlayState,
+                contentKey = { it?.sessionKey }
+            ) { editorState ->
+                EventEditorScreen(
+                    initialEvent = editorState.initialEvent,
+                    initialDate = editorState.initialDate,
+                    initialStartMinutes = editorState.initialStartMinutes,
+                    calendars = uiState.calendars,
+                    defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
+                    onSave = { event ->
+                        haptics.tick()
+                        viewModel.saveEvent(event)
+                        showEditor = false
+                        editingEvent = null
+                    },
+                    onDelete = { event ->
+                        haptics.tick()
+                        viewModel.deleteEvent(event)
+                        showEditor = false
+                        editingEvent = null
+                    },
+                    onDismiss = {
+                        showEditor = false
+                        editingEvent = null
+                    }
+                )
+            }
+
+            PharosOverlayHost(visible = showHelpGuide) {
+                BackHandler(enabled = showHelpGuide) { showHelpGuide = false }
+                CalendarHelpGuideScreen(
+                    onBack = { showHelpGuide = false }
+                )
+            }
+
+            PharosOverlayHost(visible = showCloudSync) {
+                BackHandler(enabled = showCloudSync) { showCloudSync = false }
                 SyncSetupScreen(
                     state = syncSetupState,
                     onBack = { showCloudSync = false },
@@ -751,6 +1042,18 @@ private fun PharosCalendarAppImpl(
                         showAuditLog = true
                     }
                 )
+            }
+
+            PharosOverlayHost(visible = showAuditLog) {
+                BackHandler(enabled = showAuditLog) { showAuditLog = false }
+                NetworkAuditLogScreen(
+                    entries = auditEntries,
+                    onBack = { showAuditLog = false },
+                    onClearLog = viewModel::clearAuditLog
+                )
+            }
+
+            if (hasOverlayWithSnackbar) {
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier
@@ -759,285 +1062,6 @@ private fun PharosCalendarAppImpl(
                 )
             }
         }
-
-        showHelpGuide -> {
-            BackHandler { showHelpGuide = false }
-            CalendarHelpGuideScreen(
-                onBack = { showHelpGuide = false }
-            )
-        }
-
-        else -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                PharosScaffold(
-                    topBar = {
-                        PharosTopBar(
-                            title = topBarTitle,
-                            showBottomHairline = uiState.activeTab != PharosCalendarTab.MONTH,
-                            actions = {
-                                if (showScheduleChrome) {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            showFreeSlotFinderSheet = true
-                                        },
-                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.EventAvailable,
-                                            contentDescription = stringResource(R.string.action_find_free_time),
-                                            tint = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            viewModel.goToToday()
-                                        },
-                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Today,
-                                            contentDescription = stringResource(R.string.action_jump_today),
-                                            tint = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                                if (showHeatmapAction) {
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            showYearHeatmap = true
-                                        },
-                                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.GridView,
-                                            contentDescription = stringResource(R.string.calendar_month_year_heatmap),
-                                            tint = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        )
-                    },
-                    floatingActionButton = {
-                        if (showScheduleChrome) {
-                            FloatingActionButton(
-                                onClick = {
-                                    haptics.tick()
-                                    showQuickEntrySheet = true
-                                },
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = stringResource(R.string.action_add_event)
-                                )
-                            }
-                        }
-                    },
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                    navItems = navItems,
-                    selectedNavId = uiState.activeTab.name,
-                    onNavSelect = { id ->
-                        val target = PharosCalendarTab.entries.firstOrNull { it.name == id }
-                            ?: return@PharosScaffold
-                        if (target != uiState.activeTab) {
-                            haptics.tick()
-                            viewModel.selectTab(target)
-                        }
-                    }
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        when (uiState.activeTab) {
-                            PharosCalendarTab.AGENDA -> {
-                                AgendaScreen(
-                                    uiState = uiState,
-                                    onSearchQueryChange = viewModel::onSearchQueryChange,
-                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                                    onToggleTask = viewModel::toggleTaskCompleted,
-                                    onJumpToToday = viewModel::goToToday,
-                                    onAddEventForDate = { date ->
-                                        haptics.tick()
-                                        openEditor(null, date, null)
-                                    }
-                                )
-                            }
-
-                            PharosCalendarTab.MONTH -> {
-                                MonthViewScreen(
-                                    uiState = uiState,
-                                    onSelectDate = viewModel::selectDate,
-                                    onNavigateMonth = viewModel::navigateMonth,
-                                    onOpenDatePicker = { showDatePickerSheet = true },
-                                    onOpenYearHeatmap = { showYearHeatmap = true },
-                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                                    onToggleTask = viewModel::toggleTaskCompleted,
-                                    onAddEventForDate = { date ->
-                                        haptics.tick()
-                                        openEditor(null, date, null)
-                                    }
-                                )
-                            }
-
-                            PharosCalendarTab.GRID -> {
-                                TimeGridScreen(
-                                    uiState = uiState,
-                                    onSelectDate = viewModel::selectDate,
-                                    onEventClick = { occurrence -> selectedOccurrence = occurrence },
-                                    onCreateEventAt = { date, startMinutes ->
-                                        haptics.tick()
-                                        openEditor(null, date, startMinutes)
-                                    },
-                                    onRescheduleEvent = viewModel::rescheduleEvent
-                                )
-                            }
-
-                            PharosCalendarTab.SETTINGS -> {
-                                CalendarSettingsScreen(
-                                    editionLabel = editionLabel,
-                                    versionName = BuildConfig.VERSION_NAME,
-                                    isOfflineFlavor = isOfflineFlavor,
-                                    preferences = uiState.preferences,
-                                    onPreferencesChange = { next ->
-                                        haptics.tick()
-                                        viewModel.updatePreferences(next)
-                                    },
-                                    calendarsCount = uiState.calendars.size,
-                                    eventsCount = uiState.allEvents.count { it.source == CalendarSource.LOCAL },
-                                    themeMode = themeMode,
-                                    onThemeModeChange = onThemeModeChange,
-                                    dynamicColor = dynamicColor,
-                                    onDynamicColorChange = onDynamicColorChange,
-                                    hapticsEnabled = hapticsEnabled,
-                                    onHapticsEnabledChange = onHapticsEnabledChange,
-                                    onOpenCalendarManager = {
-                                        haptics.tick()
-                                        showCalendarManagerSheet = true
-                                    },
-                                    onImportIcs = {
-                                        haptics.tick()
-                                        importIcsLauncher.launch(ICS_IMPORT_MIME_TYPES)
-                                    },
-                                    onExportIcs = {
-                                        haptics.tick()
-                                        exportIcsLauncher.launch(DEFAULT_ICS_FILENAME)
-                                    },
-                                    onOpenCloudSync = {
-                                        haptics.tick()
-                                        viewModel.refreshSyncState(
-                                            passphraseConfigured = syncPassphrase?.isNotEmpty() == true
-                                        )
-                                        showCloudSync = true
-                                    },
-                                    onOpenVaultBackup = {
-                                        haptics.tick()
-                                        showVaultBackupDialog = true
-                                    },
-                                    onOpenAuditLog = {
-                                        haptics.tick()
-                                        showAuditLog = true
-                                    },
-                                    onOpenDonation = {
-                                        openLinkWithFallback(SupportLinks.DONATION_URL)
-                                    },
-                                    onOpenAbout = { showAboutSheet = true },
-                                    onOpenHelpGuide = { showHelpGuide = true },
-                                    updateIntervalDays = updateIntervalDays,
-                                    updateLastCheckedMillis = updateLastCheckedMillis,
-                                    isCheckingUpdate = isCheckingUpdate,
-                                    updateStatusMessage = updateStatusMessage,
-                                    onUpdateIntervalChange = { days ->
-                                        updatePreferences.setIntervalDays(days)
-                                        updateIntervalDays = updatePreferences.getIntervalDays()
-                                    },
-                                    onCheckUpdateNow = {
-                                        if (isOfflineFlavor) {
-                                            updateStatusMessage = updateOfflineDisabledMsg
-                                        } else if (!isCheckingUpdate) {
-                                            scope.launch {
-                                                isCheckingUpdate = true
-                                                try {
-                                                    val outcome = withContext(Dispatchers.IO) {
-                                                        val result = updateChecker.checkForUpdate()
-                                                        if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
-                                                            updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
-                                                        }
-                                                        result
-                                                    }
-                                                    latestHandleUpdateOutcome(outcome, true)
-                                                } finally {
-                                                    isCheckingUpdate = false
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onOpenReleasesPage = {
-                                        openLinkWithFallback(PHAROS_CALENDAR_RELEASES_URL)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (showYearHeatmap) {
-                    BackHandler { showYearHeatmap = false }
-                    YearHeatmapScreen(
-                        year = uiState.displayedYear,
-                        occurrencesByDate = uiState.occurrencesByDate,
-                        startOnMonday = uiState.preferences.startOnMonday,
-                        onNavigateYear = { targetYear ->
-                            val delta = targetYear - uiState.displayedYear
-                            if (delta != 0) {
-                                haptics.tick()
-                                viewModel.navigateYear(delta)
-                            }
-                        },
-                        onSelectMonth = { yearMonth ->
-                            haptics.tick()
-                            viewModel.selectDate(yearMonth.atDay(1))
-                            viewModel.selectTab(PharosCalendarTab.MONTH)
-                            showYearHeatmap = false
-                        },
-                        onBack = { showYearHeatmap = false }
-                    )
-                }
-
-                if (showEditor) {
-                    EventEditorScreen(
-                        initialEvent = editingEvent,
-                        initialDate = editorInitialDate,
-                        initialStartMinutes = editorInitialStartMinutes,
-                        calendars = uiState.calendars,
-                        defaultReminderMinutes = uiState.preferences.defaultReminderMinutes,
-                        onSave = { event ->
-                            haptics.tick()
-                            viewModel.saveEvent(event)
-                            showEditor = false
-                            editingEvent = null
-                        },
-                        onDelete = { event ->
-                            haptics.tick()
-                            viewModel.deleteEvent(event)
-                            showEditor = false
-                            editingEvent = null
-                        },
-                        onDismiss = {
-                            showEditor = false
-                            editingEvent = null
-                        }
-                    )
-                }
-            }
-        }
-    }
 
     if (showCalendarManagerSheet) {
         ModalBottomSheet(

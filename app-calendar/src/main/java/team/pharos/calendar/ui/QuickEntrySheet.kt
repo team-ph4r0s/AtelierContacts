@@ -1,5 +1,6 @@
 package team.pharos.calendar.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -62,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,6 +96,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarDescriptor
 import team.pharos.calendar.core.CalendarEvent
@@ -142,6 +146,25 @@ private val TemplateChipMinHeight = PharosSpacing.minTouchTarget
 private val TemplateDeleteTouchSize = PharosSpacing.minTouchTarget
 private val TemplateDeleteIconSize = 14.dp
 private val ActionButtonMinHeight = PharosSpacing.minTouchTarget
+private const val SUBMIT_DEBOUNCE_MS = 750L
+private const val SUBMIT_RESET_DELAY_MS = 1_200L
+private const val TEMPLATE_SAVE_DEBOUNCE_MS = 600L
+private const val MAX_FORMATTER_CACHE_SIZE = 48
+
+private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val QuickEntryFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+
+private fun cachedQuickEntryFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+    val key = "$pattern|${locale.toLanguageTag()}"
+    QuickEntryFormatterCache[key]?.let { return it }
+    if (QuickEntryFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+        QuickEntryFormatterCache.clear()
+    }
+    return QuickEntryFormatterCache.computeIfAbsent(key) {
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+}
 
 @Immutable
 private data class ChipVisualStyle(
@@ -170,15 +193,25 @@ fun QuickEntrySheetContent(
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = remember(context, configuration) { DateFormat.is24HourFormat(context) }
     val displayZone = remember { ZoneId.systemDefault() }
     val haptics = rememberPharosHaptics()
+    val today = remember(displayZone) { LocalDate.now(displayZone) }
     val anchorTime = remember(anchorDate) { LocalTime.now() }
 
     val focusRequester = remember { FocusRequester() }
     var inputValue by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     var appliedTemplateId by rememberSaveable { mutableStateOf<Long?>(null) }
     var templateToDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var lastSubmitMs by remember { mutableLongStateOf(0L) }
+    var lastTemplateSaveMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(isSubmitting) {
+        if (isSubmitting) {
+            delay(SUBMIT_RESET_DELAY_MS)
+            isSubmitting = false
+        }
+    }
     val appliedTemplate = remember(templates, appliedTemplateId) {
         templates.firstOrNull { it.id == appliedTemplateId }
     }
@@ -254,7 +287,10 @@ fun QuickEntrySheetContent(
     }
 
     val submitQuickEntry = {
-        if (canSave) {
+        val now = SystemClock.elapsedRealtime()
+        if (canSave && !isSubmitting && now - lastSubmitMs >= SUBMIT_DEBOUNCE_MS) {
+            lastSubmitMs = now
+            isSubmitting = true
             onSaveEvent(buildCalendarEvent())
         }
     }
@@ -262,6 +298,7 @@ fun QuickEntrySheetContent(
     val summaryPreview = formatSummaryPreview(
         parsed = effectiveParsed,
         anchorDate = anchorDate,
+        today = today,
         locale = locale,
         use24Hour = use24Hour
     )
@@ -317,7 +354,7 @@ fun QuickEntrySheetContent(
             minLines = 1,
             maxLines = INPUT_MAX_LINES,
             textStyle = MaterialTheme.typography.bodyLarge,
-            shape = RoundedCornerShape(PharosCornerRadius.control),
+            shape = ControlShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -413,7 +450,9 @@ fun QuickEntrySheetContent(
                 templateToDeleteId = template.id
             },
             onSaveCurrentAsTemplate = {
-                if (canSaveTemplate) {
+                val now = SystemClock.elapsedRealtime()
+                if (canSaveTemplate && now - lastTemplateSaveMs >= TEMPLATE_SAVE_DEBOUNCE_MS) {
+                    lastTemplateSaveMs = now
                     haptics.tick()
                     val numericCalendarId = selectedCalendar?.localId ?: DEFAULT_LOCAL_CALENDAR_NUMERIC_ID
                     onSaveTemplate(
@@ -436,9 +475,15 @@ fun QuickEntrySheetContent(
         Spacer(modifier = Modifier.height(PharosSpacing.xxs))
 
         QuickEntryActionRow(
-            canSave = canSave,
+            canSave = canSave && !isSubmitting,
+            isBusy = isSubmitting,
             onMoreOptions = {
-                onOpenFullEditor(buildCalendarEvent())
+                val now = SystemClock.elapsedRealtime()
+                if (!isSubmitting && now - lastSubmitMs >= SUBMIT_DEBOUNCE_MS) {
+                    lastSubmitMs = now
+                    isSubmitting = true
+                    onOpenFullEditor(buildCalendarEvent())
+                }
             },
             onAdd = submitQuickEntry
         )
@@ -498,7 +543,7 @@ private fun ParsedPreviewChip(
 ) {
     val style = resolveChipVisualStyle(chip.kind)
     Surface(
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        shape = ChipShape,
         color = style.containerColor,
         border = BorderStroke(SelectedBorderWidth, style.borderColor)
     ) {
@@ -542,7 +587,7 @@ private fun SummaryBanner(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        shape = ChipShape,
         color = PharosTheme.colors.surfaceSubtle,
         border = BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
     ) {
@@ -608,7 +653,11 @@ private fun CalendarSelectorStrip(
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
             contentPadding = PaddingValues(horizontal = 0.dp)
         ) {
-            items(items = calendars, key = { it.id }) { calendar ->
+            items(
+                items = calendars,
+                key = { it.id },
+                contentType = { "calendar_chip" }
+            ) { calendar ->
                 val isSelected = calendar.id == selectedCalendarId
                 val dotColor = calendar.colorArgb.toComposeColorOr(fallbackColor)
                 FilterChip(
@@ -634,7 +683,7 @@ private fun CalendarSelectorStrip(
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    shape = ChipShape,
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = isSelected,
@@ -684,7 +733,11 @@ private fun TemplatesStrip(
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(items = templates, key = { it.id }) { template ->
+            items(
+                items = templates,
+                key = { it.id },
+                contentType = { "template_chip" }
+            ) { template ->
                 TemplateChip(
                     template = template,
                     isSelected = template.id == appliedTemplateId,
@@ -692,7 +745,10 @@ private fun TemplatesStrip(
                     onDeleteRequest = { onRequestDeleteTemplate(template) }
                 )
             }
-            item(key = "save_as_template") {
+            item(
+                key = "save_as_template",
+                contentType = "save_as_template_chip"
+            ) {
                 SaveAsTemplateChip(
                     enabled = canSaveTemplate,
                     onClick = onSaveCurrentAsTemplate
@@ -729,12 +785,12 @@ private fun TemplateChip(
     val durationLabel = formatDurationLabel(template.durationMinutes, template.isAllDay)
 
     Surface(
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        shape = ChipShape,
         color = containerColor,
         border = BorderStroke(SelectedBorderWidth, borderColor),
         modifier = Modifier
             .heightIn(min = TemplateChipMinHeight)
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .clip(ChipShape)
             .combinedClickable(
                 role = Role.Button,
                 onClick = onClick,
@@ -807,7 +863,7 @@ private fun SaveAsTemplateChip(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        shape = ChipShape,
         color = Color.Transparent,
         border = BorderStroke(SelectedBorderWidth, borderColor),
         modifier = Modifier.heightIn(min = TemplateChipMinHeight)
@@ -838,6 +894,7 @@ private fun SaveAsTemplateChip(
 @Composable
 private fun QuickEntryActionRow(
     canSave: Boolean,
+    isBusy: Boolean,
     onMoreOptions: () -> Unit,
     onAdd: () -> Unit
 ) {
@@ -848,7 +905,8 @@ private fun QuickEntryActionRow(
     ) {
         OutlinedButton(
             onClick = onMoreOptions,
-            shape = RoundedCornerShape(PharosCornerRadius.control),
+            enabled = !isBusy,
+            shape = ControlShape,
             border = BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.outline),
             contentPadding = PaddingValues(horizontal = PharosSpacing.md),
             modifier = Modifier
@@ -872,7 +930,7 @@ private fun QuickEntryActionRow(
         Button(
             onClick = onAdd,
             enabled = canSave,
-            shape = RoundedCornerShape(PharosCornerRadius.control),
+            shape = ControlShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -899,8 +957,12 @@ private fun DeleteTemplateConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmTriggered by remember { mutableStateOf(false) }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!confirmTriggered) onDismiss()
+        },
         title = {
             Text(
                 text = stringResource(R.string.quick_entry_delete_template_title),
@@ -916,7 +978,12 @@ private fun DeleteTemplateConfirmDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                onClick = {
+                    if (confirmTriggered) return@TextButton
+                    confirmTriggered = true
+                    onConfirm()
+                },
+                enabled = !confirmTriggered,
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = PharosTheme.colors.danger
                 ),
@@ -932,7 +999,10 @@ private fun DeleteTemplateConfirmDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = {
+                    if (!confirmTriggered) onDismiss()
+                },
+                enabled = !confirmTriggered,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -1028,69 +1098,89 @@ private fun buildPreviewChips(
     effectiveParsed: ParsedQuickEntry,
     appliedTemplate: EventTemplateEntity?
 ): List<QuickEntryChip> {
-    val result = parsed.detectedChips.toMutableList()
-    val existingKinds = result.map { it.kind }.toSet()
-
-    if (!effectiveParsed.isAllDay && QuickEntryChipKind.DURATION !in existingKinds) {
-        val durationLabel = formatDurationLabel(
+    val existingKinds = remember(parsed.detectedChips) {
+        parsed.detectedChips.mapTo(mutableSetOf()) { it.kind }
+    }
+    val needDuration = !effectiveParsed.isAllDay && QuickEntryChipKind.DURATION !in existingKinds
+    val durationLabel = if (needDuration) {
+        formatDurationLabel(
             durationMinutes = effectiveParsed.durationMinutes
                 ?: NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES,
             isAllDay = false
         )
+    } else {
+        ""
+    }
+    val needReminder = appliedTemplate != null &&
+        QuickEntryChipKind.REMINDER !in existingKinds &&
+        effectiveParsed.reminderMinutes != null
+    val reminderLabel = if (needReminder) {
+        formatReminderLabel(effectiveParsed.reminderMinutes)
+    } else {
+        ""
+    }
+
+    return remember(parsed.detectedChips, effectiveParsed.location, appliedTemplate, existingKinds, durationLabel, reminderLabel) {
+        val result = parsed.detectedChips.toMutableList()
         if (durationLabel.isNotEmpty()) {
             result += QuickEntryChip(QuickEntryChipKind.DURATION, durationLabel)
         }
+        if (appliedTemplate != null) {
+            if (QuickEntryChipKind.LOCATION !in existingKinds && effectiveParsed.location.isNotBlank()) {
+                result += QuickEntryChip(QuickEntryChipKind.LOCATION, effectiveParsed.location.trim())
+            }
+            if (needReminder && reminderLabel.isNotEmpty()) {
+                result += QuickEntryChip(QuickEntryChipKind.REMINDER, reminderLabel)
+            }
+        }
+        result
     }
-
-    if (appliedTemplate == null) return result
-
-    if (QuickEntryChipKind.LOCATION !in existingKinds && effectiveParsed.location.isNotBlank()) {
-        result += QuickEntryChip(QuickEntryChipKind.LOCATION, effectiveParsed.location.trim())
-    }
-    if (QuickEntryChipKind.REMINDER !in existingKinds && effectiveParsed.reminderMinutes != null) {
-        result += QuickEntryChip(
-            QuickEntryChipKind.REMINDER,
-            formatReminderLabel(effectiveParsed.reminderMinutes)
-        )
-    }
-    return result
 }
 
 @Composable
 private fun formatSummaryPreview(
     parsed: ParsedQuickEntry,
     anchorDate: LocalDate,
+    today: LocalDate,
     locale: Locale,
     use24Hour: Boolean
 ): QuickEntrySummaryPreview {
-    val titleText = parsed.title.trim().ifEmpty { stringResource(R.string.agenda_event_untitled) }
+    val untitledLabel = stringResource(R.string.agenda_event_untitled)
+    val taskLabel = stringResource(R.string.editor_type_task)
+    val titleText = remember(parsed.title, untitledLabel) {
+        parsed.title.trim().ifEmpty { untitledLabel }
+    }
     val titleWithKind = if (parsed.isTask) {
-        stringResource(R.string.quick_entry_summary_pair, stringResource(R.string.editor_type_task), titleText)
+        stringResource(R.string.quick_entry_summary_pair, taskLabel, titleText)
     } else {
         titleText
     }
-    val dateLabel = formatRelativeDateLabel(parsed.date, anchorDate, locale)
+    val dateLabel = formatRelativeDateLabel(parsed.date, anchorDate, today, locale)
     val whenPart = if (parsed.isAllDay) {
         stringResource(R.string.quick_entry_summary_pair, dateLabel, stringResource(R.string.calendar_all_day))
     } else {
-        val startMin = (parsed.startMinutes ?: (NaturalLanguageEventParser.DEFAULT_START_HOUR * MINUTES_PER_HOUR))
-            .coerceIn(0, MINUTES_PER_DAY - 1)
-        val resolvedDuration = (parsed.durationMinutes
-            ?: NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES)
-            .coerceAtLeast(1)
-        val endMinRaw = startMin + resolvedDuration
-        val dayOffset = endMinRaw / MINUTES_PER_DAY
-        val endMin = endMinRaw % MINUTES_PER_DAY
-        val timeFormatter = DateTimeFormatter.ofPattern(
-            if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
-            locale
-        )
-        val startText = LocalTime.of(startMin / MINUTES_PER_HOUR, startMin % MINUTES_PER_HOUR)
-            .format(timeFormatter)
-        val endBaseText = LocalTime.of(endMin / MINUTES_PER_HOUR, endMin % MINUTES_PER_HOUR)
-            .format(timeFormatter)
-        val endText = if (dayOffset > 0) "$endBaseText (+${dayOffset}d)" else endBaseText
-        val rangeText = stringResource(R.string.quick_entry_time_range, startText, endText)
+        val resolvedDuration = remember(parsed.durationMinutes) {
+            (parsed.durationMinutes ?: NaturalLanguageEventParser.DEFAULT_TIMED_DURATION_MINUTES)
+                .coerceAtLeast(1)
+        }
+        val formattedTimes = remember(parsed.startMinutes, resolvedDuration, use24Hour, locale) {
+            val startMin = (parsed.startMinutes ?: (NaturalLanguageEventParser.DEFAULT_START_HOUR * MINUTES_PER_HOUR))
+                .coerceIn(0, MINUTES_PER_DAY - 1)
+            val endMinRaw = startMin + resolvedDuration
+            val dayOffset = endMinRaw / MINUTES_PER_DAY
+            val endMin = endMinRaw % MINUTES_PER_DAY
+            val timeFormatter = cachedQuickEntryFormatter(
+                if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H,
+                locale
+            )
+            val startText = LocalTime.of(startMin / MINUTES_PER_HOUR, startMin % MINUTES_PER_HOUR)
+                .format(timeFormatter)
+            val endBaseText = LocalTime.of(endMin / MINUTES_PER_HOUR, endMin % MINUTES_PER_HOUR)
+                .format(timeFormatter)
+            val endText = if (dayOffset > 0) "$endBaseText (+${dayOffset}d)" else endBaseText
+            startText to endText
+        }
+        val rangeText = stringResource(R.string.quick_entry_time_range, formattedTimes.first, formattedTimes.second)
         val durationLabel = formatDurationLabel(resolvedDuration, isAllDay = false)
         val rangeWithDuration = if (durationLabel.isNotEmpty()) {
             stringResource(R.string.quick_entry_summary_pair, rangeText, durationLabel)
@@ -1099,27 +1189,27 @@ private fun formatSummaryPreview(
         }
         stringResource(R.string.quick_entry_summary_pair, dateLabel, rangeWithDuration)
     }
-    return QuickEntrySummaryPreview(
-        titleLine = titleWithKind,
-        scheduleLine = whenPart
-    )
+    return remember(titleWithKind, whenPart) {
+        QuickEntrySummaryPreview(
+            titleLine = titleWithKind,
+            scheduleLine = whenPart
+        )
+    }
 }
 
 @Composable
 private fun formatRelativeDateLabel(
     date: LocalDate,
     anchorDate: LocalDate,
+    today: LocalDate,
     locale: Locale
-): String {
-    val today = remember { LocalDate.now() }
-    return when (date) {
-        today -> stringResource(R.string.agenda_today)
-        today.plusDays(1) -> stringResource(R.string.agenda_tomorrow)
-        today.minusDays(1) -> stringResource(R.string.agenda_yesterday)
-        else -> {
-            val pattern = if (date.year == anchorDate.year) DATE_PATTERN_SAME_YEAR else DATE_PATTERN_WITH_YEAR
-            date.format(DateTimeFormatter.ofPattern(pattern, locale))
-        }
+): String = when (date) {
+    today -> stringResource(R.string.agenda_today)
+    today.plusDays(1) -> stringResource(R.string.agenda_tomorrow)
+    today.minusDays(1) -> stringResource(R.string.agenda_yesterday)
+    else -> remember(date, anchorDate.year, locale) {
+        val pattern = if (date.year == anchorDate.year) DATE_PATTERN_SAME_YEAR else DATE_PATTERN_WITH_YEAR
+        date.format(cachedQuickEntryFormatter(pattern, locale))
     }
 }
 

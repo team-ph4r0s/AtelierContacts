@@ -3,6 +3,7 @@ package team.pharos.clock.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -64,7 +65,19 @@ private const val CENTISECONDS_PER_SECOND = 100L
 private const val SECONDS_PER_MINUTE = 60L
 private const val MINUTES_PER_HOUR = 60L
 private const val MILLIS_PER_SECOND = 1000L
+private const val LAP_COOLDOWN_MS = 250L
+private const val RESET_COOLDOWN_MS = 500L
+private const val TOGGLE_COOLDOWN_MS = 300L
+private const val COPY_COOLDOWN_MS = 500L
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val TABULAR_NUMBERS = "tnum"
+
+private data class LapStats(
+    val orderedLaps: List<StopwatchLap>,
+    val fastestMillis: Long?,
+    val slowestMillis: Long?,
+    val lastTotalMillis: Long
+)
 
 private val HairlineWidth = 0.5.dp
 private val ControlPillHeight = 52.dp
@@ -89,28 +102,50 @@ fun StopwatchScreen(
     val haptics = rememberPharosHaptics()
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val safeElapsed = elapsedMillis.coerceAtLeast(0L)
-    val orderedLaps = remember(laps) {
-        laps.sortedByDescending { lap -> lap.number }
-    }
-    val hasSpread = remember(laps) {
-        if (laps.size < 2) {
-            false
-        } else {
-            val minLap = laps.minOf { it.lapMillis }
-            val maxLap = laps.maxOf { it.lapMillis }
-            minLap < maxLap
+    val lastActionAtMs = remember { HashMap<String, Long>() }
+    val canRunAction: (String, Long) -> Boolean = remember {
+        { actionKey, cooldownMs ->
+            val now = SystemClock.elapsedRealtime()
+            val last = lastActionAtMs[actionKey]
+            if (last == null || now - last >= cooldownMs) {
+                lastActionAtMs[actionKey] = now
+                true
+            } else {
+                false
+            }
         }
     }
-    val fastestMillis = remember(laps, hasSpread) {
-        if (hasSpread) laps.minOf { it.lapMillis } else null
+    val lapStats = remember(laps) {
+        if (laps.isEmpty()) {
+            LapStats(
+                orderedLaps = emptyList(),
+                fastestMillis = null,
+                slowestMillis = null,
+                lastTotalMillis = 0L
+            )
+        } else {
+            val ordered = laps.sortedByDescending { lap -> lap.number }
+            var minLap = Long.MAX_VALUE
+            var maxLap = Long.MIN_VALUE
+            var lastTotal = 0L
+            for (lap in laps) {
+                if (lap.lapMillis < minLap) minLap = lap.lapMillis
+                if (lap.lapMillis > maxLap) maxLap = lap.lapMillis
+                if (lap.totalMillis > lastTotal) lastTotal = lap.totalMillis
+            }
+            val hasSpread = laps.size >= 2 && minLap < maxLap
+            LapStats(
+                orderedLaps = ordered,
+                fastestMillis = if (hasSpread) minLap else null,
+                slowestMillis = if (hasSpread) maxLap else null,
+                lastTotalMillis = lastTotal
+            )
+        }
     }
-    val slowestMillis = remember(laps, hasSpread) {
-        if (hasSpread) laps.maxOf { it.lapMillis } else null
-    }
-    val currentLapMillis = remember(safeElapsed, laps) {
-        val lastTotal = laps.maxOfOrNull { it.totalMillis } ?: 0L
-        (safeElapsed - lastTotal).coerceAtLeast(0L)
-    }
+    val orderedLaps = lapStats.orderedLaps
+    val fastestMillis = lapStats.fastestMillis
+    val slowestMillis = lapStats.slowestMillis
+    val currentLapMillis = (safeElapsed - lapStats.lastTotalMillis).coerceAtLeast(0L)
 
     val clipboardLabel = stringResource(R.string.clock_stopwatch_clipboard_label)
     val copiedMessage = stringResource(R.string.clock_stopwatch_laps_copied)
@@ -128,7 +163,8 @@ fun StopwatchScreen(
             style = PharosTextStyles.tabularNumberLarge.copy(
                 fontSize = if (isLargeFontScale) 32.sp else 44.sp,
                 lineHeight = if (isLargeFontScale) 38.sp else 52.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = TABULAR_NUMBERS
             ),
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
@@ -144,7 +180,9 @@ fun StopwatchScreen(
                     R.string.clock_stopwatch_current_lap,
                     formatStopwatchCentiseconds(currentLapMillis)
                 ),
-                style = PharosTextStyles.tabularNumberBody,
+                style = PharosTextStyles.tabularNumberBody.copy(
+                    fontFeatureSettings = TABULAR_NUMBERS
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -160,7 +198,11 @@ fun StopwatchScreen(
         val secondaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
             if (!isRunning && safeElapsed > 0L) {
                 FilledTonalButton(
-                    onClick = onReset,
+                    onClick = {
+                        if (canRunAction("reset", RESET_COOLDOWN_MS)) {
+                            onReset()
+                        }
+                    },
                     shape = PillShape,
                     contentPadding = PaddingValues(horizontal = PharosSpacing.md),
                     modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
@@ -181,7 +223,11 @@ fun StopwatchScreen(
                 }
             } else {
                 FilledTonalButton(
-                    onClick = onLap,
+                    onClick = {
+                        if (canRunAction("lap", LAP_COOLDOWN_MS)) {
+                            onLap()
+                        }
+                    },
                     enabled = isRunning,
                     shape = PillShape,
                     contentPadding = PaddingValues(horizontal = PharosSpacing.md),
@@ -206,7 +252,11 @@ fun StopwatchScreen(
 
         val primaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
             Button(
-                onClick = onToggleStartPause,
+                onClick = {
+                    if (canRunAction("toggle", TOGGLE_COOLDOWN_MS)) {
+                        onToggleStartPause()
+                    }
+                },
                 shape = PillShape,
                 contentPadding = PaddingValues(horizontal = PharosSpacing.md),
                 modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
@@ -273,11 +323,13 @@ fun StopwatchScreen(
                 )
                 IconButton(
                     onClick = {
-                        val exported = formatLapsForClipboard(orderedLaps.asReversed())
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, exported))
-                        haptics.confirm()
-                        onCopiedMessage(copiedMessage)
+                        if (canRunAction("copy", COPY_COOLDOWN_MS)) {
+                            val exported = formatLapsForClipboard(orderedLaps.asReversed())
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, exported))
+                            haptics.confirm()
+                            onCopiedMessage(copiedMessage)
+                        }
                     },
                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
                 ) {
@@ -315,7 +367,8 @@ fun StopwatchScreen(
                     ) {
                         itemsIndexed(
                             items = orderedLaps,
-                            key = { _, lap -> lap.number }
+                            key = { _, lap -> lap.number },
+                            contentType = { _, _ -> "stopwatch_lap" }
                         ) { index, lap ->
                             val isFastest = fastestMillis != null && lap.lapMillis == fastestMillis
                             val isSlowest = slowestMillis != null && lap.lapMillis == slowestMillis
@@ -400,6 +453,9 @@ private fun LapRow(
         else -> null
     }
 
+    val splitText = remember(lap.lapMillis) { formatStopwatchCentiseconds(lap.lapMillis) }
+    val totalText = remember(lap.totalMillis) { formatStopwatchCentiseconds(lap.totalMillis) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -416,7 +472,8 @@ private fun LapRow(
             Text(
                 text = stringResource(R.string.clock_stopwatch_lap_number, lap.number),
                 style = PharosTextStyles.tabularNumberBody.copy(
-                    fontWeight = if (isFastest || isSlowest) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (isFastest || isSlowest) FontWeight.SemiBold else FontWeight.Normal,
+                    fontFeatureSettings = TABULAR_NUMBERS
                 ),
                 color = accentColor,
                 maxLines = 1,
@@ -435,9 +492,10 @@ private fun LapRow(
         }
 
         Text(
-            text = formatStopwatchCentiseconds(lap.lapMillis),
+            text = splitText,
             style = PharosTextStyles.tabularNumberBody.copy(
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = TABULAR_NUMBERS
             ),
             color = accentColor,
             textAlign = TextAlign.End,
@@ -448,8 +506,10 @@ private fun LapRow(
         )
 
         Text(
-            text = formatStopwatchCentiseconds(lap.totalMillis),
-            style = PharosTextStyles.tabularNumberBody,
+            text = totalText,
+            style = PharosTextStyles.tabularNumberBody.copy(
+                fontFeatureSettings = TABULAR_NUMBERS
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -463,17 +523,28 @@ private fun LapRow(
 private fun formatStopwatchCentiseconds(millis: Long): String {
     val safeMillis = millis.coerceAtLeast(0L)
     val totalCentiseconds = safeMillis / MILLIS_PER_CENTISECOND
-    val centiseconds = totalCentiseconds % CENTISECONDS_PER_SECOND
+    val centiseconds = (totalCentiseconds % CENTISECONDS_PER_SECOND).toInt()
     val totalSeconds = safeMillis / MILLIS_PER_SECOND
-    val seconds = totalSeconds % SECONDS_PER_MINUTE
+    val seconds = (totalSeconds % SECONDS_PER_MINUTE).toInt()
     val totalMinutes = totalSeconds / SECONDS_PER_MINUTE
-    val minutes = totalMinutes % MINUTES_PER_HOUR
+    val minutes = (totalMinutes % MINUTES_PER_HOUR).toInt()
     val hours = totalMinutes / MINUTES_PER_HOUR
-    return if (hours > 0L) {
-        String.format(Locale.ROOT, "%d:%02d:%02d.%02d", hours, minutes, seconds, centiseconds)
-    } else {
-        String.format(Locale.ROOT, "%02d:%02d.%02d", minutes, seconds, centiseconds)
+    return buildString(if (hours > 0L) 12 else 8) {
+        if (hours > 0L) {
+            append(hours)
+            append(':')
+        }
+        appendTwoDigits(minutes)
+        append(':')
+        appendTwoDigits(seconds)
+        append('.')
+        appendTwoDigits(centiseconds)
     }
+}
+
+private fun StringBuilder.appendTwoDigits(value: Int) {
+    if (value < 10) append('0')
+    append(value)
 }
 
 private fun formatLapsForClipboard(chronologicalLaps: List<StopwatchLap>): String =

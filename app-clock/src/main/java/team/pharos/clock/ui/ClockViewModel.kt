@@ -89,6 +89,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<ClockUiState> = _uiState.asStateFlow()
 
+    /** Isolated high-frequency stopwatch elapsed time stream (never triggers [uiState] emissions). */
+    private val _stopwatchTickMillis = MutableStateFlow(0L)
+    val stopwatchTickMillis: StateFlow<Long> = _stopwatchTickMillis.asStateFlow()
+
+    /** Isolated high-frequency remaining time map keyed by active timer ID. */
+    private val _activeTimerRemainingMillis = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    val activeTimerRemainingMillis: StateFlow<Map<Long, Long>> =
+        _activeTimerRemainingMillis.asStateFlow()
+
     private val _syncSetupState = MutableStateFlow(SyncSetupUiState())
     val syncSetupState: StateFlow<SyncSetupUiState> = _syncSetupState.asStateFlow()
 
@@ -335,6 +344,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 isRunning = true,
                 endElapsedRealtimeMillis = nowElapsed + totalMillis
             )
+            _activeTimerRemainingMillis.update { current -> current + (id to totalMillis) }
             _uiState.update { state ->
                 state.copy(activeTimers = listOf(newTimer) + state.activeTimers)
             }
@@ -383,6 +393,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
             val target = updatedTimer
             if (target != null) {
+                _activeTimerRemainingMillis.update { current ->
+                    current + (target.id to target.remainingMillis)
+                }
                 if (target.isRunning) {
                     AlarmScheduler.scheduleTimerAlert(
                         context = appContext,
@@ -431,6 +444,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
             val target = updatedTimer
             if (target != null) {
+                _activeTimerRemainingMillis.update { current ->
+                    current + (target.id to target.remainingMillis)
+                }
                 if (target.isRunning) {
                     AlarmScheduler.scheduleTimerAlert(
                         context = appContext,
@@ -448,13 +464,13 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         timerActionGuard.runOrSkip(id) {
             val nowElapsed = SystemClock.elapsedRealtime()
             val nowEpoch = System.currentTimeMillis()
-            var found = false
+            var resetTotalMillis: Long? = null
             _uiState.update { state ->
                 val updated = state.activeTimers.map { timer ->
                     if (timer.id != id) {
                         timer
                     } else {
-                        found = true
+                        resetTotalMillis = timer.totalMillis
                         timer.copy(
                             remainingMillis = timer.totalMillis,
                             isRunning = false,
@@ -465,7 +481,8 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(activeTimers = updated)
             }
             AlarmScheduler.cancelTimerAlert(appContext, id)
-            if (found) {
+            resetTotalMillis?.let { total ->
+                _activeTimerRemainingMillis.update { current -> current + (id to total) }
                 persistTimerSnapshot(id, nowElapsed, nowEpoch)
             }
             stopTimerTickerIfIdle()
@@ -474,6 +491,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeTimer(id: Long) {
         timerActionGuard.runOrSkip(id) {
+            _activeTimerRemainingMillis.update { current -> current - id }
             _uiState.update { state ->
                 state.copy(activeTimers = state.activeTimers.filterNot { it.id == id })
             }
@@ -525,44 +543,65 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 delay(TIMER_TICK_INTERVAL_MS)
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val nowEpoch = System.currentTimeMillis()
+                val timersSnapshot = _uiState.value.activeTimers
+                val nextRemaining = LinkedHashMap<Long, Long>(timersSnapshot.size)
                 var finishedLabel: String? = null
                 var anyStillRunning = false
                 val finishedIds = mutableListOf<Long>()
-                _uiState.update { state ->
-                    val nextTimers = state.activeTimers.map { timer ->
-                        if (!timer.isRunning) {
-                            timer
-                        } else {
-                            val remaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
-                            if (remaining == 0L) {
-                                finishedIds.add(timer.id)
-                                if (finishedLabel == null) {
-                                    finishedLabel = timer.label.ifBlank {
-                                        appContext.getString(R.string.clock_msg_timer_default_label)
-                                    }
+                for (timer in timersSnapshot) {
+                    if (!timer.isRunning) {
+                        nextRemaining[timer.id] = timer.remainingMillis
+                    } else {
+                        val remaining = (timer.endElapsedRealtimeMillis - nowElapsed).coerceAtLeast(0L)
+                        nextRemaining[timer.id] = remaining
+                        if (remaining == 0L) {
+                            finishedIds.add(timer.id)
+                            if (finishedLabel == null) {
+                                finishedLabel = timer.label.ifBlank {
+                                    appContext.getString(R.string.clock_msg_timer_default_label)
                                 }
+                            }
+                        } else {
+                            anyStillRunning = true
+                        }
+                    }
+                }
+                _activeTimerRemainingMillis.value = nextRemaining
+                if (finishedIds.isNotEmpty()) {
+                    val finishedIdSet = finishedIds.toHashSet()
+                    val actuallyFinished = mutableListOf<Long>()
+                    _uiState.update { state ->
+                        val nextTimers = state.activeTimers.map { timer ->
+                            if (timer.id in finishedIdSet &&
+                                timer.isRunning &&
+                                (timer.endElapsedRealtimeMillis - nowElapsed) <= 0L
+                            ) {
+                                actuallyFinished.add(timer.id)
                                 timer.copy(
                                     remainingMillis = 0L,
                                     isRunning = false,
                                     endElapsedRealtimeMillis = 0L
                                 )
                             } else {
-                                anyStillRunning = true
-                                timer.copy(remainingMillis = remaining)
+                                timer
                             }
                         }
+                        if (actuallyFinished.isEmpty()) {
+                            state
+                        } else {
+                            val nextMessage = finishedLabel?.let { label ->
+                                appContext.getString(R.string.clock_msg_timer_finished, label)
+                            } ?: state.pendingSnackbarMessage
+                            state.copy(
+                                activeTimers = nextTimers,
+                                pendingSnackbarMessage = nextMessage
+                            )
+                        }
                     }
-                    val nextMessage = finishedLabel?.let { label ->
-                        appContext.getString(R.string.clock_msg_timer_finished, label)
-                    } ?: state.pendingSnackbarMessage
-                    state.copy(
-                        activeTimers = nextTimers,
-                        pendingSnackbarMessage = nextMessage
-                    )
-                }
-                for (finishedId in finishedIds) {
-                    AlarmScheduler.cancelTimerAlert(appContext, finishedId)
-                    persistTimerSnapshot(finishedId, nowElapsed, nowEpoch)
+                    for (finishedId in actuallyFinished) {
+                        AlarmScheduler.cancelTimerAlert(appContext, finishedId)
+                        persistTimerSnapshot(finishedId, nowElapsed, nowEpoch)
+                    }
                 }
                 if (!anyStillRunning) break
             }
@@ -591,6 +630,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             stopwatchBaseEpochMillis = 0L
             stopwatchTickerJob?.cancel()
             stopwatchTickerJob = null
+            _stopwatchTickMillis.value = elapsed
             _uiState.update { state ->
                 state.copy(
                     stopwatchElapsedMillis = elapsed,
@@ -599,6 +639,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
             persistStopwatchSnapshot(nowEpoch)
         } else if (stopwatchAccumulatedMillis >= MAX_STOPWATCH_MILLIS) {
+            _stopwatchTickMillis.value = MAX_STOPWATCH_MILLIS
             _uiState.update { state ->
                 state.copy(
                     stopwatchElapsedMillis = MAX_STOPWATCH_MILLIS,
@@ -609,6 +650,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             stopwatchBaseElapsedMillis = nowElapsed
             stopwatchBaseEpochMillis = nowEpoch
+            _stopwatchTickMillis.value = stopwatchAccumulatedMillis.coerceIn(0L, MAX_STOPWATCH_MILLIS)
             _uiState.update { state -> state.copy(stopwatchRunning = true) }
             persistStopwatchSnapshot(nowEpoch)
             startStopwatchTicker()
@@ -622,6 +664,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         stopwatchBaseElapsedMillis = 0L
         stopwatchBaseEpochMillis = 0L
         stopwatchAccumulatedMillis = 0L
+        _stopwatchTickMillis.value = 0L
         _uiState.update { state ->
             state.copy(
                 stopwatchElapsedMillis = 0L,
@@ -657,6 +700,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             lapMillis = lapMillis,
             totalMillis = totalMillis
         )
+        _stopwatchTickMillis.value = totalMillis
         _uiState.update { state ->
             state.copy(
                 stopwatchElapsedMillis = totalMillis,
@@ -671,12 +715,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         stopwatchTickerJob = viewModelScope.launch {
             while (isActive) {
                 delay(STOPWATCH_TICK_INTERVAL_MS)
+                if (!_uiState.value.stopwatchRunning) break
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val elapsed = computeStopwatchElapsedMillis(nowElapsed)
                 if (elapsed >= MAX_STOPWATCH_MILLIS) {
                     stopwatchAccumulatedMillis = MAX_STOPWATCH_MILLIS
                     stopwatchBaseElapsedMillis = 0L
                     stopwatchBaseEpochMillis = 0L
+                    _stopwatchTickMillis.value = MAX_STOPWATCH_MILLIS
                     _uiState.update { state ->
                         if (!state.stopwatchRunning) {
                             state
@@ -690,9 +736,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     persistStopwatchSnapshot(System.currentTimeMillis())
                     break
                 }
-                _uiState.update { state ->
-                    if (!state.stopwatchRunning) state else state.copy(stopwatchElapsedMillis = elapsed)
-                }
+                _stopwatchTickMillis.value = elapsed
             }
             stopwatchTickerJob = null
         }
@@ -1055,6 +1099,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (restored.isEmpty()) return@launch
             val mergedToSchedule = mutableListOf<ActiveTimer>()
+            val restoredRemaining = mutableMapOf<Long, Long>()
             _uiState.update { state ->
                 val existingIds = state.activeTimers.mapTo(HashSet()) { it.id }
                 val newOnes = restored.filterNot { it.id in existingIds }
@@ -1062,8 +1107,12 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     state
                 } else {
                     newOnes.filterTo(mergedToSchedule) { it.isRunning }
+                    newOnes.forEach { restoredRemaining[it.id] = it.remainingMillis }
                     state.copy(activeTimers = state.activeTimers + newOnes)
                 }
+            }
+            if (restoredRemaining.isNotEmpty()) {
+                _activeTimerRemainingMillis.update { current -> restoredRemaining + current }
             }
             for (timer in mergedToSchedule) {
                 AlarmScheduler.scheduleTimerAlert(
@@ -1134,6 +1183,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     stopwatchAccumulatedMillis = MAX_STOPWATCH_MILLIS
                     stopwatchBaseElapsedMillis = 0L
                     stopwatchBaseEpochMillis = 0L
+                    _stopwatchTickMillis.value = MAX_STOPWATCH_MILLIS
                     _uiState.update { state ->
                         state.copy(
                             stopwatchElapsedMillis = MAX_STOPWATCH_MILLIS,
@@ -1146,6 +1196,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     stopwatchAccumulatedMillis = baseAccumulated
                     stopwatchBaseElapsedMillis = nowElapsed - runningDelta
                     stopwatchBaseEpochMillis = nowEpoch - runningDelta
+                    _stopwatchTickMillis.value = currentElapsed
                     _uiState.update { state ->
                         state.copy(
                             stopwatchElapsedMillis = currentElapsed,
@@ -1160,6 +1211,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 stopwatchAccumulatedMillis = baseAccumulated
                 stopwatchBaseElapsedMillis = 0L
                 stopwatchBaseEpochMillis = 0L
+                _stopwatchTickMillis.value = baseAccumulated
                 _uiState.update { state ->
                     state.copy(
                         stopwatchElapsedMillis = baseAccumulated,

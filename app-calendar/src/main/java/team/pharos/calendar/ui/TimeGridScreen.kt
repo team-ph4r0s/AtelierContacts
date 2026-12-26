@@ -56,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.os.ConfigurationCompat
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -102,6 +105,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -157,6 +161,8 @@ private val TimeVisibleBlockHeight = 34.dp
 private val LocationVisibleBlockHeight = 52.dp
 private val ResizeHandleVisibleHeight = 28.dp
 private val ResizeHandleTouchHeight = 48.dp
+private val MinResizeHandleTouchHeight = 14.dp
+private const val MAX_RESIZE_HANDLE_HEIGHT_FRACTION = 0.45f
 private val ResizeHandlePillWidth = 22.dp
 private val ResizeHandlePillHeight = 2.5.dp
 private val AllDayChipHeight = 18.dp
@@ -164,6 +170,32 @@ private val DayNumberCircleSize = 26.dp
 private val ModeChipVisualHeight = 32.dp
 private val PreviewElevation = 6.dp
 private val HalfHourDashIntervals = floatArrayOf(6f, 6f)
+private val HalfHourDashEffect = PathEffect.dashPathEffect(HalfHourDashIntervals, 0f)
+private const val MAX_FORMATTER_CACHE_SIZE = 48
+
+private val EventBlockShape = RoundedCornerShape(EventBlockCornerRadius)
+private val AllDayChipShape = RoundedCornerShape(4.dp)
+private val DayChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val GridModeChipItems = listOf(
+    TimeGridMode.DAY to R.string.timegrid_mode_day,
+    TimeGridMode.THREE_DAY to R.string.timegrid_mode_three_day,
+    TimeGridMode.WORK_WEEK to R.string.timegrid_mode_work_week,
+    TimeGridMode.FULL_WEEK to R.string.timegrid_mode_full_week
+)
+private val TimeGridFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+
+private fun cachedTimeGridFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+    val key = "$pattern|${locale.toLanguageTag()}"
+    TimeGridFormatterCache[key]?.let { return it }
+    if (TimeGridFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+        TimeGridFormatterCache.clear()
+    }
+    return TimeGridFormatterCache.computeIfAbsent(key) {
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+}
 
 private enum class DragKind {
     MOVE,
@@ -205,10 +237,13 @@ fun TimeGridScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
-    val locale = remember { Locale.getDefault() }
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
     val displayZone = remember { ZoneId.systemDefault() }
-    val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val is24Hour = remember(context, configuration) { DateFormat.is24HourFormat(context) }
     val density = LocalDensity.current
 
     var modeName by rememberSaveable { mutableStateOf(TimeGridMode.THREE_DAY.name) }
@@ -486,13 +521,6 @@ private fun TimeGridModeStrip(
     selectedMode: TimeGridMode,
     onSelectMode: (TimeGridMode) -> Unit
 ) {
-    val chipItems = listOf(
-        TimeGridMode.DAY to R.string.timegrid_mode_day,
-        TimeGridMode.THREE_DAY to R.string.timegrid_mode_three_day,
-        TimeGridMode.WORK_WEEK to R.string.timegrid_mode_work_week,
-        TimeGridMode.FULL_WEEK to R.string.timegrid_mode_full_week
-    )
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,7 +530,7 @@ private fun TimeGridModeStrip(
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        chipItems.forEach { (mode, labelRes) ->
+        GridModeChipItems.forEach { (mode, labelRes) ->
             val isSelected = mode == selectedMode
             val bgColor = if (isSelected) {
                 PharosTheme.colors.accentSoft
@@ -581,7 +609,7 @@ private fun TimeGridDayHeaderRow(
     }
     val weekPrefix = stringResource(R.string.calendar_week_number_short)
     val a11yDateFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)
+        cachedTimeGridFormatter("EEEE, d MMMM", locale)
     }
 
     Row(
@@ -640,7 +668,7 @@ private fun TimeGridDayHeaderRow(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                    .clip(DayChipShape)
                     .clickable(role = Role.Button, onClick = { onSelectDate(date) })
                     .semantics {
                         selected = isSelected
@@ -742,20 +770,26 @@ private fun AllDayStrip(
                     val accent = remember(event.colorArgb, fallbackColor) {
                         resolveEventColor(event.colorArgb, fallbackColor)
                     }
-                    val bg = accent.copy(alpha = if (isDark) BLOCK_BG_ALPHA_DARK else BLOCK_BG_ALPHA_LIGHT)
-                    val ink = if (isDark) {
-                        lerp(accent, Color.White, BLOCK_INK_BLEND_DARK)
-                    } else {
-                        lerp(accent, Color.Black, BLOCK_INK_BLEND_LIGHT)
+                    val bg = remember(accent, isDark) {
+                        accent.copy(alpha = if (isDark) BLOCK_BG_ALPHA_DARK else BLOCK_BG_ALPHA_LIGHT)
                     }
-                    val title = event.title.trim().ifEmpty { untitledLabel }
+                    val ink = remember(accent, isDark) {
+                        if (isDark) {
+                            lerp(accent, Color.White, BLOCK_INK_BLEND_DARK)
+                        } else {
+                            lerp(accent, Color.Black, BLOCK_INK_BLEND_LIGHT)
+                        }
+                    }
+                    val title = remember(event.title, untitledLabel) {
+                        event.title.trim().ifEmpty { untitledLabel }
+                    }
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = AllDayChipHeight)
                             .height(IntrinsicSize.Min)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(AllDayChipShape)
                             .background(bg)
                             .alpha(if (event.isCompleted) COMPLETED_BLOCK_ALPHA else 1f)
                             .clickable(role = Role.Button, onClick = { onEventClick(occurrence) }),
@@ -801,7 +835,7 @@ private fun AllDayStrip(
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(AllDayChipShape)
                             .clickable(
                                 role = Role.Button,
                                 onClick = { onOverflowClick(partition.date, items) }
@@ -837,7 +871,14 @@ private fun ScrollableTimeGridBody(
     val totalGridHeight = hourHeightDp * HOURS_PER_DAY
     val currentOnZoom by rememberUpdatedState(onZoomChange)
 
-    var activeDrag by remember { mutableStateOf<ActiveDragState?>(null) }
+    val activeDragState = remember { mutableStateOf<ActiveDragState?>(null) }
+    val activeDrag = activeDragState.value
+
+    LaunchedEffect(visibleDates) {
+        if (activeDragState.value != null) {
+            activeDragState.value = null
+        }
+    }
 
     Box(
         modifier = modifier.pointerInput(Unit) {
@@ -891,9 +932,8 @@ private fun ScrollableTimeGridBody(
                     highlightWeekends = highlightWeekends,
                     displayZone = displayZone,
                     locale = locale,
-                    activeDrag = activeDrag,
+                    activeDragState = activeDragState,
                     haptics = haptics,
-                    onActiveDragChange = { activeDrag = it },
                     onEventClick = onEventClick,
                     onCreateEventAt = onCreateEventAt,
                     onRescheduleEvent = onRescheduleEvent,
@@ -914,7 +954,7 @@ private fun TimeGutter(
     modifier: Modifier = Modifier
 ) {
     val formatter = remember(is24Hour, locale) {
-        DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h a", locale)
+        cachedTimeGridFormatter(if (is24Hour) "HH:mm" else "h a", locale)
     }
     val labels = remember(formatter) {
         List(HOURS_PER_DAY) { hour ->
@@ -922,8 +962,8 @@ private fun TimeGutter(
         }
     }
     val density = LocalDensity.current
-    val hourHeightPx = with(density) { hourHeightDp.toPx() }
-    val halfLabelHeightPx = with(density) { 7.dp.roundToPx() }
+    val hourHeightPx = remember(density, hourHeightDp) { with(density) { hourHeightDp.toPx() } }
+    val halfLabelHeightPx = remember(density) { with(density) { 7.dp.roundToPx() } }
 
     Box(
         modifier = modifier
@@ -962,18 +1002,18 @@ private fun TimeGridColumnsArea(
     highlightWeekends: Boolean,
     displayZone: ZoneId,
     locale: Locale,
-    activeDrag: ActiveDragState?,
+    activeDragState: MutableState<ActiveDragState?>,
     haptics: PharosHaptics,
-    onActiveDragChange: (ActiveDragState?) -> Unit,
     onEventClick: (ExpandedOccurrence) -> Unit,
     onCreateEventAt: (LocalDate, Int) -> Unit,
     onRescheduleEvent: (CalendarEvent, Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeDrag = activeDragState.value
     val density = LocalDensity.current
     val isDark = PharosTheme.colors.isDark
     val hairlineColor = PharosTheme.colors.hairline
-    val halfHourColor = hairlineColor.copy(alpha = 0.55f)
+    val halfHourColor = remember(hairlineColor) { hairlineColor.copy(alpha = 0.55f) }
     val nowColor = MaterialTheme.colorScheme.primary
     val weekendTint = PharosTheme.colors.surfaceSubtle.copy(
         alpha = if (isDark) WEEKEND_BG_ALPHA_DARK else WEEKEND_BG_ALPHA_LIGHT
@@ -994,13 +1034,13 @@ private fun TimeGridColumnsArea(
         val currentHourHeightPx by rememberUpdatedState(hourHeightPx)
         val currentOnCreate by rememberUpdatedState(onCreateEventAt)
         val currentOnReschedule by rememberUpdatedState(onRescheduleEvent)
-        val currentActiveDrag by rememberUpdatedState(activeDrag)
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
+                        if (activeDragState.value != null) return@detectTapGestures
                         val dates = currentDates
                         val colWidth = currentColWidthPx
                         val hourPx = currentHourHeightPx
@@ -1019,7 +1059,6 @@ private fun TimeGridColumnsArea(
             val colW = width / columnCount
             val hourPx = hourHeightDp.toPx()
             val hairlinePx = HairlineWidth.toPx()
-            val dashEffect = PathEffect.dashPathEffect(HalfHourDashIntervals, 0f)
 
             visibleDates.forEachIndexed { idx, date ->
                 val left = idx * colW
@@ -1060,7 +1099,7 @@ private fun TimeGridColumnsArea(
                         start = Offset(0f, halfY),
                         end = Offset(width, halfY),
                         strokeWidth = hairlinePx,
-                        pathEffect = dashEffect
+                        pathEffect = HalfHourDashEffect
                     )
                 }
             }
@@ -1084,25 +1123,29 @@ private fun TimeGridColumnsArea(
                     isDraggingOrigin = isOriginDragging,
                     onClick = { onEventClick(block.occurrence) },
                     onStartMoveDrag = {
+                        if (activeDragState.value != null) return@TimeGridEventBlock
                         haptics.confirm()
-                        onActiveDragChange(
-                            ActiveDragState(
-                                occurrence = block.occurrence,
-                                kind = DragKind.MOVE,
-                                originDate = block.date,
-                                originStartMinute = block.startMinute,
-                                originEndMinute = block.endMinute,
-                                currentDate = block.date,
-                                currentStartMinute = block.startMinute,
-                                currentEndMinute = block.endMinute,
-                                cumulativeDeltaX = 0f,
-                                cumulativeDeltaY = 0f
-                            )
+                        activeDragState.value = ActiveDragState(
+                            occurrence = block.occurrence,
+                            kind = DragKind.MOVE,
+                            originDate = block.date,
+                            originStartMinute = block.startMinute,
+                            originEndMinute = block.endMinute,
+                            currentDate = block.date,
+                            currentStartMinute = block.startMinute,
+                            currentEndMinute = block.endMinute,
+                            cumulativeDeltaX = 0f,
+                            cumulativeDeltaY = 0f
                         )
                     },
                     onUpdateMoveDrag = { dx, dy ->
-                        val drag = currentActiveDrag ?: return@TimeGridEventBlock
-                        if (drag.kind != DragKind.MOVE) return@TimeGridEventBlock
+                        val drag = activeDragState.value ?: return@TimeGridEventBlock
+                        if (drag.kind != DragKind.MOVE ||
+                            drag.occurrence.instanceKey != block.occurrence.instanceKey ||
+                            drag.originDate != block.date
+                        ) {
+                            return@TimeGridEventBlock
+                        }
                         val dates = currentDates
                         val colW = currentColWidthPx
                         val hourPx = currentHourHeightPx
@@ -1110,13 +1153,14 @@ private fun TimeGridColumnsArea(
 
                         val totalDx = drag.cumulativeDeltaX + dx
                         val totalDy = drag.cumulativeDeltaY + dy
-                        val deltaMinutes = ((totalDy / hourPx) * 60f).toInt()
+                        val deltaMinutes = ((totalDy / hourPx) * 60f).roundToInt()
                         val duration = (drag.originEndMinute - drag.originStartMinute)
-                            .coerceAtLeast(MIN_EVENT_DURATION_MINUTES)
+                            .coerceIn(MIN_EVENT_DURATION_MINUTES, TimeGridLayoutEngine.MINUTES_PER_DAY)
+                        val maxStart = (TimeGridLayoutEngine.MINUTES_PER_DAY - duration).coerceAtLeast(0)
                         val snappedStart = TimeGridLayoutEngine.snapMinutes(
                             drag.originStartMinute + deltaMinutes,
                             step = SNAP_STEP_MINUTES
-                        ).coerceIn(0, TimeGridLayoutEngine.MINUTES_PER_DAY - MIN_EVENT_DURATION_MINUTES)
+                        ).coerceIn(0, maxStart)
                         val snappedEnd = (snappedStart + duration)
                             .coerceAtMost(TimeGridLayoutEngine.MINUTES_PER_DAY)
 
@@ -1129,41 +1173,43 @@ private fun TimeGridColumnsArea(
                             haptics.dragDetent()
                         }
 
-                        onActiveDragChange(
-                            drag.copy(
-                                currentDate = targetDate,
-                                currentStartMinute = snappedStart,
-                                currentEndMinute = snappedEnd,
-                                cumulativeDeltaX = totalDx,
-                                cumulativeDeltaY = totalDy
-                            )
+                        activeDragState.value = drag.copy(
+                            currentDate = targetDate,
+                            currentStartMinute = snappedStart,
+                            currentEndMinute = snappedEnd,
+                            cumulativeDeltaX = totalDx,
+                            cumulativeDeltaY = totalDy
                         )
                     },
                     onStartResizeDrag = {
+                        if (activeDragState.value != null) return@TimeGridEventBlock
                         haptics.tick()
-                        onActiveDragChange(
-                            ActiveDragState(
-                                occurrence = block.occurrence,
-                                kind = DragKind.RESIZE_END,
-                                originDate = block.date,
-                                originStartMinute = block.startMinute,
-                                originEndMinute = block.endMinute,
-                                currentDate = block.date,
-                                currentStartMinute = block.startMinute,
-                                currentEndMinute = block.endMinute,
-                                cumulativeDeltaX = 0f,
-                                cumulativeDeltaY = 0f
-                            )
+                        activeDragState.value = ActiveDragState(
+                            occurrence = block.occurrence,
+                            kind = DragKind.RESIZE_END,
+                            originDate = block.date,
+                            originStartMinute = block.startMinute,
+                            originEndMinute = block.endMinute,
+                            currentDate = block.date,
+                            currentStartMinute = block.startMinute,
+                            currentEndMinute = block.endMinute,
+                            cumulativeDeltaX = 0f,
+                            cumulativeDeltaY = 0f
                         )
                     },
                     onUpdateResizeDrag = { dy ->
-                        val drag = currentActiveDrag ?: return@TimeGridEventBlock
-                        if (drag.kind != DragKind.RESIZE_END) return@TimeGridEventBlock
+                        val drag = activeDragState.value ?: return@TimeGridEventBlock
+                        if (drag.kind != DragKind.RESIZE_END ||
+                            drag.occurrence.instanceKey != block.occurrence.instanceKey ||
+                            drag.originDate != block.date
+                        ) {
+                            return@TimeGridEventBlock
+                        }
                         val hourPx = currentHourHeightPx
                         if (hourPx <= 0f) return@TimeGridEventBlock
 
                         val totalDy = drag.cumulativeDeltaY + dy
-                        val deltaMinutes = ((totalDy / hourPx) * 60f).toInt()
+                        val deltaMinutes = ((totalDy / hourPx) * 60f).roundToInt()
                         val snappedEnd = TimeGridLayoutEngine.snapMinutes(
                             drag.originEndMinute + deltaMinutes,
                             step = SNAP_STEP_MINUTES
@@ -1176,38 +1222,46 @@ private fun TimeGridColumnsArea(
                             haptics.dragDetent()
                         }
 
-                        onActiveDragChange(
-                            drag.copy(
-                                currentEndMinute = snappedEnd,
-                                cumulativeDeltaY = totalDy
-                            )
+                        activeDragState.value = drag.copy(
+                            currentEndMinute = snappedEnd,
+                            cumulativeDeltaY = totalDy
                         )
                     },
-                    onFinishDrag = {
-                        val drag = currentActiveDrag
-                        onActiveDragChange(null)
-                        if (drag != null) {
-                            val changed = drag.currentDate != drag.originDate ||
-                                drag.currentStartMinute != drag.originStartMinute ||
-                                drag.currentEndMinute != drag.originEndMinute
-                            if (changed) {
-                                val (newStartMs, newEndMs) = computeRescheduledMillis(
-                                    event = drag.occurrence.event,
-                                    originDate = drag.originDate,
-                                    originStartMinute = drag.originStartMinute,
-                                    newDate = drag.currentDate,
-                                    newStartMinute = drag.currentStartMinute,
-                                    newEndMinute = drag.currentEndMinute,
-                                    isResize = drag.kind == DragKind.RESIZE_END,
-                                    displayZone = displayZone
-                                )
-                                haptics.confirm()
-                                currentOnReschedule(drag.occurrence.event, newStartMs, newEndMs)
-                            }
+                    onFinishDrag = { expectedKind ->
+                        val drag = activeDragState.value ?: return@TimeGridEventBlock
+                        if (drag.kind != expectedKind ||
+                            drag.occurrence.instanceKey != block.occurrence.instanceKey ||
+                            drag.originDate != block.date
+                        ) {
+                            return@TimeGridEventBlock
+                        }
+                        activeDragState.value = null
+                        val changed = drag.currentDate != drag.originDate ||
+                            drag.currentStartMinute != drag.originStartMinute ||
+                            drag.currentEndMinute != drag.originEndMinute
+                        if (changed) {
+                            val (newStartMs, newEndMs) = computeRescheduledMillis(
+                                event = drag.occurrence.event,
+                                originDate = drag.originDate,
+                                originStartMinute = drag.originStartMinute,
+                                newDate = drag.currentDate,
+                                newStartMinute = drag.currentStartMinute,
+                                newEndMinute = drag.currentEndMinute,
+                                isResize = drag.kind == DragKind.RESIZE_END,
+                                displayZone = displayZone
+                            )
+                            haptics.confirm()
+                            currentOnReschedule(drag.occurrence.event, newStartMs, newEndMs)
                         }
                     },
-                    onCancelDrag = {
-                        onActiveDragChange(null)
+                    onCancelDrag = { expectedKind ->
+                        val drag = activeDragState.value ?: return@TimeGridEventBlock
+                        if (drag.kind == expectedKind &&
+                            drag.occurrence.instanceKey == block.occurrence.instanceKey &&
+                            drag.originDate == block.date
+                        ) {
+                            activeDragState.value = null
+                        }
                     }
                 )
             }
@@ -1268,8 +1322,8 @@ private fun TimeGridEventBlock(
     onUpdateMoveDrag: (dx: Float, dy: Float) -> Unit,
     onStartResizeDrag: () -> Unit,
     onUpdateResizeDrag: (dy: Float) -> Unit,
-    onFinishDrag: () -> Unit,
-    onCancelDrag: () -> Unit
+    onFinishDrag: (DragKind) -> Unit,
+    onCancelDrag: (DragKind) -> Unit
 ) {
     val event = block.occurrence.event
     val isLocalEditable = event.source == CalendarSource.LOCAL
@@ -1311,7 +1365,10 @@ private fun TimeGridEventBlock(
     val blockHeight = rawHeight.coerceAtLeast(MinEventBlockHeight)
 
     val untitledLabel = stringResource(R.string.calendar_untitled_event)
-    val titleText = event.title.trim().ifEmpty { untitledLabel }
+    val titleText = remember(event.title, untitledLabel) {
+        event.title.trim().ifEmpty { untitledLabel }
+    }
+    val trimmedLocation = remember(event.location) { event.location.trim() }
     val timeRangeText = remember(block.startMinute, block.endMinute, is24Hour, locale) {
         formatMinuteRange(block.startMinute, block.endMinute, is24Hour, locale)
     }
@@ -1336,8 +1393,6 @@ private fun TimeGridEventBlock(
     val currentOnFinish by rememberUpdatedState(onFinishDrag)
     val currentOnCancel by rememberUpdatedState(onCancelDrag)
 
-    val blockShape = RoundedCornerShape(EventBlockCornerRadius)
-
     Box(
         modifier = Modifier
             .offset(x = blockLeft, y = topOffset)
@@ -1345,9 +1400,9 @@ private fun TimeGridEventBlock(
             .height(blockHeight)
             .zIndex(if (isDraggingOrigin) 0f else 1f)
             .alpha(blockAlpha)
-            .clip(blockShape)
+            .clip(EventBlockShape)
             .background(bgColor)
-            .border(width = HairlineWidth, color = borderColor, shape = blockShape)
+            .border(width = HairlineWidth, color = borderColor, shape = EventBlockShape)
             .then(
                 if (isLocalEditable) {
                     Modifier.pointerInput(block.occurrence.instanceKey, block.date) {
@@ -1357,8 +1412,8 @@ private fun TimeGridEventBlock(
                                 change.consume()
                                 currentOnUpdateMove(dragAmount.x, dragAmount.y)
                             },
-                            onDragEnd = { currentOnFinish() },
-                            onDragCancel = { currentOnCancel() }
+                            onDragEnd = { currentOnFinish(DragKind.MOVE) },
+                            onDragCancel = { currentOnCancel(DragKind.MOVE) }
                         )
                     }
                 } else {
@@ -1422,9 +1477,9 @@ private fun TimeGridEventBlock(
                 )
             }
 
-            if (blockHeight >= LocationVisibleBlockHeight && event.location.isNotBlank()) {
+            if (blockHeight >= LocationVisibleBlockHeight && trimmedLocation.isNotEmpty()) {
                 Text(
-                    text = event.location.trim(),
+                    text = trimmedLocation,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 9.5.sp,
                         lineHeight = 12.sp,
@@ -1438,11 +1493,15 @@ private fun TimeGridEventBlock(
         }
 
         if (isLocalEditable && blockHeight >= ResizeHandleVisibleHeight) {
+            val resizeTouchHeight = minOf(
+                ResizeHandleTouchHeight,
+                (blockHeight * MAX_RESIZE_HANDLE_HEIGHT_FRACTION).coerceAtLeast(MinResizeHandleTouchHeight)
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(ResizeHandleTouchHeight)
+                    .height(resizeTouchHeight)
                     .semantics { contentDescription = resizeA11y }
                     .pointerInput(block.occurrence.instanceKey, block.date) {
                         detectVerticalDragGestures(
@@ -1451,8 +1510,8 @@ private fun TimeGridEventBlock(
                                 change.consume()
                                 currentOnUpdateResize(dragAmount)
                             },
-                            onDragEnd = { currentOnFinish() },
-                            onDragCancel = { currentOnCancel() }
+                            onDragEnd = { currentOnFinish(DragKind.RESIZE_END) },
+                            onDragCancel = { currentOnCancel(DragKind.RESIZE_END) }
                         )
                     },
                 contentAlignment = Alignment.BottomCenter
@@ -1462,7 +1521,7 @@ private fun TimeGridEventBlock(
                         .padding(bottom = 2.dp)
                         .width(ResizeHandlePillWidth)
                         .height(ResizeHandlePillHeight)
-                        .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                        .clip(PillShape)
                         .background(accentColor.copy(alpha = 0.55f))
                 )
             }
@@ -1485,13 +1544,17 @@ private fun DragPreviewBlock(
         resolveEventColor(event.colorArgb, fallbackColor)
     }
     val untitledLabel = stringResource(R.string.calendar_untitled_event)
-    val titleText = event.title.trim().ifEmpty { untitledLabel }
-    val timeRangeText = formatMinuteRange(
-        dragState.currentStartMinute,
-        dragState.currentEndMinute,
-        is24Hour,
-        locale
-    )
+    val titleText = remember(event.title, untitledLabel) {
+        event.title.trim().ifEmpty { untitledLabel }
+    }
+    val timeRangeText = remember(dragState.currentStartMinute, dragState.currentEndMinute, is24Hour, locale) {
+        formatMinuteRange(
+            dragState.currentStartMinute,
+            dragState.currentEndMinute,
+            is24Hour,
+            locale
+        )
+    }
     val deltaMinutes = if (dragState.kind == DragKind.RESIZE_END) {
         dragState.currentEndMinute - dragState.originEndMinute
     } else {
@@ -1504,7 +1567,6 @@ private fun DragPreviewBlock(
         .coerceAtLeast(MIN_EVENT_DURATION_MINUTES)
     val previewHeight = (hourHeightDp * (duration / 60f)).coerceAtLeast(MinEventBlockHeight)
     val previewWidth = (columnWidthDp - EventBlockGap * 2).coerceAtLeast(12.dp)
-    val previewShape = RoundedCornerShape(EventBlockCornerRadius)
 
     Surface(
         modifier = Modifier
@@ -1512,14 +1574,14 @@ private fun DragPreviewBlock(
             .width(previewWidth)
             .height(previewHeight)
             .zIndex(5f),
-        shape = previewShape,
+        shape = EventBlockShape,
         color = accentColor.copy(alpha = 0.92f),
         shadowElevation = PreviewElevation
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .border(width = 1.5.dp, color = Color.White.copy(alpha = 0.85f), shape = previewShape)
+                .border(width = 1.5.dp, color = Color.White.copy(alpha = 0.85f), shape = EventBlockShape)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
@@ -1602,7 +1664,7 @@ private fun AllDayOverflowSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val dateLabel = remember(selection.date, locale) {
-        val formatter = DateTimeFormatter.ofPattern("EEE, d MMMM", locale)
+        val formatter = cachedTimeGridFormatter("EEE, d MMMM", locale)
         selection.date.format(formatter).replaceFirstChar { ch -> ch.titlecase(locale) }
     }
     val untitledLabel = stringResource(R.string.calendar_untitled_event)
@@ -1652,13 +1714,15 @@ private fun AllDayOverflowSheet(
                 val accent = remember(event.colorArgb, fallbackColor) {
                     resolveEventColor(event.colorArgb, fallbackColor)
                 }
-                val title = event.title.trim().ifEmpty { untitledLabel }
+                val title = remember(event.title, untitledLabel) {
+                    event.title.trim().ifEmpty { untitledLabel }
+                }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                        .clip(RoundedCornerShape(PharosCornerRadius.control))
+                        .clip(ControlShape)
                         .background(PharosTheme.colors.surfaceSubtle)
                         .clickable(role = Role.Button, onClick = { onEventClick(occurrence) })
                         .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
@@ -1669,7 +1733,7 @@ private fun AllDayOverflowSheet(
                         modifier = Modifier
                             .width(4.dp)
                             .height(24.dp)
-                            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                            .clip(PillShape)
                             .background(accent)
                     )
                     Text(
@@ -1723,19 +1787,19 @@ private fun formatDateRangeHeader(dates: List<LocalDate>, locale: Locale): Strin
     val last = dates.last()
     return when {
         first == last -> {
-            val formatter = DateTimeFormatter.ofPattern("d MMMM yyyy", locale)
+            val formatter = cachedTimeGridFormatter("d MMMM yyyy", locale)
             first.format(formatter)
         }
         first.year == last.year && first.month == last.month -> {
-            val monthYear = first.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
+            val monthYear = first.format(cachedTimeGridFormatter("MMMM yyyy", locale))
             "${first.dayOfMonth}–${last.dayOfMonth} $monthYear"
         }
         first.year == last.year -> {
-            val dayMonth = DateTimeFormatter.ofPattern("d MMM", locale)
+            val dayMonth = cachedTimeGridFormatter("d MMM", locale)
             "${first.format(dayMonth)} – ${last.format(dayMonth)} ${last.year}"
         }
         else -> {
-            val dayMonthYear = DateTimeFormatter.ofPattern("d MMM yyyy", locale)
+            val dayMonthYear = cachedTimeGridFormatter("d MMM yyyy", locale)
             "${first.format(dayMonthYear)} – ${last.format(dayMonthYear)}"
         }
     }
@@ -1761,7 +1825,7 @@ private fun formatMinuteOfDay(
     val hour = (clamped / 60) % 24
     val minute = clamped % 60
     val pattern = if (is24Hour) "HH:mm" else "h:mm a"
-    val formatter = DateTimeFormatter.ofPattern(pattern, locale)
+    val formatter = cachedTimeGridFormatter(pattern, locale)
     return LocalTime.of(hour, minute).format(formatter)
 }
 
@@ -1783,7 +1847,15 @@ private fun computeRescheduledMillis(
     val newStartTime = LocalTime.of(safeStartMinute / 60, safeStartMinute % 60)
     val newStartZdt = ZonedDateTime.of(newDate, newStartTime, displayZone)
         .withZoneSameInstant(eventZone)
-    val newStartMillis = newStartZdt.toInstant().toEpochMilli()
+    val preserveOriginalStart = isResize &&
+        newDate == originDate &&
+        safeStartMinute == originStartMinute &&
+        event.rrule.isNullOrBlank()
+    val newStartMillis = if (preserveOriginalStart) {
+        event.startEpochMillis
+    } else {
+        newStartZdt.toInstant().toEpochMilli()
+    }
 
     val newEndMillis = if (isResize) {
         val clampedEndMin = newEndMinute.coerceIn(

@@ -20,6 +20,14 @@ enum class ClockSubTab {
     WORLD
 }
 
+/**
+ * Immutable top-level UI snapshot for PharosClock tabs and settings.
+ *
+ * High-frequency stopwatch and active-timer tick updates are emitted on isolated flows
+ * ([ClockViewModel.stopwatchTickMillis] and [ClockViewModel.activeTimerRemainingMillis]) so
+ * ticking never copies or re-emits this state object. The [stopwatchElapsedMillis] and
+ * [activeTimers] fields remain populated on discrete state transitions for compatibility.
+ */
 @Immutable
 data class ClockUiState(
     val activeTab: PharosClockTab = PharosClockTab.CLOCK,

@@ -1,10 +1,12 @@
 package team.pharos.calendar.ui
 
+import androidx.compose.runtime.Immutable
 import java.time.LocalDate
 import java.time.YearMonth
 import team.pharos.calendar.core.CalendarDescriptor
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.ExpandedOccurrence
+import team.pharos.calendar.core.PositionedTimeBlock
 import team.pharos.calendar.data.EventTemplateEntity
 import team.pharos.sync.model.SyncConflict
 
@@ -22,6 +24,7 @@ enum class PharosCalendarTab {
     SETTINGS
 }
 
+@Immutable
 data class CalendarPreferences(
     val startOnMonday: Boolean = true,
     val showWeekNumbers: Boolean = true,
@@ -31,6 +34,7 @@ data class CalendarPreferences(
     val defaultReminderMinutes: Int = 15
 )
 
+@Immutable
 data class CalendarUiState(
     val activeTab: PharosCalendarTab = PharosCalendarTab.MONTH,
     val selectedDate: LocalDate = LocalDate.now(),
@@ -49,5 +53,8 @@ data class CalendarUiState(
     val hasCalendarPermission: Boolean = false,
     val hasContactsPermission: Boolean = false,
     val syncConflicts: List<SyncConflict> = emptyList(),
-    val pendingSnackbarMessage: String? = null
+    val pendingSnackbarMessage: String? = null,
+    val monthOccurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>> = emptyMap(),
+    val weekLayoutByDate: Map<LocalDate, List<PositionedTimeBlock>> = emptyMap(),
+    val yearHeatmapCounts: Map<LocalDate, Int> = emptyMap()
 )

@@ -1,5 +1,6 @@
 package team.pharos.clock.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,7 +86,10 @@ private const val MAX_MINUTES_OR_SECONDS = 59
 private const val MAX_LABEL_LENGTH = 40
 private const val MAX_TIME_DIGITS = 2
 private const val PROGRESS_ANIM_DURATION_MS = 160
+private const val ACTION_COOLDOWN_MS = 500L
+private const val TOGGLE_COOLDOWN_MS = 400L
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val TABULAR_NUMBERS = "tnum"
 
 private val BUILT_IN_PRESET_SECONDS: List<Long> = listOf(60L, 180L, 300L, 600L, 900L, 1500L)
 
@@ -113,6 +118,19 @@ fun TimersScreen(
 ) {
     val haptics = rememberPharosHaptics()
     var showCustomDialog by rememberSaveable { mutableStateOf(false) }
+    val lastActionAtMs = remember { HashMap<String, Long>() }
+    val canRunAction: (String, Long) -> Boolean = remember {
+        { actionKey, cooldownMs ->
+            val now = SystemClock.elapsedRealtime()
+            val last = lastActionAtMs[actionKey]
+            if (last == null || now - last >= cooldownMs) {
+                lastActionAtMs[actionKey] = now
+                true
+            } else {
+                false
+            }
+        }
+    }
     val uniquePresets = remember(presets) {
         presets.distinctBy { preset ->
             preset.label.trim().lowercase(Locale.ROOT) to preset.durationSeconds.coerceAtLeast(1L)
@@ -129,46 +147,71 @@ fun TimersScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
-        item(key = "presets_header") {
+        item(
+            key = "presets_header",
+            contentType = "section_header"
+        ) {
             PharosSectionHeader(
                 title = stringResource(R.string.clock_timers_presets_title),
                 actionLabel = stringResource(R.string.clock_timers_custom_action),
                 onAction = {
-                    haptics.tick()
-                    showCustomDialog = true
+                    if (canRunAction("open_custom", ACTION_COOLDOWN_MS)) {
+                        haptics.tick()
+                        showCustomDialog = true
+                    }
                 }
             )
         }
 
-        item(key = "built_in_presets") {
+        item(
+            key = "built_in_presets",
+            contentType = "built_in_presets"
+        ) {
             BuiltInPresetsRow(
                 onStartPreset = { label, seconds ->
-                    onStartTimer(label, seconds)
+                    if (canRunAction("builtin:$seconds", ACTION_COOLDOWN_MS)) {
+                        onStartTimer(label, seconds)
+                    }
                 }
             )
         }
 
         if (uniquePresets.isNotEmpty()) {
-            item(key = "custom_presets") {
+            item(
+                key = "custom_presets",
+                contentType = "custom_presets"
+            ) {
                 CustomPresetsRow(
                     presets = uniquePresets,
                     onStartPreset = { preset ->
-                        val label = preset.label.trim().ifBlank {
-                            formatCompactDurationFallback(preset.durationSeconds)
+                        if (canRunAction("preset_start:${preset.id}", ACTION_COOLDOWN_MS)) {
+                            val label = preset.label.trim().ifBlank {
+                                formatCompactDurationFallback(preset.durationSeconds)
+                            }
+                            onStartTimer(label, preset.durationSeconds.coerceAtLeast(1L))
                         }
-                        onStartTimer(label, preset.durationSeconds.coerceAtLeast(1L))
                     },
-                    onDeletePreset = onDeletePreset
+                    onDeletePreset = { presetId ->
+                        if (canRunAction("preset_delete:$presetId", ACTION_COOLDOWN_MS)) {
+                            onDeletePreset(presetId)
+                        }
+                    }
                 )
             }
         }
 
-        item(key = "active_spacer") {
+        item(
+            key = "active_spacer",
+            contentType = "spacer"
+        ) {
             Spacer(modifier = Modifier.height(PharosSpacing.xxs))
         }
 
         if (activeTimers.isEmpty()) {
-            item(key = "empty_state") {
+            item(
+                key = "empty_state",
+                contentType = "empty_state"
+            ) {
                 PharosEmptyState(
                     icon = Icons.Rounded.Timer,
                     title = stringResource(R.string.clock_timers_empty_title),
@@ -176,7 +219,10 @@ fun TimersScreen(
                 )
             }
         } else {
-            item(key = "active_header") {
+            item(
+                key = "active_header",
+                contentType = "section_header"
+            ) {
                 PharosSectionHeader(
                     title = stringResource(R.string.clock_timers_active_title)
                 )
@@ -184,14 +230,27 @@ fun TimersScreen(
 
             items(
                 items = activeTimers,
-                key = { timer -> timer.id }
+                key = { timer -> timer.id },
+                contentType = { "active_timer" }
             ) { timer ->
                 ActiveTimerCard(
                     timer = timer,
-                    onTogglePause = { onTogglePause(timer.id) },
+                    onTogglePause = {
+                        if (canRunAction("pause:${timer.id}", TOGGLE_COOLDOWN_MS)) {
+                            onTogglePause(timer.id)
+                        }
+                    },
                     onAddOneMinute = { onAddOneMinute(timer.id) },
-                    onResetTimer = { onResetTimer(timer.id) },
-                    onRemoveTimer = { onRemoveTimer(timer.id) }
+                    onResetTimer = {
+                        if (canRunAction("reset:${timer.id}", ACTION_COOLDOWN_MS)) {
+                            onResetTimer(timer.id)
+                        }
+                    },
+                    onRemoveTimer = {
+                        if (canRunAction("remove:${timer.id}", ACTION_COOLDOWN_MS)) {
+                            onRemoveTimer(timer.id)
+                        }
+                    }
                 )
             }
         }
@@ -201,11 +260,13 @@ fun TimersScreen(
         CustomTimerDialog(
             onDismiss = { showCustomDialog = false },
             onStart = { label, durationSeconds, saveAsPreset ->
-                showCustomDialog = false
-                if (saveAsPreset) {
-                    onSavePreset(label, durationSeconds)
+                if (canRunAction("custom_start", ACTION_COOLDOWN_MS)) {
+                    showCustomDialog = false
+                    if (saveAsPreset) {
+                        onSavePreset(label, durationSeconds)
+                    }
+                    onStartTimer(label, durationSeconds)
                 }
-                onStartTimer(label, durationSeconds)
             }
         )
     }
@@ -280,60 +341,64 @@ private fun CustomPresetsRow(
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         presets.forEach { preset ->
-            val durationText = formatCompactDuration(preset.durationSeconds)
-            val displayTitle = preset.label.trim().ifBlank { durationText }
-            val chipText = if (preset.label.isBlank()) {
-                durationText
-            } else {
-                stringResource(R.string.clock_timers_saved_preset_format, displayTitle, durationText)
-            }
-            val startCd = stringResource(R.string.clock_timers_start_preset_cd, chipText)
-            val deleteCd = stringResource(R.string.clock_timers_delete_preset_cd, displayTitle)
+            key(preset.id) {
+                val durationText = formatCompactDuration(preset.durationSeconds)
+                val displayTitle = preset.label.trim().ifBlank { durationText }
+                val chipText = if (preset.label.isBlank()) {
+                    durationText
+                } else {
+                    stringResource(R.string.clock_timers_saved_preset_format, displayTitle, durationText)
+                }
+                val startCd = stringResource(R.string.clock_timers_start_preset_cd, chipText)
+                val deleteCd = stringResource(R.string.clock_timers_delete_preset_cd, displayTitle)
 
-            Surface(
-                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
-                shape = ChipShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = border,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                    shape = ChipShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = border,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .heightIn(min = PharosSpacing.minTouchTarget)
-                            .semantics { contentDescription = startCd }
-                            .clickable(role = Role.Button) { onStartPreset(preset) }
-                            .padding(
-                                start = PharosSpacing.md,
-                                end = PharosSpacing.xxs,
-                                top = PharosSpacing.xs,
-                                bottom = PharosSpacing.xs
-                            ),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = chipText,
-                            style = PharosTextStyles.tabularNumberBody,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = { onDeletePreset(preset.id) },
-                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = deleteCd,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(SmallIconSize)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .heightIn(min = PharosSpacing.minTouchTarget)
+                                .semantics { contentDescription = startCd }
+                                .clickable(role = Role.Button) { onStartPreset(preset) }
+                                .padding(
+                                    start = PharosSpacing.md,
+                                    end = PharosSpacing.xxs,
+                                    top = PharosSpacing.xs,
+                                    bottom = PharosSpacing.xs
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = chipText,
+                                style = PharosTextStyles.tabularNumberBody.copy(
+                                    fontFeatureSettings = TABULAR_NUMBERS
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeletePreset(preset.id) },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = deleteCd,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(SmallIconSize)
+                            )
+                        }
                     }
                 }
             }
@@ -374,6 +439,8 @@ private fun ActiveTimerCard(
     } else {
         null
     }
+    val formattedRemaining = remember(safeRemaining) { formatCountdownHms(safeRemaining) }
+    val formattedTotal = remember(safeTotal) { formatCountdownHms(safeTotal) }
     val displayLabel = timer.label.trim().ifBlank {
         stringResource(R.string.clock_timers_default_label)
     }
@@ -444,7 +511,8 @@ private fun ActiveTimerCard(
                             (rawProgress * 100f).toInt()
                         ),
                         style = PharosTextStyles.tabularNumberCaption.copy(
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = TABULAR_NUMBERS
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -457,9 +525,10 @@ private fun ActiveTimerCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = formatCountdownHms(safeRemaining),
+                        text = formattedRemaining,
                         style = PharosTextStyles.tabularNumberLarge.copy(
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = TABULAR_NUMBERS
                         ),
                         color = if (isFinished) {
                             PharosTheme.colors.danger
@@ -473,9 +542,11 @@ private fun ActiveTimerCard(
                     Text(
                         text = stringResource(
                             R.string.clock_timers_total_label,
-                            formatCountdownHms(safeTotal)
+                            formattedTotal
                         ),
-                        style = PharosTextStyles.tabularNumberCaption,
+                        style = PharosTextStyles.tabularNumberCaption.copy(
+                            fontFeatureSettings = TABULAR_NUMBERS
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -734,6 +805,7 @@ private fun CustomTimerDialog(
     var minutesInput by rememberSaveable { mutableStateOf("05") }
     var secondsInput by rememberSaveable { mutableStateOf("00") }
     var saveAsPreset by rememberSaveable { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
 
     val hours = hoursInput.toIntOrNull()?.coerceIn(0, MAX_HOURS) ?: 0
     val minutes = minutesInput.toIntOrNull()?.coerceIn(0, MAX_MINUTES_OR_SECONDS) ?: 0
@@ -848,13 +920,16 @@ private fun CustomTimerDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = isValid,
+                enabled = isValid && !submitted,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                 onClick = {
-                    val resolvedLabel = labelInput.trim().ifBlank {
-                        formatCompactDurationFallback(totalSeconds)
+                    if (!submitted) {
+                        submitted = true
+                        val resolvedLabel = labelInput.trim().ifBlank {
+                            formatCompactDurationFallback(totalSeconds)
+                        }
+                        onStart(resolvedLabel, totalSeconds, saveAsPreset)
                     }
-                    onStart(resolvedLabel, totalSeconds, saveAsPreset)
                 }
             ) {
                 Text(text = stringResource(R.string.clock_timers_action_start))

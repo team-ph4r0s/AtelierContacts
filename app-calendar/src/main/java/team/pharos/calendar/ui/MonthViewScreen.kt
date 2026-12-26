@@ -1,5 +1,6 @@
 package team.pharos.calendar.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,8 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -76,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.os.ConfigurationCompat
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -85,6 +91,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import team.pharos.calendar.R
 import team.pharos.calendar.core.CalendarEvent
@@ -128,6 +135,26 @@ private val AgendaTimeColumnWidth = 54.dp
 private val SwipeThresholdDp = 56.dp
 private val MonthGridWeight = 0.60f
 private val AgendaPaneWeight = 0.40f
+private const val ACTION_DEBOUNCE_MS = 450L
+private const val TASK_TOGGLE_DEBOUNCE_MS = 350L
+private const val MAX_FORMATTER_CACHE_SIZE = 48
+
+private val CellShape = RoundedCornerShape(CellCornerRadius)
+private val EventBarShape = RoundedCornerShape(EventBarCornerRadius)
+private val HeaderChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val MonthFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+
+private fun cachedMonthFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+    val key = "$pattern|${locale.toLanguageTag()}"
+    MonthFormatterCache[key]?.let { return it }
+    if (MonthFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+        MonthFormatterCache.clear()
+    }
+    return MonthFormatterCache.computeIfAbsent(key) {
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+}
 
 @Composable
 fun MonthViewScreen(
@@ -142,11 +169,17 @@ fun MonthViewScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val locale = remember { Locale.getDefault() }
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
     val displayZone = remember { ZoneId.systemDefault() }
-    val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val is24Hour = remember(context, configuration) { DateFormat.is24HourFormat(context) }
     val today = remember(displayZone) { LocalDate.now(displayZone) }
     val haptics = rememberPharosHaptics()
+    var lastAddEventMs by remember { mutableLongStateOf(0L) }
+    var lastToggledTaskId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var lastToggledTaskMs by remember { mutableLongStateOf(0L) }
 
     val displayedMonth = uiState.displayedMonth
     val selectedDate = uiState.selectedDate
@@ -218,15 +251,27 @@ fun MonthViewScreen(
             selectedDate = selectedDate,
             today = today,
             occurrences = selectedDayOccurrences,
+            isLoading = uiState.isLoading,
             is24Hour = is24Hour,
             displayZone = displayZone,
             locale = locale,
             onEventClick = onEventClick,
             onToggleTask = { event ->
+                val now = SystemClock.elapsedRealtime()
+                if (event.id == lastToggledTaskId && now - lastToggledTaskMs < TASK_TOGGLE_DEBOUNCE_MS) {
+                    return@InlineDayAgendaPane
+                }
+                lastToggledTaskId = event.id
+                lastToggledTaskMs = now
                 haptics.tick()
                 onToggleTask(event)
             },
-            onAddEvent = { onAddEventForDate(selectedDate) },
+            onAddEvent = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastAddEventMs < ACTION_DEBOUNCE_MS) return@InlineDayAgendaPane
+                lastAddEventMs = now
+                onAddEventForDate(selectedDate)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(AgendaPaneWeight)
@@ -268,7 +313,7 @@ private fun MonthHeaderRow(
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                .clip(HeaderChipShape)
                 .clickable(role = Role.Button, onClick = onOpenDatePicker)
                 .semantics {
                     heading()
@@ -402,7 +447,7 @@ private fun MonthGridContainer(
     Box(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surface)
-            .pointerInput(displayedMonth, swipeThresholdPx) {
+            .pointerInput(swipeThresholdPx) {
                 var accumulatedDragX = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { accumulatedDragX = 0f },
@@ -466,7 +511,17 @@ private fun MonthGridRows(
 ) {
     val rowCount = weeks.size.coerceAtLeast(1)
     val dateA11yFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("d MMMM", locale)
+        cachedMonthFormatter("d MMMM", locale)
+    }
+    val weekNumbers = remember(weeks) { weeks.map(::isoWeekNumberForRow) }
+    val sortedEventsByDate = remember(weeks, occurrencesByDate) {
+        buildMap(capacity = weeks.size * DAYS_PER_WEEK) {
+            weeks.forEach { weekDates ->
+                weekDates.forEach { date ->
+                    put(date, sortOccurrencesForDisplay(occurrencesByDate[date].orEmpty()))
+                }
+            }
+        }
     }
 
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -475,11 +530,11 @@ private fun MonthGridRows(
         val approxRowHeight = maxHeight / rowCount
         val maxBars = resolveMaxBars(approxRowHeight / fontScale)
         val hairline = PharosTheme.colors.hairline
-        val verticalHairline = hairline.copy(alpha = 0.45f)
+        val verticalHairline = remember(hairline) { hairline.copy(alpha = 0.45f) }
 
         Column(modifier = Modifier.fillMaxSize()) {
             weeks.forEachIndexed { rowIndex, weekDates ->
-                val isoWeekNumber = remember(weekDates) { isoWeekNumberForRow(weekDates) }
+                val isoWeekNumber = weekNumbers[rowIndex]
 
                 Row(
                     modifier = Modifier
@@ -511,10 +566,9 @@ private fun MonthGridRows(
                     }
 
                     weekDates.forEachIndexed { colIndex, date ->
-                        val dayEvents = remember(occurrencesByDate, date) {
-                            sortOccurrencesForDisplay(occurrencesByDate[date].orEmpty())
-                        }
-                        val isCurrentMonth = YearMonth.from(date) == displayedMonth
+                        val dayEvents = sortedEventsByDate[date].orEmpty()
+                        val isCurrentMonth = date.year == displayedMonth.year &&
+                            date.month == displayedMonth.month
                         val isSelected = date == selectedDate
                         val isToday = date == today
                         val isWeekend = isWeekendDay(date.dayOfWeek)
@@ -570,7 +624,6 @@ private fun MonthDayCell(
     modifier: Modifier = Modifier
 ) {
     val isDark = PharosTheme.colors.isDark
-    val cellShape = RoundedCornerShape(CellCornerRadius)
 
     val backgroundColor = when {
         isSelected -> PharosTheme.colors.accentSoft.copy(
@@ -582,12 +635,13 @@ private fun MonthDayCell(
         else -> Color.Transparent
     }
 
+    val formattedDate = remember(date, dateA11yFormatter) { date.format(dateA11yFormatter) }
     val cellA11y = if (occurrences.isEmpty()) {
-        date.format(dateA11yFormatter)
+        formattedDate
     } else {
         stringResource(
             R.string.calendar_month_day_a11y_events,
-            date.format(dateA11yFormatter),
+            formattedDate,
             occurrences.size
         )
     }
@@ -606,9 +660,9 @@ private fun MonthDayCell(
                         .border(
                             width = SelectedBorderWidth,
                             color = MaterialTheme.colorScheme.primary,
-                            shape = cellShape
+                            shape = CellShape
                         )
-                        .clip(cellShape)
+                        .clip(CellShape)
                 } else {
                     Modifier
                 }
@@ -711,16 +765,19 @@ private fun EventTitleBar(
     val baseColor = remember(event.colorArgb, fallbackColor) {
         resolveEventColor(event.colorArgb, fallbackColor)
     }
-    val pillBackground = baseColor.copy(
-        alpha = if (isDark) PILL_BG_ALPHA_DARK else PILL_BG_ALPHA_LIGHT
-    )
-    val textColor = if (isDark) {
-        lerp(baseColor, Color.White, PILL_INK_BLEND_DARK)
-    } else {
-        lerp(baseColor, Color(0xFF0F1419), PILL_INK_BLEND_LIGHT)
+    val pillBackground = remember(baseColor, isDark) {
+        baseColor.copy(alpha = if (isDark) PILL_BG_ALPHA_DARK else PILL_BG_ALPHA_LIGHT)
     }
-    val displayTitle = event.title.trim().ifEmpty { fallbackTitle }
-    val barShape = RoundedCornerShape(EventBarCornerRadius)
+    val textColor = remember(baseColor, isDark) {
+        if (isDark) {
+            lerp(baseColor, Color.White, PILL_INK_BLEND_DARK)
+        } else {
+            lerp(baseColor, Color(0xFF0F1419), PILL_INK_BLEND_LIGHT)
+        }
+    }
+    val displayTitle = remember(event.title, fallbackTitle) {
+        event.title.trim().ifEmpty { fallbackTitle }
+    }
 
     Row(
         modifier = Modifier
@@ -728,7 +785,7 @@ private fun EventTitleBar(
             .heightIn(min = EventBarHeight)
             .height(IntrinsicSize.Min)
             .alpha(if (event.isCompleted) COMPLETED_BAR_ALPHA else 1f)
-            .clip(barShape)
+            .clip(EventBarShape)
             .background(pillBackground),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -762,6 +819,7 @@ private fun InlineDayAgendaPane(
     selectedDate: LocalDate,
     today: LocalDate,
     occurrences: List<ExpandedOccurrence>,
+    isLoading: Boolean,
     is24Hour: Boolean,
     displayZone: ZoneId,
     locale: Locale,
@@ -804,7 +862,7 @@ private fun InlineDayAgendaPane(
                 if (isToday) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                            .clip(PillShape)
                             .background(PharosTheme.colors.accentSoft)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
@@ -846,7 +904,20 @@ private fun InlineDayAgendaPane(
 
         PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
 
-        if (occurrences.isEmpty()) {
+        if (occurrences.isEmpty() && isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        } else if (occurrences.isEmpty()) {
             AgendaEmptyState(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -861,7 +932,8 @@ private fun InlineDayAgendaPane(
             ) {
                 itemsIndexed(
                     items = occurrences,
-                    key = { _, occ -> occ.instanceKey }
+                    key = { _, occ -> occ.instanceKey },
+                    contentType = { _, _ -> "agenda_occurrence" }
                 ) { index, occ ->
                     AgendaOccurrenceRow(
                         occurrence = occ,
@@ -914,8 +986,11 @@ private fun AgendaOccurrenceRow(
     }
     val startTimeLabel = timeRange.first
     val endTimeLabel = timeRange.second
-    val titleText = event.title.trim().ifEmpty { untitledLabel }
-    val hasLocation = event.location.isNotBlank()
+    val titleText = remember(event.title, untitledLabel) {
+        event.title.trim().ifEmpty { untitledLabel }
+    }
+    val trimmedLocation = remember(event.location) { event.location.trim() }
+    val hasLocation = trimmedLocation.isNotEmpty()
     val hasRecurrence = !event.rrule.isNullOrBlank()
     val contentAlpha = if (event.isCompleted) COMPLETED_BAR_ALPHA else 1f
 
@@ -976,7 +1051,7 @@ private fun AgendaOccurrenceRow(
                 .width(AgendaBarWidth)
                 .fillMaxHeight()
                 .padding(vertical = 2.dp)
-                .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                .clip(PillShape)
                 .background(accentColor.copy(alpha = contentAlpha))
         )
 
@@ -1012,7 +1087,7 @@ private fun AgendaOccurrenceRow(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = event.location.trim(),
+                            text = trimmedLocation,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1146,14 +1221,13 @@ private fun sortOccurrencesForDisplay(items: List<ExpandedOccurrence>): List<Exp
         compareBy<ExpandedOccurrence>(
             { !it.isAllDay },
             { it.event.isCompleted },
-            { it.startEpochMillis },
-            { it.event.title.lowercase(Locale.ROOT) }
-        )
+            { it.startEpochMillis }
+        ).thenBy(String.CASE_INSENSITIVE_ORDER) { it.event.title }
     )
 }
 
 private fun formatMonthYearTitle(month: YearMonth, locale: Locale): String {
-    val formatter = DateTimeFormatter.ofPattern("LLLL yyyy", locale)
+    val formatter = cachedMonthFormatter("LLLL yyyy", locale)
     val raw = month.format(formatter)
     return raw.replaceFirstChar { ch -> ch.titlecase(locale) }
 }
@@ -1164,7 +1238,7 @@ private fun formatShortWeekday(dayOfWeek: DayOfWeek, locale: Locale): String {
 }
 
 private fun formatAgendaDateHeader(date: LocalDate, locale: Locale): String {
-    val formatter = DateTimeFormatter.ofPattern("EEE, d MMMM", locale)
+    val formatter = cachedMonthFormatter("EEE, d MMMM", locale)
     val raw = date.format(formatter)
     return raw.replaceFirstChar { ch -> ch.titlecase(locale) }
 }
@@ -1177,7 +1251,7 @@ private fun formatOccurrenceTimeRange(
     locale: Locale
 ): Pair<String, String?> {
     val pattern = if (is24Hour) "HH:mm" else "h:mm a"
-    val formatter = DateTimeFormatter.ofPattern(pattern, locale)
+    val formatter = cachedMonthFormatter(pattern, locale)
     val startStr = Instant.ofEpochMilli(startEpochMillis).atZone(displayZone).format(formatter)
     val endStr = if (endEpochMillis > startEpochMillis) {
         Instant.ofEpochMilli(endEpochMillis).atZone(displayZone).format(formatter)

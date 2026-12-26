@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -59,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +90,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -137,6 +140,26 @@ private val ShareSpinnerStroke = 2.dp
 private val CardBorderWidth = 0.5.dp
 private val ActionButtonMinHeight = PharosSpacing.minTouchTarget
 private val DetailRowDividerIndent = PharosSpacing.md + DetailIconSize + PharosSpacing.sm
+private const val ACTION_DEBOUNCE_MS = 600L
+private const val CREATE_NOTE_DEBOUNCE_MS = 750L
+private const val MAX_FORMATTER_CACHE_SIZE = 48
+
+private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val SurfaceShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val DetailFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+
+private fun cachedDetailFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+    val key = "$pattern|${locale.toLanguageTag()}"
+    DetailFormatterCache[key]?.let { return it }
+    if (DetailFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
+        DetailFormatterCache.clear()
+    }
+    return DetailFormatterCache.computeIfAbsent(key) {
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+}
 
 @Immutable
 private data class FormattedSchedule(
@@ -175,9 +198,14 @@ fun EventDetailSheetContent(
         if ((event.colorArgb ushr ALPHA_MASK_SHIFT) == 0) fallbackColor else Color(event.colorArgb)
     }
 
-    val titleText = event.title.trim().ifEmpty { stringResource(R.string.calendar_untitled_event) }
+    val untitledLabel = stringResource(R.string.calendar_untitled_event)
+    val titleText = remember(event.title, untitledLabel) {
+        event.title.trim().ifEmpty { untitledLabel }
+    }
     val sourceLabel = stringResource(sourceLabelResId(event.source))
-    val badgeLabel = calendarName?.trim()?.takeIf { it.isNotEmpty() } ?: sourceLabel
+    val badgeLabel = remember(calendarName, sourceLabel) {
+        calendarName?.trim()?.takeIf { it.isNotEmpty() } ?: sourceLabel
+    }
     val allDayLabel = stringResource(R.string.calendar_all_day)
     val copiedMessage = stringResource(R.string.snackbar_copied)
     val locationLabel = stringResource(R.string.event_detail_location)
@@ -211,6 +239,10 @@ fun EventDetailSheetContent(
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
+    var lastActionMs by remember { mutableLongStateOf(0L) }
+    var lastCreateNoteMs by remember { mutableLongStateOf(0L) }
+    var lastShareMs by remember { mutableLongStateOf(0L) }
+    var lastMapsOpenMs by remember { mutableLongStateOf(0L) }
 
     Column(
         modifier = modifier
@@ -234,7 +266,12 @@ fun EventDetailSheetContent(
             TaskCompletionRow(
                 isCompleted = event.isCompleted,
                 isWritable = isLocal,
-                onToggle = { onToggleTask(event) }
+                onToggle = {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@TaskCompletionRow
+                    lastActionMs = now
+                    onToggleTask(event)
+                }
             )
         }
 
@@ -258,6 +295,9 @@ fun EventDetailSheetContent(
                 )
             },
             onOpenLocation = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastMapsOpenMs < ACTION_DEBOUNCE_MS) return@EventDetailCard
+                lastMapsOpenMs = now
                 haptics.tick()
                 openLocationInMaps(
                     context = context,
@@ -275,6 +315,9 @@ fun EventDetailSheetContent(
             isSharing = isSharing,
             createNoteLabel = createNoteLabel,
             onCreateNote = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCreateNoteMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
+                lastCreateNoteMs = now
                 haptics.tick()
                 val noteBody = buildList {
                     add(schedule.primaryLine)
@@ -295,7 +338,9 @@ fun EventDetailSheetContent(
                 }
             },
             onShare = {
-                if (isSharing) return@EventActionBar
+                val now = SystemClock.elapsedRealtime()
+                if (isSharing || now - lastShareMs < ACTION_DEBOUNCE_MS) return@EventActionBar
+                lastShareMs = now
                 haptics.tick()
                 isSharing = true
                 val appContext = context.applicationContext ?: context
@@ -332,9 +377,20 @@ fun EventDetailSheetContent(
                     }
                 }
             },
-            onEdit = { onEdit(event) },
-            onDuplicate = { onDuplicate(event) },
+            onEdit = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@EventActionBar
+                lastActionMs = now
+                onEdit(event)
+            },
+            onDuplicate = {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@EventActionBar
+                lastActionMs = now
+                onDuplicate(event)
+            },
             onDeleteClick = {
+                if (showDeleteConfirm) return@EventActionBar
                 haptics.tick()
                 showDeleteConfirm = true
             }
@@ -345,6 +401,7 @@ fun EventDetailSheetContent(
         DeleteEventConfirmDialog(
             title = titleText,
             onConfirm = {
+                lastActionMs = SystemClock.elapsedRealtime()
                 showDeleteConfirm = false
                 onDelete(event)
             },
@@ -372,7 +429,7 @@ private fun EventDetailHeader(
                 .padding(top = 2.dp)
                 .width(ColorIndicatorWidth)
                 .height(ColorIndicatorHeight)
-                .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                .clip(PillShape)
                 .background(accentColor)
         )
         Column(
@@ -430,12 +487,12 @@ private fun MetadataBadge(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .clip(PillShape)
             .background(PharosTheme.colors.surfaceSubtle)
             .border(
                 width = CardBorderWidth,
                 color = PharosTheme.colors.hairline,
-                shape = RoundedCornerShape(PharosCornerRadius.pill)
+                shape = PillShape
             )
             .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
@@ -445,7 +502,7 @@ private fun MetadataBadge(
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                    .clip(PillShape)
                     .background(dotColor)
             )
         } else if (icon != null) {
@@ -490,14 +547,14 @@ private fun TaskCompletionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = PharosSpacing.minTouchTarget)
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .clip(ControlShape)
             .toggleable(
                 value = isCompleted,
                 enabled = isWritable,
                 role = Role.Checkbox,
                 onValueChange = { onToggle() }
             ),
-        shape = RoundedCornerShape(PharosCornerRadius.control),
+        shape = ControlShape,
         color = containerColor,
         border = border,
         tonalElevation = 0.dp
@@ -556,7 +613,7 @@ private fun EventDetailCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PharosCornerRadius.surface),
+        shape = SurfaceShape,
         color = PharosTheme.colors.surfaceSubtle.copy(
             alpha = if (PharosTheme.colors.isDark) 0.55f else 0.65f
         ),
@@ -777,12 +834,12 @@ private fun AttendeesDetailRow(attendees: List<String>) {
                 attendees.forEach { attendee ->
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                            .clip(ChipShape)
                             .background(MaterialTheme.colorScheme.surface)
                             .border(
                                 width = CardBorderWidth,
                                 color = PharosTheme.colors.hairline,
-                                shape = RoundedCornerShape(PharosCornerRadius.chip)
+                                shape = ChipShape
                             )
                             .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
                     ) {
@@ -811,14 +868,13 @@ private fun EventActionBar(
     onDuplicate: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    val buttonShape = RoundedCornerShape(PharosCornerRadius.control)
     val buttonPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
     val stackVertically = LocalDensity.current.fontScale >= 1.5f
 
     val createNoteButton: @Composable (Modifier) -> Unit = { btnModifier ->
         OutlinedButton(
             onClick = onCreateNote,
-            shape = buttonShape,
+            shape = ControlShape,
             contentPadding = buttonPadding,
             modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
         ) {
@@ -845,7 +901,7 @@ private fun EventActionBar(
             OutlinedButton(
                 onClick = onShare,
                 enabled = !isSharing,
-                shape = buttonShape,
+                shape = ControlShape,
                 contentPadding = buttonPadding,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -861,7 +917,7 @@ private fun EventActionBar(
     val editButton: @Composable (Modifier) -> Unit = { btnModifier ->
         Button(
             onClick = onEdit,
-            shape = buttonShape,
+            shape = ControlShape,
             contentPadding = buttonPadding,
             modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
         ) {
@@ -884,7 +940,7 @@ private fun EventActionBar(
         OutlinedButton(
             onClick = onShare,
             enabled = !isSharing,
-            shape = buttonShape,
+            shape = ControlShape,
             contentPadding = buttonPadding,
             modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
         ) {
@@ -895,7 +951,7 @@ private fun EventActionBar(
     val duplicateButton: @Composable (Modifier) -> Unit = { btnModifier ->
         OutlinedButton(
             onClick = onDuplicate,
-            shape = buttonShape,
+            shape = ControlShape,
             contentPadding = buttonPadding,
             modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
         ) {
@@ -917,7 +973,7 @@ private fun EventActionBar(
     val deleteButton: @Composable (Modifier) -> Unit = { btnModifier ->
         OutlinedButton(
             onClick = onDeleteClick,
-            shape = buttonShape,
+            shape = ControlShape,
             border = BorderStroke(
                 width = 1.dp,
                 color = PharosTheme.colors.danger.copy(alpha = 0.45f)
@@ -1003,8 +1059,12 @@ private fun DeleteEventConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmTriggered by remember { mutableStateOf(false) }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!confirmTriggered) onDismiss()
+        },
         title = {
             Text(
                 text = stringResource(R.string.event_detail_delete_title),
@@ -1023,8 +1083,13 @@ private fun DeleteEventConfirmDialog(
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
-                shape = RoundedCornerShape(PharosCornerRadius.control),
+                onClick = {
+                    if (confirmTriggered) return@Button
+                    confirmTriggered = true
+                    onConfirm()
+                },
+                enabled = !confirmTriggered,
+                shape = ControlShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -1041,8 +1106,11 @@ private fun DeleteEventConfirmDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(PharosCornerRadius.control),
+                onClick = {
+                    if (!confirmTriggered) onDismiss()
+                },
+                enabled = !confirmTriggered,
+                shape = ControlShape,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -1084,8 +1152,8 @@ private fun formatEventSchedule(
     use24Hour: Boolean,
     allDayLabel: String
 ): FormattedSchedule {
-    val singleDateFormatter = DateTimeFormatter.ofPattern(DATE_PATTERN_SINGLE, locale)
-    val rangeDateFormatter = DateTimeFormatter.ofPattern(DATE_PATTERN_RANGE, locale)
+    val singleDateFormatter = cachedDetailFormatter(DATE_PATTERN_SINGLE, locale)
+    val rangeDateFormatter = cachedDetailFormatter(DATE_PATTERN_RANGE, locale)
 
     if (occurrence.isAllDay) {
         val eventZone = resolveZoneId(occurrence.event.timeZoneId, displayZone)
@@ -1115,7 +1183,7 @@ private fun formatEventSchedule(
     }
 
     val timePattern = if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H
-    val timeFormatter = DateTimeFormatter.ofPattern(timePattern, locale)
+    val timeFormatter = cachedDetailFormatter(timePattern, locale)
     val startZdt = Instant.ofEpochMilli(occurrence.startEpochMillis).atZone(displayZone)
     val hasEnd = occurrence.endEpochMillis > occurrence.startEpochMillis
     val endZdt = Instant.ofEpochMilli(occurrence.endEpochMillis).atZone(displayZone)

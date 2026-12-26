@@ -1,5 +1,6 @@
 package team.pharos.clock.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -34,12 +35,14 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -48,10 +51,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -68,12 +73,41 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val ACTION_COOLDOWN_MS = 500L
+private const val MILLIS_PER_SECOND = 1_000L
+private const val MILLIS_PER_MINUTE = 60_000L
+private const val MIN_TICK_DELAY_MS = 50L
+private const val TABULAR_NUMBERS = "tnum"
 private val LIST_BOTTOM_PADDING = 96.dp
 private val BORDER_WIDTH = 0.5.dp
-private val TIME_FORMAT_24H_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
-private val TIME_FORMAT_12H_SECONDS = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.US)
-private val TIME_FORMAT_24H_SHORT = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val TIME_FORMAT_12H_SHORT = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+private class WorldClockFormatters(
+    val withSeconds24: DateTimeFormatter,
+    val withSeconds12: DateTimeFormatter,
+    val short24: DateTimeFormatter,
+    val short12: DateTimeFormatter
+)
+
+private val FORMATTERS_BY_LOCALE = ConcurrentHashMap<Locale, WorldClockFormatters>()
+private val ZONE_CACHE = ConcurrentHashMap<String, ZoneId>()
+private val UTC_ZONE: ZoneId = ZoneId.of("UTC")
+
+private data class LocalClockSnapshot(
+    val date: LocalDate,
+    val time: LocalTime,
+    val offsetSeconds: Int
+)
+
+private data class CityClockSnapshot(
+    val diffDays: Long,
+    val offsetDiffSeconds: Int,
+    val timeText: String
+)
+
+private data class PickerClockSnapshot(
+    val offsetDiffSeconds: Int,
+    val previewTime: String
+)
 
 data class OfflineWorldCityOption(
     val zoneId: String,
@@ -156,24 +190,51 @@ fun WorldClockScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
-    val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
+    val locale = remember(configuration) { Locale.getDefault() }
+    val localZone = remember(configuration) { ZoneId.systemDefault() }
+    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
 
+    val lastActionAtMs = remember { HashMap<String, Long>() }
+    val canRunAction: (String) -> Boolean = remember {
+        { actionKey ->
+            val now = SystemClock.elapsedRealtime()
+            val last = lastActionAtMs[actionKey]
+            if (last == null || now - last >= ACTION_COOLDOWN_MS) {
+                lastActionAtMs[actionKey] = now
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    val shouldTick = worldClocks.isNotEmpty() || showPicker
     var nowEpochMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(shouldTick) {
+        if (!shouldTick) return@LaunchedEffect
         while (isActive) {
-            nowEpochMillis = System.currentTimeMillis()
-            val delayUntilNextSecond = (1_000L - (nowEpochMillis % 1_000L)).coerceIn(50L, 1_000L)
+            val current = System.currentTimeMillis()
+            nowEpochMillis = current
+            val delayUntilNextSecond = (MILLIS_PER_SECOND - (current % MILLIS_PER_SECOND))
+                .coerceIn(MIN_TICK_DELAY_MS, MILLIS_PER_SECOND)
             delay(delayUntilNextSecond)
         }
     }
 
-    val instant = Instant.ofEpochMilli(nowEpochMillis)
-    val localZone = ZoneId.systemDefault()
-    val localZoned = instant.atZone(localZone)
-    val localDate = localZoned.toLocalDate()
-    val localOffsetSeconds = localZoned.offset.totalSeconds
+    val localClock = remember(nowEpochMillis, localZone) {
+        val localZoned = Instant.ofEpochMilli(nowEpochMillis).atZone(localZone)
+        LocalClockSnapshot(
+            date = localZoned.toLocalDate(),
+            time = localZoned.toLocalTime(),
+            offsetSeconds = localZoned.offset.totalSeconds
+        )
+    }
+    val localTimeText = remember(localClock.time, use24Hour, locale) {
+        formatClockWithSeconds(localClock.time, use24Hour, locale)
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         if (worldClocks.isEmpty()) {
@@ -188,7 +249,11 @@ fun WorldClockScreen(
                     title = stringResource(R.string.clock_world_empty_title),
                     description = stringResource(R.string.clock_world_empty_description),
                     actionLabel = stringResource(R.string.clock_world_add_action),
-                    onAction = onOpenPicker
+                    onAction = {
+                        if (canRunAction("open_picker")) {
+                            onOpenPicker()
+                        }
+                    }
                 )
             }
         } else {
@@ -202,14 +267,20 @@ fun WorldClockScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
-                item(key = "local_time_header") {
+                item(
+                    key = "local_time_header",
+                    contentType = "local_time_header"
+                ) {
                     LocalTimeHeaderRow(
-                        timeText = formatClockWithSeconds(localZoned.toLocalTime(), use24Hour),
+                        timeText = localTimeText,
                         zoneLabel = localZone.id
                     )
                 }
 
-                item(key = "world_cities_list") {
+                item(
+                    key = "world_cities_list",
+                    contentType = "world_cities_list"
+                ) {
                     val isDark = PharosTheme.colors.isDark
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -221,26 +292,36 @@ fun WorldClockScreen(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             worldClocks.forEachIndexed { index, city ->
-                                val zone = remember(city.zoneId) {
-                                    runCatching { ZoneId.of(city.zoneId) }.getOrNull() ?: ZoneId.of("UTC")
-                                }
-                                val cityZoned = instant.atZone(zone)
-                                val cityDate = cityZoned.toLocalDate()
-                                val dayRelation = dayRelationLabel(cityDate, localDate)
-                                val offsetText = formatRelativeOffset(
-                                    cityOffsetSeconds = cityZoned.offset.totalSeconds,
-                                    localOffsetSeconds = localOffsetSeconds
-                                )
-                                WorldClockRow(
-                                    cityName = if (isRu) city.displayNameRu else city.displayNameEn,
-                                    dayRelation = dayRelation,
-                                    offsetText = offsetText,
-                                    timeText = formatClockWithSeconds(cityZoned.toLocalTime(), use24Hour),
-                                    onRemove = {
-                                        haptics.warning()
-                                        onRemoveCity(city.id)
+                                key(if (city.id > 0L) "id:${city.id}" else "zone:${city.zoneId}") {
+                                    val citySnapshot = remember(
+                                        nowEpochMillis,
+                                        city.zoneId,
+                                        localClock.date,
+                                        localClock.offsetSeconds,
+                                        use24Hour,
+                                        locale
+                                    ) {
+                                        val cityZoned = Instant.ofEpochMilli(nowEpochMillis)
+                                            .atZone(resolvedZoneId(city.zoneId))
+                                        CityClockSnapshot(
+                                            diffDays = ChronoUnit.DAYS.between(localClock.date, cityZoned.toLocalDate()),
+                                            offsetDiffSeconds = cityZoned.offset.totalSeconds - localClock.offsetSeconds,
+                                            timeText = formatClockWithSeconds(cityZoned.toLocalTime(), use24Hour, locale)
+                                        )
                                     }
-                                )
+                                    WorldClockRow(
+                                        cityName = if (isRu) city.displayNameRu else city.displayNameEn,
+                                        dayRelation = dayRelationLabel(citySnapshot.diffDays),
+                                        offsetText = formatRelativeOffset(citySnapshot.offsetDiffSeconds),
+                                        timeText = citySnapshot.timeText,
+                                        onRemove = {
+                                            if (canRunAction("remove:${city.id}")) {
+                                                haptics.warning()
+                                                onRemoveCity(city.id)
+                                            }
+                                        }
+                                    )
+                                }
                                 if (index < worldClocks.lastIndex) {
                                     PharosInsetDivider(startIndent = PharosSpacing.md)
                                 }
@@ -259,12 +340,16 @@ fun WorldClockScreen(
         WorldCityPickerSheet(
             isRu = isRu,
             use24Hour = use24Hour,
+            locale = locale,
+            localZone = localZone,
             nowEpochMillis = nowEpochMillis,
             addedZoneIds = addedZoneIds,
             onSelectCity = { option ->
-                haptics.confirm()
-                onAddCity(option.zoneId, option.nameEn, option.nameRu)
-                onDismissPicker()
+                if (canRunAction("add_city")) {
+                    haptics.confirm()
+                    onAddCity(option.zoneId, option.nameEn, option.nameRu)
+                    onDismissPicker()
+                }
             },
             onDismiss = onDismissPicker
         )
@@ -309,7 +394,10 @@ private fun LocalTimeHeaderRow(
                 )
                 Text(
                     text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                    style = PharosTextStyles.tabularNumberLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -345,7 +433,10 @@ private fun LocalTimeHeaderRow(
                 }
                 Text(
                     text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                    style = PharosTextStyles.tabularNumberLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -395,7 +486,10 @@ private fun WorldClockRow(
                 ) {
                     Text(
                         text = offsetText,
-                        style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
+                        style = PharosTextStyles.tabularNumberCaption.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = TABULAR_NUMBERS
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
                         maxLines = 1,
@@ -443,7 +537,10 @@ private fun WorldClockRow(
             }
             Text(
                 text = timeText,
-                style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                style = PharosTextStyles.tabularNumberLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false,
@@ -469,7 +566,10 @@ private fun WorldClockRow(
 
             Text(
                 text = timeText,
-                style = PharosTextStyles.tabularNumberLarge.copy(fontWeight = FontWeight.Medium),
+                style = PharosTextStyles.tabularNumberLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false,
@@ -486,6 +586,8 @@ private fun WorldClockRow(
 private fun WorldCityPickerSheet(
     isRu: Boolean,
     use24Hour: Boolean,
+    locale: Locale,
+    localZone: ZoneId,
     nowEpochMillis: Long,
     addedZoneIds: Set<String>,
     onSelectCity: (OfflineWorldCityOption) -> Unit,
@@ -493,8 +595,14 @@ private fun WorldCityPickerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
-    val instant = Instant.ofEpochMilli(nowEpochMillis)
-    val localOffsetSeconds = instant.atZone(ZoneId.systemDefault()).offset.totalSeconds
+    var cityPicked by remember { mutableStateOf(false) }
+    val minuteEpoch = nowEpochMillis / MILLIS_PER_MINUTE
+    val localOffsetSeconds = remember(minuteEpoch, localZone) {
+        Instant.ofEpochMilli(minuteEpoch * MILLIS_PER_MINUTE)
+            .atZone(localZone)
+            .offset
+            .totalSeconds
+    }
 
     val filteredCities = remember(query, isRu) {
         val normalized = query.trim().lowercase(Locale.ROOT)
@@ -575,22 +683,29 @@ private fun WorldCityPickerSheet(
                 ) {
                     itemsIndexed(
                         items = filteredCities,
-                        key = { _, item -> "${item.zoneId}|${item.nameEn}" }
+                        key = { _, item -> "${item.zoneId}|${item.nameEn}" },
+                        contentType = { _, _ -> "world_city_option" }
                     ) { index, option ->
                         val isAdded = option.zoneId in addedZoneIds
-                        val zone = remember(option.zoneId) {
-                            runCatching { ZoneId.of(option.zoneId) }.getOrNull() ?: ZoneId.of("UTC")
+                        val pickerClock = remember(
+                            minuteEpoch,
+                            option.zoneId,
+                            localOffsetSeconds,
+                            use24Hour,
+                            locale
+                        ) {
+                            val zoned = Instant.ofEpochMilli(minuteEpoch * MILLIS_PER_MINUTE)
+                                .atZone(resolvedZoneId(option.zoneId))
+                            PickerClockSnapshot(
+                                offsetDiffSeconds = zoned.offset.totalSeconds - localOffsetSeconds,
+                                previewTime = formatClockShort(zoned.toLocalTime(), use24Hour, locale)
+                            )
                         }
-                        val zoned = instant.atZone(zone)
-                        val offsetText = formatRelativeOffset(
-                            cityOffsetSeconds = zoned.offset.totalSeconds,
-                            localOffsetSeconds = localOffsetSeconds
-                        )
-                        val previewTime = formatClockShort(zoned.toLocalTime(), use24Hour)
+                        val offsetText = formatRelativeOffset(pickerClock.offsetDiffSeconds)
                         PharosListRow(
                             title = if (isRu) option.nameRu else option.nameEn,
                             subtitle = option.zoneId,
-                            meta = "$previewTime  $offsetText",
+                            meta = "${pickerClock.previewTime}  $offsetText",
                             trailing = if (isAdded) {
                                 {
                                     Icon(
@@ -603,8 +718,13 @@ private fun WorldCityPickerSheet(
                             } else {
                                 null
                             },
-                            onClick = if (isAdded) null else {
-                                { onSelectCity(option) }
+                            onClick = if (isAdded || cityPicked) null else {
+                                {
+                                    if (!cityPicked) {
+                                        cityPicked = true
+                                        onSelectCity(option)
+                                    }
+                                }
                             }
                         )
                         if (index < filteredCities.lastIndex) {
@@ -618,20 +738,16 @@ private fun WorldCityPickerSheet(
 }
 
 @Composable
-private fun dayRelationLabel(cityDate: LocalDate, localDate: LocalDate): String {
-    val diffDays = ChronoUnit.DAYS.between(localDate, cityDate)
-    return when {
-        diffDays == 0L -> stringResource(R.string.clock_world_today)
-        diffDays == 1L -> stringResource(R.string.clock_world_tomorrow)
-        diffDays == -1L -> stringResource(R.string.clock_world_yesterday)
-        diffDays > 1L -> stringResource(R.string.clock_world_plus_days, diffDays.toInt())
-        else -> stringResource(R.string.clock_world_minus_days, abs(diffDays).toInt())
-    }
+private fun dayRelationLabel(diffDays: Long): String = when {
+    diffDays == 0L -> stringResource(R.string.clock_world_today)
+    diffDays == 1L -> stringResource(R.string.clock_world_tomorrow)
+    diffDays == -1L -> stringResource(R.string.clock_world_yesterday)
+    diffDays > 1L -> stringResource(R.string.clock_world_plus_days, diffDays.toInt())
+    else -> stringResource(R.string.clock_world_minus_days, abs(diffDays).toInt())
 }
 
 @Composable
-private fun formatRelativeOffset(cityOffsetSeconds: Int, localOffsetSeconds: Int): String {
-    val diffSeconds = cityOffsetSeconds - localOffsetSeconds
+private fun formatRelativeOffset(diffSeconds: Int): String {
     if (diffSeconds == 0) {
         return stringResource(R.string.clock_world_same_time)
     }
@@ -646,8 +762,37 @@ private fun formatRelativeOffset(cityOffsetSeconds: Int, localOffsetSeconds: Int
     }
 }
 
-private fun formatClockWithSeconds(time: java.time.LocalTime, use24Hour: Boolean): String =
-    if (use24Hour) TIME_FORMAT_24H_SECONDS.format(time) else TIME_FORMAT_12H_SECONDS.format(time)
+private fun formattersFor(locale: Locale): WorldClockFormatters {
+    FORMATTERS_BY_LOCALE[locale]?.let { return it }
+    val created = WorldClockFormatters(
+        withSeconds24 = DateTimeFormatter.ofPattern("HH:mm:ss", locale),
+        withSeconds12 = DateTimeFormatter.ofPattern("h:mm:ss a", locale),
+        short24 = DateTimeFormatter.ofPattern("HH:mm", locale),
+        short12 = DateTimeFormatter.ofPattern("h:mm a", locale)
+    )
+    return FORMATTERS_BY_LOCALE.putIfAbsent(locale, created) ?: created
+}
 
-private fun formatClockShort(time: java.time.LocalTime, use24Hour: Boolean): String =
-    if (use24Hour) TIME_FORMAT_24H_SHORT.format(time) else TIME_FORMAT_12H_SHORT.format(time)
+private fun resolvedZoneId(zoneId: String): ZoneId {
+    ZONE_CACHE[zoneId]?.let { return it }
+    val resolved = runCatching { ZoneId.of(zoneId) }.getOrNull() ?: UTC_ZONE
+    return ZONE_CACHE.putIfAbsent(zoneId, resolved) ?: resolved
+}
+
+private fun formatClockWithSeconds(
+    time: LocalTime,
+    use24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val formatters = formattersFor(locale)
+    return (if (use24Hour) formatters.withSeconds24 else formatters.withSeconds12).format(time)
+}
+
+private fun formatClockShort(
+    time: LocalTime,
+    use24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val formatters = formattersFor(locale)
+    return (if (use24Hour) formatters.short24 else formatters.short12).format(time)
+}
