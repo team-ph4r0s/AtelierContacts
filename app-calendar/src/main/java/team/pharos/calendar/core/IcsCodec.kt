@@ -1,6 +1,11 @@
 package team.pharos.calendar.core
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -8,7 +13,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
-import java.util.UUID
+import java.util.Locale
 
 /**
  * Pure-Kotlin RFC 5545 (iCalendar) codec supporting `VEVENT`, `VTODO`, and `VALARM`.
@@ -17,6 +22,10 @@ object IcsCodec {
     const val MAX_ICS_BYTES = 4 * 1024 * 1024
 
     private const val MAX_LINE_BYTES = 75
+    private const val MAX_UNFOLDED_LINE_CHARS = 128 * 1024
+    private const val MAX_LINES = 100_000
+    private const val DETERMINISTIC_UID_HEX_LEN = 32
+    private const val HEX_CHARS = "0123456789abcdef"
     private const val CRLF = "\r\n"
     private const val UTF8_BOM_CHAR = '\uFEFF'
     private const val DEFAULT_PROD_ID = "-//Pharos Team//PharosCalendar//EN"
@@ -26,8 +35,69 @@ object IcsCodec {
     private const val SECONDS_PER_MINUTE = 60L
     private const val SECONDS_PER_HOUR = 3600L
     private const val SECONDS_PER_DAY = 86_400L
+    private const val MILLIS_PER_DAY = SECONDS_PER_DAY * 1_000L
     private const val MINUTES_PER_HOUR = 60
     private const val MINUTES_PER_DAY = 1440
+
+    private val WINDOWS_1251_CHARSET: Charset = Charset.forName("windows-1251")
+    private val WINDOWS_TO_IANA_TZ: Map<String, String> = mapOf(
+        "russian standard time" to "Europe/Moscow",
+        "russia time zone 1" to "Europe/Kaliningrad",
+        "russia time zone 2" to "Europe/Moscow",
+        "russia time zone 3" to "Europe/Samara",
+        "russia time zone 4" to "Asia/Yekaterinburg",
+        "russia time zone 5" to "Asia/Novosibirsk",
+        "russia time zone 6" to "Asia/Krasnoyarsk",
+        "russia time zone 7" to "Asia/Irkutsk",
+        "russia time zone 8" to "Asia/Yakutsk",
+        "russia time zone 9" to "Asia/Vladivostok",
+        "russia time zone 10" to "Asia/Srednekolymsk",
+        "russia time zone 11" to "Asia/Kamchatka",
+        "kaliningrad standard time" to "Europe/Kaliningrad",
+        "volgograd standard time" to "Europe/Volgograd",
+        "saratov standard time" to "Europe/Saratov",
+        "astrakhan standard time" to "Europe/Astrakhan",
+        "ekaterinburg standard time" to "Asia/Yekaterinburg",
+        "omsk standard time" to "Asia/Omsk",
+        "n. central asia standard time" to "Asia/Novosibirsk",
+        "north asia standard time" to "Asia/Krasnoyarsk",
+        "north asia east standard time" to "Asia/Irkutsk",
+        "yakutsk standard time" to "Asia/Yakutsk",
+        "vladivostok standard time" to "Asia/Vladivostok",
+        "fle standard time" to "Europe/Kyiv",
+        "belarus standard time" to "Europe/Minsk",
+        "west asia standard time" to "Asia/Tashkent",
+        "central asia standard time" to "Asia/Almaty",
+        "georgian standard time" to "Asia/Tbilisi",
+        "caucasus standard time" to "Asia/Yerevan",
+        "azerbaijan standard time" to "Asia/Baku",
+        "central european standard time" to "Europe/Berlin",
+        "central europe standard time" to "Europe/Budapest",
+        "w. europe standard time" to "Europe/Berlin",
+        "romance standard time" to "Europe/Paris",
+        "e. europe standard time" to "Europe/Chisinau",
+        "gtb standard time" to "Europe/Bucharest",
+        "turkey standard time" to "Europe/Istanbul",
+        "israel standard time" to "Asia/Jerusalem",
+        "arabian standard time" to "Asia/Dubai",
+        "gmt standard time" to "Europe/London",
+        "greenwich standard time" to "UTC",
+        "utc" to "UTC",
+        "coordinated universal time" to "UTC",
+        "eastern standard time" to "America/New_York",
+        "central standard time" to "America/Chicago",
+        "mountain standard time" to "America/Denver",
+        "pacific standard time" to "America/Los_Angeles",
+        "atlantic standard time" to "America/Halifax",
+        "sa eastern standard time" to "America/Sao_Paulo",
+        "india standard time" to "Asia/Kolkata",
+        "china standard time" to "Asia/Shanghai",
+        "singapore standard time" to "Asia/Singapore",
+        "tokyo standard time" to "Asia/Tokyo",
+        "korea standard time" to "Asia/Seoul",
+        "aus eastern standard time" to "Australia/Sydney",
+        "new zealand standard time" to "Pacific/Auckland"
+    )
 
     private val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
     private val LOCAL_DATE_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
@@ -50,10 +120,9 @@ object IcsCodec {
             return emptyList()
         }
 
-        val text = decodeUtf8StrippingBom(bytes)
+        val text = decodeIcsBytes(bytes)
         val lines = unfoldLines(text)
-        val events = ArrayList<CalendarEvent>()
-        val seenIds = HashMap<String, Int>()
+        val parsedComponents = ArrayList<ParsedComponent>()
         val componentStack = ArrayDeque<String>()
         var currentBuilder: EventBuilder? = null
         var inAlarm = false
@@ -62,7 +131,7 @@ object IcsCodec {
             val property = parseContentLine(line) ?: continue
             when (property.name) {
                 "BEGIN" -> {
-                    val component = property.value.trim().uppercase()
+                    val component = property.value.trim().uppercase(Locale.ROOT)
                     componentStack.addLast(component)
                     if (currentBuilder == null && (component == "VEVENT" || component == "VTODO")) {
                         currentBuilder = EventBuilder(isTask = component == "VTODO")
@@ -72,7 +141,7 @@ object IcsCodec {
                 }
 
                 "END" -> {
-                    val component = property.value.trim().uppercase()
+                    val component = property.value.trim().uppercase(Locale.ROOT)
                     if (component == "VALARM" && inAlarm) {
                         inAlarm = false
                     } else if (
@@ -80,7 +149,7 @@ object IcsCodec {
                         (component == "VEVENT" || component == "VTODO") &&
                         currentBuilder.matchesComponent(component)
                     ) {
-                        currentBuilder.build(defaultCalendarId, defaultZone, seenIds)?.let(events::add)
+                        currentBuilder.build(defaultCalendarId, defaultZone)?.let(parsedComponents::add)
                         currentBuilder = null
                         inAlarm = false
                     }
@@ -101,6 +170,53 @@ object IcsCodec {
             }
         }
 
+        return reconcileComponents(parsedComponents)
+    }
+
+    private fun reconcileComponents(components: List<ParsedComponent>): List<CalendarEvent> {
+        if (components.isEmpty()) return emptyList()
+
+        val exceptionExdatesByBaseUid = HashMap<String, LinkedHashSet<Long>>()
+        for (item in components) {
+            val recIdMillis = item.recurrenceIdMillis ?: continue
+            exceptionExdatesByBaseUid.getOrPut(item.baseUid) { LinkedHashSet() }.add(recIdMillis)
+        }
+
+        val events = ArrayList<CalendarEvent>(components.size)
+        val seenIds = HashMap<String, Int>()
+        for (item in components) {
+            if (item.isCancelled) continue
+
+            val recIdMillis = item.recurrenceIdMillis
+            val resolvedUid = if (recIdMillis != null) {
+                "${item.baseUid}#rec-$recIdMillis"
+            } else {
+                item.baseUid
+            }
+            val occurrence = seenIds.getOrDefault(resolvedUid, 0)
+            seenIds[resolvedUid] = occurrence + 1
+            val resolvedId = if (occurrence == 0) resolvedUid else "$resolvedUid#$occurrence"
+
+            val mergedExdates = if (recIdMillis == null) {
+                val extra = exceptionExdatesByBaseUid[item.baseUid]
+                if (extra != null && extra.isNotEmpty()) {
+                    val combined = LinkedHashSet<Long>(item.event.exdates.size + extra.size)
+                    combined.addAll(item.event.exdates)
+                    combined.addAll(extra)
+                    combined.toList()
+                } else {
+                    item.event.exdates
+                }
+            } else {
+                item.event.exdates
+            }
+
+            events += item.event.copy(
+                id = resolvedId,
+                uid = resolvedUid,
+                exdates = mergedExdates
+            )
+        }
         return events
     }
 
@@ -112,7 +228,8 @@ object IcsCodec {
         var totalBytes = 0
 
         fun emitLine(rawLine: String) {
-            val folded = foldLine(rawLine)
+            val safeLine = stripLineBreaksAndControls(rawLine)
+            val folded = foldLine(safeLine)
             val lineBytes = folded.toByteArray(StandardCharsets.UTF_8).size + CRLF.length
             totalBytes += lineBytes
             require(totalBytes <= MAX_ICS_BYTES) {
@@ -138,15 +255,17 @@ object IcsCodec {
         val component = if (event.isTask) "VTODO" else "VEVENT"
         val zone = resolveZoneId(event.timeZoneId, ZoneOffset.UTC)
         val isUtc = isUtcZone(zone)
-        val uid = event.uid.ifBlank { "pharos-${UUID.randomUUID()}" }
+        val uid = event.uid.ifBlank {
+            deterministicUid(event.title, event.startEpochMillis, event.endEpochMillis, event.rrule)
+        }
 
         emitLine("BEGIN:$component")
         emitLine("UID:${escapeText(sanitizeSingleLine(uid))}")
         emitLine("DTSTAMP:${formatUtc(event.startEpochMillis)}")
 
         if (event.isAllDay) {
-            val startDate = Instant.ofEpochMilli(event.startEpochMillis).atZone(zone).toLocalDate()
-            val candidateEndDate = Instant.ofEpochMilli(event.endEpochMillis).atZone(zone).toLocalDate()
+            val startDate = allDayLocalDate(event.startEpochMillis, zone)
+            val candidateEndDate = allDayLocalDate(event.endEpochMillis, zone)
             val endDate = if (candidateEndDate.isAfter(startDate)) {
                 candidateEndDate
             } else {
@@ -198,15 +317,26 @@ object IcsCodec {
         emitLine("END:$component")
     }
 
-    private fun decodeUtf8StrippingBom(bytes: ByteArray): String {
+    /**
+     * Decodes raw ICS bytes strictly as UTF-8 first (stripping any UTF-8 BOM),
+     * falling back to Windows-1251 if malformed UTF-8 byte sequences are encountered.
+     */
+    fun decodeIcsBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
         val hasBomBytes = bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
             bytes[2] == 0xBF.toByte()
-        val decoded = if (hasBomBytes) {
-            String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
-        } else {
-            String(bytes, StandardCharsets.UTF_8)
+        val offset = if (hasBomBytes) 3 else 0
+        val length = bytes.size - offset
+
+        val decoded = try {
+            val decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes, offset, length)).toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, offset, length, WINDOWS_1251_CHARSET)
         }
         return if (decoded.startsWith(UTF8_BOM_CHAR)) decoded.substring(1) else decoded
     }
@@ -230,16 +360,25 @@ object IcsCodec {
                     continue
                 }
                 if (current.isNotEmpty()) {
+                    require(lines.size < MAX_LINES) {
+                        "ICS payload exceeds maximum allowed line count ($MAX_LINES)"
+                    }
                     lines.add(current.toString())
                     current.setLength(0)
                 }
                 index = nextIndex
             } else {
+                require(current.length < MAX_UNFOLDED_LINE_CHARS) {
+                    "ICS folded line exceeds maximum allowed length ($MAX_UNFOLDED_LINE_CHARS chars)"
+                }
                 current.append(ch)
                 index++
             }
         }
         if (current.isNotEmpty()) {
+            require(lines.size < MAX_LINES) {
+                "ICS payload exceeds maximum allowed line count ($MAX_LINES)"
+            }
             lines.add(current.toString())
         }
         return lines
@@ -331,10 +470,9 @@ object IcsCodec {
             } catch (_: DateTimeParseException) {
                 return null
             }
-            val zone = params["TZID"]?.let { resolveZoneId(it, defaultZone) } ?: defaultZone
             return ParsedDateTime(
-                epochMillis = date.atStartOfDay(zone).toInstant().toEpochMilli(),
-                zoneId = zone.id,
+                epochMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+                zoneId = "UTC",
                 isAllDay = true
             )
         }
@@ -440,7 +578,7 @@ object IcsCodec {
     ): String {
         val formattedValues = timestamps.joinToString(",") { millis ->
             when {
-                isAllDay -> Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().format(DATE_FORMAT)
+                isAllDay -> allDayLocalDate(millis, zone).format(DATE_FORMAT)
                 isUtc -> formatUtc(millis)
                 else -> formatLocal(millis, zone)
             }
@@ -465,14 +603,71 @@ object IcsCodec {
         else -> "-PT${minutes}M"
     }
 
-    private fun resolveZoneId(rawZoneId: String, fallback: ZoneId): ZoneId {
+    internal fun resolveZoneId(rawZoneId: String, fallback: ZoneId): ZoneId {
         val cleaned = sanitizeSingleLine(rawZoneId).trim().trim('"')
         if (cleaned.isEmpty()) return fallback
-        return try {
-            ZoneId.of(cleaned)
-        } catch (_: Exception) {
-            fallback
+        if (cleaned.equals("Z", ignoreCase = true) || cleaned.equals("UTC", ignoreCase = true)) {
+            return tryZoneId("UTC") ?: ZoneOffset.UTC
         }
+        WINDOWS_TO_IANA_TZ[cleaned.lowercase(Locale.ROOT)]?.let { mapped ->
+            tryZoneId(mapped)?.let { return it }
+        }
+        tryZoneId(cleaned)?.let { return it }
+        return fallback
+    }
+
+    private fun tryZoneId(id: String): ZoneId? = try {
+        ZoneId.of(id)
+    } catch (_: Exception) {
+        if (id == "Europe/Kyiv") {
+            try {
+                ZoneId.of("Europe/Kiev")
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+
+    private fun allDayLocalDate(epochMillis: Long, eventZone: ZoneId): LocalDate {
+        return if (isUtcZone(eventZone) || Math.floorMod(epochMillis, MILLIS_PER_DAY) == 0L) {
+            Instant.ofEpochMilli(epochMillis).atZone(ZoneOffset.UTC).toLocalDate()
+        } else {
+            Instant.ofEpochMilli(epochMillis).atZone(eventZone).toLocalDate()
+        }
+    }
+
+    private fun deterministicUid(
+        summary: String,
+        dtStartEpochMillis: Long,
+        dtEndEpochMillis: Long,
+        rrule: String?
+    ): String {
+        val normalizedSummary = summary.trim().lowercase(Locale.ROOT)
+        val normalizedRRule = rrule?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        val canonical = "$normalizedSummary|$dtStartEpochMillis|$dtEndEpochMillis|$normalizedRRule"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(StandardCharsets.UTF_8))
+        val hex = buildString(DETERMINISTIC_UID_HEX_LEN) {
+            for (i in 0 until DETERMINISTIC_UID_HEX_LEN / 2) {
+                val byte = digest[i].toInt() and 0xFF
+                append(HEX_CHARS[byte ushr 4])
+                append(HEX_CHARS[byte and 0x0F])
+            }
+        }
+        return "pharos-$hex"
+    }
+
+    private fun stripLineBreaksAndControls(raw: String): String {
+        val result = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch == '\r' || ch == '\n') continue
+            if (!isDisallowedControlChar(ch, allowNewline = false)) {
+                result.append(ch)
+            }
+        }
+        return result.toString()
     }
 
     private fun isUtcZone(zone: ZoneId): Boolean =
@@ -599,6 +794,13 @@ object IcsCodec {
         val isAllDay: Boolean
     )
 
+    private data class ParsedComponent(
+        val event: CalendarEvent,
+        val baseUid: String,
+        val recurrenceIdMillis: Long?,
+        val isCancelled: Boolean
+    )
+
     private class EventBuilder(private val isTask: Boolean) {
         val componentName: String = if (isTask) "VTODO" else "VEVENT"
 
@@ -610,12 +812,14 @@ object IcsCodec {
         private var dtEnd: ParsedDateTime? = null
         private var due: ParsedDateTime? = null
         private var durationMillis: Long? = null
+        private var recurrenceId: ParsedDateTime? = null
         private var rrule: String? = null
         private val exdates = ArrayList<Long>()
         private val rdates = ArrayList<Long>()
         private val attendees = ArrayList<String>()
         private var reminderMinutes: Int? = null
         private var isCompleted: Boolean = false
+        private var isCancelled: Boolean = false
 
         fun matchesComponent(name: String): Boolean = name == componentName
 
@@ -635,6 +839,7 @@ object IcsCodec {
                 "DTEND" -> dtEnd = parseTemporal(property.value, property.params, defaultZone)
                 "DUE" -> due = parseTemporal(property.value, property.params, defaultZone)
                 "DURATION" -> durationMillis = parseDurationMillis(property.value)
+                "RECURRENCE-ID" -> recurrenceId = parseTemporal(property.value, property.params, defaultZone)
                 "RRULE" -> rrule = sanitizeSingleLine(property.value).ifEmpty { null }
                 "EXDATE" -> appendDateList(exdates, property, defaultZone)
                 "RDATE" -> appendDateList(rdates, property, defaultZone)
@@ -645,7 +850,10 @@ object IcsCodec {
                     }
                 }
                 "STATUS" -> {
-                    if (isTask && property.value.trim().equals("COMPLETED", ignoreCase = true)) {
+                    val normalized = property.value.trim().uppercase(Locale.ROOT)
+                    if (normalized == "CANCELLED" || normalized == "CANCELED") {
+                        isCancelled = true
+                    } else if (isTask && normalized == "COMPLETED") {
                         isCompleted = true
                     }
                 }
@@ -669,19 +877,20 @@ object IcsCodec {
 
         fun build(
             defaultCalendarId: String,
-            defaultZone: ZoneId,
-            seenIds: MutableMap<String, Int>
-        ): CalendarEvent? {
-            val start = dtStart ?: due ?: return null
+            defaultZone: ZoneId
+        ): ParsedComponent? {
+            val start = dtStart ?: due ?: recurrenceId ?: return null
             val resolvedEnd = resolveEndMillis(start, defaultZone)
-            val resolvedUid = uid?.takeIf { it.isNotBlank() } ?: "pharos-${UUID.randomUUID()}"
-            val occurrence = seenIds.getOrDefault(resolvedUid, 0)
-            seenIds[resolvedUid] = occurrence + 1
-            val resolvedId = if (occurrence == 0) resolvedUid else "$resolvedUid#$occurrence"
+            val baseUid = uid?.takeIf { it.isNotBlank() } ?: deterministicUid(
+                summary = summary,
+                dtStartEpochMillis = recurrenceId?.epochMillis ?: start.epochMillis,
+                dtEndEpochMillis = resolvedEnd,
+                rrule = rrule
+            )
 
-            return CalendarEvent(
-                id = resolvedId,
-                uid = resolvedUid,
+            val event = CalendarEvent(
+                id = baseUid,
+                uid = baseUid,
                 calendarId = defaultCalendarId,
                 title = summary,
                 description = description,
@@ -698,6 +907,12 @@ object IcsCodec {
                 isCompleted = isCompleted,
                 attendees = attendees.toList(),
                 source = CalendarSource.LOCAL
+            )
+            return ParsedComponent(
+                event = event,
+                baseUid = baseUid,
+                recurrenceIdMillis = recurrenceId?.epochMillis,
+                isCancelled = isCancelled
             )
         }
 

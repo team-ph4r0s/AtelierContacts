@@ -31,22 +31,29 @@ import team.pharos.calendar.data.LocalCalendarEntity
 import team.pharos.calendar.data.PharosCalendarDao
 import team.pharos.calendar.data.PharosCalendarDatabase
 import team.pharos.calendar.reminder.CalendarReminderScheduler
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.db.NetworkAuditLogEntity
+import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.db.SyncProviderConfigEntity
 import team.pharos.sync.engine.SyncEngine
 import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.hlc.SharedPrefsHlcStore
+import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.providers.ProtonDriveSafBridge
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -323,6 +330,70 @@ object CalendarSyncCodec {
             events = events.sortedWith(EVENT_COMPARATOR),
             templates = templates.sortedWith(TEMPLATE_COMPARATOR)
         )
+    }
+
+    /**
+     * Collects stable event UIDs marked as tombstoned (`deleted == true`) in [entities]
+     * so local database restoration can remove them instead of resurrecting deleted events.
+     */
+    fun extractDeletedEventUids(entities: List<SyncEntity>): Set<String> {
+        val deletedUids = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_EVENT) continue
+            val uid = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_EVENT:") }
+                ?.removePrefix("$ENTITY_TYPE_EVENT:")
+                ?.takeIf { it.isNotBlank() }
+                ?: entity.readField("uid")?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                deletedUids.add(uid)
+            }
+        }
+        return deletedUids
+    }
+
+    /**
+     * Collects normalized calendar names for tombstoned (`deleted == true`) calendar entities
+     * without matching raw remote auto-generated primary keys against local rows.
+     */
+    fun extractDeletedCalendarNames(entities: List<SyncEntity>): Set<String> {
+        val deletedNames = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_CALENDAR) continue
+            val idSuffix = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_CALENDAR:") }
+                ?.removePrefix("$ENTITY_TYPE_CALENDAR:")
+            val fieldId = entity.readField("id")
+            if (fieldId != null && idSuffix != null && fieldId != idSuffix) continue
+            val normalizedName = entity.readField("name")?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+            if (normalizedName != null) {
+                deletedNames.add(normalizedName)
+            }
+        }
+        return deletedNames
+    }
+
+    /**
+     * Collects normalized template titles for tombstoned (`deleted == true`) template entities
+     * without matching raw remote auto-generated primary keys against local rows.
+     */
+    fun extractDeletedTemplateTitles(entities: List<SyncEntity>): Set<String> {
+        val deletedTitles = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_TEMPLATE) continue
+            val idSuffix = entity.entityId
+                .takeIf { it.startsWith("$ENTITY_TYPE_TEMPLATE:") }
+                ?.removePrefix("$ENTITY_TYPE_TEMPLATE:")
+            val fieldId = entity.readField("id")
+            if (fieldId != null && idSuffix != null && fieldId != idSuffix) continue
+            val normalizedTitle = entity.readField("title")?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+            if (normalizedTitle != null) {
+                deletedTitles.add(normalizedTitle)
+            }
+        }
+        return deletedTitles
     }
 
     private fun writeCalendar(writer: BoundedBinaryWriter, calendar: LocalCalendarEntity) {
@@ -753,7 +824,8 @@ class CalendarSyncController(
     },
     private val syncDatabaseProvider: () -> SyncDatabase = {
         SyncDatabase.getInstance(context.applicationContext)
-    }
+    },
+    private val hlcStore: HlcStore = SharedPrefsHlcStore(context.applicationContext)
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -770,7 +842,7 @@ class CalendarSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             plainBytes = CalendarSyncCodec.encode(snapshot)
             PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
         } finally {
@@ -784,13 +856,23 @@ class CalendarSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) { "Encrypted vault is empty" }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                "Encrypted vault exceeds maximum allowed size"
+            require(bytes.isNotEmpty()) {
+                localized("Файл резервной копии пуст", "Backup file is empty")
             }
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
+                localized(
+                    "Размер резервной копии превышает допустимый предел",
+                    "Backup file exceeds maximum allowed size"
+                )
+            }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException("Unsupported vault format")
+                throw DecryptionAuthException(
+                    localized(
+                        "Неподдерживаемый формат резервной копии",
+                        "Unsupported backup format"
+                    )
+                )
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             CalendarSyncCodec.decode(plainBytes)
@@ -808,7 +890,7 @@ class CalendarSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = loadLocalSnapshot()
             plainBytes = CalendarSyncCodec.encode(snapshot)
             PharosVaultStream.encryptStream(
@@ -834,7 +916,7 @@ class CalendarSyncController(
     ): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = decryptVaultStream(inputStream, passphraseCopy)
             val restoredCount = restoreSnapshot(snapshot)
             CalendarReminderScheduler.rescheduleAllUpcomingNow(appContext)
@@ -859,7 +941,14 @@ class CalendarSyncController(
                 resolver.openOutputStream(uri, "w")
             } catch (_: UnsupportedOperationException) {
                 resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
+            } ?: return@withContext Result.failure(
+                IOException(
+                    localized(
+                        "Не удалось открыть выбранный файл для записи",
+                        "Unable to open destination file"
+                    )
+                )
+            )
 
             outputStream.use { stream ->
                 exportEncryptedVault(passphraseCopy, stream)
@@ -879,7 +968,14 @@ class CalendarSyncController(
         try {
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IOException("Unable to open selected file"))
+                ?: return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл",
+                            "Unable to open selected file"
+                        )
+                    )
+                )
 
             inputStream.use { stream ->
                 importEncryptedVault(passphraseCopy, stream)
@@ -903,38 +999,73 @@ class CalendarSyncController(
         try {
             localSnapshot = loadLocalSnapshot()
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to localSnapshot
+                return@withContext SyncResult.Skipped(
+                    localizedPassphraseRequired()
+                ) to localSnapshot
             }
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
+            runCatchingCancellable { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+                clock.seed(persisted)
+            }
             val localEntities = CalendarSyncCodec.toSyncEntities(localSnapshot, clock)
             val engine = SyncEngine(
                 appId = APP_ID,
                 deviceId = deviceId,
-                clock = clock
+                clock = clock,
+                hlcStore = hlcStore
             )
 
-            val (result, mergedEntities) = engine.synchronize(
+            val (rawResult, mergedEntities) = engine.synchronize(
                 localEntities = localEntities,
                 remoteStorage = remoteStorage,
                 passphraseProvider = { passphraseCopy.copyOf() }
             )
 
-            val mergedSnapshot = CalendarSyncCodec.fromSyncEntities(mergedEntities)
-            if (result is SyncResult.Success) {
-                restoreSnapshot(mergedSnapshot)
-                CalendarReminderScheduler.rescheduleAllUpcomingNow(appContext)
-                saveLastSyncEpochMillis(System.currentTimeMillis())
-            }
+            when (rawResult) {
+                is SyncResult.Success -> {
+                    val deletedEventUids = CalendarSyncCodec.extractDeletedEventUids(mergedEntities)
+                    val deletedCalendarNames = CalendarSyncCodec.extractDeletedCalendarNames(mergedEntities)
+                    val deletedTemplateTitles = CalendarSyncCodec.extractDeletedTemplateTitles(mergedEntities)
+                    val mergedSnapshot = CalendarSyncCodec.fromSyncEntities(mergedEntities)
+                    restoreSnapshot(
+                        snapshot = mergedSnapshot,
+                        deletedEventUids = deletedEventUids,
+                        deletedCalendarNames = deletedCalendarNames,
+                        deletedTemplateTitles = deletedTemplateTitles
+                    )
+                    CalendarReminderScheduler.rescheduleAllUpcomingNow(appContext)
+                    saveLastSyncEpochMillis(System.currentTimeMillis())
+                    if (!rawResult.snapshotHash.isNullOrBlank()) {
+                        saveLastSnapshotHash(rawResult.snapshotHash)
+                    }
+                    if (rawResult.conflicts.isNotEmpty()) {
+                        runCatchingCancellable {
+                            syncDao().upsertConflicts(
+                                rawResult.conflicts.map { it.toEntity(APP_ID) }
+                            )
+                        }
+                    }
+                    rawResult to mergedSnapshot
+                }
 
-            result to mergedSnapshot
+                is SyncResult.Failure -> mapSyncFailure(rawResult) to localSnapshot
+                is SyncResult.Skipped -> mapSyncSkipped(rawResult) to localSnapshot
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Storage access permission was revoked") to localSnapshot
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to localSnapshot
         } catch (_: Exception) {
-            SyncResult.Failure("Calendar sync failed") to localSnapshot
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to localSnapshot
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -959,15 +1090,17 @@ class CalendarSyncController(
         val passphraseCopy = passphrase.copyOf()
         try {
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to 0
+                return@withContext SyncResult.Skipped(localizedPassphraseRequired()) to 0
             }
 
             val folderUri = getSavedSafFolderUri()
-                ?: return@withContext SyncResult.Skipped("Sync folder is not selected") to 0
+                ?: return@withContext SyncResult.Skipped(localizedFolderNotSelected()) to 0
 
             if (!ProtonDriveSafBridge.hasPersistedPermission(appContext, folderUri)) {
                 return@withContext SyncResult.Failure(
-                    message = "Folder access permission is missing. Choose the sync folder again."
+                    message = localizedStorageError(),
+                    requiresReauth = true,
+                    reason = SyncFailureReason.STORAGE_ERROR
                 ) to 0
             }
 
@@ -978,15 +1111,26 @@ class CalendarSyncController(
             )
             val (result, merged) = syncSnapshot(bridge, passphraseCopy)
             if (result is SyncResult.Success) {
-                persistSafConfigCheckpoint(folderUri = folderUri, lastSyncMillis = getLastSyncEpochMillis())
+                persistSafConfigCheckpoint(
+                    folderUri = folderUri,
+                    lastSyncMillis = getLastSyncEpochMillis(),
+                    snapshotHash = result.snapshotHash
+                )
             }
             result to merged.totalItemCount
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Folder access permission was revoked") to 0
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to 0
         } catch (_: Exception) {
-            SyncResult.Failure("Folder sync failed") to 0
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to 0
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -994,6 +1138,7 @@ class CalendarSyncController(
     }
 
     fun observeAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): Flow<List<NetworkAuditEntry>> {
+        runCatching { PersistentNetworkAudit.getOrCreate(appContext) }
         val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
         return syncDao().observeAuditLog(safeLimit).map { rows ->
             rows.map(NetworkAuditLogEntity::toAuditEntry)
@@ -1002,11 +1147,13 @@ class CalendarSyncController(
 
     suspend fun loadAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): List<NetworkAuditEntry> =
         withContext(ioDispatcher) {
+            runCatchingCancellable { PersistentNetworkAudit.getOrCreate(appContext) }
             val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
             syncDao().getRecentAuditLog(safeLimit).map(NetworkAuditLogEntity::toAuditEntry)
         }
 
     suspend fun clearAuditLog(): Int = withContext(ioDispatcher) {
+        PersistentNetworkAudit.getOrCreate(appContext).clear()
         syncDao().clearAuditLog()
     }
 
@@ -1107,8 +1254,8 @@ class CalendarSyncController(
         inlineError: String? = null
     ): SyncSetupUiState = withContext(ioDispatcher) {
         val dao = syncDao()
-        val storedConfig = runCatching { dao.getProviderConfig(APP_ID) }.getOrNull()
-        val conflicts = runCatching { dao.countConflicts(APP_ID) }.getOrDefault(0)
+        val storedConfig = runCatchingCancellable { dao.getProviderConfig(APP_ID) }.getOrNull()
+        val conflicts = runCatchingCancellable { dao.countConflicts(APP_ID) }.getOrDefault(0)
 
         val configuredProvider = getSavedProvider()
             ?: storedConfig
@@ -1131,8 +1278,8 @@ class CalendarSyncController(
         val remoteEndpoint = when (configuredProvider) {
             SyncProviderType.PROTON_DRIVE_BRIDGE -> safUri?.lastPathSegment
             SyncProviderType.WEBDAV -> storedConfig?.remoteEndpoint
-            SyncProviderType.GOOGLE_DRIVE -> if (isGoogleDriveOAuthConfigured) null else OAUTH_MISSING_LABEL
-            SyncProviderType.YANDEX_DISK -> if (isYandexDiskOAuthConfigured) null else OAUTH_MISSING_LABEL
+            SyncProviderType.GOOGLE_DRIVE -> null
+            SyncProviderType.YANDEX_DISK -> null
             SyncProviderType.SYSTEM_LOCAL, null -> null
         }
 
@@ -1166,74 +1313,203 @@ class CalendarSyncController(
         )
     }
 
-    private suspend fun restoreSnapshot(snapshot: CalendarSyncSnapshot): Int {
+    private suspend fun restoreSnapshot(
+        snapshot: CalendarSyncSnapshot,
+        deletedEventUids: Set<String> = emptySet(),
+        deletedCalendarNames: Set<String> = emptySet(),
+        deletedTemplateTitles: Set<String> = emptySet()
+    ): Int {
         val db = calendarDatabaseProvider()
         val dao = db.calendarDao()
         return db.withTransaction {
+            val existingCalendars = dao.getCalendars().toMutableList()
+            if (deletedCalendarNames.isNotEmpty()) {
+                val iterator = existingCalendars.iterator()
+                while (iterator.hasNext() && existingCalendars.size > 1) {
+                    val localCalendar = iterator.next()
+                    val normalizedLocalName = localCalendar.name.trim().lowercase(Locale.ROOT)
+                    if (!localCalendar.isDefault && normalizedLocalName in deletedCalendarNames) {
+                        dao.deleteEventsForCalendar(localCalendar.id)
+                        dao.deleteCalendar(localCalendar.id)
+                        iterator.remove()
+                    }
+                }
+            }
+
+            val claimedLocalCalendarIds = HashSet<Long>(existingCalendars.size)
             val calendarIdMap = HashMap<Long, Long>(snapshot.calendars.size)
             var importedCount = 0
 
-            for (calendar in snapshot.calendars) {
-                val savedId = dao.upsertCalendar(calendar)
-                calendarIdMap[calendar.id] = savedId
+            val activeIncomingCalendars = snapshot.calendars.filter {
+                it.name.trim().lowercase(Locale.ROOT) !in deletedCalendarNames
+            }
+            for (calendar in activeIncomingCalendars) {
+                val normalizedName = calendar.name.trim()
+                val matchedLocal = existingCalendars.firstOrNull { candidate ->
+                    candidate.id !in claimedLocalCalendarIds &&
+                        candidate.name.trim().equals(normalizedName, ignoreCase = true)
+                } ?: if (calendar.isDefault) {
+                    existingCalendars.firstOrNull { candidate ->
+                        candidate.id !in claimedLocalCalendarIds && candidate.isDefault
+                    }
+                } else {
+                    null
+                }
+
+                val savedId = if (matchedLocal != null) {
+                    val updatedCalendar = calendar.copy(
+                        id = matchedLocal.id,
+                        isDefault = matchedLocal.isDefault || calendar.isDefault
+                    )
+                    if (updatedCalendar != matchedLocal) {
+                        dao.updateCalendar(updatedCalendar)
+                    }
+                    val idx = existingCalendars.indexOfFirst { it.id == matchedLocal.id }
+                    if (idx >= 0) existingCalendars[idx] = updatedCalendar
+                    matchedLocal.id
+                } else {
+                    val uniqueUid = calendar.uid.trim().ifEmpty { "cal-${UUID.randomUUID()}@pharos.local" }
+                    val toInsert = calendar.copy(id = 0L, uid = uniqueUid)
+                    val insertedId = dao.upsertCalendar(toInsert)
+                    existingCalendars.add(toInsert.copy(id = insertedId))
+                    insertedId
+                }
+
+                claimedLocalCalendarIds.add(savedId)
+                if (calendar.id > 0L) {
+                    calendarIdMap[calendar.id] = savedId
+                }
                 importedCount++
             }
 
-            val allCalendars = dao.getCalendars().ifEmpty {
-                if (snapshot.events.isNotEmpty() || snapshot.templates.isNotEmpty()) {
-                    val defaultName = if (Locale.getDefault().language == "ru") "Личный" else "Personal"
-                    val defaultId = dao.upsertCalendar(
-                        LocalCalendarEntity(
-                            name = defaultName,
-                            colorArgb = DEFAULT_CALENDAR_COLOR_ARGB,
-                            isVisible = true,
-                            isDefault = true,
-                            isPrivate = true
-                        )
-                    )
-                    listOf(
-                        LocalCalendarEntity(
-                            id = defaultId,
-                            name = defaultName,
-                            colorArgb = DEFAULT_CALENDAR_COLOR_ARGB,
-                            isVisible = true,
-                            isDefault = true,
-                            isPrivate = true
-                        )
-                    )
-                } else {
-                    emptyList()
+            val existingEventsByUid = HashMap<String, CalendarEventEntity>()
+            for (localEvent in dao.getEvents()) {
+                val current = existingEventsByUid[localEvent.uid]
+                if (current == null || localEvent.id < current.id) {
+                    existingEventsByUid[localEvent.uid] = localEvent
                 }
             }
-            val knownCalendarIds = allCalendars.mapTo(HashSet()) { it.id }
-            val fallbackCalendarId = allCalendars.firstOrNull { it.isDefault }?.id
-                ?: allCalendars.firstOrNull()?.id
+
+            if (deletedEventUids.isNotEmpty()) {
+                for (deletedUid in deletedEventUids) {
+                    val localToDelete = existingEventsByUid.remove(deletedUid) ?: continue
+                    dao.deleteEvent(localToDelete.id)
+                }
+            }
+
+            val activeIncomingEvents = snapshot.events.filter {
+                it.uid.isNotBlank() && it.uid !in deletedEventUids
+            }
+            val activeIncomingTemplates = snapshot.templates.filter {
+                it.title.trim().lowercase(Locale.ROOT) !in deletedTemplateTitles
+            }
+
+            if (existingCalendars.isEmpty() &&
+                (activeIncomingEvents.isNotEmpty() || activeIncomingTemplates.isNotEmpty())
+            ) {
+                val defaultName = localized("Личный", "Personal")
+                val defaultCalendar = LocalCalendarEntity(
+                    id = 0L,
+                    name = defaultName,
+                    colorArgb = DEFAULT_CALENDAR_COLOR_ARGB,
+                    isVisible = true,
+                    isDefault = true,
+                    isPrivate = true,
+                    uid = "cal-${UUID.randomUUID()}@pharos.local"
+                )
+                val defaultId = dao.upsertCalendar(defaultCalendar)
+                existingCalendars.add(defaultCalendar.copy(id = defaultId))
+            }
+
+            val knownCalendarIds = existingCalendars.mapTo(HashSet()) { it.id }
+            val fallbackCalendarId = existingCalendars.firstOrNull { it.isDefault }?.id
+                ?: existingCalendars.firstOrNull()?.id
                 ?: 1L
 
-            for (event in snapshot.events) {
+            for (event in activeIncomingEvents) {
                 val targetCalendarId = calendarIdMap[event.calendarId]
                     ?: event.calendarId.takeIf { it in knownCalendarIds }
                     ?: fallbackCalendarId
-                val existing = dao.getEventByUid(event.uid)
-                if (existing != null && existing.updatedAtMillis > event.updatedAtMillis) {
-                    continue
-                }
-                val resolvedId = existing?.id ?: event.id.coerceAtLeast(0L)
-                dao.upsertEvent(
-                    event.copy(
-                        id = resolvedId,
+                val safeEndEpochMillis = event.endEpochMillis.coerceAtLeast(event.startEpochMillis)
+                val existing = existingEventsByUid[event.uid]
+                if (existing != null) {
+                    if (existing.updatedAtMillis > event.updatedAtMillis) {
+                        continue
+                    }
+                    val updated = event.copy(
+                        id = existing.id,
                         calendarId = targetCalendarId,
-                        endEpochMillis = event.endEpochMillis.coerceAtLeast(event.startEpochMillis)
+                        endEpochMillis = safeEndEpochMillis
                     )
-                )
+                    dao.updateEvent(updated)
+                    existingEventsByUid[event.uid] = updated
+                } else {
+                    val toInsert = event.copy(
+                        id = 0L,
+                        calendarId = targetCalendarId,
+                        endEpochMillis = safeEndEpochMillis
+                    )
+                    val insertedId = dao.upsertEvent(toInsert)
+                    existingEventsByUid[event.uid] = toInsert.copy(id = insertedId)
+                }
                 importedCount++
             }
 
-            for (template in snapshot.templates) {
+            val existingTemplates = dao.getTemplates().toMutableList()
+            if (deletedTemplateTitles.isNotEmpty()) {
+                val iterator = existingTemplates.iterator()
+                while (iterator.hasNext()) {
+                    val localTemplate = iterator.next()
+                    val normalizedLocalTitle = localTemplate.title.trim().lowercase(Locale.ROOT)
+                    if (normalizedLocalTitle in deletedTemplateTitles) {
+                        dao.deleteTemplate(localTemplate.id)
+                        iterator.remove()
+                    }
+                }
+            }
+
+            val claimedLocalTemplateIds = HashSet<Long>(existingTemplates.size)
+            for (template in activeIncomingTemplates) {
                 val targetCalendarId = calendarIdMap[template.calendarId]
                     ?: template.calendarId.takeIf { it in knownCalendarIds }
                     ?: fallbackCalendarId
-                dao.upsertTemplate(template.copy(calendarId = targetCalendarId))
+                val normalizedTitle = template.title.trim()
+                val matchedLocal = existingTemplates.firstOrNull { candidate ->
+                    candidate.id !in claimedLocalTemplateIds &&
+                        candidate.title.trim().equals(normalizedTitle, ignoreCase = true) &&
+                        candidate.calendarId == targetCalendarId &&
+                        candidate.durationMinutes == template.durationMinutes &&
+                        candidate.isAllDay == template.isAllDay
+                } ?: existingTemplates.firstOrNull { candidate ->
+                    candidate.id !in claimedLocalTemplateIds &&
+                        candidate.title.trim().equals(normalizedTitle, ignoreCase = true) &&
+                        candidate.calendarId == targetCalendarId
+                }
+
+                val savedId = if (matchedLocal != null) {
+                    val updatedTemplate = template.copy(
+                        id = matchedLocal.id,
+                        calendarId = targetCalendarId
+                    )
+                    if (updatedTemplate != matchedLocal) {
+                        dao.updateTemplate(updatedTemplate)
+                    }
+                    val idx = existingTemplates.indexOfFirst { it.id == matchedLocal.id }
+                    if (idx >= 0) existingTemplates[idx] = updatedTemplate
+                    matchedLocal.id
+                } else {
+                    val uniqueUid = template.uid.trim().ifEmpty { "tpl-${UUID.randomUUID()}@pharos.local" }
+                    val toInsert = template.copy(
+                        id = 0L,
+                        calendarId = targetCalendarId,
+                        uid = uniqueUid
+                    )
+                    val insertedId = dao.upsertTemplate(toInsert)
+                    existingTemplates.add(toInsert.copy(id = insertedId))
+                    insertedId
+                }
+
+                claimedLocalTemplateIds.add(savedId)
                 importedCount++
             }
 
@@ -1247,10 +1523,20 @@ class CalendarSyncController(
     ): CalendarSyncSnapshot {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException("Vault is truncated")
+            throw DecryptionAuthException(
+                localized(
+                    "Файл резервной копии повреждён или неполный",
+                    "Backup file is incomplete or damaged"
+                )
+            )
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException("Unsupported vault format")
+            throw DecryptionAuthException(
+                localized(
+                    "Неподдерживаемый формат резервной копии",
+                    "Unsupported backup format"
+                )
+            )
         }
 
         val combinedInput = SequenceInputStream(
@@ -1271,26 +1557,131 @@ class CalendarSyncController(
         }
     }
 
-    private suspend fun persistSafConfigCheckpoint(folderUri: Uri, lastSyncMillis: Long) {
-        runCatching {
+    private fun mapSyncFailure(failure: SyncResult.Failure): SyncResult.Failure {
+        val message = when (failure.reason) {
+            SyncFailureReason.AUTH_FAILED -> localized(
+                "Неверная парольная фраза. Попробуйте снова.",
+                "Incorrect sync passphrase. Please try again."
+            )
+            SyncFailureReason.CORRUPT_SNAPSHOT -> localized(
+                "Файл резервной копии повреждён или нечитаем.",
+                "The backup file could not be read or appears damaged."
+            )
+            SyncFailureReason.APP_MISMATCH -> localized(
+                "Эта резервная копия создана другим приложением.",
+                "This backup belongs to a different app."
+            )
+            SyncFailureReason.UPLOAD_FAILED -> localized(
+                "Не удалось сохранить резервную копию в папку синхронизации.",
+                "Couldn't save your encrypted backup to the sync folder."
+            )
+            SyncFailureReason.REAUTH_REQUIRED -> localized(
+                "Войдите снова, чтобы продолжить синхронизацию.",
+                "Sign in again to continue syncing."
+            )
+            SyncFailureReason.NETWORK_ERROR -> localized(
+                "Не удалось связаться с сервисом синхронизации. Проверьте подключение и попробуйте снова.",
+                "Couldn't reach the sync service. Check your connection and try again."
+            )
+            SyncFailureReason.STORAGE_ERROR -> localizedStorageError()
+            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
+        }
+        return failure.copy(message = message)
+    }
+
+    private fun mapSyncSkipped(skipped: SyncResult.Skipped): SyncResult.Skipped {
+        val raw = skipped.reason.trim()
+        val lower = raw.lowercase(Locale.ROOT)
+        val message = when {
+            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+                "Синхронизация пропущена",
+                "Sync skipped"
+            )
+            "passphrase" in lower -> localizedPassphraseRequired()
+            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
+            else -> raw
+        }
+        return if (message == skipped.reason) skipped else skipped.copy(reason = message)
+    }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return localizedDefaultSyncFailure()
+        }
+        return trimmed
+    }
+
+    private suspend fun persistSafConfigCheckpoint(
+        folderUri: Uri,
+        lastSyncMillis: Long,
+        snapshotHash: String? = null
+    ) {
+        runCatchingCancellable {
             val dao = syncDao()
             val existing = dao.getProviderConfig(APP_ID)
-            dao.upsertProviderConfig(
-                SyncProviderConfigEntity(
+            val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }
+                ?: getLastSnapshotHash()
+                ?: existing?.lastSnapshotHash
+            if (existing != null &&
+                existing.providerType == SyncProviderType.PROTON_DRIVE_BRIDGE.name &&
+                existing.safTreeUri == folderUri.toString() &&
+                existing.enabled
+            ) {
+                dao.updateSyncCheckpoint(
                     appId = APP_ID,
-                    providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
-                    enabled = true,
-                    remoteEndpoint = folderUri.lastPathSegment,
-                    safTreeUri = folderUri.toString(),
-                    autoSyncWifiOnly = isWifiOnly(),
-                    autoSyncChargingOnly = isChargingOnly(),
-                    intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
                     lastSyncMillis = lastSyncMillis,
-                    lastSnapshotHash = getLastSnapshotHash() ?: existing?.lastSnapshotHash
+                    lastSnapshotHash = resolvedHash
                 )
-            )
+            } else {
+                dao.upsertProviderConfig(
+                    SyncProviderConfigEntity(
+                        appId = APP_ID,
+                        providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
+                        enabled = true,
+                        remoteEndpoint = folderUri.lastPathSegment,
+                        safTreeUri = folderUri.toString(),
+                        autoSyncWifiOnly = isWifiOnly(),
+                        autoSyncChargingOnly = isChargingOnly(),
+                        intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
+                        lastSyncMillis = lastSyncMillis,
+                        lastSnapshotHash = resolvedHash
+                    )
+                )
+            }
         }
     }
+
+    private fun localizedPassphraseRequired(): String = localized(
+        "Для синхронизации нужна парольная фраза",
+        "Sync passphrase is required"
+    )
+
+    private fun localizedFolderNotSelected(): String = localized(
+        "Папка синхронизации не выбрана",
+        "Sync folder is not selected"
+    )
+
+    private fun localizedStorageError(): String = localized(
+        "Нет доступа к папке. Выберите папку синхронизации снова.",
+        "Folder access is missing. Choose the sync folder again."
+    )
+
+    private fun localizedFolderRevokedError(): String = localized(
+        "Доступ к папке отозван. Выберите папку синхронизации снова.",
+        "Folder access was removed. Choose the sync folder again."
+    )
+
+    private fun localizedDefaultSyncFailure(): String = localized(
+        "Не удалось завершить синхронизацию. Попробуйте снова.",
+        "Sync didn't finish. Please try again."
+    )
+
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     private fun parseAllowedProvider(raw: String): SyncProviderType? {
         val parsed = SyncProviderType.entries.firstOrNull { it.name == raw } ?: return null
@@ -1328,7 +1719,13 @@ class CalendarSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
-                throw IOException("Encrypted vault exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1351,7 +1748,13 @@ class CalendarSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
-                throw IOException("Decrypted calendar snapshot exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1365,7 +1768,10 @@ class CalendarSyncController(
 
         private const val FLAVOR_OFFLINE: String = "offline"
         private const val DEFAULT_INTERVAL_MINUTES: Int = 60
-        private const val OAUTH_MISSING_LABEL: String = "OAuth client ID not configured"
+        private val TECHNICAL_JARGON_REGEX = Regex(
+            "\\b(SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private val PHAR02_MAGIC: ByteArray = "PHAR02".toByteArray(Charsets.US_ASCII)
 
         private const val PREFS_NAME: String = "pharos_calendar_sync_prefs"
@@ -1409,4 +1815,17 @@ private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAud
     providerType = providerType,
     blocked = blocked,
     errorNote = errorNote
+)
+
+private fun SyncConflict.toEntity(appId: String): SyncConflictEntity = SyncConflictEntity(
+    id = id,
+    appId = appId,
+    entityId = entityId,
+    entityType = entityType,
+    fieldName = fieldName,
+    localValue = localValue.value,
+    localHlc = localValue.hlc,
+    remoteValue = remoteValue.value,
+    remoteHlc = remoteValue.hlc,
+    detectedAtMillis = detectedAtMillis
 )

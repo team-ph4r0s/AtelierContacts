@@ -1,11 +1,15 @@
 package team.pharos.calendar.data
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteConstraintException
+import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import java.time.DateTimeException
 import java.time.Duration
 import java.time.Instant
@@ -26,7 +30,10 @@ import kotlinx.coroutines.withContext
 import team.pharos.calendar.core.CalendarDescriptor
 import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.CalendarSource
+import team.pharos.calendar.core.IcsCodec
 import team.pharos.calendar.reminder.CalendarReminderScheduler
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 
 const val DEFAULT_CALENDAR_COLOR_ARGB: Int = 0xFF0F766E.toInt()
 const val BIRTHDAY_CALENDAR_COLOR_ARGB: Int = 0xFFD97706.toInt()
@@ -49,17 +56,54 @@ private const val FEBRUARY = 2
 private const val LEAP_DAY = 29
 private const val NON_LEAP_FALLBACK_DAY = 28
 
+private const val DEFAULT_CALENDAR_UID = "pharos-calendar-default"
+private const val UID_LOCK_EVENT_PREFIX = "evt:"
+private const val UID_LOCK_CALENDAR_PREFIX = "cal:"
+private const val UID_LOCK_TEMPLATE_PREFIX = "tpl:"
+private const val INVALID_ROW_ID = -1L
+
 private val FULL_ISO_DATE_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
 private val YEARLESS_ISO_DATE_REGEX = Regex("^--(\\d{2})-(\\d{2})$")
 private val COMPACT_ISO_DATE_REGEX = Regex("^(\\d{4})(\\d{2})(\\d{2})$")
 private val BASIC_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ROOT)
 private val BASIC_DATETIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
 
+object IcsSafExporter {
+    /**
+     * Serializes [events] to RFC 5545 iCalendar format and writes the payload to [uri] via
+     * [SafFileHelper.openTruncatedOutputStream] (`"wt"` mode) so re-exporting to an existing
+     * file never leaves trailing stale bytes.
+     *
+     * Serialization completes before opening or truncating [uri], so serialization or size
+     * validation errors leave the existing destination untouched.
+     */
+    fun export(
+        resolver: ContentResolver,
+        uri: Uri,
+        events: List<CalendarEvent>
+    ): Int {
+        val payload = IcsCodec.serialize(events)
+        SafFileHelper.openTruncatedOutputStream(resolver, uri).use { output ->
+            output.write(payload)
+            output.flush()
+        }
+        return events.size
+    }
+}
+
 class CalendarRepository(context: Context) {
     private val appContext = context.applicationContext
-    private val dao: PharosCalendarDao = PharosCalendarDatabase.getInstance(appContext).calendarDao()
+    private val database: PharosCalendarDatabase = PharosCalendarDatabase.getInstance(appContext)
+    private val dao: PharosCalendarDao = database.calendarDao()
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val defaultCalendarMutex = Mutex()
+    private val uidLockTableGuard = Any()
+    private val uidLocks = HashMap<String, RefCountedMutex>()
+
+    private class RefCountedMutex {
+        val mutex = Mutex()
+        var waiters = 0
+    }
 
     suspend fun loadCalendars(): List<CalendarDescriptor> = withContext(Dispatchers.IO) {
         val result = mutableListOf<CalendarDescriptor>()
@@ -130,6 +174,13 @@ class CalendarRepository(context: Context) {
         )
     }
 
+    /**
+     * Persists [event] idempotently, serialized per event `uid`.
+     *
+     * Matches an existing row by positive local `id` or by `uid`, updating in place while
+     * preserving local `id`. On a cross-instance [SQLiteConstraintException] on `uid`, reloads
+     * by `uid` and updates that row instead of creating a duplicate.
+     */
     suspend fun saveLocalEvent(event: CalendarEvent): Long = withContext(Dispatchers.IO) {
         val localCalendars = ensureDefaultLocalCalendar()
         val defaultCalendarId = localCalendars.firstOrNull { it.isDefault }?.id
@@ -142,11 +193,20 @@ class CalendarRepository(context: Context) {
             defaultCalendarId
         }
         val existingEventId = parseLocalEventId(event.id)?.takeIf { it > 0L } ?: 0L
+        val resolvedUid = resolveEventUid(event.uid, existingEventId)
         val entity = event.toCalendarEventEntity(
             localId = existingEventId,
             localCalendarId = targetCalendarId
-        )
-        val savedId = dao.upsertEvent(entity)
+        ).copy(uid = resolvedUid)
+
+        val savedId = withUidLock("$UID_LOCK_EVENT_PREFIX$resolvedUid") {
+            try {
+                persistEventInTransaction(entity, allowInsert = true)
+            } catch (constraint: SQLiteConstraintException) {
+                val recoveredId = persistEventInTransaction(entity, allowInsert = false)
+                if (recoveredId > 0L) recoveredId else throw constraint
+            }
+        }
 
         val reminderMinutes = entity.reminderMinutes
         if (reminderMinutes != null && !entity.isCompleted) {
@@ -159,6 +219,7 @@ class CalendarRepository(context: Context) {
                 reminderMinutes = reminderMinutes
             )
         } else {
+            dao.deleteSnoozesForEvent(savedId)
             CalendarReminderScheduler.cancelReminder(appContext, savedId)
         }
 
@@ -167,6 +228,7 @@ class CalendarRepository(context: Context) {
 
     suspend fun deleteLocalEvent(localId: Long) = withContext(Dispatchers.IO) {
         if (localId <= 0L) return@withContext
+        dao.deleteSnoozesForEvent(localId)
         dao.deleteEvent(localId)
         CalendarReminderScheduler.cancelReminder(appContext, localId)
     }
@@ -175,6 +237,7 @@ class CalendarRepository(context: Context) {
         if (localId <= 0L) return@withContext
         dao.setEventCompleted(localId, completed)
         if (completed) {
+            dao.deleteSnoozesForEvent(localId)
             CalendarReminderScheduler.cancelReminder(appContext, localId)
         } else {
             val event = dao.getEventById(localId)
@@ -196,16 +259,89 @@ class CalendarRepository(context: Context) {
         val trimmedName = name.trim()
         require(trimmedName.isNotEmpty()) { "Calendar name must not be blank" }
         val existing = dao.getCalendars()
-        dao.upsertCalendar(
+        saveLocalCalendarInternal(
             LocalCalendarEntity(
                 name = trimmedName,
                 colorArgb = colorArgb,
                 isVisible = true,
                 isDefault = existing.isEmpty(),
-                isPrivate = true
+                isPrivate = true,
+                uid = UUID.randomUUID().toString()
             )
         )
     }
+
+    /**
+     * Persists [calendar] idempotently, serialized per calendar `uid`, preserving local `id`
+     * on duplicate taps or cross-instance [SQLiteConstraintException].
+     */
+    suspend fun saveLocalCalendar(calendar: LocalCalendarEntity): Long = withContext(Dispatchers.IO) {
+        val trimmedName = calendar.name.trim()
+        require(trimmedName.isNotEmpty()) { "Calendar name must not be blank" }
+        saveLocalCalendarInternal(calendar.copy(name = trimmedName))
+    }
+
+    /**
+     * Persists [template] idempotently, serialized per template `uid`, preserving local `id`
+     * on duplicate taps or cross-instance [SQLiteConstraintException].
+     */
+    suspend fun saveTemplate(template: EventTemplateEntity): Long = withContext(Dispatchers.IO) {
+        val trimmedTitle = template.title.trim()
+        require(trimmedTitle.isNotEmpty()) { "Template title must not be blank" }
+        val resolvedUid = resolveTemplateUid(template.uid, template.id)
+        val normalized = template.copy(
+            title = trimmedTitle,
+            durationMinutes = template.durationMinutes.coerceAtLeast(1),
+            calendarId = template.calendarId.coerceAtLeast(1L),
+            reminderMinutes = template.reminderMinutes?.takeIf { it >= 0 },
+            uid = resolvedUid
+        )
+        withUidLock("$UID_LOCK_TEMPLATE_PREFIX$resolvedUid") {
+            try {
+                persistTemplateInTransaction(normalized, allowInsert = true)
+            } catch (constraint: SQLiteConstraintException) {
+                val recoveredId = persistTemplateInTransaction(normalized, allowInsert = false)
+                if (recoveredId > 0L) recoveredId else throw constraint
+            }
+        }
+    }
+
+    suspend fun deleteTemplate(localId: Long) = withContext(Dispatchers.IO) {
+        if (localId <= 0L) return@withContext
+        dao.deleteTemplate(localId)
+    }
+
+    // Persisted reminder snoozes
+    suspend fun upsertSnooze(snooze: PersistedSnoozeEntity) = withContext(Dispatchers.IO) {
+        dao.upsertSnooze(snooze)
+    }
+
+    suspend fun getAllSnoozes(): List<PersistedSnoozeEntity> = withContext(Dispatchers.IO) {
+        dao.getAllSnoozes()
+    }
+
+    suspend fun deleteSnooze(eventId: Long, occurrenceStartMillis: Long = 0L): Int =
+        withContext(Dispatchers.IO) {
+            if (eventId <= 0L) return@withContext 0
+            dao.deleteSnooze(eventId, occurrenceStartMillis)
+        }
+
+    suspend fun deleteSnoozesForEvent(eventId: Long): Int = withContext(Dispatchers.IO) {
+        if (eventId <= 0L) return@withContext 0
+        dao.deleteSnoozesForEvent(eventId)
+    }
+
+    suspend fun deleteExpiredSnoozes(nowMillis: Long = System.currentTimeMillis()): Int =
+        withContext(Dispatchers.IO) {
+            dao.deleteExpiredSnoozes(nowMillis)
+        }
+
+    suspend fun exportEventsToIcs(uri: Uri, events: List<CalendarEvent>): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                IcsSafExporter.export(appContext.contentResolver, uri, events)
+            }
+        }
 
     suspend fun setCalendarVisible(descriptor: CalendarDescriptor, visible: Boolean) =
         withContext(Dispatchers.IO) {
@@ -231,16 +367,145 @@ class CalendarRepository(context: Context) {
             val rechecked = dao.getCalendars()
             if (rechecked.isNotEmpty()) return@withLock rechecked
             val defaultName = if (isRussianLocale()) "Личный" else "Personal"
-            dao.upsertCalendar(
-                LocalCalendarEntity(
-                    name = defaultName,
-                    colorArgb = DEFAULT_CALENDAR_COLOR_ARGB,
-                    isVisible = true,
-                    isDefault = true,
-                    isPrivate = true
-                )
+            val defaultCalendar = LocalCalendarEntity(
+                name = defaultName,
+                colorArgb = DEFAULT_CALENDAR_COLOR_ARGB,
+                isVisible = true,
+                isDefault = true,
+                isPrivate = true,
+                uid = DEFAULT_CALENDAR_UID
             )
+            withUidLock("$UID_LOCK_CALENDAR_PREFIX$DEFAULT_CALENDAR_UID") {
+                try {
+                    persistCalendarInTransaction(defaultCalendar, allowInsert = true)
+                } catch (constraint: SQLiteConstraintException) {
+                    val recoveredId = persistCalendarInTransaction(defaultCalendar, allowInsert = false)
+                    if (recoveredId <= 0L) throw constraint
+                }
+            }
             dao.getCalendars()
+        }
+    }
+
+    private suspend fun saveLocalCalendarInternal(calendar: LocalCalendarEntity): Long {
+        val resolvedUid = resolveCalendarUid(calendar.uid, calendar.id)
+        val normalized = calendar.copy(uid = resolvedUid)
+        return withUidLock("$UID_LOCK_CALENDAR_PREFIX$resolvedUid") {
+            try {
+                persistCalendarInTransaction(normalized, allowInsert = true)
+            } catch (constraint: SQLiteConstraintException) {
+                val recoveredId = persistCalendarInTransaction(normalized, allowInsert = false)
+                if (recoveredId > 0L) recoveredId else throw constraint
+            }
+        }
+    }
+
+    private suspend fun resolveEventUid(rawUid: String, localId: Long): String {
+        val explicit = rawUid.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (localId > 0L) {
+            val existingUid = dao.getEventById(localId)?.uid?.trim().orEmpty()
+            if (existingUid.isNotEmpty()) return existingUid
+        }
+        return UUID.randomUUID().toString()
+    }
+
+    private suspend fun resolveCalendarUid(rawUid: String, localId: Long): String {
+        val explicit = rawUid.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (localId > 0L) {
+            val existingUid = dao.getCalendarById(localId)?.uid?.trim().orEmpty()
+            if (existingUid.isNotEmpty()) return existingUid
+        }
+        return UUID.randomUUID().toString()
+    }
+
+    private suspend fun resolveTemplateUid(rawUid: String, localId: Long): String {
+        val explicit = rawUid.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (localId > 0L) {
+            val existingUid = dao.getTemplateById(localId)?.uid?.trim().orEmpty()
+            if (existingUid.isNotEmpty()) return existingUid
+        }
+        return UUID.randomUUID().toString()
+    }
+
+    private suspend fun persistEventInTransaction(
+        entity: CalendarEventEntity,
+        allowInsert: Boolean
+    ): Long = database.withTransaction {
+        val existing = if (allowInsert) {
+            val existingById = if (entity.id > 0L) dao.getEventById(entity.id) else null
+            existingById ?: dao.getEventByUid(entity.uid)
+        } else {
+            dao.getEventByUid(entity.uid)
+        }
+        if (existing != null) {
+            val updated = entity.copy(id = existing.id)
+            dao.updateEvent(updated)
+            existing.id
+        } else if (allowInsert) {
+            dao.insertEvent(entity.copy(id = 0L))
+        } else {
+            INVALID_ROW_ID
+        }
+    }
+
+    private suspend fun persistCalendarInTransaction(
+        entity: LocalCalendarEntity,
+        allowInsert: Boolean
+    ): Long = database.withTransaction {
+        val existing = if (allowInsert) {
+            val existingById = if (entity.id > 0L) dao.getCalendarById(entity.id) else null
+            existingById ?: dao.getCalendarByUid(entity.uid)
+        } else {
+            dao.getCalendarByUid(entity.uid)
+        }
+        if (existing != null) {
+            val updated = entity.copy(id = existing.id)
+            dao.updateCalendar(updated)
+            existing.id
+        } else if (allowInsert) {
+            dao.insertCalendar(entity.copy(id = 0L))
+        } else {
+            INVALID_ROW_ID
+        }
+    }
+
+    private suspend fun persistTemplateInTransaction(
+        entity: EventTemplateEntity,
+        allowInsert: Boolean
+    ): Long = database.withTransaction {
+        val existing = if (allowInsert) {
+            val existingById = if (entity.id > 0L) dao.getTemplateById(entity.id) else null
+            existingById ?: dao.getTemplateByUid(entity.uid)
+        } else {
+            dao.getTemplateByUid(entity.uid)
+        }
+        if (existing != null) {
+            val updated = entity.copy(id = existing.id)
+            dao.updateTemplate(updated)
+            existing.id
+        } else if (allowInsert) {
+            dao.insertTemplate(entity.copy(id = 0L))
+        } else {
+            INVALID_ROW_ID
+        }
+    }
+
+    private suspend fun <T> withUidLock(key: String, block: suspend () -> T): T {
+        val entry = synchronized(uidLockTableGuard) {
+            uidLocks.getOrPut(key) { RefCountedMutex() }.also { it.waiters++ }
+        }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(uidLockTableGuard) {
+                entry.waiters--
+                if (entry.waiters == 0 && uidLocks[key] === entry) {
+                    uidLocks.remove(key)
+                }
+            }
         }
     }
 
@@ -638,7 +903,7 @@ private fun parseIsoDurationMillis(raw: String?): Long? {
 
 private fun parseRfcDateList(raw: String?, timeZoneId: String): List<Long> {
     if (raw.isNullOrBlank()) return emptyList()
-    val fallbackZone = runCatching { ZoneId.of(timeZoneId) }.getOrDefault(ZoneOffset.UTC)
+    val fallbackZone = runCatchingCancellable { ZoneId.of(timeZoneId) }.getOrDefault(ZoneOffset.UTC)
     val result = mutableListOf<Long>()
     for (entry in raw.split(',')) {
         val token = entry.trim().substringAfterLast(';')

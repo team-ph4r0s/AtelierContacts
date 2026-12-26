@@ -40,7 +40,8 @@ data class CalendarEvent(
     val attendees: List<String> = emptyList(),
     val linkedNoteId: String? = null,
     val colorArgb: Int = 0xFF0F766E.toInt(),
-    val source: CalendarSource = CalendarSource.LOCAL
+    val source: CalendarSource = CalendarSource.LOCAL,
+    val isPrivate: Boolean = false
 )
 
 data class ExpandedOccurrence(

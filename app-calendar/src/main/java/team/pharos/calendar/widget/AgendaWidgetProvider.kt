@@ -3,6 +3,7 @@ package team.pharos.calendar.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -25,12 +26,34 @@ import team.pharos.calendar.MainActivity
 import team.pharos.calendar.R
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.expandAll
-import team.pharos.calendar.data.DEFAULT_CALENDAR_COLOR_ARGB
-import team.pharos.calendar.data.PharosCalendarDatabase
 import team.pharos.calendar.data.parseLocalEventId
-import team.pharos.calendar.data.toCalendarEvent
 
 class AgendaWidgetProvider : AppWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        super.onReceive(context, intent)
+        if (CalendarWidgetUpdater.isWidgetRefreshAction(intent?.action)) {
+            val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
+            val ids = appWidgetManager.getAppWidgetIds(
+                ComponentName(context, AgendaWidgetProvider::class.java)
+            )
+            if (ids.isNotEmpty()) {
+                onUpdate(context, appWidgetManager, ids)
+            } else {
+                CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+            }
+        }
+    }
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+    }
 
     override fun onUpdate(
         context: Context,
@@ -39,6 +62,7 @@ class AgendaWidgetProvider : AppWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext
+        CalendarWidgetUpdater.scheduleMidnightRefresh(appContext)
         val widgetIdsCopy = appWidgetIds.copyOf()
         val pendingResult = goAsync()
 
@@ -110,22 +134,11 @@ class AgendaWidgetProvider : AppWidgetProvider() {
             val rangeEndMillis = windowEnd.plusDays(1L).atStartOfDay(zone).toInstant().toEpochMilli()
             val nowMillis = System.currentTimeMillis()
 
-            val dao = PharosCalendarDatabase.getInstance(context).calendarDao()
-            val calendars = dao.getCalendars()
-            val hiddenCalendarIds = calendars
-                .filter { !it.isVisible }
-                .mapTo(HashSet()) { it.id }
-            val colorMap = calendars.associate { it.id to it.colorArgb }
-
-            val events = dao.getEventsInRange(rangeStartMillis, rangeEndMillis)
-                .asSequence()
-                .filter { it.calendarId !in hiddenCalendarIds }
-                .map { entity ->
-                    entity.toCalendarEvent(
-                        colorArgb = colorMap[entity.calendarId] ?: DEFAULT_CALENDAR_COLOR_ARGB
-                    )
-                }
-                .toList()
+            val events = CalendarWidgetUpdater.loadVisibleEventsInWindow(
+                context = context,
+                rangeStartMillis = rangeStartMillis,
+                rangeEndMillis = rangeEndMillis
+            )
 
             if (events.isEmpty()) return emptyList()
 

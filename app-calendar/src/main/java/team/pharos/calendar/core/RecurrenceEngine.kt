@@ -1,6 +1,7 @@
 package team.pharos.calendar.core
 
 import java.time.DayOfWeek
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -35,7 +36,10 @@ data class ParsedRRule(
     val byDay: List<RRuleWeekday> = emptyList(),
     val byMonthDay: List<Int> = emptyList(),
     val byMonth: List<Int> = emptyList(),
-    val wkst: DayOfWeek = DayOfWeek.MONDAY
+    val wkst: DayOfWeek = DayOfWeek.MONDAY,
+    val bySetPos: List<Int> = emptyList(),
+    val untilLocalDate: LocalDate? = null,
+    val untilLocalDateTime: LocalDateTime? = null
 )
 
 private const val MAX_INTERVAL = 1000
@@ -49,7 +53,12 @@ private const val MIN_MONTH_DAY = -31
 private const val MAX_MONTH_DAY = 31
 private const val MIN_ORDINAL = -53
 private const val MAX_ORDINAL = 53
+private const val MIN_SET_POS = -366
+private const val MAX_SET_POS = 366
 private const val END_OF_DAY_MILLIS_NANOS = 999_000_000
+private const val MILLIS_PER_SECOND = 1_000L
+private const val MILLIS_PER_DAY = 86_400_000L
+private const val DST_EXDATE_TOLERANCE_MILLIS = 2L * 3_600_000L
 
 private val BYDAY_REGEX = Regex("^([+-]?\\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$", RegexOption.IGNORE_CASE)
 private val DATE_ONLY_REGEX = Regex("^\\d{8}$")
@@ -104,8 +113,8 @@ fun parseRRule(raw: String?): ParsedRRule? {
         parsed
     }
 
-    val untilEpochMillis = parts["UNTIL"]?.let { rawUntil ->
-        parseUntil(rawUntil) ?: return null
+    val untilParsed = parts["UNTIL"]?.let { rawUntil ->
+        parseUntilSpec(rawUntil) ?: return null
     }
 
     val byDay = parts["BYDAY"]?.let { rawByDay ->
@@ -120,6 +129,10 @@ fun parseRRule(raw: String?): ParsedRRule? {
         parseIntList(rawByMonth, MIN_MONTH, MAX_MONTH, allowZero = false) ?: return null
     } ?: emptyList()
 
+    val bySetPos = parts["BYSETPOS"]?.let { rawBySetPos ->
+        parseIntList(rawBySetPos, MIN_SET_POS, MAX_SET_POS, allowZero = false) ?: return null
+    } ?: emptyList()
+
     val wkst = parts["WKST"]?.let { rawWkst ->
         parseDayCode(rawWkst) ?: return null
     } ?: DayOfWeek.MONDAY
@@ -128,11 +141,14 @@ fun parseRRule(raw: String?): ParsedRRule? {
         freq = freq,
         interval = interval,
         count = count,
-        untilEpochMillis = untilEpochMillis,
+        untilEpochMillis = untilParsed?.epochMillis,
         byDay = byDay,
         byMonthDay = byMonthDay,
         byMonth = byMonth,
-        wkst = wkst
+        wkst = wkst,
+        bySetPos = bySetPos,
+        untilLocalDate = untilParsed?.localDate,
+        untilLocalDateTime = untilParsed?.localDateTime
     )
 }
 
@@ -146,8 +162,16 @@ fun formatRRule(rule: ParsedRRule): String {
     rule.count?.let { count ->
         parts += "COUNT=${count.coerceIn(1, MAX_COUNT)}"
     }
-    rule.untilEpochMillis?.let { until ->
-        parts += "UNTIL=${formatUntilUtc(until)}"
+    when {
+        rule.untilLocalDate != null -> {
+            parts += "UNTIL=${rule.untilLocalDate.format(BASIC_DATE_FORMAT)}"
+        }
+        rule.untilLocalDateTime != null -> {
+            parts += "UNTIL=${rule.untilLocalDateTime.format(BASIC_DATETIME_FORMAT)}"
+        }
+        rule.untilEpochMillis != null -> {
+            parts += "UNTIL=${formatUntilUtc(rule.untilEpochMillis)}"
+        }
     }
     if (rule.byMonth.isNotEmpty()) {
         parts += "BYMONTH=${rule.byMonth.joinToString(",")}"
@@ -157,6 +181,9 @@ fun formatRRule(rule: ParsedRRule): String {
     }
     if (rule.byDay.isNotEmpty()) {
         parts += "BYDAY=${rule.byDay.joinToString(",") { formatRRuleWeekday(it) }}"
+    }
+    if (rule.bySetPos.isNotEmpty()) {
+        parts += "BYSETPOS=${rule.bySetPos.joinToString(",")}"
     }
     if (rule.wkst != DayOfWeek.MONDAY) {
         parts += "WKST=${dayCode(rule.wkst)}"
@@ -169,6 +196,13 @@ fun humanSummary(raw: String?, isRu: Boolean): String {
     val base = if (isRu) summaryBaseRu(rule) else summaryBaseEn(rule)
     val limit = when {
         rule.count != null -> if (isRu) ", ${rule.count} ${pluralRuTimes(rule.count)}" else ", ${rule.count} time${if (rule.count == 1) "" else "s"}"
+        rule.untilLocalDate != null -> {
+            if (isRu) ", до ${rule.untilLocalDate.format(SUMMARY_DATE_RU)}" else ", until ${rule.untilLocalDate.format(SUMMARY_DATE_EN)}"
+        }
+        rule.untilLocalDateTime != null -> {
+            val date = rule.untilLocalDateTime.toLocalDate()
+            if (isRu) ", до ${date.format(SUMMARY_DATE_RU)}" else ", until ${date.format(SUMMARY_DATE_EN)}"
+        }
         rule.untilEpochMillis != null -> {
             val date = Instant.ofEpochMilli(rule.untilEpochMillis).atZone(ZoneOffset.UTC).toLocalDate()
             if (isRu) ", до ${date.format(SUMMARY_DATE_RU)}" else ", until ${date.format(SUMMARY_DATE_EN)}"
@@ -190,22 +224,27 @@ fun expandEvent(
     val windowStartInstant = windowStartDate.atStartOfDay(displayZone).toInstant().toEpochMilli()
     val windowEndExclusiveInstant = windowEndDate.plusDays(1).atStartOfDay(displayZone).toInstant().toEpochMilli()
 
-    val exdateSet = event.exdates.toHashSet()
-    val exdateLocalDates = if (event.isAllDay) {
-        event.exdates.mapTo(HashSet()) { Instant.ofEpochMilli(it).atZone(eventZone).toLocalDate() }
-    } else {
-        emptySet()
-    }
+    val baseZdt = Instant.ofEpochMilli(event.startEpochMillis).atZone(eventZone)
+    val baseLocalTime = baseZdt.toLocalTime()
+    val baseUtcTime = Instant.ofEpochMilli(event.startEpochMillis).atZone(ZoneOffset.UTC).toLocalTime()
+    val exdateMatcher = buildExdateMatcher(
+        exdates = event.exdates,
+        eventZone = eventZone,
+        isAllDay = event.isAllDay,
+        baseLocalTime = baseLocalTime,
+        baseUtcTime = baseUtcTime
+    )
 
     val durationMillis = if (event.isAllDay) 0L else (event.endEpochMillis - event.startEpochMillis).coerceAtLeast(0L)
     val allDayDurationDays = if (event.isAllDay) computeAllDayDurationDays(event, eventZone) else 1L
 
     val rawStarts = linkedSetOf<Long>()
+    val rdateStarts = event.rdates.toHashSet()
     val rule = parseRRule(event.rrule)
-    if (rule == null) {
-        rawStarts += event.startEpochMillis
+    val ruleStarts = if (rule == null) {
+        listOf(event.startEpochMillis)
     } else {
-        rawStarts += generateRuleStartMillis(
+        generateRuleStartMillis(
             event = event,
             rule = rule,
             eventZone = eventZone,
@@ -213,6 +252,8 @@ fun expandEvent(
             windowEndDate = windowEndDate
         )
     }
+    rawStarts += ruleStarts
+    val ruleStartSet = ruleStarts.toHashSet()
     for (rdate in event.rdates) {
         rawStarts += rdate
     }
@@ -222,9 +263,10 @@ fun expandEvent(
     val emittedKeys = HashSet<String>()
 
     for (occStart in sortedStarts) {
+        val isRDateOnly = occStart in rdateStarts && occStart !in ruleStartSet
         if (event.isAllDay) {
             val occDate = Instant.ofEpochMilli(occStart).atZone(eventZone).toLocalDate()
-            if (occStart in exdateSet || occDate in exdateLocalDates) continue
+            if (exdateMatcher.isExcludedAllDay(occStart, occDate)) continue
             sliceAllDayOccurrence(
                 event = event,
                 startDate = occDate,
@@ -236,7 +278,8 @@ fun expandEvent(
                 out = result
             )
         } else {
-            if (occStart in exdateSet) continue
+            val occDate = Instant.ofEpochMilli(occStart).atZone(eventZone).toLocalDate()
+            if (exdateMatcher.isExcludedTimed(occStart, occDate, isFromRDateOnly = isRDateOnly)) continue
             val occEnd = occStart + durationMillis
             if (!overlapsWindow(occStart, occEnd, windowStartInstant, windowEndExclusiveInstant)) continue
             sliceTimedOccurrence(
@@ -275,9 +318,72 @@ fun expandAll(
 }
 
 private fun resolveZone(timeZoneId: String, fallback: ZoneId): ZoneId {
-    val trimmed = timeZoneId.trim()
-    if (trimmed.isEmpty()) return fallback
-    return runCatching { ZoneId.of(trimmed) }.getOrDefault(fallback)
+    return IcsCodec.resolveZoneId(timeZoneId, fallback)
+}
+
+private class ExdateMatcher(
+    private val exactMillis: Set<Long>,
+    private val exactSeconds: Set<Long>,
+    private val localDates: Set<LocalDate>,
+    private val dateOnlyLocalDates: Set<LocalDate>,
+    private val dateOnlyUtcDates: Set<LocalDate>,
+    private val rawList: List<Long>
+) {
+    fun isExcludedAllDay(occStart: Long, occDate: LocalDate): Boolean {
+        if (occStart in exactMillis) return true
+        if (Math.floorDiv(occStart, MILLIS_PER_SECOND) in exactSeconds) return true
+        if (occDate in localDates) return true
+        val occUtcDate = Instant.ofEpochMilli(occStart).atZone(ZoneOffset.UTC).toLocalDate()
+        return occUtcDate in dateOnlyUtcDates
+    }
+
+    fun isExcludedTimed(occStart: Long, occDate: LocalDate, isFromRDateOnly: Boolean): Boolean {
+        if (occStart in exactMillis) return true
+        if (Math.floorDiv(occStart, MILLIS_PER_SECOND) in exactSeconds) return true
+        if (occDate in dateOnlyLocalDates) return true
+        val occUtcDate = Instant.ofEpochMilli(occStart).atZone(ZoneOffset.UTC).toLocalDate()
+        if (occUtcDate in dateOnlyUtcDates) return true
+        return false
+    }
+}
+
+private fun buildExdateMatcher(
+    exdates: List<Long>,
+    eventZone: ZoneId,
+    isAllDay: Boolean,
+    baseLocalTime: LocalTime,
+    baseUtcTime: LocalTime
+): ExdateMatcher {
+    if (exdates.isEmpty()) {
+        return ExdateMatcher(emptySet(), emptySet(), emptySet(), emptySet(), emptySet(), emptyList())
+    }
+    val exactMillis = HashSet<Long>(exdates.size)
+    val exactSeconds = HashSet<Long>(exdates.size)
+    val localDates = HashSet<LocalDate>(exdates.size)
+    val dateOnlyLocalDates = HashSet<LocalDate>()
+    val dateOnlyUtcDates = HashSet<LocalDate>()
+    for (ex in exdates) {
+        exactMillis += ex
+        exactSeconds += Math.floorDiv(ex, MILLIS_PER_SECOND)
+        val zdtLocal = Instant.ofEpochMilli(ex).atZone(eventZone)
+        val localDate = zdtLocal.toLocalDate()
+        localDates += localDate
+        if (!isAllDay && zdtLocal.toLocalTime() == LocalTime.MIDNIGHT && baseLocalTime != LocalTime.MIDNIGHT) {
+            dateOnlyLocalDates += localDate
+        }
+        val zdtUtc = Instant.ofEpochMilli(ex).atZone(ZoneOffset.UTC)
+        if (zdtUtc.toLocalTime() == LocalTime.MIDNIGHT && (isAllDay || baseUtcTime != LocalTime.MIDNIGHT)) {
+            dateOnlyUtcDates += zdtUtc.toLocalDate()
+        }
+    }
+    return ExdateMatcher(
+        exactMillis = exactMillis,
+        exactSeconds = exactSeconds,
+        localDates = localDates,
+        dateOnlyLocalDates = dateOnlyLocalDates,
+        dateOnlyUtcDates = dateOnlyUtcDates,
+        rawList = exdates
+    )
 }
 
 private fun computeAllDayDurationDays(event: CalendarEvent, eventZone: ZoneId): Long {
@@ -392,14 +498,16 @@ private fun generateRuleStartMillis(
     val baseZdt = Instant.ofEpochMilli(event.startEpochMillis).atZone(eventZone)
     val baseDate = baseZdt.toLocalDate()
     val baseTime = if (event.isAllDay) LocalTime.MIDNIGHT else baseZdt.toLocalTime()
+    val preferredOffset = if (event.isAllDay) null else baseZdt.offset
     val upperLimitDate = windowEndDate.plusDays(WINDOW_BUFFER_DAYS)
-    val untilLimit = rule.untilEpochMillis
 
     val results = mutableListOf<Long>()
     val seenDates = HashSet<LocalDate>()
 
     var generatedCount = 0
-    val includeBase = !event.startEpochMillis.let { untilLimit != null && it > untilLimit }
+    val shouldForceIncludeBase = rule.bySetPos.isEmpty()
+    val includeBase = shouldForceIncludeBase &&
+        !isAfterUntil(baseDate, baseTime, event.startEpochMillis, rule, eventZone, preferredOffset)
     if (includeBase) {
         results += event.startEpochMillis
         seenDates += baseDate
@@ -412,7 +520,7 @@ private fun generateRuleStartMillis(
         computeAllDayDurationDays(event, eventZone)
     } else {
         val durationMillis = (event.endEpochMillis - event.startEpochMillis).coerceAtLeast(0L)
-        (durationMillis / 86_400_000L) + 1L
+        (durationMillis / MILLIS_PER_DAY) + 1L
     }
     val fastForwardTarget = windowStartDate.minusDays(eventSpanDays + WINDOW_BUFFER_DAYS)
     val canFastForward = rule.count == null && fastForwardTarget.isAfter(baseDate)
@@ -450,8 +558,10 @@ private fun generateRuleStartMillis(
             if (candidateDate.isAfter(upperLimitDate)) return results
             if (!seenDates.add(candidateDate)) continue
 
-            val candidateStartMillis = toOccurrenceStartMillis(candidateDate, baseTime, eventZone)
-            if (untilLimit != null && candidateStartMillis > untilLimit) return results
+            val candidateStartMillis = toOccurrenceStartMillis(candidateDate, baseTime, eventZone, preferredOffset)
+            if (isAfterUntil(candidateDate, baseTime, candidateStartMillis, rule, eventZone, preferredOffset)) {
+                return results
+            }
 
             results += candidateStartMillis
             generatedCount++
@@ -462,8 +572,58 @@ private fun generateRuleStartMillis(
     return results
 }
 
-private fun toOccurrenceStartMillis(date: LocalDate, time: LocalTime, zone: ZoneId): Long {
-    return ZonedDateTime.of(date, time, zone).toInstant().toEpochMilli()
+private fun isAfterUntil(
+    candidateDate: LocalDate,
+    candidateTime: LocalTime,
+    candidateStartMillis: Long,
+    rule: ParsedRRule,
+    eventZone: ZoneId,
+    preferredOffset: java.time.ZoneOffset?
+): Boolean {
+    rule.untilLocalDate?.let { untilDate ->
+        return candidateDate.isAfter(untilDate)
+    }
+    rule.untilLocalDateTime?.let { untilLdt ->
+        val candidateLdt = LocalDateTime.of(candidateDate, candidateTime)
+        if (candidateLdt.isAfter(untilLdt)) return true
+        if (candidateLdt.isBefore(untilLdt)) return false
+        val untilMillis = toOccurrenceStartMillis(untilLdt.toLocalDate(), untilLdt.toLocalTime(), eventZone, preferredOffset)
+        return Math.floorDiv(candidateStartMillis, MILLIS_PER_SECOND) > Math.floorDiv(untilMillis, MILLIS_PER_SECOND)
+    }
+    val untilEpoch = rule.untilEpochMillis ?: return false
+    return Math.floorDiv(candidateStartMillis, MILLIS_PER_SECOND) > Math.floorDiv(untilEpoch, MILLIS_PER_SECOND)
+}
+
+private fun toOccurrenceStartMillis(
+    date: LocalDate,
+    time: LocalTime,
+    zone: ZoneId,
+    preferredOffset: java.time.ZoneOffset? = null
+): Long {
+    val ldt = LocalDateTime.of(date, time)
+    val rules = zone.rules
+    val validOffsets = rules.getValidOffsets(ldt)
+    val zdt = when {
+        validOffsets.size == 1 -> ZonedDateTime.ofLocal(ldt, zone, validOffsets[0])
+        validOffsets.isEmpty() -> {
+            // Spring-forward gap: deterministically advance by the transition gap length.
+            val transition = rules.getTransition(ldt)
+            val gap = transition?.duration ?: Duration.ZERO
+            val shifted = ldt.plus(gap)
+            val afterOffset = transition?.offsetAfter ?: rules.getOffset(shifted)
+            ZonedDateTime.ofLocal(shifted, zone, afterOffset)
+        }
+        else -> {
+            // Fall-back overlap: preserve the event's original offset if valid, else pick earlier offset.
+            val chosen = if (preferredOffset != null && preferredOffset in validOffsets) {
+                preferredOffset
+            } else {
+                validOffsets[0]
+            }
+            ZonedDateTime.ofLocal(ldt, zone, chosen)
+        }
+    }
+    return zdt.toInstant().toEpochMilli()
 }
 
 private fun computeFastForwardPeriods(
@@ -516,7 +676,7 @@ private fun candidateDatesForPeriod(
     byMonthDaySet: Set<Int>
 ): List<LocalDate> {
     val offset = periodIndex * interval.toLong()
-    return when (freq) {
+    val rawCandidates = when (freq) {
         RRuleFreq.DAILY -> {
             val d = baseDate.plusDays(offset)
             if (!matchesMonthFilter(d, byMonthSet)) return emptyList()
@@ -550,6 +710,21 @@ private fun candidateDatesForPeriod(
             resolveYearCandidates(yearLong.toInt(), baseDate, rule.byMonth, rule.byDay, rule.byMonthDay)
         }
     }
+    return applyBySetPos(rawCandidates, rule.bySetPos)
+}
+
+private fun applyBySetPos(candidates: List<LocalDate>, bySetPos: List<Int>): List<LocalDate> {
+    if (bySetPos.isEmpty() || candidates.isEmpty()) return candidates
+    val sorted = candidates.distinct().sorted()
+    val size = sorted.size
+    val selected = HashSet<LocalDate>(bySetPos.size)
+    for (pos in bySetPos) {
+        val index = if (pos > 0) pos - 1 else size + pos
+        if (index in 0 until size) {
+            selected += sorted[index]
+        }
+    }
+    return selected.sorted()
 }
 
 private fun resolveYearCandidates(
@@ -728,25 +903,38 @@ private fun parseIntList(raw: String, min: Int, max: Int, allowZero: Boolean): L
     return result
 }
 
-private fun parseUntil(raw: String): Long? {
+private data class ParsedUntilSpec(
+    val epochMillis: Long,
+    val localDate: LocalDate? = null,
+    val localDateTime: LocalDateTime? = null
+)
+
+private fun parseUntilSpec(raw: String): ParsedUntilSpec? {
     val trimmed = raw.trim()
     return runCatching {
         when {
             DATE_ONLY_REGEX.matches(trimmed) -> {
-                LocalDate.parse(trimmed, BASIC_DATE_FORMAT)
-                    .atTime(23, 59, 59, END_OF_DAY_MILLIS_NANOS)
-                    .toInstant(ZoneOffset.UTC)
-                    .toEpochMilli()
+                val date = LocalDate.parse(trimmed, BASIC_DATE_FORMAT)
+                ParsedUntilSpec(
+                    epochMillis = date
+                        .atTime(23, 59, 59, END_OF_DAY_MILLIS_NANOS)
+                        .toInstant(ZoneOffset.UTC)
+                        .toEpochMilli(),
+                    localDate = date
+                )
             }
             DATETIME_UTC_REGEX.matches(trimmed) -> {
-                LocalDateTime.parse(trimmed.dropLast(1).uppercase(Locale.ROOT), BASIC_DATETIME_FORMAT)
+                val epoch = LocalDateTime.parse(trimmed.dropLast(1).uppercase(Locale.ROOT), BASIC_DATETIME_FORMAT)
                     .toInstant(ZoneOffset.UTC)
                     .toEpochMilli()
+                ParsedUntilSpec(epochMillis = epoch)
             }
             DATETIME_LOCAL_REGEX.matches(trimmed) -> {
-                LocalDateTime.parse(trimmed.uppercase(Locale.ROOT), BASIC_DATETIME_FORMAT)
-                    .toInstant(ZoneOffset.UTC)
-                    .toEpochMilli()
+                val ldt = LocalDateTime.parse(trimmed.uppercase(Locale.ROOT), BASIC_DATETIME_FORMAT)
+                ParsedUntilSpec(
+                    epochMillis = ldt.toInstant(ZoneOffset.UTC).toEpochMilli(),
+                    localDateTime = ldt
+                )
             }
             else -> null
         }
