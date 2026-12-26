@@ -8,6 +8,17 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Telephony
 import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
+import team.pharos.common.runCatchingCancellable
+import team.pharos.messages.core.OtpExtractor
+import team.pharos.messages.core.SpamFilterEngine
+import team.pharos.messages.core.SpamRule
+import team.pharos.messages.core.SpamRuleAction
+import team.pharos.messages.core.SpamRuleType
+import team.pharos.messages.core.SpamVerdict
+import team.pharos.messages.data.PharosMessagesDatabase
+import team.pharos.messages.data.SmsRepository
+import team.pharos.messages.data.SpamRuleEntity
 
 /**
  * Default SMS role receiver for [Telephony.Sms.Intents.SMS_DELIVER_ACTION].
@@ -103,13 +114,47 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         messages: List<IncomingSmsPayload>
     ) {
         val isDefaultSms = SmsNotificationHelper.isDefaultSmsApp(context)
+        val dao = PharosMessagesDatabase.getInstance(context).messagesDao()
+        val repository = SmsRepository(context, dao)
+        val domainRules = runBlocking {
+            runCatchingCancellable { dao.getAllSpamRules() }
+                .getOrDefault(emptyList())
+                .mapNotNull { it.toDomainRule() }
+        }
 
         for (message in messages) {
+            val verdict = SpamFilterEngine.evaluate(
+                sender = message.sender,
+                body = message.body,
+                rules = domainRules
+            )
+            if (verdict is SpamVerdict.Blocked) {
+                runBlocking {
+                    repository.saveQuarantinedMessage(
+                        sender = message.sender,
+                        body = message.body,
+                        receivedAtMillis = message.timestampMillis,
+                        matchedRuleLabel = verdict.reason,
+                        simSubscriptionId = message.subscriptionId
+                    )
+                }
+                continue
+            }
+
             val insertedUri = if (isDefaultSms) {
                 insertIntoInboxSafely(context, message)
             } else {
                 null
             }
+            val metadata = runBlocking {
+                runCatchingCancellable {
+                    dao.getThreadMetadata(SmsRepository.canonicalAddressKey(message.sender))
+                }.getOrNull()
+            }
+            if (metadata?.isMuted == true) {
+                continue
+            }
+
             val messageId = insertedUri?.let {
                 runCatching { ContentUris.parseId(it) }.getOrDefault(-1L)
             } ?: -1L
@@ -119,7 +164,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 sender = message.sender,
                 canCreateThread = isDefaultSms
             )
-            val otpCode = SmsNotificationHelper.extractOtpFallback(message.body)
+            val otpCode = OtpExtractor.extract(message.body)?.code
+                ?: SmsNotificationHelper.extractOtpFallback(message.body)
 
             SmsNotificationHelper.showIncomingSmsNotification(
                 context = context,
@@ -132,6 +178,21 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 otpCode = otpCode
             )
         }
+    }
+
+    private fun SpamRuleEntity.toDomainRule(): SpamRule? {
+        val ruleType = runCatchingCancellable { SpamRuleType.valueOf(matchType) }.getOrNull()
+            ?: return null
+        val ruleAction = runCatchingCancellable { SpamRuleAction.valueOf(action) }.getOrNull()
+            ?: return null
+        return SpamRule(
+            id = id,
+            type = ruleType,
+            pattern = pattern,
+            action = ruleAction,
+            note = label,
+            createdAtMillis = createdAtMillis
+        )
     }
 
     private fun insertIntoInboxSafely(

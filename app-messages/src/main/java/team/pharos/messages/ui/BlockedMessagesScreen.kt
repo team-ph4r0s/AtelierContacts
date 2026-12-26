@@ -1,0 +1,1081 @@
+package team.pharos.messages.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.components.PharosAvatar
+import team.pharos.design.components.PharosEmptyState
+import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.messages.data.QuarantinedMessageEntity
+import team.pharos.messages.data.SpamRuleEntity
+
+private const val MAX_RULE_PATTERN_LENGTH = 128
+private const val MAX_RULE_LABEL_LENGTH = 80
+private const val BADGE_BG_ALPHA = 0.12f
+private const val NOTICE_BG_ALPHA = 0.10f
+private const val NOTICE_BORDER_ALPHA = 0.24f
+private const val HAIRLINE_BORDER_WIDTH = 0.5f
+private const val TAB_ANIMATION_MS = 160
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+
+private val FloatingDockBottomPadding = 104.dp
+private val FabListClearance = 80.dp
+private val CardShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val SegmentedTrackShape = RoundedCornerShape(PharosCornerRadius.control)
+private val SegmentedPillShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val ActionIconSize = 20.dp
+private val SmallButtonIconSize = 18.dp
+private val QuarantineAvatarSize = 36.dp
+private val NoticeIconSize = 18.dp
+
+private enum class BlockedTab {
+    RULES,
+    QUARANTINE
+}
+
+private data class RuleDialogState(
+    val editingRule: SpamRuleEntity? = null
+)
+
+/**
+ * Manages local SMS filter rules (`BLOCK` / `ALLOW` by exact, prefix, or keyword match)
+ * and quarantined incoming messages with restore and delete actions.
+ */
+@Composable
+fun BlockedMessagesScreen(
+    uiState: MessagesUiState,
+    onSaveRule: (id: Long, uid: String?, pattern: String, matchType: String, action: String, label: String) -> Unit,
+    onDeleteRule: (Long) -> Unit,
+    onRestoreQuarantined: (QuarantinedMessageEntity) -> Unit,
+    onDeleteQuarantined: (Long) -> Unit,
+    onClearQuarantined: () -> Unit,
+    onRequestDefaultSms: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberPharosHaptics()
+    val isRu = remember { isRussianLocale() }
+
+    var selectedTab by rememberSaveable { mutableStateOf(BlockedTab.RULES) }
+    var ruleDialogState by remember { mutableStateOf<RuleDialogState?>(null) }
+    var pendingDeleteRule by remember { mutableStateOf<SpamRuleEntity?>(null) }
+    var showClearQuarantineConfirm by rememberSaveable { mutableStateOf(false) }
+
+    val showClearAction = selectedTab == BlockedTab.QUARANTINE &&
+        uiState.quarantinedMessages.isNotEmpty()
+    val showFab = selectedTab == BlockedTab.RULES
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
+        topBar = {
+            PharosTopBar(
+                title = blockedText(
+                    isRu,
+                    en = "Blocked & Filters",
+                    ru = "Фильтры и карантин"
+                ),
+                actions = {
+                    if (showClearAction) {
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                showClearQuarantineConfirm = true
+                            },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = blockedText(
+                                    isRu,
+                                    en = "Clear quarantine",
+                                    ru = "Очистить карантин"
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            if (showFab) {
+                FloatingActionButton(
+                    onClick = {
+                        haptics.tick()
+                        ruleDialogState = RuleDialogState(editingRule = null)
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(bottom = FloatingDockBottomPadding)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = blockedText(
+                            isRu,
+                            en = "Add rule",
+                            ru = "Добавить правило"
+                        )
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        val bottomPadding = innerPadding.calculateBottomPadding() +
+            FloatingDockBottomPadding +
+            if (showFab) FabListClearance else PharosSpacing.md
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .consumeWindowInsets(innerPadding),
+            contentPadding = PaddingValues(
+                start = PharosSpacing.screenHorizontal,
+                end = PharosSpacing.screenHorizontal,
+                top = innerPadding.calculateTopPadding() + PharosSpacing.xs,
+                bottom = bottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            item(key = "segmented_tabs") {
+                BlockedSegmentedTabs(
+                    selectedTab = selectedTab,
+                    rulesCount = uiState.spamRules.size,
+                    quarantineCount = uiState.quarantinedMessages.size,
+                    isRu = isRu,
+                    onSelectTab = { tab ->
+                        if (selectedTab != tab) {
+                            haptics.tick()
+                            selectedTab = tab
+                        }
+                    }
+                )
+            }
+
+            if (!uiState.isDefaultSmsApp) {
+                item(key = "default_sms_notice") {
+                    DefaultSmsFilterBanner(
+                        isRu = isRu,
+                        onRequestDefaultSms = {
+                            haptics.tick()
+                            onRequestDefaultSms()
+                        }
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                BlockedTab.RULES -> {
+                    if (uiState.spamRules.isEmpty()) {
+                        item(key = "rules_empty") {
+                            PharosEmptyState(
+                                icon = Icons.Rounded.Shield,
+                                title = blockedText(
+                                    isRu,
+                                    en = "No filter rules",
+                                    ru = "Нет правил фильтрации"
+                                ),
+                                description = blockedText(
+                                    isRu,
+                                    en = "Add sender, prefix, or keyword rules to block unwanted messages or keep trusted senders allowed.",
+                                    ru = "Добавьте правила по отправителю, префиксу или ключевому слову, чтобы блокировать нежелательные SMS или разрешать доверенных."
+                                ),
+                                actionLabel = blockedText(
+                                    isRu,
+                                    en = "Add rule",
+                                    ru = "Добавить правило"
+                                ),
+                                onAction = {
+                                    haptics.tick()
+                                    ruleDialogState = RuleDialogState(editingRule = null)
+                                }
+                            )
+                        }
+                    } else {
+                        items(
+                            items = uiState.spamRules,
+                            key = { rule -> "rule_${rule.id}_${rule.uid}" }
+                        ) { rule ->
+                            SpamRuleCard(
+                                rule = rule,
+                                isRu = isRu,
+                                onEdit = {
+                                    haptics.tick()
+                                    ruleDialogState = RuleDialogState(editingRule = rule)
+                                },
+                                onDelete = {
+                                    haptics.tick()
+                                    pendingDeleteRule = rule
+                                }
+                            )
+                        }
+                    }
+                }
+
+                BlockedTab.QUARANTINE -> {
+                    if (uiState.quarantinedMessages.isEmpty()) {
+                        item(key = "quarantine_empty") {
+                            PharosEmptyState(
+                                icon = Icons.Rounded.MarkEmailRead,
+                                title = blockedText(
+                                    isRu,
+                                    en = "Quarantine is empty",
+                                    ru = "Карантин пуст"
+                                ),
+                                description = blockedText(
+                                    isRu,
+                                    en = "Incoming messages caught by your filter rules will appear here so you can review, restore, or delete them.",
+                                    ru = "Входящие сообщения, задержанные фильтрами, появятся здесь для проверки, восстановления или удаления."
+                                )
+                            )
+                        }
+                    } else {
+                        items(
+                            items = uiState.quarantinedMessages,
+                            key = { msg -> "quar_${msg.id}_${msg.uid}" }
+                        ) { message ->
+                            QuarantinedMessageCard(
+                                message = message,
+                                isRu = isRu,
+                                onRestore = {
+                                    haptics.confirm()
+                                    onRestoreQuarantined(message)
+                                },
+                                onDelete = {
+                                    haptics.warning()
+                                    onDeleteQuarantined(message.id)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ruleDialogState?.let { dialogState ->
+        SpamRuleEditorDialog(
+            editingRule = dialogState.editingRule,
+            isRu = isRu,
+            onSave = { pattern, matchType, action, label ->
+                val target = dialogState.editingRule
+                ruleDialogState = null
+                haptics.confirm()
+                onSaveRule(
+                    target?.id ?: 0L,
+                    target?.uid,
+                    pattern,
+                    matchType,
+                    action,
+                    label
+                )
+            },
+            onDismiss = { ruleDialogState = null }
+        )
+    }
+
+    pendingDeleteRule?.let { rule ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRule = null },
+            title = {
+                Text(blockedText(isRu, en = "Delete rule?", ru = "Удалить правило?"))
+            },
+            text = {
+                Text(
+                    blockedText(
+                        isRu,
+                        en = "Messages matching \"${rule.pattern}\" will no longer be affected by this rule.",
+                        ru = "Сообщения, совпадающие с «${rule.pattern}», больше не будут обрабатываться этим правилом."
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteRule = null
+                        haptics.warning()
+                        onDeleteRule(rule.id)
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = PharosTheme.colors.danger
+                    )
+                ) {
+                    Text(blockedText(isRu, en = "Delete", ru = "Удалить"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRule = null }) {
+                    Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+                }
+            }
+        )
+    }
+
+    if (showClearQuarantineConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearQuarantineConfirm = false },
+            title = {
+                Text(
+                    blockedText(
+                        isRu,
+                        en = "Clear quarantine?",
+                        ru = "Очистить карантин?"
+                    )
+                )
+            },
+            text = {
+                Text(
+                    blockedText(
+                        isRu,
+                        en = "All ${uiState.quarantinedMessages.size} quarantined messages will be permanently deleted from local storage.",
+                        ru = "Все сообщения в карантине (${uiState.quarantinedMessages.size}) будут безвозвратно удалены."
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearQuarantineConfirm = false
+                        haptics.warning()
+                        onClearQuarantined()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = PharosTheme.colors.danger
+                    )
+                ) {
+                    Text(blockedText(isRu, en = "Clear all", ru = "Очистить"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearQuarantineConfirm = false }) {
+                    Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BlockedSegmentedTabs(
+    selectedTab: BlockedTab,
+    rulesCount: Int,
+    quarantineCount: Int,
+    isRu: Boolean,
+    onSelectTab: (BlockedTab) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SegmentedTrackShape,
+        color = PharosTheme.colors.surfaceSubtle
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SegmentedTabItem(
+                label = blockedText(isRu, en = "Rules", ru = "Правила"),
+                count = rulesCount,
+                selected = selectedTab == BlockedTab.RULES,
+                onClick = { onSelectTab(BlockedTab.RULES) },
+                modifier = Modifier.weight(1f)
+            )
+            SegmentedTabItem(
+                label = blockedText(isRu, en = "Quarantine", ru = "Карантин"),
+                count = quarantineCount,
+                selected = selectedTab == BlockedTab.QUARANTINE,
+                onClick = { onSelectTab(BlockedTab.QUARANTINE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SegmentedTabItem(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        animationSpec = tween(durationMillis = TAB_ANIMATION_MS),
+        label = "blocked_tab_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = TAB_ANIMATION_MS),
+        label = "blocked_tab_fg"
+    )
+
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(SegmentedPillShape)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick
+            ),
+        shape = SegmentedPillShape,
+        color = bgColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = count.toString(),
+                style = PharosTextStyles.tabularNumberCaption.copy(
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = if (selected) PharosTheme.colors.accentInk else contentColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun DefaultSmsFilterBanner(
+    isRu: Boolean,
+    onRequestDefaultSms: () -> Unit
+) {
+    val tint = PharosTheme.colors.warning
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CardShape,
+        color = tint.copy(alpha = NOTICE_BG_ALPHA),
+        border = BorderStroke(HAIRLINE_BORDER_WIDTH.dp, tint.copy(alpha = NOTICE_BORDER_ALPHA))
+    ) {
+        Column(
+            modifier = Modifier.padding(PharosSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(NoticeIconSize)
+                )
+                Text(
+                    text = blockedText(
+                        isRu,
+                        en = "Incoming SMS filtering activates automatically once Pharos Messages is set as your default SMS app. Rules you add now are saved and ready.",
+                        ru = "Фильтрация входящих SMS включится автоматически, когда Pharos Messages станет приложением SMS по умолчанию. Созданные правила уже сохраняются."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            OutlinedButton(
+                onClick = onRequestDefaultSms,
+                shape = ControlShape,
+                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+            ) {
+                Text(
+                    text = blockedText(
+                        isRu,
+                        en = "Set as default",
+                        ru = "Сделать основным"
+                    ),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpamRuleCard(
+    rule: SpamRuleEntity,
+    isRu: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isAllow = rule.action.equals(SpamRuleEntity.ACTION_ALLOW, ignoreCase = true)
+    val actionTint = if (isAllow) PharosTheme.colors.success else PharosTheme.colors.danger
+    val actionLabel = if (isAllow) {
+        blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
+    } else {
+        blockedText(isRu, en = "BLOCK", ru = "БЛОК")
+    }
+    val matchLabel = formatMatchTypeLabel(rule.matchType, isRu)
+    val border = if (!PharosTheme.colors.isDark) {
+        BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = PharosSpacing.md,
+                    end = PharosSpacing.xxs,
+                    top = PharosSpacing.sm,
+                    bottom = PharosSpacing.sm
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill(
+                        text = actionLabel,
+                        containerColor = actionTint.copy(alpha = BADGE_BG_ALPHA),
+                        contentColor = actionTint
+                    )
+                    StatusPill(
+                        text = matchLabel,
+                        containerColor = PharosTheme.colors.surfaceSubtle,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Text(
+                    text = rule.pattern,
+                    style = PharosTextStyles.tabularNumberBody.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (rule.label.isNotBlank()) {
+                    Text(
+                        text = rule.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = blockedText(isRu, en = "Edit rule", ru = "Изменить правило"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = blockedText(isRu, en = "Delete rule", ru = "Удалить правило"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuarantinedMessageCard(
+    message: QuarantinedMessageEntity,
+    isRu: Boolean,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val formattedTime = remember(message.receivedAtMillis) {
+        formatQuarantineTimestamp(message.receivedAtMillis)
+    }
+    val border = if (!PharosTheme.colors.isDark) {
+        BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                PharosAvatar(
+                    name = message.sender,
+                    size = QuarantineAvatarSize
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = message.sender,
+                        style = PharosTextStyles.tabularNumberBody.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formattedTime,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (message.matchedRuleLabel.isNotBlank() && !isLargeFontScale) {
+                    StatusPill(
+                        text = message.matchedRuleLabel,
+                        containerColor = PharosTheme.colors.danger.copy(alpha = BADGE_BG_ALPHA),
+                        contentColor = PharosTheme.colors.danger
+                    )
+                }
+            }
+
+            if (message.matchedRuleLabel.isNotBlank() && isLargeFontScale) {
+                StatusPill(
+                    text = message.matchedRuleLabel,
+                    containerColor = PharosTheme.colors.danger.copy(alpha = BADGE_BG_ALPHA),
+                    contentColor = PharosTheme.colors.danger
+                )
+            }
+
+            Text(
+                text = message.body.ifBlank {
+                    blockedText(isRu, en = "(Empty message)", ru = "(Пустое сообщение)")
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onRestore,
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(SmallButtonIconSize)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = blockedText(isRu, en = "Restore", ru = "Восстановить"),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = blockedText(
+                            isRu,
+                            en = "Delete message",
+                            ru = "Удалить сообщение"
+                        ),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Box(
+        modifier = Modifier
+            .clip(ChipShape)
+            .background(containerColor)
+            .padding(horizontal = PharosSpacing.xs, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SpamRuleEditorDialog(
+    editingRule: SpamRuleEntity?,
+    isRu: Boolean,
+    onSave: (pattern: String, matchType: String, action: String, label: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var action by rememberSaveable(editingRule?.id) {
+        mutableStateOf(
+            if (editingRule?.action.equals(SpamRuleEntity.ACTION_ALLOW, ignoreCase = true)) {
+                SpamRuleEntity.ACTION_ALLOW
+            } else {
+                SpamRuleEntity.ACTION_BLOCK
+            }
+        )
+    }
+    var matchType by rememberSaveable(editingRule?.id) {
+        mutableStateOf(
+            when (editingRule?.matchType?.uppercase(Locale.ROOT)) {
+                SpamRuleEntity.MATCH_TYPE_PREFIX -> SpamRuleEntity.MATCH_TYPE_PREFIX
+                SpamRuleEntity.MATCH_TYPE_KEYWORD -> SpamRuleEntity.MATCH_TYPE_KEYWORD
+                else -> SpamRuleEntity.MATCH_TYPE_EXACT
+            }
+        )
+    }
+    var pattern by rememberSaveable(editingRule?.id) {
+        mutableStateOf(editingRule?.pattern.orEmpty())
+    }
+    var label by rememberSaveable(editingRule?.id) {
+        mutableStateOf(editingRule?.label.orEmpty())
+    }
+    var showPatternError by rememberSaveable { mutableStateOf(false) }
+
+    val isEditing = editingRule != null
+    val title = if (isEditing) {
+        blockedText(isRu, en = "Edit filter rule", ru = "Изменить правило")
+    } else {
+        blockedText(isRu, en = "Add filter rule", ru = "Новое правило")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Text(
+                    text = blockedText(isRu, en = "Action", ru = "Действие"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChipRow(
+                    options = listOf(
+                        SpamRuleEntity.ACTION_BLOCK to blockedText(isRu, en = "BLOCK", ru = "БЛОК"),
+                        SpamRuleEntity.ACTION_ALLOW to blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
+                    ),
+                    selectedKey = action,
+                    accentForKey = { key ->
+                        if (key == SpamRuleEntity.ACTION_ALLOW) {
+                            PharosTheme.colors.success
+                        } else {
+                            PharosTheme.colors.danger
+                        }
+                    },
+                    onSelect = { action = it }
+                )
+
+                Text(
+                    text = blockedText(isRu, en = "Match type", ru = "Тип совпадения"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OptionChipRow(
+                    options = listOf(
+                        SpamRuleEntity.MATCH_TYPE_EXACT to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_EXACT, isRu),
+                        SpamRuleEntity.MATCH_TYPE_PREFIX to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_PREFIX, isRu),
+                        SpamRuleEntity.MATCH_TYPE_KEYWORD to formatMatchTypeLabel(SpamRuleEntity.MATCH_TYPE_KEYWORD, isRu)
+                    ),
+                    selectedKey = matchType,
+                    accentForKey = { MaterialTheme.colorScheme.primary },
+                    onSelect = { matchType = it }
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                OutlinedTextField(
+                    value = pattern,
+                    onValueChange = { raw ->
+                        pattern = raw.take(MAX_RULE_PATTERN_LENGTH)
+                        if (showPatternError && raw.isNotBlank()) {
+                            showPatternError = false
+                        }
+                    },
+                    label = {
+                        Text(
+                            when (matchType) {
+                                SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "Keyword or phrase", ru = "Ключевое слово или фраза")
+                                SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "Sender or number prefix", ru = "Префикс отправителя")
+                                else -> blockedText(isRu, en = "Sender or number", ru = "Отправитель или номер")
+                            }
+                        )
+                    },
+                    isError = showPatternError,
+                    supportingText = if (showPatternError) {
+                        {
+                            Text(
+                                blockedText(
+                                    isRu,
+                                    en = "Enter a non-empty pattern",
+                                    ru = "Введите непустой шаблон"
+                                )
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    textStyle = PharosTextStyles.tabularNumberBody,
+                    shape = ControlShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it.take(MAX_RULE_LABEL_LENGTH) },
+                    label = {
+                        Text(blockedText(isRu, en = "Note (optional)", ru = "Заметка (необязательно)"))
+                    },
+                    singleLine = true,
+                    shape = ControlShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmedPattern = pattern.trim()
+                    if (trimmedPattern.isEmpty()) {
+                        showPatternError = true
+                    } else {
+                        onSave(trimmedPattern, matchType, action, label.trim())
+                    }
+                },
+                shape = ControlShape
+            ) {
+                Text(blockedText(isRu, en = "Save", ru = "Сохранить"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+            }
+        }
+    )
+}
+
+@Composable
+private fun OptionChipRow(
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    accentForKey: @Composable (String) -> Color,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        options.forEach { (key, displayLabel) ->
+            val selected = key == selectedKey
+            val accent = accentForKey(key)
+            val bgColor = if (selected) accent.copy(alpha = BADGE_BG_ALPHA) else PharosTheme.colors.surfaceSubtle
+            val textColor = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+            val border = if (selected) {
+                BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+            } else {
+                BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clip(ChipShape)
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(key) }
+                    ),
+                shape = ChipShape,
+                color = bgColor,
+                border = border
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = displayLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatMatchTypeLabel(matchType: String, isRu: Boolean): String =
+    when (matchType.uppercase(Locale.ROOT)) {
+        SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "PREFIX", ru = "ПРЕФИКС")
+        SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "KEYWORD", ru = "СЛОВО")
+        else -> blockedText(isRu, en = "EXACT", ru = "ТОЧНО")
+    }
+
+private fun formatQuarantineTimestamp(timestampMillis: Long): String {
+    if (timestampMillis <= 0L) return ""
+    val pattern = "d MMM, HH:mm"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMillis))
+}
+
+private fun isRussianLocale(): Boolean =
+    Locale.getDefault().language.equals("ru", ignoreCase = true)
+
+private fun blockedText(isRu: Boolean, en: String, ru: String): String =
+    if (isRu) ru else en

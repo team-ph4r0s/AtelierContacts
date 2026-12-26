@@ -1,0 +1,1112 @@
+package team.pharos.messages.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import team.pharos.design.chrome.PharosSearchBar
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.components.PharosAvatar
+import team.pharos.design.components.PharosEmptyState
+import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.components.PharosLoadingListSkeleton
+import team.pharos.design.components.PharosPermissionState
+import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.messages.core.SmsCategory
+import team.pharos.messages.core.SmsThreadSummary
+
+private val ThreadAvatarSize = 44.dp
+private val RowSlotSpacing = 14.dp
+private val StatusIconSize = 14.dp
+private val OtpIconSize = 15.dp
+private val BannerIconPlateSize = 36.dp
+private val BannerIconSize = 18.dp
+private val UnreadBadgeMinSize = 20.dp
+private val UnreadBadgeHorizontalPadding = 6.dp
+private val HairlineWidth = 0.5.dp
+private val FabDockClearance = 88.dp
+private val ListBottomClearance = 164.dp
+private val OtpChipHeight = 32.dp
+private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val BannerShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val ActionShape = RoundedCornerShape(PharosCornerRadius.control)
+private const val SELECTED_ROW_BG_ALPHA = 0.45f
+private const val ROW_SELECTION_ANIM_MS = 140
+private const val UNREAD_OVERFLOW_THRESHOLD = 99
+private const val TABULAR_NUMBERS = "tnum"
+private const val WIDE_CAB_WIDTH_DP = 420
+
+@Composable
+fun ConversationsScreen(
+    uiState: MessagesUiState,
+    onCategorySelect: (SmsCategory) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onThreadClick: (SmsThreadSummary) -> Unit,
+    onThreadLongClick: (SmsThreadSummary) -> Unit,
+    onNewMessageClick: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onRequestDefaultSms: () -> Unit,
+    onToggleSelection: (Long) -> Unit,
+    onClearSelection: () -> Unit,
+    onPinSelected: (Boolean) -> Unit,
+    onArchiveSelected: (Boolean) -> Unit,
+    onMuteSelected: (Boolean) -> Unit,
+    onMarkSelectedRead: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onCopyOtp: (String) -> Unit,
+    onHelpClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberPharosHaptics()
+    val locale = Locale.getDefault()
+    val isRu = locale.language.equals("ru", ignoreCase = true)
+    val isSelectionMode = uiState.selectedThreadIds.isNotEmpty()
+    val selectedThreads = remember(uiState.threads, uiState.selectedThreadIds) {
+        if (uiState.selectedThreadIds.isEmpty()) {
+            emptyList()
+        } else {
+            uiState.threads.filter { it.threadId in uiState.selectedThreadIds }
+        }
+    }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSelectionMode) {
+        if (!isSelectionMode) {
+            showDeleteConfirm = false
+        }
+    }
+
+    val allPinned = selectedThreads.isNotEmpty() && selectedThreads.all { it.isPinned }
+    val allMuted = selectedThreads.isNotEmpty() && selectedThreads.all { it.isMuted }
+    val allArchived = selectedThreads.isNotEmpty() && selectedThreads.all { it.isArchived }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (isSelectionMode) {
+                SelectionTopBar(
+                    selectedCount = uiState.selectedThreadIds.size,
+                    allPinned = allPinned,
+                    allMuted = allMuted,
+                    allArchived = allArchived,
+                    isRu = isRu,
+                    onClearSelection = {
+                        haptics.tick()
+                        onClearSelection()
+                    },
+                    onPinToggle = {
+                        haptics.tick()
+                        onPinSelected(!allPinned)
+                    },
+                    onMuteToggle = {
+                        haptics.tick()
+                        onMuteSelected(!allMuted)
+                    },
+                    onArchiveToggle = {
+                        haptics.tick()
+                        onArchiveSelected(!allArchived)
+                    },
+                    onMarkRead = {
+                        haptics.tick()
+                        onMarkSelectedRead()
+                    },
+                    onDeleteClick = {
+                        haptics.warning()
+                        showDeleteConfirm = true
+                    }
+                )
+            } else {
+                PharosTopBar(
+                    title = if (isRu) "Сообщения" else "Messages",
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                onHelpClick()
+                            },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = if (isRu) "Справка" else "Help",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (!uiState.hasReadSmsPermission) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = ListBottomClearance),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PharosPermissionState(
+                        icon = Icons.Rounded.Sms,
+                        title = if (isRu) "Доступ к SMS" else "SMS access needed",
+                        description = if (isRu) {
+                            "Сообщения остаются только на вашем устройстве и никуда не отправляются. Разрешите доступ для просмотра переписок и кодов подтверждения."
+                        } else {
+                            "Your messages stay strictly on this device and are never uploaded. Grant access to view conversations and verification codes."
+                        },
+                        grantLabel = if (isRu) "Предоставить доступ" else "Grant access",
+                        onGrant = {
+                            haptics.confirm()
+                            onRequestPermissions()
+                        }
+                    )
+                }
+            } else {
+                AnimatedVisibility(
+                    visible = !uiState.isDefaultSmsApp && !isSelectionMode,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    DefaultSmsBanner(
+                        isRu = isRu,
+                        onSetDefault = {
+                            haptics.confirm()
+                            onRequestDefaultSms()
+                        },
+                        modifier = Modifier.padding(
+                            start = PharosSpacing.screenHorizontal,
+                            end = PharosSpacing.screenHorizontal,
+                            top = PharosSpacing.xs,
+                            bottom = PharosSpacing.xxs
+                        )
+                    )
+                }
+
+                PharosSearchBar(
+                    query = uiState.searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    placeholder = if (isRu) {
+                        "Поиск сообщений и номеров"
+                    } else {
+                        "Search messages and numbers"
+                    },
+                    clearContentDescription = if (isRu) "Очистить поиск" else "Clear search",
+                    modifier = Modifier.padding(
+                        start = PharosSpacing.screenHorizontal,
+                        end = PharosSpacing.screenHorizontal,
+                        top = PharosSpacing.xs,
+                        bottom = PharosSpacing.xs
+                    )
+                )
+
+                CategoryFilterRow(
+                    selectedCategory = uiState.selectedCategory,
+                    isRu = isRu,
+                    onCategorySelect = { category ->
+                        haptics.tick()
+                        onCategorySelect(category)
+                    }
+                )
+
+                when {
+                    uiState.isLoading && uiState.filteredThreads.isEmpty() -> {
+                        PharosLoadingListSkeleton(
+                            rowCount = 6,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    uiState.filteredThreads.isEmpty() -> {
+                        ConversationsEmptyContent(
+                            searchQuery = uiState.searchQuery,
+                            category = uiState.selectedCategory,
+                            isRu = isRu,
+                            onClearSearch = { onSearchQueryChange("") },
+                            onShowAll = { onCategorySelect(SmsCategory.ALL) },
+                            onNewMessage = {
+                                haptics.confirm()
+                                onNewMessageClick()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    else -> {
+                        val threads = uiState.filteredThreads
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = ListBottomClearance)
+                        ) {
+                            itemsIndexed(
+                                items = threads,
+                                key = { _, thread -> thread.threadId }
+                            ) { index, thread ->
+                                val isSelected = thread.threadId in uiState.selectedThreadIds
+                                ConversationThreadRow(
+                                    thread = thread,
+                                    isSelected = isSelected,
+                                    isSelectionMode = isSelectionMode,
+                                    isRu = isRu,
+                                    locale = locale,
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            haptics.tick()
+                                            onToggleSelection(thread.threadId)
+                                        } else {
+                                            onThreadClick(thread)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.confirm()
+                                        onThreadLongClick(thread)
+                                    },
+                                    onCopyOtp = { code ->
+                                        if (isSelectionMode) {
+                                            haptics.tick()
+                                            onToggleSelection(thread.threadId)
+                                        } else {
+                                            haptics.confirm()
+                                            onCopyOtp(code)
+                                        }
+                                    }
+                                )
+                                if (index < threads.lastIndex) {
+                                    PharosInsetDivider()
+                                }
+                            }
+                            item(key = "bottom_nav_inset") {
+                                Spacer(modifier = Modifier.navigationBarsPadding())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.hasReadSmsPermission && !isSelectionMode) {
+            FloatingActionButton(
+                onClick = {
+                    haptics.confirm()
+                    onNewMessageClick()
+                },
+                shape = RoundedCornerShape(PharosCornerRadius.surface),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 4.dp
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = PharosSpacing.md, bottom = FabDockClearance)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = if (isRu) "Новое сообщение" else "New message"
+                )
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        val count = uiState.selectedThreadIds.size
+        DeleteConversationsDialog(
+            count = count,
+            isRu = isRu,
+            onDismiss = { showDeleteConfirm = false },
+            onConfirm = {
+                haptics.warning()
+                showDeleteConfirm = false
+                onDeleteSelected()
+            }
+        )
+    }
+}
+
+@Composable
+private fun SelectionTopBar(
+    selectedCount: Int,
+    allPinned: Boolean,
+    allMuted: Boolean,
+    allArchived: Boolean,
+    isRu: Boolean,
+    onClearSelection: () -> Unit,
+    onPinToggle: () -> Unit,
+    onMuteToggle: () -> Unit,
+    onArchiveToggle: () -> Unit,
+    onMarkRead: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val isWide = LocalConfiguration.current.screenWidthDp >= WIDE_CAB_WIDTH_DP
+    val countA11y = if (isRu) "Выбрано: $selectedCount" else "$selectedCount selected"
+    val visibleCountLabel = if (isWide) countA11y else selectedCount.toString()
+
+    PharosTopBar(
+        title = "",
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        showBottomHairline = true,
+        titleContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = countA11y
+                }
+            ) {
+                IconButton(
+                    onClick = onClearSelection,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = if (isRu) "Снять выделение" else "Clear selection",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                Text(
+                    text = visibleCountLabel,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFeatureSettings = TABULAR_NUMBERS,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        actions = {
+            CabActionIcon(
+                icon = if (allPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                contentDescription = when {
+                    allPinned && isRu -> "Открепить"
+                    allPinned -> "Unpin"
+                    isRu -> "Закрепить"
+                    else -> "Pin"
+                },
+                tint = if (allPinned) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                onClick = onPinToggle
+            )
+            CabActionIcon(
+                icon = if (allMuted) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+                contentDescription = when {
+                    allMuted && isRu -> "Включить звук"
+                    allMuted -> "Unmute"
+                    isRu -> "Отключить звук"
+                    else -> "Mute"
+                },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = onMuteToggle
+            )
+            CabActionIcon(
+                icon = if (allArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                contentDescription = when {
+                    allArchived && isRu -> "Вернуть из архива"
+                    allArchived -> "Unarchive"
+                    isRu -> "В архив"
+                    else -> "Archive"
+                },
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = onArchiveToggle
+            )
+            CabActionIcon(
+                icon = Icons.Rounded.MarkEmailRead,
+                contentDescription = if (isRu) "Отметить прочитанным" else "Mark as read",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = onMarkRead
+            )
+            CabActionIcon(
+                icon = Icons.Rounded.DeleteOutline,
+                contentDescription = if (isRu) "Удалить" else "Delete",
+                tint = PharosTheme.colors.danger,
+                onClick = onDeleteClick
+            )
+        }
+    )
+}
+
+@Composable
+private fun CabActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint
+        )
+    }
+}
+
+@Composable
+private fun DefaultSmsBanner(
+    isRu: Boolean,
+    onSetDefault: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = BannerShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        tonalElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(BannerIconPlateSize)
+                        .clip(CircleShape)
+                        .background(PharosTheme.colors.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = PharosTheme.colors.accentInk,
+                        modifier = Modifier.size(BannerIconSize)
+                    )
+                }
+                Spacer(modifier = Modifier.width(PharosSpacing.sm))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (isRu) "Режим чтения" else "Read-only mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isRu) {
+                            "Просмотр переписок уже работает. Назначьте PharosMessages приложением по умолчанию для отправки, приёма и локальной фильтрации спама."
+                        } else {
+                            "Reading your SMS works now. Set PharosMessages as default to unlock sending, receiving, and local spam filtering."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                FilledTonalButton(
+                    onClick = onSetDefault,
+                    shape = ActionShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = PharosTheme.colors.accentSoft,
+                        contentColor = PharosTheme.colors.accentInk
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = if (isRu) "Сделать основным" else "Set as default",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterRow(
+    selectedCategory: SmsCategory,
+    isRu: Boolean,
+    onCategorySelect: (SmsCategory) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(
+                start = PharosSpacing.screenHorizontal,
+                end = PharosSpacing.screenHorizontal,
+                bottom = PharosSpacing.xs
+            ),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        SmsCategory.entries.forEach { category ->
+            val selected = category == selectedCategory
+            FilterChip(
+                selected = selected,
+                onClick = { onCategorySelect(category) },
+                label = {
+                    Text(
+                        text = categoryLabel(category, isRu),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                shape = ChipShape,
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = PharosTheme.colors.accentSoft,
+                    selectedLabelColor = PharosTheme.colors.accentInk
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = PharosTheme.colors.hairline,
+                    selectedBorderColor = Color.Transparent,
+                    borderWidth = HairlineWidth
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConversationsEmptyContent(
+    searchQuery: String,
+    category: SmsCategory,
+    isRu: Boolean,
+    onClearSearch: () -> Unit,
+    onShowAll: () -> Unit,
+    onNewMessage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = ListBottomClearance),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            searchQuery.isNotBlank() -> {
+                PharosEmptyState(
+                    icon = Icons.Rounded.SearchOff,
+                    title = if (isRu) "Ничего не найдено" else "No matches found",
+                    description = if (isRu) {
+                        "По запросу «${searchQuery.trim()}» переписок не нашлось. Попробуйте другой номер или слово."
+                    } else {
+                        "No conversations match \"${searchQuery.trim()}\". Try a different name, number, or keyword."
+                    },
+                    actionLabel = if (isRu) "Сбросить поиск" else "Clear search",
+                    onAction = onClearSearch
+                )
+            }
+
+            category != SmsCategory.ALL -> {
+                val (icon, title, description) = when (category) {
+                    SmsCategory.OTP -> Triple(
+                        Icons.Rounded.Password,
+                        if (isRu) "Нет кодов подтверждения" else "No verification codes",
+                        if (isRu) {
+                            "Здесь будут отображаться переписки с одноразовыми кодами для быстрого копирования."
+                        } else {
+                            "Conversations containing one-time codes will appear here for quick copying."
+                        }
+                    )
+
+                    SmsCategory.ARCHIVED -> Triple(
+                        Icons.Rounded.Archive,
+                        if (isRu) "Архив пуст" else "Archive is empty",
+                        if (isRu) {
+                            "Архивированные диалоги скрываются из основного списка и остаются доступны здесь."
+                        } else {
+                            "Archived conversations stay out of your inbox and remain accessible here."
+                        }
+                    )
+
+                    SmsCategory.PERSONAL -> Triple(
+                        Icons.Rounded.ChatBubbleOutline,
+                        if (isRu) "Нет личных переписок" else "No personal conversations",
+                        if (isRu) {
+                            "Обычные сообщения от контактов и абонентов появятся в этом разделе."
+                        } else {
+                            "Regular conversations from contacts and phone numbers will appear here."
+                        }
+                    )
+
+                    SmsCategory.ALL -> Triple(
+                        Icons.Rounded.Forum,
+                        if (isRu) "Сообщений пока нет" else "No messages yet",
+                        ""
+                    )
+                }
+                PharosEmptyState(
+                    icon = icon,
+                    title = title,
+                    description = description,
+                    actionLabel = if (isRu) "Показать все" else "Show all",
+                    onAction = onShowAll
+                )
+            }
+
+            else -> {
+                PharosEmptyState(
+                    icon = Icons.Rounded.Forum,
+                    title = if (isRu) "Сообщений пока нет" else "No messages yet",
+                    description = if (isRu) {
+                        "Начните новую переписку, чтобы отправить SMS."
+                    } else {
+                        "Start a new conversation to send an SMS."
+                    },
+                    actionLabel = if (isRu) "Новое сообщение" else "New message",
+                    onAction = onNewMessage
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ConversationThreadRow(
+    thread: SmsThreadSummary,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    isRu: Boolean,
+    locale: Locale,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onCopyOtp: (String) -> Unit
+) {
+    val rowBackground by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = SELECTED_ROW_BG_ALPHA)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = ROW_SELECTION_ANIM_MS),
+        label = "threadRowBackground"
+    )
+    val isUnread = thread.unreadCount > 0
+    val displayTitle = thread.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: thread.address.trim().takeIf { it.isNotEmpty() }
+        ?: if (isRu) "Неизвестный" else "Unknown"
+    val formattedTime = remember(thread.timestampMillis, locale) {
+        formatThreadTimestamp(thread.timestampMillis, locale)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBackground)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+        verticalAlignment = Alignment.Top
+    ) {
+        SelectableThreadAvatar(
+            displayName = displayTitle,
+            isSelected = isSelected,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+
+        Spacer(modifier = Modifier.width(RowSlotSpacing))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (thread.isPinned) {
+                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = if (isRu) "Закреплено" else "Pinned",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(StatusIconSize)
+                    )
+                }
+
+                if (thread.isMuted) {
+                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsOff,
+                        contentDescription = if (isRu) "Без звука" else "Muted",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(StatusIconSize)
+                    )
+                }
+
+                if (formattedTime.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = formattedTime,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = TABULAR_NUMBERS,
+                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (isUnread) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = thread.snippet.ifBlank {
+                        if (isRu) "Нет текста" else "No message text"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal
+                    ),
+                    color = if (isUnread) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (isUnread) {
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    UnreadCountPill(count = thread.unreadCount)
+                }
+            }
+
+            val otpCode = thread.lastOtpCode?.trim()?.takeIf { it.isNotEmpty() }
+            if (otpCode != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                OtpCopyChip(
+                    code = otpCode,
+                    isRu = isRu,
+                    enabled = !isSelectionMode,
+                    onClick = { onCopyOtp(otpCode) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectableThreadAvatar(
+    displayName: String,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.size(ThreadAvatarSize),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        } else {
+            PharosAvatar(
+                name = displayName,
+                size = ThreadAvatarSize
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnreadCountPill(count: Int) {
+    val label = if (count > UNREAD_OVERFLOW_THRESHOLD) "99+" else count.toString()
+    Box(
+        modifier = Modifier
+            .heightIn(min = UnreadBadgeMinSize)
+            .widthIn(min = UnreadBadgeMinSize)
+            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .background(MaterialTheme.colorScheme.primary)
+            .padding(horizontal = UnreadBadgeHorizontalPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = TABULAR_NUMBERS
+            ),
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun OtpCopyChip(
+    code: String,
+    isRu: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val label = if (isRu) "Код $code" else "Copy $code"
+    AssistChip(
+        onClick = onClick,
+        enabled = enabled,
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = TABULAR_NUMBERS,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                softWrap = false
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = null,
+                modifier = Modifier.size(OtpIconSize)
+            )
+        },
+        shape = ChipShape,
+        colors = AssistChipDefaults.assistChipColors(
+            containerColor = PharosTheme.colors.accentSoft,
+            labelColor = PharosTheme.colors.accentInk,
+            leadingIconContentColor = PharosTheme.colors.accentInk,
+            disabledContainerColor = PharosTheme.colors.surfaceSubtle,
+            disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            disabledLeadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+        ),
+        border = null,
+        modifier = Modifier.heightIn(min = OtpChipHeight)
+    )
+}
+
+@Composable
+private fun DeleteConversationsDialog(
+    count: Int,
+    isRu: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val title = when {
+        count == 1 && isRu -> "Удалить переписку?"
+        count == 1 -> "Delete conversation?"
+        isRu -> "Удалить переписки ($count)?"
+        else -> "Delete $count conversations?"
+    }
+    val message = if (isRu) {
+        "Выбранные сообщения будут удалены с этого устройства. Это действие нельзя отменить."
+    } else {
+        "Selected messages will be permanently removed from this device. This cannot be undone."
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = PharosTheme.colors.danger
+                )
+            ) {
+                Text(
+                    text = if (isRu) "Удалить" else "Delete",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = if (isRu) "Отмена" else "Cancel",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    )
+}
+
+private fun categoryLabel(category: SmsCategory, isRu: Boolean): String = when (category) {
+    SmsCategory.ALL -> if (isRu) "Все" else "All"
+    SmsCategory.PERSONAL -> if (isRu) "Личные" else "Personal"
+    SmsCategory.OTP -> if (isRu) "Коды" else "OTP"
+    SmsCategory.ARCHIVED -> if (isRu) "Архив" else "Archived"
+}
+
+private fun formatThreadTimestamp(timestampMillis: Long, locale: Locale): String {
+    if (timestampMillis <= 0L) return ""
+    val zone = ZoneId.systemDefault()
+    val messageDateTime = Instant.ofEpochMilli(timestampMillis).atZone(zone)
+    val today = Instant.now().atZone(zone).toLocalDate()
+    val messageDate = messageDateTime.toLocalDate()
+    val pattern = when {
+        messageDate == today -> "HH:mm"
+        messageDate.year == today.year -> "d MMM"
+        else -> "dd.MM.yy"
+    }
+    return DateTimeFormatter.ofPattern(pattern, locale).format(messageDateTime)
+}
