@@ -20,3 +20,5 @@ dist/
 SHA256SUMS.txt
 /gitmeta/
 /.git/
+
+.kotlin/
