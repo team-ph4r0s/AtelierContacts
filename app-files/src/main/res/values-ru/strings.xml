@@ -4,4 +4,185 @@
     <string name="version_label">Версия %1$s</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
+
+    <!-- Navigation & shared feedback -->
+    <string name="files_nav_browse">Файлы</string>
+    <string name="files_nav_search">Поиск</string>
+    <string name="files_nav_vault">Хранилище</string>
+    <string name="files_nav_settings">Настройки</string>
+    <string name="files_snackbar_copied">Скопировано</string>
+    <string name="files_snackbar_link_copied">Ссылка скопирована</string>
+    <string name="files_share_chooser_title">Поделиться файлом</string>
+    <string name="files_share_failed">Не удалось поделиться файлом</string>
+    <string name="files_saf_open_unavailable">Нет приложения для открытия «%1$s»</string>
+
+    <!-- Search -->
+    <string name="files_search_placeholder">Поиск файлов и папок</string>
+    <string name="files_search_clear_cd">Очистить поиск</string>
+    <string name="files_search_idle_title">Поиск по локальным файлам</string>
+    <string name="files_search_idle_desc">Введите имя файла или папки для рекурсивного поиска по рабочей области.</string>
+    <string name="files_search_empty_title">Ничего не найдено</string>
+    <string name="files_search_empty_desc">По запросу «%1$s» совпадений нет.</string>
+    <string name="files_search_results_count">Результаты (%1$d)</string>
+    <string name="files_search_folder_label">Папка</string>
+
+    <!-- Browser -->
+    <string name="files_breadcrumb_root">Главная</string>
+    <string name="files_navigate_up_cd">На уровень выше</string>
+    <string name="files_tab_add_cd">Новая вкладка</string>
+    <string name="files_tab_close_cd">Закрыть вкладку %1$s</string>
+    <string name="files_saf_add_folder">Добавить папку</string>
+    <string name="files_saf_add_folder_cd">Добавить закладку на внешнюю папку</string>
+    <string name="files_view_grid_cd">Показать сеткой</string>
+    <string name="files_view_list_cd">Показать списком</string>
+    <string name="files_sort_cd">Сортировка</string>
+    <string name="files_sort_name">Имя</string>
+    <string name="files_sort_size">Размер</string>
+    <string name="files_sort_modified">Дата изменения</string>
+    <string name="files_sort_type">Тип</string>
+    <string name="files_sort_asc">По возрастанию</string>
+    <string name="files_sort_desc">По убыванию</string>
+    <string name="files_refresh_cd">Обновить</string>
+    <string name="files_new_folder">Новая папка</string>
+    <string name="files_import_file">Импортировать файл</string>
+    <string name="files_selection_clear_cd">Снять выделение</string>
+    <string name="files_selected_count">Выбрано: %1$d</string>
+    <string name="files_empty_title">Папка пуста</string>
+    <string name="files_empty_description">Импортируйте файл или создайте папку, чтобы начать работу.</string>
+    <string name="files_folder_empty">Пусто</string>
+    <string name="files_folder_items_count">Элементов: %1$d</string>
+    <string name="files_hidden_label">Скрытый</string>
+    <string name="files_encrypted_badge">Шифрованный архив</string>
+
+    <!-- Actions & details sheet -->
+    <string name="files_action_open">Открыть</string>
+    <string name="files_action_share">Поделиться</string>
+    <string name="files_action_rename">Переименовать</string>
+    <string name="files_action_archive">Архивировать</string>
+    <string name="files_action_extract">Распаковать</string>
+    <string name="files_action_delete">Удалить</string>
+    <string name="files_action_more_cd">Другие действия для %1$s</string>
+    <string name="files_sheet_details_title">Сведения</string>
+    <string name="files_sheet_actions_title">Действия</string>
+    <string name="files_detail_type">Тип</string>
+    <string name="files_detail_type_folder">Папка</string>
+    <string name="files_detail_size">Размер</string>
+    <string name="files_detail_size_bytes">%1$s (%2$s Б)</string>
+    <string name="files_detail_modified">Изменён</string>
+    <string name="files_detail_path">Расположение</string>
+
+    <!-- Checksums -->
+    <string name="files_checksum_title">Контрольные суммы</string>
+    <string name="files_checksum_compute">Вычислить SHA-256 и SHA-512</string>
+    <string name="files_checksum_computing">Вычисление хешей…</string>
+    <string name="files_checksum_bytes_processed">Проверено %1$s</string>
+    <string name="files_checksum_sha256">SHA-256</string>
+    <string name="files_checksum_sha512">SHA-512</string>
+    <string name="files_checksum_copy_cd">Копировать %1$s</string>
+    <string name="files_checksum_copied">%1$s скопирован</string>
+    <string name="files_checksum_error">Не удалось вычислить контрольные суммы</string>
+    <string name="files_checksum_retry">Повторить</string>
+
+    <!-- Browser dialogs -->
+    <string name="files_dialog_cancel">Отмена</string>
+    <string name="files_dialog_create">Создать</string>
+    <string name="files_dialog_save">Сохранить</string>
+    <string name="files_dialog_new_folder_title">Новая папка</string>
+    <string name="files_dialog_folder_name_label">Название папки</string>
+    <string name="files_dialog_rename_title">Переименовать</string>
+    <string name="files_dialog_name_label">Имя</string>
+    <string name="files_dialog_name_invalid">Введите корректное имя без символов / и \\</string>
+    <string name="files_dialog_delete_single_title">Удалить «%1$s»?</string>
+    <string name="files_dialog_delete_title">Удалить объектов: %1$d?</string>
+    <string name="files_dialog_delete_body">Выбранные объекты будут безвозвратно удалены из локального хранилища.</string>
+    <string name="files_dialog_archive_title">Создать архив</string>
+    <string name="files_dialog_archive_default_name">archive</string>
+    <string name="files_dialog_archive_selected_count">Выбрано объектов: %1$d</string>
+    <string name="files_dialog_archive_name_label">Имя архива</string>
+    <string name="files_dialog_archive_format_label">Формат</string>
+    <string name="files_dialog_archive_passphrase_label">Парольная фраза</string>
+    <string name="files_dialog_archive_unencrypted_hint">Архивы ZIP и TAR не шифруются. Выберите PHVAULT для шифрования AES-256-GCM.</string>
+    <string name="files_dialog_archive_confirm">Создать</string>
+    <string name="files_dialog_extract_vault_title">Расшифровать архив</string>
+    <string name="files_dialog_extract_vault_body">Введите парольную фразу для распаковки «%1$s».</string>
+    <string name="files_dialog_extract_confirm">Распаковать</string>
+    <string name="files_dialog_passphrase_label">Парольная фраза</string>
+    <string name="files_dialog_passphrase_show_cd">Показать пароль</string>
+    <string name="files_dialog_passphrase_hide_cd">Скрыть пароль</string>
+
+    <!-- Vault & encrypted archives -->
+    <string name="files_vault_summary_title">Шифрованные архивы</string>
+    <string name="files_vault_spec_kdf_label">Формирование ключа</string>
+    <string name="files_vault_summary_body">Упаковывайте важные файлы в локальные архивы .phvault с шифрованием AES-256-GCM. Ключи не покидают устройство.</string>
+    <string name="files_vault_empty_title">Шифрованных архивов пока нет</string>
+    <string name="files_vault_empty_desc">Создайте архив .phvault из файлов рабочей области, чтобы защитить их парольной фразой.</string>
+    <string name="files_vault_create_button">Новый шифрованный архив</string>
+    <string name="files_vault_list_header">Архивы (%1$d)</string>
+    <string name="files_vault_date_unknown">Дата неизвестна</string>
+    <string name="files_vault_item_meta">%1$s · %2$s</string>
+    <string name="files_vault_action_inspect">Просмотр</string>
+    <string name="files_vault_action_extract">Распаковать</string>
+    <string name="files_vault_action_share">Поделиться</string>
+    <string name="files_vault_action_delete">Удалить</string>
+    <string name="files_vault_create_title">Создать шифрованный архив</string>
+    <string name="files_vault_select_sources_label">Выбор файлов (%1$d)</string>
+    <string name="files_vault_no_workspace_files">В текущей папке нет файлов. Сначала импортируйте или создайте их на вкладке «Файлы».</string>
+    <string name="files_vault_entry_folder_label">Папка</string>
+    <string name="files_vault_archive_name_label">Имя архива</string>
+    <string name="files_vault_archive_name_hint">backup-2026</string>
+    <string name="files_vault_archive_name_suffix_hint">Расширение .phvault добавляется автоматически.</string>
+    <string name="files_vault_passphrase_label">Парольная фраза</string>
+    <string name="files_vault_passphrase_confirm_label">Повторите пароль</string>
+    <string name="files_vault_passphrase_min_hint">Минимум %1$d символов</string>
+    <string name="files_vault_show_passphrase">Показать пароль</string>
+    <string name="files_vault_hide_passphrase">Скрыть пароль</string>
+    <string name="files_vault_cancel">Отмена</string>
+    <string name="files_vault_close">Закрыть</string>
+    <string name="files_vault_create_confirm">Зашифровать</string>
+    <string name="files_vault_inspect_title">Просмотр архива</string>
+    <string name="files_vault_extract_title">Распаковка архива</string>
+    <string name="files_vault_inspect_loading">Расшифровка оглавления…</string>
+    <string name="files_vault_inspect_failed">Не удалось открыть архив. Проверьте парольную фразу и повторите попытку.</string>
+    <string name="files_vault_contents_title">Содержимое архива</string>
+    <string name="files_vault_contents_empty">Архив пуст.</string>
+    <string name="files_vault_delete_title">Удалить шифрованный архив?</string>
+    <string name="files_vault_delete_body">«%1$s» будет безвозвратно удалён из локального хранилища.</string>
+    <string name="files_vault_error_no_sources">Выберите хотя бы один файл или папку</string>
+    <string name="files_vault_error_name_empty">Введите имя архива</string>
+    <string name="files_vault_error_name_invalid">Имя архива не должно содержать слеши</string>
+    <string name="files_vault_error_passphrase_empty">Введите парольную фразу</string>
+    <string name="files_vault_error_passphrase_short">Парольная фраза должна содержать не менее %1$d символов</string>
+    <string name="files_vault_error_passphrase_mismatch">Парольные фразы не совпадают</string>
+
+    <!-- Settings -->
+    <string name="files_settings_section_appearance">Оформление</string>
+    <string name="files_settings_theme_label">Тема</string>
+    <string name="files_settings_theme_system">Система</string>
+    <string name="files_settings_theme_light">Светлая</string>
+    <string name="files_settings_theme_dark">Тёмная</string>
+    <string name="files_settings_theme_amoled">AMOLED</string>
+    <string name="files_settings_dynamic_color">Динамические цвета</string>
+    <string name="files_settings_haptics">Тактильный отклик</string>
+    <string name="files_settings_section_browser">Файлы и хранилище</string>
+    <string name="files_settings_show_hidden">Показывать скрытые файлы</string>
+    <string name="files_settings_show_hidden_desc">Отображать файлы и папки, начинающиеся с точки</string>
+    <string name="files_settings_grid_view">Сетка</string>
+    <string name="files_settings_grid_view_desc">Показывать файлы карточками вместо списка</string>
+    <string name="files_settings_saf_folders">Внешние папки</string>
+    <string name="files_settings_saf_folders_desc">Выдать доступ к папке через системный выбор</string>
+    <string name="files_settings_section_privacy">Приватность и сеть</string>
+    <string name="files_settings_audit_log">Журнал сетевых запросов</string>
+    <string name="files_settings_audit_log_desc">Проверка отсутствия скрытых сетевых обращений</string>
+    <string name="files_settings_section_support">Поддержка и о приложении</string>
+    <string name="files_settings_support">Поддержать Pharos Team</string>
+    <string name="files_settings_support_desc">Добровольное пожертвование на независимую разработку</string>
+    <string name="files_settings_support_banner_title">Нравится PharosFiles?</string>
+    <string name="files_settings_support_banner_body">В PharosFiles нет рекламы и слежки. Добровольная поддержка помогает развивать проект независимо.</string>
+    <string name="files_settings_support_banner_cta">Поддержать</string>
+    <string name="files_settings_support_banner_dismiss_forever">Больше не показывать</string>
+    <string name="files_settings_support_banner_later">Позже</string>
+    <string name="files_settings_about">О приложении и лицензия</string>
+    <string name="files_settings_about_license_desc">GPL-3.0, исходный код и сведения о проекте</string>
+    <string name="files_settings_edition">Издание</string>
+    <string name="files_settings_version">Версия</string>
 </resources>

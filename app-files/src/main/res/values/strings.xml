@@ -4,4 +4,185 @@
     <string name="version_label">Version %1$s</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
+
+    <!-- Navigation & shared feedback -->
+    <string name="files_nav_browse">Files</string>
+    <string name="files_nav_search">Search</string>
+    <string name="files_nav_vault">Vault</string>
+    <string name="files_nav_settings">Settings</string>
+    <string name="files_snackbar_copied">Copied</string>
+    <string name="files_snackbar_link_copied">Link copied</string>
+    <string name="files_share_chooser_title">Share file</string>
+    <string name="files_share_failed">Could not share file</string>
+    <string name="files_saf_open_unavailable">No app available to open \"%1$s\"</string>
+
+    <!-- Search -->
+    <string name="files_search_placeholder">Search files and folders</string>
+    <string name="files_search_clear_cd">Clear search</string>
+    <string name="files_search_idle_title">Search local storage</string>
+    <string name="files_search_idle_desc">Type a file or folder name to search recursively across your workspace.</string>
+    <string name="files_search_empty_title">No matches found</string>
+    <string name="files_search_empty_desc">Nothing matched \"%1$s\".</string>
+    <string name="files_search_results_count">Results (%1$d)</string>
+    <string name="files_search_folder_label">Folder</string>
+
+    <!-- Browser -->
+    <string name="files_breadcrumb_root">Home</string>
+    <string name="files_navigate_up_cd">Navigate up</string>
+    <string name="files_tab_add_cd">New tab</string>
+    <string name="files_tab_close_cd">Close tab %1$s</string>
+    <string name="files_saf_add_folder">Add folder</string>
+    <string name="files_saf_add_folder_cd">Add external folder bookmark</string>
+    <string name="files_view_grid_cd">Switch to grid view</string>
+    <string name="files_view_list_cd">Switch to list view</string>
+    <string name="files_sort_cd">Sort items</string>
+    <string name="files_sort_name">Name</string>
+    <string name="files_sort_size">Size</string>
+    <string name="files_sort_modified">Modified</string>
+    <string name="files_sort_type">Type</string>
+    <string name="files_sort_asc">Ascending</string>
+    <string name="files_sort_desc">Descending</string>
+    <string name="files_refresh_cd">Refresh</string>
+    <string name="files_new_folder">New folder</string>
+    <string name="files_import_file">Import file</string>
+    <string name="files_selection_clear_cd">Clear selection</string>
+    <string name="files_selected_count">%1$d selected</string>
+    <string name="files_empty_title">This folder is empty</string>
+    <string name="files_empty_description">Import a file or create a folder to get started.</string>
+    <string name="files_folder_empty">Empty</string>
+    <string name="files_folder_items_count">%1$d items</string>
+    <string name="files_hidden_label">Hidden</string>
+    <string name="files_encrypted_badge">Encrypted archive</string>
+
+    <!-- Actions & details sheet -->
+    <string name="files_action_open">Open</string>
+    <string name="files_action_share">Share</string>
+    <string name="files_action_rename">Rename</string>
+    <string name="files_action_archive">Archive</string>
+    <string name="files_action_extract">Extract</string>
+    <string name="files_action_delete">Delete</string>
+    <string name="files_action_more_cd">More actions for %1$s</string>
+    <string name="files_sheet_details_title">Details</string>
+    <string name="files_sheet_actions_title">Actions</string>
+    <string name="files_detail_type">Type</string>
+    <string name="files_detail_type_folder">Folder</string>
+    <string name="files_detail_size">Size</string>
+    <string name="files_detail_size_bytes">%1$s (%2$s B)</string>
+    <string name="files_detail_modified">Modified</string>
+    <string name="files_detail_path">Location</string>
+
+    <!-- Checksums -->
+    <string name="files_checksum_title">Checksums</string>
+    <string name="files_checksum_compute">Compute SHA-256 &amp; SHA-512</string>
+    <string name="files_checksum_computing">Computing hashes…</string>
+    <string name="files_checksum_bytes_processed">Verified %1$s</string>
+    <string name="files_checksum_sha256">SHA-256</string>
+    <string name="files_checksum_sha512">SHA-512</string>
+    <string name="files_checksum_copy_cd">Copy %1$s</string>
+    <string name="files_checksum_copied">%1$s copied</string>
+    <string name="files_checksum_error">Could not compute checksums</string>
+    <string name="files_checksum_retry">Retry</string>
+
+    <!-- Browser dialogs -->
+    <string name="files_dialog_cancel">Cancel</string>
+    <string name="files_dialog_create">Create</string>
+    <string name="files_dialog_save">Save</string>
+    <string name="files_dialog_new_folder_title">New folder</string>
+    <string name="files_dialog_folder_name_label">Folder name</string>
+    <string name="files_dialog_rename_title">Rename</string>
+    <string name="files_dialog_name_label">Name</string>
+    <string name="files_dialog_name_invalid">Enter a valid name without slashes</string>
+    <string name="files_dialog_delete_single_title">Delete \"%1$s\"?</string>
+    <string name="files_dialog_delete_title">Delete %1$d items?</string>
+    <string name="files_dialog_delete_body">Selected items will be permanently removed from local storage.</string>
+    <string name="files_dialog_archive_title">Create archive</string>
+    <string name="files_dialog_archive_default_name">archive</string>
+    <string name="files_dialog_archive_selected_count">%1$d item(s) selected</string>
+    <string name="files_dialog_archive_name_label">Archive name</string>
+    <string name="files_dialog_archive_format_label">Format</string>
+    <string name="files_dialog_archive_passphrase_label">Passphrase</string>
+    <string name="files_dialog_archive_unencrypted_hint">ZIP and TAR archives are not encrypted. Choose PHVAULT for AES-256-GCM encryption.</string>
+    <string name="files_dialog_archive_confirm">Create</string>
+    <string name="files_dialog_extract_vault_title">Decrypt archive</string>
+    <string name="files_dialog_extract_vault_body">Enter the passphrase to extract \"%1$s\".</string>
+    <string name="files_dialog_extract_confirm">Extract</string>
+    <string name="files_dialog_passphrase_label">Passphrase</string>
+    <string name="files_dialog_passphrase_show_cd">Show passphrase</string>
+    <string name="files_dialog_passphrase_hide_cd">Hide passphrase</string>
+
+    <!-- Vault & encrypted archives -->
+    <string name="files_vault_summary_title">Encrypted archives</string>
+    <string name="files_vault_spec_kdf_label">Key derivation</string>
+    <string name="files_vault_summary_body">Pack sensitive files into local .phvault archives encrypted with AES-256-GCM. Keys never leave your device.</string>
+    <string name="files_vault_empty_title">No encrypted archives</string>
+    <string name="files_vault_empty_desc">Create a .phvault archive from files in your workspace to protect them with a passphrase.</string>
+    <string name="files_vault_create_button">New encrypted archive</string>
+    <string name="files_vault_list_header">Archives (%1$d)</string>
+    <string name="files_vault_date_unknown">Unknown date</string>
+    <string name="files_vault_item_meta">%1$s · %2$s</string>
+    <string name="files_vault_action_inspect">Inspect</string>
+    <string name="files_vault_action_extract">Extract</string>
+    <string name="files_vault_action_share">Share</string>
+    <string name="files_vault_action_delete">Delete</string>
+    <string name="files_vault_create_title">Create encrypted archive</string>
+    <string name="files_vault_select_sources_label">Select files (%1$d)</string>
+    <string name="files_vault_no_workspace_files">No files in the current folder. Import or create files in the Files tab first.</string>
+    <string name="files_vault_entry_folder_label">Folder</string>
+    <string name="files_vault_archive_name_label">Archive name</string>
+    <string name="files_vault_archive_name_hint">backup-2026</string>
+    <string name="files_vault_archive_name_suffix_hint">Extension .phvault is added automatically.</string>
+    <string name="files_vault_passphrase_label">Passphrase</string>
+    <string name="files_vault_passphrase_confirm_label">Confirm passphrase</string>
+    <string name="files_vault_passphrase_min_hint">At least %1$d characters</string>
+    <string name="files_vault_show_passphrase">Show passphrase</string>
+    <string name="files_vault_hide_passphrase">Hide passphrase</string>
+    <string name="files_vault_cancel">Cancel</string>
+    <string name="files_vault_close">Close</string>
+    <string name="files_vault_create_confirm">Encrypt</string>
+    <string name="files_vault_inspect_title">Inspect archive</string>
+    <string name="files_vault_extract_title">Extract archive</string>
+    <string name="files_vault_inspect_loading">Decrypting index…</string>
+    <string name="files_vault_inspect_failed">Could not open archive. Check the passphrase and try again.</string>
+    <string name="files_vault_contents_title">Archive contents</string>
+    <string name="files_vault_contents_empty">This archive is empty.</string>
+    <string name="files_vault_delete_title">Delete encrypted archive?</string>
+    <string name="files_vault_delete_body">\"%1$s\" will be permanently removed from local storage.</string>
+    <string name="files_vault_error_no_sources">Select at least one file or folder</string>
+    <string name="files_vault_error_name_empty">Enter an archive name</string>
+    <string name="files_vault_error_name_invalid">Archive name cannot contain slashes</string>
+    <string name="files_vault_error_passphrase_empty">Enter a passphrase</string>
+    <string name="files_vault_error_passphrase_short">Passphrase must be at least %1$d characters</string>
+    <string name="files_vault_error_passphrase_mismatch">Passphrases don\'t match</string>
+
+    <!-- Settings -->
+    <string name="files_settings_section_appearance">Appearance</string>
+    <string name="files_settings_theme_label">Theme</string>
+    <string name="files_settings_theme_system">System</string>
+    <string name="files_settings_theme_light">Light</string>
+    <string name="files_settings_theme_dark">Dark</string>
+    <string name="files_settings_theme_amoled">AMOLED</string>
+    <string name="files_settings_dynamic_color">Dynamic color</string>
+    <string name="files_settings_haptics">Haptic feedback</string>
+    <string name="files_settings_section_browser">Browser &amp; storage</string>
+    <string name="files_settings_show_hidden">Show hidden files</string>
+    <string name="files_settings_show_hidden_desc">Display files and folders starting with a dot</string>
+    <string name="files_settings_grid_view">Grid view</string>
+    <string name="files_settings_grid_view_desc">Show files as compact cards instead of rows</string>
+    <string name="files_settings_saf_folders">External folders</string>
+    <string name="files_settings_saf_folders_desc">Grant access to a folder via system picker</string>
+    <string name="files_settings_section_privacy">Privacy &amp; network</string>
+    <string name="files_settings_audit_log">Network audit log</string>
+    <string name="files_settings_audit_log_desc">Verify zero unexpected network requests</string>
+    <string name="files_settings_section_support">Support &amp; about</string>
+    <string name="files_settings_support">Support Pharos Team</string>
+    <string name="files_settings_support_desc">Optional donation to keep development independent</string>
+    <string name="files_settings_support_banner_title">Enjoying PharosFiles?</string>
+    <string name="files_settings_support_banner_body">PharosFiles has no ads or tracking. Voluntary support keeps development independent.</string>
+    <string name="files_settings_support_banner_cta">Support</string>
+    <string name="files_settings_support_banner_dismiss_forever">Don\'t show again</string>
+    <string name="files_settings_support_banner_later">Later</string>
+    <string name="files_settings_about">About &amp; license</string>
+    <string name="files_settings_about_license_desc">GPL-3.0, source code, and project details</string>
+    <string name="files_settings_edition">Edition</string>
+    <string name="files_settings_version">Version</string>
 </resources>

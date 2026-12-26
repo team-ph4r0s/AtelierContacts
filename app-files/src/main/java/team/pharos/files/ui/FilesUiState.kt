@@ -1,0 +1,31 @@
+package team.pharos.files.ui
+
+import team.pharos.files.core.FileEntry
+import team.pharos.files.core.FileSortBy
+import team.pharos.files.core.FileSortDir
+import team.pharos.files.core.FileTab
+import team.pharos.files.core.SafRootBookmark
+import team.pharos.sync.network.NetworkAuditEntry
+
+enum class PharosFilesTab { BROWSE, SEARCH, VAULT, SETTINGS }
+
+data class FilesUiState(
+    val activeTab: PharosFilesTab = PharosFilesTab.BROWSE,
+    val tabs: List<FileTab> = emptyList(),
+    val activeTabIndex: Int = 0,
+    val workspaceRootPath: String = "",
+    val currentDirectoryPath: String = "",
+    val currentEntries: List<FileEntry> = emptyList(),
+    val searchQuery: String = "",
+    val searchResults: List<FileEntry> = emptyList(),
+    val sortBy: FileSortBy = FileSortBy.NAME,
+    val sortDir: FileSortDir = FileSortDir.ASC,
+    val useGridView: Boolean = false,
+    val showHiddenFiles: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val safRoots: List<SafRootBookmark> = emptyList(),
+    val vaultFiles: List<FileEntry> = emptyList(),
+    val auditEntries: List<NetworkAuditEntry> = emptyList(),
+    val isBusy: Boolean = false,
+    val pendingSnackbarMessage: String? = null
+)

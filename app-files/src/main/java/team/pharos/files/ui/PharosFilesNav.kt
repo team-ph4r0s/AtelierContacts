@@ -1,0 +1,669 @@
+package team.pharos.files.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.core.os.ConfigurationCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.launch
+import team.pharos.common.SafFileHelper
+import team.pharos.common.SupportLinks
+import team.pharos.design.chrome.PharosNavItem
+import team.pharos.design.chrome.PharosScaffold
+import team.pharos.design.chrome.PharosSearchBar
+import team.pharos.design.chrome.PharosTopBar
+import team.pharos.design.components.PharosAboutSupportContent
+import team.pharos.design.components.PharosEmptyState
+import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.components.PharosSectionHeader
+import team.pharos.design.components.openExternalUrl
+import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.theme.PharosTheme
+import team.pharos.design.theme.PharosThemeMode
+import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.files.BuildConfig
+import team.pharos.files.R
+import team.pharos.files.core.ArchiveFormat
+import team.pharos.files.core.FileEntry
+import team.pharos.files.core.SafRootBookmark
+import team.pharos.sync.ui.NetworkAuditLogScreen
+
+private const val FLAVOR_OFFLINE = "offline"
+private const val DEFAULT_MIME_TYPE = "*/*"
+private val IMPORT_MIME_TYPES = arrayOf(DEFAULT_MIME_TYPE)
+private val SearchIconPlateSize = 40.dp
+private val SearchEntryIconSize = 20.dp
+private val SearchShareIconSize = 18.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PharosFilesApp(
+    viewModel: FilesViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
+
+    var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importUriToCurrentDir(uri)
+        }
+    }
+
+    val addSafFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addSafTree(uri)
+        }
+    }
+
+    LaunchedEffect(uiState.pendingSnackbarMessage) {
+        val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearSnackbar()
+    }
+
+    val appName = stringResource(R.string.app_name)
+    val editionLabel = stringResource(
+        if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
+    )
+    val browseLabel = stringResource(R.string.files_nav_browse)
+    val searchLabel = stringResource(R.string.files_nav_search)
+    val vaultLabel = stringResource(R.string.files_nav_vault)
+    val settingsLabel = stringResource(R.string.files_nav_settings)
+    val shareChooserTitle = stringResource(R.string.files_share_chooser_title)
+    val shareFailedMessage = stringResource(R.string.files_share_failed)
+    val copiedMessage = stringResource(R.string.files_snackbar_copied)
+    val linkCopiedMessage = stringResource(R.string.files_snackbar_link_copied)
+
+    val navItems = remember(browseLabel, searchLabel, vaultLabel, settingsLabel) {
+        listOf(
+            PharosNavItem(
+                id = PharosFilesTab.BROWSE.name,
+                label = browseLabel,
+                icon = Icons.Rounded.Folder
+            ),
+            PharosNavItem(
+                id = PharosFilesTab.SEARCH.name,
+                label = searchLabel,
+                icon = Icons.Rounded.Search
+            ),
+            PharosNavItem(
+                id = PharosFilesTab.VAULT.name,
+                label = vaultLabel,
+                icon = Icons.Rounded.Lock
+            ),
+            PharosNavItem(
+                id = PharosFilesTab.SETTINGS.name,
+                label = settingsLabel,
+                icon = Icons.Rounded.Settings
+            )
+        )
+    }
+
+    val topBarTitle = when (uiState.activeTab) {
+        PharosFilesTab.BROWSE -> browseLabel
+        PharosFilesTab.SEARCH -> searchLabel
+        PharosFilesTab.VAULT -> vaultLabel
+        PharosFilesTab.SETTINGS -> settingsLabel
+    }
+
+    val showInfoMessage: (String) -> Unit = { message ->
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    val onShareEntry: (FileEntry) -> Unit = { entry ->
+        shareFileEntry(
+            context = context,
+            viewModel = viewModel,
+            entry = entry,
+            chooserTitle = shareChooserTitle,
+            failedMessage = shareFailedMessage,
+            onError = showInfoMessage
+        )
+    }
+
+    val onOpenSafFolder: (SafRootBookmark) -> Unit = { bookmark ->
+        openSafFolder(
+            context = context,
+            bookmark = bookmark,
+            fallbackMessage = context.getString(R.string.files_saf_open_unavailable, bookmark.displayName),
+            onFallback = showInfoMessage
+        )
+    }
+
+    val onOpenDonation: () -> Unit = {
+        if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
+            showInfoMessage(linkCopiedMessage)
+        }
+    }
+
+    BackHandler(
+        enabled = !showAuditLog &&
+            uiState.activeTab == PharosFilesTab.BROWSE &&
+            (uiState.selectedPaths.isNotEmpty() || uiState.currentDirectoryPath != uiState.workspaceRootPath)
+    ) {
+        if (uiState.selectedPaths.isNotEmpty()) {
+            viewModel.clearSelection()
+        } else {
+            viewModel.navigateUp()
+        }
+    }
+
+    if (showAuditLog) {
+        BackHandler { showAuditLog = false }
+        Box(modifier = Modifier.fillMaxSize()) {
+            NetworkAuditLogScreen(
+                entries = uiState.auditEntries,
+                onBack = { showAuditLog = false },
+                onClearLog = viewModel::clearAuditLog
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
+        }
+    } else {
+        PharosScaffold(
+            topBar = {
+                PharosTopBar(
+                    title = topBarTitle,
+                    showBottomHairline = uiState.activeTab != PharosFilesTab.BROWSE
+                )
+            },
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            navItems = navItems,
+            selectedNavId = uiState.activeTab.name,
+            onNavSelect = { id ->
+                val target = PharosFilesTab.entries.firstOrNull { it.name == id }
+                    ?: return@PharosScaffold
+                if (target != uiState.activeTab) {
+                    haptics.tick()
+                    viewModel.setActiveTab(target)
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (uiState.activeTab) {
+                    PharosFilesTab.BROWSE -> {
+                        FilesBrowserScreen(
+                            uiState = uiState,
+                            onSwitchTab = viewModel::switchTab,
+                            onAddTab = { viewModel.openTab() },
+                            onCloseTab = viewModel::closeTab,
+                            onNavigateTo = viewModel::navigateTo,
+                            onNavigateUp = { viewModel.navigateUp() },
+                            onRefresh = viewModel::refreshCurrent,
+                            onToggleGridView = { viewModel.setUseGridView(!uiState.useGridView) },
+                            onSortChange = viewModel::setSort,
+                            onToggleSelection = viewModel::toggleSelection,
+                            onClearSelection = viewModel::clearSelection,
+                            onCreateFolder = viewModel::createFolder,
+                            onRenameEntry = viewModel::renameEntry,
+                            onDeleteEntries = { entries ->
+                                if (entries.size == 1) {
+                                    viewModel.deleteEntry(entries.first())
+                                } else if (entries.isNotEmpty()) {
+                                    viewModel.deleteSelected()
+                                }
+                            },
+                            onShareEntry = onShareEntry,
+                            onImportFile = { importFileLauncher.launch(IMPORT_MIME_TYPES) },
+                            onAddSafFolder = { addSafFolderLauncher.launch(null) },
+                            onOpenSafFolder = onOpenSafFolder,
+                            onCreateArchive = viewModel::createArchiveFromPaths,
+                            onExtractArchive = viewModel::extractArchive,
+                            onComputeChecksums = viewModel::computeFileChecksums,
+                            onShowMessage = showInfoMessage
+                        )
+                    }
+
+                    PharosFilesTab.SEARCH -> {
+                        FilesSearchTabContent(
+                            query = uiState.searchQuery,
+                            results = uiState.searchResults,
+                            workspaceRootPath = uiState.workspaceRootPath,
+                            onQueryChange = viewModel::onSearchQueryChange,
+                            onOpenFolder = { folderPath ->
+                                haptics.tick()
+                                viewModel.navigateTo(folderPath)
+                                viewModel.setActiveTab(PharosFilesTab.BROWSE)
+                            },
+                            onOpenFileParent = { entry ->
+                                haptics.tick()
+                                val targetDir = containedParentPath(entry.path, uiState.workspaceRootPath)
+                                viewModel.navigateTo(targetDir)
+                                viewModel.setActiveTab(PharosFilesTab.BROWSE)
+                            },
+                            onShareFile = { entry ->
+                                haptics.tick()
+                                onShareEntry(entry)
+                            }
+                        )
+                    }
+
+                    PharosFilesTab.VAULT -> {
+                        VaultArchivesScreen(
+                            vaultFiles = uiState.vaultFiles,
+                            workspaceFiles = uiState.currentEntries,
+                            onCreateVault = { paths, archiveName, passphrase ->
+                                viewModel.createArchiveFromPaths(
+                                    paths = paths,
+                                    archiveName = archiveName,
+                                    format = ArchiveFormat.PHVAULT,
+                                    passphrase = passphrase
+                                )
+                            },
+                            onInspectVault = { entry, passphrase ->
+                                viewModel.listArchiveEntries(entry, passphrase)
+                            },
+                            onExtractVault = { entry, passphrase ->
+                                viewModel.extractArchive(entry, passphrase)
+                            },
+                            onShareVault = onShareEntry,
+                            onDeleteVault = viewModel::deleteEntry
+                        )
+                    }
+
+                    PharosFilesTab.SETTINGS -> {
+                        FilesSettingsScreen(
+                            editionLabel = editionLabel,
+                            versionName = BuildConfig.VERSION_NAME,
+                            showHiddenFiles = uiState.showHiddenFiles,
+                            onShowHiddenFilesChange = { enabled ->
+                                haptics.tick()
+                                viewModel.setShowHiddenFiles(enabled)
+                            },
+                            useGridView = uiState.useGridView,
+                            onUseGridViewChange = { enabled ->
+                                haptics.tick()
+                                viewModel.setUseGridView(enabled)
+                            },
+                            safRootsCount = uiState.safRoots.size,
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = onDynamicColorChange,
+                            hapticsEnabled = hapticsEnabled,
+                            onHapticsEnabledChange = onHapticsEnabledChange,
+                            onAddSafFolder = {
+                                haptics.tick()
+                                addSafFolderLauncher.launch(null)
+                            },
+                            onOpenAuditLog = {
+                                haptics.tick()
+                                showAuditLog = true
+                            },
+                            onOpenDonation = onOpenDonation,
+                            onOpenAbout = { showAboutSheet = true }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAboutSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAboutSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            PharosAboutSupportContent(
+                appName = appName,
+                versionName = BuildConfig.VERSION_NAME,
+                editionLabel = editionLabel,
+                onOpenUrl = { url ->
+                    if (!openExternalUrl(context, url)) {
+                        showInfoMessage(linkCopiedMessage)
+                    }
+                },
+                onCopyText = { label, text ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+                    showInfoMessage(copiedMessage)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilesSearchTabContent(
+    query: String,
+    results: List<FileEntry>,
+    workspaceRootPath: String,
+    onQueryChange: (String) -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onOpenFileParent: (FileEntry) -> Unit,
+    onShareFile: (FileEntry) -> Unit
+) {
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
+    }
+    val folderLabel = stringResource(R.string.files_search_folder_label)
+    val rootLabel = stringResource(R.string.files_breadcrumb_root)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        PharosSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            placeholder = stringResource(R.string.files_search_placeholder),
+            clearContentDescription = stringResource(R.string.files_search_clear_cd),
+            onClear = { onQueryChange("") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = PharosSpacing.screenHorizontal,
+                    vertical = PharosSpacing.sm
+                )
+        )
+
+        when {
+            query.isBlank() -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PharosEmptyState(
+                        icon = Icons.Rounded.Search,
+                        title = stringResource(R.string.files_search_idle_title),
+                        description = stringResource(R.string.files_search_idle_desc)
+                    )
+                }
+            }
+
+            results.isEmpty() -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PharosEmptyState(
+                        icon = Icons.Rounded.Search,
+                        title = stringResource(R.string.files_search_empty_title),
+                        description = stringResource(R.string.files_search_empty_desc, query.trim())
+                    )
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = PharosSpacing.xxl)
+                ) {
+                    item(key = "search_count") {
+                        Box(
+                            modifier = Modifier.padding(
+                                horizontal = PharosSpacing.screenHorizontal,
+                                vertical = PharosSpacing.xs
+                            )
+                        ) {
+                            PharosSectionHeader(
+                                title = stringResource(R.string.files_search_results_count, results.size)
+                            )
+                        }
+                    }
+
+                    items(items = results, key = { it.path }) { entry ->
+                        val parentLabel = remember(entry.path, workspaceRootPath, rootLabel) {
+                            formatRelativeParentLabel(entry.path, workspaceRootPath, rootLabel)
+                        }
+                        val meta = if (entry.isDirectory) {
+                            "$folderLabel · $parentLabel"
+                        } else {
+                            val sizeLabel = SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+                            "$sizeLabel · $parentLabel"
+                        }
+                        SearchResultRow(
+                            entry = entry,
+                            meta = meta,
+                            onClick = {
+                                if (entry.isDirectory) {
+                                    onOpenFolder(entry.path)
+                                } else {
+                                    onOpenFileParent(entry)
+                                }
+                            },
+                            onShare = if (entry.isDirectory) null else { { onShareFile(entry) } }
+                        )
+                        PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchResultRow(
+    entry: FileEntry,
+    meta: String,
+    onClick: () -> Unit,
+    onShare: (() -> Unit)?
+) {
+    val iconPlateColor = if (entry.isDirectory) {
+        PharosTheme.colors.accentSoft
+    } else {
+        PharosTheme.colors.surfaceSubtle
+    }
+    val iconTint = if (entry.isDirectory) {
+        PharosTheme.colors.accentInk
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(
+                start = PharosSpacing.screenHorizontal,
+                end = PharosSpacing.xs,
+                top = PharosSpacing.sm,
+                bottom = PharosSpacing.sm
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(SearchIconPlateSize)
+                .clip(RoundedCornerShape(PharosCornerRadius.control))
+                .background(iconPlateColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (entry.isDirectory) {
+                    Icons.Rounded.Folder
+                } else {
+                    Icons.AutoMirrored.Rounded.InsertDriveFile
+                },
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(SearchEntryIconSize)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(PharosSpacing.sm))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = meta,
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (onShare != null) {
+            IconButton(onClick = onShare) {
+                Icon(
+                    imageVector = Icons.Outlined.Share,
+                    contentDescription = stringResource(R.string.files_action_share),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(SearchShareIconSize)
+                )
+            }
+        }
+    }
+}
+
+private fun shareFileEntry(
+    context: Context,
+    viewModel: FilesViewModel,
+    entry: FileEntry,
+    chooserTitle: String,
+    failedMessage: String,
+    onError: (String) -> Unit
+) {
+    if (entry.isDirectory) return
+    val shareUri = viewModel.getShareableUri(entry) ?: return
+    val mimeType = entry.mimeType.ifBlank { DEFAULT_MIME_TYPE }
+    val launched = runCatching {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            clipData = ClipData.newRawUri(entry.name, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, chooserTitle))
+    }.isSuccess
+    if (!launched) {
+        onError(failedMessage)
+    }
+}
+
+private fun openSafFolder(
+    context: Context,
+    bookmark: SafRootBookmark,
+    fallbackMessage: String,
+    onFallback: (String) -> Unit
+) {
+    val launched = runCatching {
+        val treeUri = bookmark.uriString.toUri()
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(treeUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+    }.isSuccess
+    if (!launched) {
+        onFallback(fallbackMessage)
+    }
+}
+
+private fun containedParentPath(entryPath: String, workspaceRootPath: String): String {
+    val root = runCatching { File(workspaceRootPath).canonicalPath }.getOrDefault(workspaceRootPath)
+    val parent = runCatching { File(entryPath).parentFile?.canonicalPath }.getOrNull() ?: return root
+    return if (parent == root || parent.startsWith(root + File.separator)) parent else root
+}
+
+private fun formatRelativeParentLabel(
+    entryPath: String,
+    workspaceRootPath: String,
+    rootLabel: String
+): String {
+    val root = runCatching { File(workspaceRootPath).canonicalPath }.getOrDefault(workspaceRootPath)
+    val parent = runCatching { File(entryPath).parentFile?.canonicalPath }.getOrNull() ?: return rootLabel
+    return when {
+        parent == root -> rootLabel
+        parent.startsWith(root + File.separator) -> parent.removePrefix(root + File.separator)
+        else -> rootLabel
+    }
+}

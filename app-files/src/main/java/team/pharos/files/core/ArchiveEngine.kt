@@ -1,0 +1,636 @@
+package team.pharos.files.core
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import team.pharos.crypto.PharosVaultStream
+
+object ArchiveEngine {
+    const val MAX_ENTRIES = 1000
+    const val MAX_UNCOMPRESSED_BYTES = 64L * 1024L * 1024L
+    const val MIN_PASSPHRASE_LENGTH = 8
+
+    private const val IO_BUFFER_BYTES = 8 * 1024
+    private const val TAR_BLOCK_SIZE = 512
+    private const val TAR_NAME_OFFSET = 0
+    private const val TAR_NAME_LENGTH = 100
+    private const val TAR_MODE_OFFSET = 100
+    private const val TAR_MODE_LENGTH = 8
+    private const val TAR_UID_OFFSET = 108
+    private const val TAR_UID_LENGTH = 8
+    private const val TAR_GID_OFFSET = 116
+    private const val TAR_GID_LENGTH = 8
+    private const val TAR_SIZE_OFFSET = 124
+    private const val TAR_SIZE_LENGTH = 12
+    private const val TAR_MTIME_OFFSET = 136
+    private const val TAR_MTIME_LENGTH = 12
+    private const val TAR_CHKSUM_OFFSET = 148
+    private const val TAR_CHKSUM_LENGTH = 8
+    private const val TAR_TYPEFLAG_OFFSET = 156
+    private const val TAR_MAGIC_OFFSET = 257
+    private const val TAR_MAGIC = "ustar\u0000"
+    private const val TAR_VERSION_OFFSET = 263
+    private const val TAR_VERSION = "00"
+    private const val TAR_PREFIX_OFFSET = 345
+    private const val TAR_PREFIX_LENGTH = 155
+
+    private const val TAR_TYPE_FILE: Byte = '0'.code.toByte()
+    private const val TAR_TYPE_FILE_LEGACY: Byte = 0
+    private const val TAR_TYPE_HARDLINK: Byte = '1'.code.toByte()
+    private const val TAR_TYPE_SYMLINK: Byte = '2'.code.toByte()
+    private const val TAR_TYPE_DIR: Byte = '5'.code.toByte()
+
+    private val DRIVE_LETTER_REGEX = Regex("^[A-Za-z]:")
+
+    private data class CollectedEntry(
+        val file: File,
+        val entryName: String,
+        val isDirectory: Boolean
+    )
+
+    private data class TarHeader(
+        val name: String,
+        val sizeBytes: Long,
+        val typeFlag: Byte
+    )
+
+    /**
+     * Resolves [entryName] safely inside [destDir], rejecting traversal, absolute paths,
+     * null bytes, backslashes, Windows drive prefixes, and escaping canonical paths.
+     */
+    fun resolveSafeDestination(destDir: File, entryName: String): File {
+        if (entryName.isEmpty() || entryName.contains('\u0000')) {
+            throw SecurityException("Unsafe archive entry name")
+        }
+        if (entryName.contains('\\') || entryName.startsWith("/") || DRIVE_LETTER_REGEX.containsMatchIn(entryName)) {
+            throw SecurityException("Unsafe archive entry path")
+        }
+        val trimmed = entryName.trimEnd('/')
+        if (trimmed.isEmpty()) {
+            throw SecurityException("Unsafe archive entry path")
+        }
+        val segments = trimmed.split('/')
+        for (segment in segments) {
+            if (segment.isEmpty() || segment == "." || segment == "..") {
+                throw SecurityException("Unsafe archive entry segment")
+            }
+        }
+
+        val canonicalDest = destDir.canonicalFile
+        val canonicalTarget = File(canonicalDest, trimmed).canonicalFile
+        val destPrefix = if (canonicalDest.path.endsWith(File.separator)) {
+            canonicalDest.path
+        } else {
+            canonicalDest.path + File.separator
+        }
+        if (!canonicalTarget.path.startsWith(destPrefix)) {
+            throw SecurityException("Archive entry escapes destination directory")
+        }
+        return canonicalTarget
+    }
+
+    fun createZip(sources: List<File>, outputZip: File): Int {
+        val entries = collectEntries(sources)
+        ensureParentDir(outputZip)
+        return outputZip.outputStream().buffered(IO_BUFFER_BYTES).use { rawOut ->
+            writeZipToStream(entries, rawOut)
+        }
+    }
+
+    fun listZip(zipFile: File): List<ArchiveEntryInfo> {
+        val results = mutableListOf<ArchiveEntryInfo>()
+        ZipFile(zipFile, Charsets.UTF_8).use { zip ->
+            val enumeration = zip.entries()
+            while (enumeration.hasMoreElements()) {
+                if (results.size >= MAX_ENTRIES) {
+                    throw SecurityException("Archive exceeds maximum entry count")
+                }
+                val entry = enumeration.nextElement()
+                results.add(
+                    ArchiveEntryInfo(
+                        name = entry.name,
+                        sizeBytes = if (entry.isDirectory) 0L else entry.size.coerceAtLeast(0L),
+                        isDirectory = entry.isDirectory
+                    )
+                )
+            }
+        }
+        return results.toList()
+    }
+
+    fun extractZip(zipFile: File, destDir: File): Int {
+        return zipFile.inputStream().buffered(IO_BUFFER_BYTES).use { rawIn ->
+            extractZipStream(rawIn, destDir)
+        }
+    }
+
+    fun createTar(sources: List<File>, outputTar: File): Int {
+        val entries = collectEntries(sources)
+        ensureParentDir(outputTar)
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var totalBytes = 0L
+
+        outputTar.outputStream().buffered(IO_BUFFER_BYTES).use { output ->
+            for (item in entries) {
+                val entrySize = if (item.isDirectory) 0L else item.file.length()
+                totalBytes = checkCumulativeSize(totalBytes, entrySize)
+                val header = encodeTarHeader(
+                    entryName = item.entryName,
+                    sizeBytes = entrySize,
+                    lastModifiedMillis = item.file.lastModified(),
+                    isDirectory = item.isDirectory
+                )
+                output.write(header)
+                if (!item.isDirectory) {
+                    var writtenForEntry = 0L
+                    item.file.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            writtenForEntry += read
+                            if (writtenForEntry > entrySize) {
+                                throw IllegalStateException("File grew while creating TAR archive")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    if (writtenForEntry != entrySize) {
+                        throw IllegalStateException("File shrank while creating TAR archive")
+                    }
+                    writeTarPadding(output, entrySize)
+                }
+            }
+            val endMarker = ByteArray(TAR_BLOCK_SIZE * 2)
+            output.write(endMarker)
+            output.flush()
+        }
+        return entries.size
+    }
+
+    fun listTar(tarFile: File): List<ArchiveEntryInfo> {
+        val results = mutableListOf<ArchiveEntryInfo>()
+        tarFile.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+            while (true) {
+                val header = readNextTarHeader(input) ?: break
+                if (results.size >= MAX_ENTRIES) {
+                    throw SecurityException("Archive exceeds maximum entry count")
+                }
+                val isDir = header.typeFlag == TAR_TYPE_DIR
+                results.add(
+                    ArchiveEntryInfo(
+                        name = header.name,
+                        sizeBytes = if (isDir) 0L else header.sizeBytes,
+                        isDirectory = isDir
+                    )
+                )
+                if (!isDir && header.sizeBytes > 0L) {
+                    skipFully(input, header.sizeBytes + tarPaddingSize(header.sizeBytes))
+                }
+            }
+        }
+        return results.toList()
+    }
+
+    fun extractTar(tarFile: File, destDir: File): Int {
+        ensureDirectory(destDir)
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var entryCount = 0
+        var totalBytes = 0L
+
+        tarFile.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+            while (true) {
+                val header = readNextTarHeader(input) ?: break
+                entryCount += 1
+                if (entryCount > MAX_ENTRIES) {
+                    throw SecurityException("Archive exceeds maximum entry count")
+                }
+                if (header.typeFlag == TAR_TYPE_SYMLINK || header.typeFlag == TAR_TYPE_HARDLINK) {
+                    throw SecurityException("TAR archive contains forbidden link entry")
+                }
+                val isRegularFile = header.typeFlag == TAR_TYPE_FILE || header.typeFlag == TAR_TYPE_FILE_LEGACY
+                val isDirectory = header.typeFlag == TAR_TYPE_DIR
+                if (!isRegularFile && !isDirectory) {
+                    throw SecurityException("Unsupported TAR entry type: ${header.typeFlag}")
+                }
+
+                val target = resolveSafeDestination(destDir, header.name)
+                if (isDirectory) {
+                    ensureDirectory(target)
+                } else {
+                    totalBytes = checkCumulativeSize(totalBytes, header.sizeBytes)
+                    extractTarFileEntry(input, target, header.sizeBytes, buffer)
+                    val padding = tarPaddingSize(header.sizeBytes)
+                    if (padding > 0L) {
+                        skipFully(input, padding)
+                    }
+                }
+            }
+        }
+        return entryCount
+    }
+
+    fun createPhVault(sources: List<File>, outputVault: File, passphrase: CharArray): Int {
+        requireValidPassphrase(passphrase)
+        val entries = collectEntries(sources)
+        val passwordCopy = passphrase.copyOf()
+        var zipBytes = ByteArray(0)
+        return try {
+            val zipOut = ByteArrayOutputStream()
+            val count = writeZipToStream(entries, zipOut)
+            zipBytes = zipOut.toByteArray()
+            val encrypted = PharosVaultStream.encryptBytes(zipBytes, passwordCopy)
+            ensureParentDir(outputVault)
+            outputVault.writeBytes(encrypted)
+            count
+        } finally {
+            passwordCopy.fill('\u0000')
+            zipBytes.fill(0)
+        }
+    }
+
+    fun listPhVault(vaultFile: File, passphrase: CharArray): List<ArchiveEntryInfo> {
+        requireValidPassphrase(passphrase)
+        val passwordCopy = passphrase.copyOf()
+        var plainZip = ByteArray(0)
+        return try {
+            plainZip = PharosVaultStream.decryptBytes(vaultFile.readBytes(), passwordCopy)
+            listZipStream(ByteArrayInputStream(plainZip))
+        } finally {
+            passwordCopy.fill('\u0000')
+            plainZip.fill(0)
+        }
+    }
+
+    fun extractPhVault(vaultFile: File, destDir: File, passphrase: CharArray): Int {
+        requireValidPassphrase(passphrase)
+        val passwordCopy = passphrase.copyOf()
+        var plainZip = ByteArray(0)
+        return try {
+            plainZip = PharosVaultStream.decryptBytes(vaultFile.readBytes(), passwordCopy)
+            extractZipStream(ByteArrayInputStream(plainZip), destDir)
+        } finally {
+            passwordCopy.fill('\u0000')
+            plainZip.fill(0)
+        }
+    }
+
+    private fun requireValidPassphrase(passphrase: CharArray) {
+        require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
+            "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
+    }
+
+    private fun writeZipToStream(entries: List<CollectedEntry>, rawOut: OutputStream): Int {
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var totalBytes = 0L
+        ZipOutputStream(rawOut, Charsets.UTF_8).use { zip ->
+            for (item in entries) {
+                val entry = ZipEntry(item.entryName).apply {
+                    time = item.file.lastModified().coerceAtLeast(0L)
+                }
+                zip.putNextEntry(entry)
+                if (!item.isDirectory) {
+                    item.file.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            totalBytes = checkCumulativeSize(totalBytes, read.toLong())
+                            zip.write(buffer, 0, read)
+                        }
+                    }
+                }
+                zip.closeEntry()
+            }
+            zip.finish()
+        }
+        return entries.size
+    }
+
+    private fun listZipStream(input: InputStream): List<ArchiveEntryInfo> {
+        val results = mutableListOf<ArchiveEntryInfo>()
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var totalBytes = 0L
+        ZipInputStream(input, Charsets.UTF_8).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (results.size >= MAX_ENTRIES) {
+                    throw SecurityException("Archive exceeds maximum entry count")
+                }
+                val sizeBytes = if (entry.isDirectory) {
+                    0L
+                } else {
+                    var counted = 0L
+                    while (true) {
+                        val read = zip.read(buffer)
+                        if (read == -1) break
+                        totalBytes = checkCumulativeSize(totalBytes, read.toLong())
+                        counted += read
+                    }
+                    counted
+                }
+                results.add(ArchiveEntryInfo(name = entry.name, sizeBytes = sizeBytes, isDirectory = entry.isDirectory))
+                zip.closeEntry()
+            }
+        }
+        return results.toList()
+    }
+
+    private fun extractZipStream(input: InputStream, destDir: File): Int {
+        ensureDirectory(destDir)
+        val buffer = ByteArray(IO_BUFFER_BYTES)
+        var entryCount = 0
+        var totalBytes = 0L
+
+        ZipInputStream(input, Charsets.UTF_8).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entryCount += 1
+                if (entryCount > MAX_ENTRIES) {
+                    throw SecurityException("Archive exceeds maximum entry count")
+                }
+                val target = resolveSafeDestination(destDir, entry.name)
+                if (entry.isDirectory) {
+                    ensureDirectory(target)
+                } else {
+                    totalBytes = extractZipFileEntry(zip, target, buffer, totalBytes)
+                }
+                zip.closeEntry()
+            }
+        }
+        return entryCount
+    }
+
+    private fun extractZipFileEntry(
+        zip: ZipInputStream,
+        target: File,
+        buffer: ByteArray,
+        currentTotalBytes: Long
+    ): Long {
+        ensureParentDir(target)
+        var totalBytes = currentTotalBytes
+        var succeeded = false
+        try {
+            target.outputStream().buffered(IO_BUFFER_BYTES).use { output ->
+                while (true) {
+                    val read = zip.read(buffer)
+                    if (read == -1) break
+                    totalBytes = checkCumulativeSize(totalBytes, read.toLong())
+                    output.write(buffer, 0, read)
+                }
+            }
+            succeeded = true
+            return totalBytes
+        } finally {
+            if (!succeeded) {
+                target.delete()
+            }
+        }
+    }
+
+    private fun extractTarFileEntry(
+        input: InputStream,
+        target: File,
+        sizeBytes: Long,
+        buffer: ByteArray
+    ) {
+        ensureParentDir(target)
+        var succeeded = false
+        try {
+            target.outputStream().buffered(IO_BUFFER_BYTES).use { output ->
+                var remaining = sizeBytes
+                while (remaining > 0L) {
+                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = input.read(buffer, 0, toRead)
+                    if (read == -1) {
+                        throw IllegalArgumentException("TAR archive is truncated")
+                    }
+                    output.write(buffer, 0, read)
+                    remaining -= read
+                }
+            }
+            succeeded = true
+        } finally {
+            if (!succeeded) {
+                target.delete()
+            }
+        }
+    }
+
+    private fun collectEntries(sources: List<File>): List<CollectedEntry> {
+        val entries = mutableListOf<CollectedEntry>()
+        for (source in sources) {
+            require(source.exists()) { "Source path does not exist: ${source.name}" }
+            collectRecursive(source, source.name, entries)
+        }
+        return entries.toList()
+    }
+
+    private fun collectRecursive(file: File, relativeName: String, out: MutableList<CollectedEntry>) {
+        if (out.size >= MAX_ENTRIES) {
+            throw SecurityException("Archive exceeds maximum entry count")
+        }
+        val cleanName = relativeName.replace('\\', '/').trim('/')
+        require(cleanName.isNotEmpty()) { "Invalid source entry name" }
+        if (file.isDirectory) {
+            out.add(CollectedEntry(file = file, entryName = "$cleanName/", isDirectory = true))
+            val children = file.listFiles()?.sortedBy { it.name } ?: emptyList()
+            for (child in children) {
+                collectRecursive(child, "$cleanName/${child.name}", out)
+            }
+        } else {
+            out.add(CollectedEntry(file = file, entryName = cleanName, isDirectory = false))
+        }
+    }
+
+    private fun encodeTarHeader(
+        entryName: String,
+        sizeBytes: Long,
+        lastModifiedMillis: Long,
+        isDirectory: Boolean
+    ): ByteArray {
+        val (prefix, name) = splitUstarPath(entryName)
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        writeAscii(header, TAR_NAME_OFFSET, TAR_NAME_LENGTH, name)
+        writeAscii(header, TAR_MODE_OFFSET, TAR_MODE_LENGTH, if (isDirectory) "0000755\u0000" else "0000644\u0000")
+        writeAscii(header, TAR_UID_OFFSET, TAR_UID_LENGTH, "0000000\u0000")
+        writeAscii(header, TAR_GID_OFFSET, TAR_GID_LENGTH, "0000000\u0000")
+        writeOctal(header, TAR_SIZE_OFFSET, TAR_SIZE_LENGTH, if (isDirectory) 0L else sizeBytes)
+        writeOctal(header, TAR_MTIME_OFFSET, TAR_MTIME_LENGTH, (lastModifiedMillis / 1000L).coerceAtLeast(0L))
+        for (index in TAR_CHKSUM_OFFSET until TAR_CHKSUM_OFFSET + TAR_CHKSUM_LENGTH) {
+            header[index] = ' '.code.toByte()
+        }
+        header[TAR_TYPEFLAG_OFFSET] = if (isDirectory) TAR_TYPE_DIR else TAR_TYPE_FILE
+        writeAscii(header, TAR_MAGIC_OFFSET, TAR_MAGIC.length, TAR_MAGIC)
+        writeAscii(header, TAR_VERSION_OFFSET, TAR_VERSION.length, TAR_VERSION)
+        if (prefix.isNotEmpty()) {
+            writeAscii(header, TAR_PREFIX_OFFSET, TAR_PREFIX_LENGTH, prefix)
+        }
+        val checksum = computeTarChecksum(header)
+        val checksumStr = checksum.toString(8).padStart(6, '0') + "\u0000 "
+        writeAscii(header, TAR_CHKSUM_OFFSET, TAR_CHKSUM_LENGTH, checksumStr)
+        return header
+    }
+
+    private fun splitUstarPath(entryName: String): Pair<String, String> {
+        val bytes = entryName.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= TAR_NAME_LENGTH) {
+            return "" to entryName
+        }
+        var splitIndex = entryName.lastIndexOf('/')
+        while (splitIndex > 0) {
+            val prefix = entryName.substring(0, splitIndex)
+            val name = entryName.substring(splitIndex + 1)
+            val prefixLen = prefix.toByteArray(Charsets.UTF_8).size
+            val nameLen = name.toByteArray(Charsets.UTF_8).size
+            if (nameLen in 1..TAR_NAME_LENGTH && prefixLen <= TAR_PREFIX_LENGTH) {
+                return prefix to name
+            }
+            splitIndex = entryName.lastIndexOf('/', splitIndex - 1)
+        }
+        throw IllegalArgumentException("TAR entry path exceeds POSIX ustar length limit")
+    }
+
+    private fun readNextTarHeader(input: InputStream): TarHeader? {
+        val header = ByteArray(TAR_BLOCK_SIZE)
+        val read = readExactBytes(input, header)
+        if (read == 0) return null
+        if (read < TAR_BLOCK_SIZE) {
+            throw IllegalArgumentException("TAR archive header is truncated")
+        }
+        if (header.all { it == 0.toByte() }) {
+            return null
+        }
+
+        val expectedChecksum = parseOctal(header, TAR_CHKSUM_OFFSET, TAR_CHKSUM_LENGTH)
+        val headerForCheck = header.copyOf()
+        for (index in TAR_CHKSUM_OFFSET until TAR_CHKSUM_OFFSET + TAR_CHKSUM_LENGTH) {
+            headerForCheck[index] = ' '.code.toByte()
+        }
+        val actualChecksum = computeTarChecksum(headerForCheck)
+        if (expectedChecksum != actualChecksum) {
+            throw IllegalArgumentException("Invalid TAR header checksum")
+        }
+
+        val name = readUtf8Field(header, TAR_NAME_OFFSET, TAR_NAME_LENGTH)
+        val prefix = readUtf8Field(header, TAR_PREFIX_OFFSET, TAR_PREFIX_LENGTH)
+        val fullName = if (prefix.isNotEmpty()) "$prefix/$name" else name
+        val sizeBytes = parseOctal(header, TAR_SIZE_OFFSET, TAR_SIZE_LENGTH)
+        if (sizeBytes < 0L) {
+            throw IllegalArgumentException("Invalid TAR entry size")
+        }
+        val typeFlag = header[TAR_TYPEFLAG_OFFSET]
+        return TarHeader(name = fullName, sizeBytes = sizeBytes, typeFlag = typeFlag)
+    }
+
+    private fun computeTarChecksum(header: ByteArray): Long {
+        var sum = 0L
+        for (byte in header) {
+            sum += (byte.toInt() and 0xFF).toLong()
+        }
+        return sum
+    }
+
+    private fun writeAscii(buffer: ByteArray, offset: Int, maxLength: Int, value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= maxLength) { "TAR header field exceeds $maxLength bytes" }
+        System.arraycopy(bytes, 0, buffer, offset, bytes.size)
+    }
+
+    private fun writeOctal(buffer: ByteArray, offset: Int, fieldLength: Int, value: Long) {
+        require(value >= 0L) { "TAR octal field must be non-negative" }
+        val encoded = value.toString(8).padStart(fieldLength - 1, '0')
+        require(encoded.length <= fieldLength - 1) { "TAR octal value overflows field" }
+        writeAscii(buffer, offset, fieldLength, "$encoded\u0000")
+    }
+
+    private fun parseOctal(buffer: ByteArray, offset: Int, length: Int): Long {
+        val end = offset + length
+        var index = offset
+        while (index < end && (buffer[index] == ' '.code.toByte() || buffer[index] == 0.toByte())) {
+            index += 1
+        }
+        if (index == end) return 0L
+        var result = 0L
+        while (index < end) {
+            val current = buffer[index]
+            if (current == 0.toByte() || current == ' '.code.toByte()) break
+            if (current < '0'.code.toByte() || current > '7'.code.toByte()) {
+                throw IllegalArgumentException("Malformed octal field in TAR header")
+            }
+            result = (result shl 3) + (current - '0'.code.toByte())
+            if (result < 0L) {
+                throw IllegalArgumentException("TAR octal field overflow")
+            }
+            index += 1
+        }
+        return result
+    }
+
+    private fun readUtf8Field(buffer: ByteArray, offset: Int, length: Int): String {
+        var end = offset
+        val limit = offset + length
+        while (end < limit && buffer[end] != 0.toByte()) {
+            end += 1
+        }
+        return String(buffer, offset, end - offset, Charsets.UTF_8)
+    }
+
+    private fun writeTarPadding(output: OutputStream, entrySize: Long) {
+        val padding = tarPaddingSize(entrySize).toInt()
+        if (padding > 0) {
+            output.write(ByteArray(padding))
+        }
+    }
+
+    private fun tarPaddingSize(entrySize: Long): Long {
+        val remainder = entrySize % TAR_BLOCK_SIZE
+        return if (remainder == 0L) 0L else TAR_BLOCK_SIZE - remainder
+    }
+
+    private fun readExactBytes(input: InputStream, target: ByteArray): Int {
+        var total = 0
+        while (total < target.size) {
+            val read = input.read(target, total, target.size - total)
+            if (read == -1) return total
+            total += read
+        }
+        return total
+    }
+
+    private fun skipFully(input: InputStream, count: Long) {
+        var remaining = count
+        val discard = ByteArray(IO_BUFFER_BYTES)
+        while (remaining > 0L) {
+            val toRead = minOf(discard.size.toLong(), remaining).toInt()
+            val read = input.read(discard, 0, toRead)
+            if (read == -1) {
+                throw IllegalArgumentException("TAR archive is truncated")
+            }
+            remaining -= read
+        }
+    }
+
+    private fun checkCumulativeSize(currentTotal: Long, addition: Long): Long {
+        if (addition < 0L || addition > MAX_UNCOMPRESSED_BYTES - currentTotal) {
+            throw SecurityException("Archive exceeds maximum uncompressed size limit")
+        }
+        return currentTotal + addition
+    }
+
+    private fun ensureParentDir(file: File) {
+        val parent = file.parentFile ?: return
+        ensureDirectory(parent)
+    }
+
+    private fun ensureDirectory(dir: File) {
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("Failed to create directory: ${dir.name}")
+        }
+    }
+}
