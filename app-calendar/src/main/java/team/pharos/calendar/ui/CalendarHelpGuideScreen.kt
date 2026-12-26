@@ -188,14 +188,14 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
 
 private fun calendarsAndColorsSectionEn() = PharosGuideSection(
     id = "calendars_colors",
-    title = "Calendars, colors & read-only sources",
-    summary = "Manage local calendars, visibility, system calendars, and birthdays",
+    title = "Calendars",
+    summary = "Local calendars, colors, visibility, and read-only system or birthday sources",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "local_calendars",
             title = "Local calendars, colors & visibility",
-            body = "Open Settings -> Manage calendars to create separate local calendars such as Personal, Work, or Family. " +
+            body = "Open Settings → Manage calendars to create separate local calendars such as Personal, Work, or Family. " +
                 "Assign each calendar a color, rename it anytime, and toggle its visibility checkbox to keep your schedule focused " +
                 "without deleting any events.",
             keywords = listOf("calendar", "local", "color", "visibility", "hide", "show", "default", "manage")
@@ -223,14 +223,14 @@ private fun calendarsAndColorsSectionEn() = PharosGuideSection(
 
 private fun calendarsAndColorsSectionRu() = PharosGuideSection(
     id = "calendars_colors",
-    title = "Календари, цвета и источники только для чтения",
-    summary = "Локальные календари, видимость, системные календари и дни рождения",
+    title = "Календари",
+    summary = "Локальные календари, цвета, видимость, системные и дни рождения (только чтение)",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "local_calendars",
             title = "Локальные календари, цвета и видимость",
-            body = "Откройте «Настройки» -> «Управление календарями», чтобы создать отдельные локальные календари — например, «Личное», «Работа» или «Семья». " +
+            body = "Откройте «Настройки» → «Управление календарями», чтобы создать отдельные локальные календари — например, «Личное», «Работа» или «Семья». " +
                 "Назначайте каждому свой цвет, переименовывайте в любое время и скрывайте ненужные календари флажком без удаления событий.",
             keywords = listOf("календарь", "локальный", "цвет", "видимость", "скрыть", "показать", "управление")
         ),
@@ -257,8 +257,8 @@ private fun calendarsAndColorsSectionRu() = PharosGuideSection(
 
 private fun recurrenceAndFreeSlotsSectionEn() = PharosGuideSection(
     id = "recurrence_free_slots",
-    title = "Recurrence & Free Slot Finder",
-    summary = "Repeating rules, exceptions, daylight saving safety, and open time search",
+    title = "Repeat & slots",
+    summary = "Recurrence rules, exceptions, daylight saving safety, and Free Slot Finder",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -288,8 +288,8 @@ private fun recurrenceAndFreeSlotsSectionEn() = PharosGuideSection(
 
 private fun recurrenceAndFreeSlotsSectionRu() = PharosGuideSection(
     id = "recurrence_free_slots",
-    title = "Повторения и поиск свободного времени",
-    summary = "Правила повтора, исключения, переход на летнее/зимнее время и свободные окна",
+    title = "Повторы и слоты",
+    summary = "Повторения, исключения, переход на летнее/зимнее время и поиск свободного времени",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -318,14 +318,14 @@ private fun recurrenceAndFreeSlotsSectionRu() = PharosGuideSection(
 
 private fun remindersAndNotificationsSectionEn() = PharosGuideSection(
     id = "reminders_notifications",
-    title = "Reminders & notifications",
-    summary = "Snoozing across reboots, lock-screen privacy, and exact alarms",
+    title = "Reminders",
+    summary = "Notifications, snoozing across reboots, lock-screen privacy, and exact alarms",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "snooze_and_defaults",
             title = "Default reminders & reboot-safe snoozing",
-            body = "Choose a default reminder lead time in Settings -> Calendar & data, or override it on individual events. " +
+            body = "Choose a default reminder lead time in Settings → Calendar & data, or override it on individual events. " +
                 "When a reminder fires, you can snooze it directly from the notification. Snoozed reminders are saved locally " +
                 "and restored automatically after a device reboot so you do not miss rescheduled alerts.",
             keywords = listOf("reminder", "notification", "snooze", "reboot", "restart", "default", "alert")
@@ -350,14 +350,14 @@ private fun remindersAndNotificationsSectionEn() = PharosGuideSection(
 
 private fun remindersAndNotificationsSectionRu() = PharosGuideSection(
     id = "reminders_notifications",
-    title = "Напоминания и уведомления",
-    summary = "Отложенные сигналы после перезагрузки, приватность на экране блокировки и точные будильники",
+    title = "Напоминания",
+    summary = "Уведомления, отложенные сигналы после перезагрузки, приватность и точные будильники",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "snooze_and_defaults",
             title = "Напоминание по умолчанию и сохранение отложенных сигналов",
-            body = "Задайте время напоминания по умолчанию в «Настройки» -> «Календарь и данные» или измените его для конкретного события. " +
+            body = "Задайте время напоминания по умолчанию в «Настройки» → «Календарь и данные» или измените его для конкретного события. " +
                 "Из уведомления напоминание можно отложить. Отложенные сигналы сохраняются локально и автоматически восстанавливаются " +
                 "после перезагрузки телефона.",
             keywords = listOf("напоминание", "уведомление", "отложить", "перезагрузка", "по умолчанию", "сигнал")
@@ -382,14 +382,14 @@ private fun remindersAndNotificationsSectionRu() = PharosGuideSection(
 
 private fun icsAndBackupSectionEn() = PharosGuideSection(
     id = "ics_backup",
-    title = ".ics import/export & encrypted backup",
-    summary = "Windows TZIDs, Win-1251 support, all-day safety, and .phvault archives",
+    title = "Backup & .ics",
+    summary = "Import/export .ics (Windows TZIDs, Win-1251, all-day) and encrypted .phvault backups",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "ics_compat",
             title = ".ics compatibility (Windows TZIDs, Win-1251, VALUE=DATE)",
-            body = "Import and export standard iCalendar (.ics) files from Settings -> Calendar & data, or share a single event from its detail sheet. " +
+            body = "Import and export standard iCalendar (.ics) files from Settings → Calendar & data, or share a single event from its detail sheet. " +
                 "PharosCalendar maps common Windows time zone names (Windows TZIDs) automatically, decodes legacy Win-1251 Cyrillic files " +
                 "without garbled text, and treats VALUE=DATE all-day events as calendar dates so they never shift by a day when you travel " +
                 "between time zones.",
@@ -398,7 +398,7 @@ private fun icsAndBackupSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "backup_comparison",
             title = "Choosing between .phvault, local folder sync & .ics",
-            body = "Use Settings -> Privacy & data for encrypted backups and folder sync.",
+            body = "Use Settings → Privacy & data for encrypted backups and folder sync.",
             keywords = listOf("backup", "phvault", "vault", "folder", "sync", "encrypted", "passphrase", "ics", "compare"),
             table = PharosGuideTable(
                 headers = listOf("Option", "What's included", "Protection", "Best for"),
@@ -436,14 +436,14 @@ private fun icsAndBackupSectionEn() = PharosGuideSection(
 
 private fun icsAndBackupSectionRu() = PharosGuideSection(
     id = "ics_backup",
-    title = "Импорт/экспорт .ics и резервные копии",
-    summary = "Windows TZID, поддержка Win-1251, защита дат на весь день и архивы .phvault",
+    title = "Копии и .ics",
+    summary = "Импорт/экспорт .ics (Windows TZID, Win-1251, весь день) и резервные архивы .phvault",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "ics_compat",
             title = "Совместимость с .ics (Windows TZID, Win-1251, VALUE=DATE)",
-            body = "Импортируйте и экспортируйте стандартные файлы .ics в «Настройки» -> «Календарь и данные», " +
+            body = "Импортируйте и экспортируйте стандартные файлы .ics в «Настройки» → «Календарь и данные», " +
                 "либо отправляйте отдельное событие из его карточки. " +
                 "PharosCalendar распознаёт часовые пояса Windows (Windows TZID), корректно читает старые файлы с кириллицей " +
                 "в кодировке Win-1251 и хранит события с VALUE=DATE (на весь день) именно как календарные даты, " +
@@ -453,7 +453,7 @@ private fun icsAndBackupSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "backup_comparison",
             title = "Что выбрать: .phvault, локальную папку или .ics",
-            body = "Зашифрованные копии и синхронизация с локальной папкой находятся в «Настройки» -> «Приватность и данные».",
+            body = "Зашифрованные копии и синхронизация с локальной папкой находятся в «Настройки» → «Приватность и данные».",
             keywords = listOf("резервная копия", "phvault", "архив", "папка", "синхронизация", "шифрование", "пароль", "ics"),
             table = PharosGuideTable(
                 headers = listOf("Способ", "Что входит", "Защита", "Для чего подходит"),
@@ -491,7 +491,7 @@ private fun icsAndBackupSectionRu() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy & editions",
+    title = "Privacy",
     summary = "Offline vs standard edition, zero telemetry, and Network log",
     initiallyExpanded = false,
     items = listOf(
@@ -507,7 +507,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Zero telemetry & Network log",
             body = "PharosCalendar contains no analytics, no ad modules, no crash trackers, and no background data collection. " +
-                "Open Settings -> Privacy & data -> Network log to inspect outbound requests " +
+                "Open Settings → Privacy & data → Network log to inspect outbound requests " +
                 "(such as optional release checks in the standard edition). " +
                 "Log entries never contain passphrases, keys, or event details.",
             keywords = listOf("privacy", "telemetry", "analytics", "ads", "tracking", "network", "log")
@@ -517,7 +517,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Приватность и версии",
+    title = "Приватность",
     summary = "Офлайн- и стандартная версии, отсутствие телеметрии и журнал сети",
     initiallyExpanded = false,
     items = listOf(
@@ -533,7 +533,7 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Без телеметрии и с журналом сети",
             body = "В PharosCalendar нет аналитики, рекламных модулей, трекеров и скрытого сбора данных. " +
-                "В «Настройки» -> «Приватность и данные» -> «Журнал сети» можно проверить исходящие запросы " +
+                "В «Настройки» → «Приватность и данные» → «Журнал сети» можно проверить исходящие запросы " +
                 "(например, проверку релизов в стандартной версии). Пароли, ключи и содержание событий в журнал не попадают.",
             keywords = listOf("приватность", "телеметрия", "аналитика", "реклама", "трекеры", "журнал", "сеть")
         )

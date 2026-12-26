@@ -24,8 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -721,7 +721,7 @@ private fun PharosCalendarAppImpl(
                                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.EventAvailable,
+                                        imageVector = Icons.Rounded.Schedule,
                                         contentDescription = stringResource(R.string.action_find_free_time),
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )

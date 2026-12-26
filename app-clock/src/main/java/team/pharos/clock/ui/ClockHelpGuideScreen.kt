@@ -57,14 +57,14 @@ private fun buildRussianClockGuideSections(): List<PharosGuideSection> = listOf(
 
 private fun alarmsAndRingingSectionEn() = PharosGuideSection(
     id = "alarms_ringing",
-    title = "Alarms & full-screen ringing",
-    summary = "Snooze, dismissal challenges, gradual volume, vibration, ringtone, exact timing, and reboot safety",
+    title = "Alarms",
+    summary = "Full-screen ringing, snooze, dismissal challenges, gradual volume, vibration, ringtone, exact timing, and reboot safety",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "alarm_basics",
             title = "Creating, repeating & skipping alarms",
-            body = "Tap + on the Clock -> Alarms tab to add an alarm for one time, every day, weekdays, or any custom set of days. " +
+            body = "Tap + on the Clock → Alarms tab to add an alarm for one time, every day, weekdays, or any custom set of days. " +
                 "Each alarm can have its own label, snooze duration, gradual volume ramp, vibration toggle, and ringtone. " +
                 "Use Skip next on an enabled repeating alarm to silence only the upcoming ring — with an instant Undo option.",
             keywords = listOf(
@@ -83,13 +83,13 @@ private fun alarmsAndRingingSectionEn() = PharosGuideSection(
                 "easy", "medium", "hard", "shake", "snooze", "test math", "wake up"
             ),
             table = PharosGuideTable(
-                headers = listOf("Mode", "How it stops", "Best for"),
+                headers = listOf("Mode", "How it stops & best for"),
                 rows = listOf(
-                    listOf("Standard", "One tap on Dismiss", "Regular reminders and light sleepers"),
-                    listOf("Math (Easy / Medium / Hard)", "Solve a quick arithmetic problem", "Preventing sleepy accidental dismissals"),
-                    listOf("Shake", "Shake the phone to fill the bar", "Getting out of bed without typing")
+                    listOf("Standard", "One tap on Dismiss. Best for regular reminders and light sleepers."),
+                    listOf("Math (Easy / Medium / Hard)", "Solve a quick arithmetic problem. Best for preventing sleepy accidental dismissals."),
+                    listOf("Shake", "Shake the phone to fill the bar. Best for getting out of bed without typing.")
                 ),
-                caption = "Snooze duration defaults are set in Settings -> Alarms & clock and can be overridden per alarm."
+                caption = "Snooze duration defaults are set in Settings → Alarms & clock and can be overridden per alarm."
             )
         ),
         PharosGuideItem(
@@ -113,14 +113,14 @@ private fun alarmsAndRingingSectionEn() = PharosGuideSection(
 
 private fun alarmsAndRingingSectionRu() = PharosGuideSection(
     id = "alarms_ringing",
-    title = "Будильники и полноэкранный сигнал",
-    summary = "Повтор, способы выключения, плавная громкость, вибрация, мелодия, точное время и перезагрузка",
+    title = "Будильники",
+    summary = "Полноэкранный сигнал, повтор, способы выключения, плавная громкость, вибрация, мелодия, точное время и перезагрузка",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "alarm_basics",
             title = "Создание, повтор и пропуск следующего сигнала",
-            body = "Нажмите + во вкладке «Часы» -> «Будильники», чтобы создать одноразовый будильник или повтор каждый день, по будням или по выбранным дням. " +
+            body = "Нажмите + во вкладке «Часы» → «Будильники», чтобы создать одноразовый будильник или повтор каждый день, по будням или по выбранным дням. " +
                 "Для каждого будильника настраиваются название, длительность повтора, плавное нарастание громкости, вибрация и мелодия. " +
                 "Кнопка «Пропустить» отменяет только ближайшее срабатывание повторяющегося будильника — с возможностью сразу отменить пропуск.",
             keywords = listOf(
@@ -139,13 +139,13 @@ private fun alarmsAndRingingSectionRu() = PharosGuideSection(
                 "лёгкие", "средние", "сложные", "встряхнуть", "отложить", "проснуться"
             ),
             table = PharosGuideTable(
-                headers = listOf("Режим", "Как выключить", "Для чего подходит"),
+                headers = listOf("Режим", "Как выключить и для чего подходит"),
                 rows = listOf(
-                    listOf("Обычный", "Одно нажатие на «Выключить»", "Обычные напоминания и лёгкое пробуждение"),
-                    listOf("Примеры (лёгкие / средние / сложные)", "Решить арифметический пример", "Защита от случайного отключения спросонья"),
-                    listOf("Встряхнуть", "Энергично встряхнуть телефон", "Проснуться без ввода цифр")
+                    listOf("Обычный", "Одно нажатие на «Выключить». Подходит для обычных напоминаний и лёгкого пробуждения."),
+                    listOf("Примеры (лёгкие / средние / сложные)", "Решить арифметический пример. Защищает от случайного отключения спросонья."),
+                    listOf("Встряхнуть", "Энергично встряхнуть телефон. Помогает проснуться без ввода цифр.")
                 ),
-                caption = "Значения по умолчанию для повтора и плавной громкости задаются в «Настройки» -> «Будильники и часы»."
+                caption = "Значения по умолчанию для повтора и плавной громкости задаются в «Настройки» → «Будильники и часы»."
             )
         ),
         PharosGuideItem(
@@ -169,8 +169,8 @@ private fun alarmsAndRingingSectionRu() = PharosGuideSection(
 
 private fun timersAndPresetsSectionEn() = PharosGuideSection(
     id = "timers_presets",
-    title = "Multi-timers & custom presets",
-    summary = "Run several countdowns in parallel, save reusable presets, and receive background alerts",
+    title = "Timers",
+    summary = "Run multiple countdowns (multi-timers) in parallel, save custom presets, and receive background alerts",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -202,8 +202,8 @@ private fun timersAndPresetsSectionEn() = PharosGuideSection(
 
 private fun timersAndPresetsSectionRu() = PharosGuideSection(
     id = "timers_presets",
-    title = "Таймеры и свои пресеты",
-    summary = "Несколько таймеров одновременно, сохранённые пресеты и фоновые уведомления",
+    title = "Таймеры",
+    summary = "Несколько таймеров одновременно, свои пресеты и фоновые уведомления",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -235,7 +235,7 @@ private fun timersAndPresetsSectionRu() = PharosGuideSection(
 
 private fun stopwatchAndLapsSectionEn() = PharosGuideSection(
     id = "stopwatch_laps",
-    title = "Stopwatch & laps",
+    title = "Stopwatch",
     summary = "Accurate monotonic timing, split/total laps, fastest/slowest highlights, and persistent state",
     initiallyExpanded = false,
     items = listOf(
@@ -258,8 +258,8 @@ private fun stopwatchAndLapsSectionEn() = PharosGuideSection(
 
 private fun stopwatchAndLapsSectionRu() = PharosGuideSection(
     id = "stopwatch_laps",
-    title = "Секундомер и круги",
-    summary = "Точный отсчёт, интервалы и общее время кругов, подсветка лучшего/худшего и сохранение состояния",
+    title = "Секундомер",
+    summary = "Точный отсчёт, круги, интервалы и общее время, подсветка лучшего/худшего и сохранение состояния",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -281,14 +281,14 @@ private fun stopwatchAndLapsSectionRu() = PharosGuideSection(
 
 private fun worldClockSectionEn() = PharosGuideSection(
     id = "world_clock",
-    title = "World Clock",
+    title = "World clock",
     summary = "Compare cities, time zones, UTC offsets, and day differences completely offline",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "world_clock_basics",
             title = "Time zones, UTC offsets & day differences",
-            body = "Switch to Clock -> World clock and tap + to search cities or time zone names offline. " +
+            body = "Switch to Clock → World clock and tap + to search cities or time zone names offline. " +
                 "Each card shows the current local time in that city, its offset relative to your device, and whether it is Today, Tomorrow, or Yesterday there — including daylight saving changes built into Android.",
             keywords = listOf(
                 "world clock", "city", "time zone", "timezone", "utc", "offset",
@@ -307,7 +307,7 @@ private fun worldClockSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "world_clock_basics",
             title = "Часовые пояса, смещения UTC и разница дат",
-            body = "Откройте «Часы» -> «Мировое время» и нажмите +, чтобы найти город или часовой пояс без интернета. " +
+            body = "Откройте «Часы» → «Мировое время» и нажмите +, чтобы найти город или часовой пояс без интернета. " +
                 "На каждой карточке видно местное время, разницу с вашим поясом и день («Сегодня», «Завтра» или «Вчера») — с учётом сезонного перевода часов из базы Android.",
             keywords = listOf(
                 "мировое время", "город", "часовой пояс", "utc", "смещение",
@@ -319,32 +319,28 @@ private fun worldClockSectionRu() = PharosGuideSection(
 
 private fun backupAndPrivacySectionEn() = PharosGuideSection(
     id = "backup_privacy",
-    title = "Backup, sync & privacy",
+    title = "Backup & privacy",
     summary = "Encrypted .phvault backups, local folder sync, offline vs standard editions, zero telemetry & Network log",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "backup_comparison",
             title = "Encrypted .phvault backup & local folder sync",
-            body = "Open Settings -> Privacy & data to save or restore your alarms, world clocks, and timer presets using your own passphrase.",
+            body = "Open Settings → Privacy & data to save or restore your alarms, world clocks, and timer presets using your own passphrase.",
             keywords = listOf("backup", "phvault", "vault", "folder", "sync", "encrypted", "passphrase", "restore", "export"),
             table = PharosGuideTable(
-                headers = listOf("Option", "What's included", "Protection", "Best for"),
+                headers = listOf("Option", "Details"),
                 rows = listOf(
                     listOf(
                         ".phvault backup",
-                        "Alarms, world clocks, and timer presets",
-                        "Encrypted with your passphrase",
-                        "Private backups and moving to a new phone"
+                        "Alarms, world clocks, and timer presets. Encrypted with your passphrase. Best for private backups and moving to a new phone."
                     ),
                     listOf(
                         "Local folder sync",
-                        "Encrypted copy in a folder you choose on this device",
-                        "Encrypted with your passphrase",
-                        "Regular offline copies without cloud accounts"
+                        "Encrypted copy in a folder you choose on this device. Encrypted with your passphrase. Best for regular offline copies without cloud accounts."
                     )
                 ),
-                caption = "Scroll horizontally to see every column."
+                caption = "Both options protect your data with your passphrase."
             ),
             callout = PharosGuideCallout(
                 title = "Forgotten passphrases cannot be recovered",
@@ -358,7 +354,7 @@ private fun backupAndPrivacySectionEn() = PharosGuideSection(
             body = "The offline edition removes network access completely and turns off release checks and cloud sync. " +
                 "Alarms, timers, stopwatch, world clock, .phvault backups, and local folder sync work identically in both editions. " +
                 "PharosClock has no analytics, no ads, no trackers, and no background data collection. " +
-                "Open Settings -> Privacy & data -> Network log to review outbound requests (such as optional release checks in the standard edition). " +
+                "Open Settings → Privacy & data → Network log to review outbound requests (such as optional release checks in the standard edition). " +
                 "Log entries never include passphrases, keys, or alarm labels.",
             keywords = listOf(
                 "offline", "standard", "edition", "network", "internet", "updates",
@@ -370,32 +366,28 @@ private fun backupAndPrivacySectionEn() = PharosGuideSection(
 
 private fun backupAndPrivacySectionRu() = PharosGuideSection(
     id = "backup_privacy",
-    title = "Резервные копии, синхронизация и приватность",
-    summary = "Архивы .phvault, локальная папка, офлайн- и стандартная версии, отсутствие телеметрии и журнал сети",
+    title = "Копии и защита",
+    summary = "Резервные копии .phvault, синхронизация, локальная папка, офлайн- и стандартная версии, приватность, отсутствие телеметрии и журнал сети",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "backup_comparison",
             title = "Зашифрованные архивы .phvault и локальная папка",
-            body = "Откройте «Настройки» -> «Приватность и данные», чтобы сохранить или восстановить будильники, мировое время и пресеты таймеров с помощью вашей парольной фразы.",
+            body = "Откройте «Настройки» → «Приватность и данные», чтобы сохранить или восстановить будильники, мировое время и пресеты таймеров с помощью вашей парольной фразы.",
             keywords = listOf("резервная копия", "phvault", "архив", "папка", "синхронизация", "шифрование", "пароль", "экспорт", "восстановление"),
             table = PharosGuideTable(
-                headers = listOf("Способ", "Что входит", "Защита", "Для чего подходит"),
+                headers = listOf("Способ", "Описание"),
                 rows = listOf(
                     listOf(
                         "Архив .phvault",
-                        "Будильники, мировое время и пресеты таймеров",
-                        "Шифруется вашей парольной фразой",
-                        "Приватные копии и переезд на другой телефон"
+                        "Будильники, мировое время и пресеты таймеров. Шифруется вашей парольной фразой. Подходит для приватных копий и переезда на другой телефон."
                     ),
                     listOf(
                         "Локальная папка",
-                        "Зашифрованная копия в выбранной папке на устройстве",
-                        "Шифруется вашей парольной фразой",
-                        "Регулярные офлайн-копии без облачных аккаунтов"
+                        "Зашифрованная копия в выбранной папке на устройстве. Шифруется вашей парольной фразой. Подходит для регулярных офлайн-копий без облачных аккаунтов."
                     )
                 ),
-                caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы."
+                caption = "Оба способа шифруют данные вашей парольной фразой."
             ),
             callout = PharosGuideCallout(
                 title = "Забытую парольную фразу нельзя восстановить",
@@ -409,7 +401,7 @@ private fun backupAndPrivacySectionRu() = PharosGuideSection(
             body = "Офлайн-версия полностью лишена доступа к сети и отключает проверку обновлений и облачную синхронизацию. " +
                 "Будильники, таймеры, секундомер, мировое время, архивы .phvault и локальная папка одинаково работают в обеих версиях. " +
                 "В PharosClock нет аналитики, рекламы, трекеров и скрытого сбора данных. " +
-                "В «Настройки» -> «Приватность и данные» -> «Журнал сети» можно проверить исходящие запросы (например, проверку релизов в стандартной версии). " +
+                "В «Настройки» → «Приватность и данные» → «Журнал сети» можно проверить исходящие запросы (например, проверку релизов в стандартной версии). " +
                 "Пароли, ключи и названия будильников в журнал не попадают.",
             keywords = listOf(
                 "офлайн", "стандартная", "версия", "сеть", "интернет", "обновления",

@@ -61,14 +61,15 @@ private const val MAX_STOPWATCH_MILLIS = ((99L * 60L + 59L) * 60L + 59L) * 1_000
 private const val MAX_STOPWATCH_LAPS = 500
 private const val MAX_LAPS_JSON_LENGTH = 64_000
 private const val TIMER_TICK_INTERVAL_MS = 100L
-private const val STOPWATCH_TICK_INTERVAL_MS = 30L
+private const val STOPWATCH_TICK_INTERVAL_MS = 40L
+private const val STOPWATCH_CENTISECOND_MS = 10L
 private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
 private const val TIMER_PRESET_UID_PREFIX = "tp-"
 private const val TIMER_PRESET_UID_SUFFIX = "@pharos.local"
 
 private const val MAX_USER_MESSAGE_LENGTH = 240
 private val LAP_JSON_ENTRY_REGEX = Regex(
-    """\{\s*"n"\s*:\s*(\d+)\s*,\s*"l"\s*:\s*(\d+)\s*,\s*"t"\s*:\s*(\d+)\s*}"""
+    """\{\s*"n"\s*:\s*(\d+)\s*,\s*"l"\s*:\s*(\d+)\s*,\s*"t"\s*:\s*(\d+)\s*\}"""
 )
 private val TECHNICAL_JARGON_REGEX = Regex(
     """(объектов:|снимок|в этой сборке|in this build|/data/|/storage/|content://|\b(OAuth|SAF|E2EE|HLC|PBKDF2|PHAR02|PHCLK\d*|PHRK01|ATEL01|AES|GCM|SHA-256|KDF|UTF-8|WebDAV|SQLite|Exception|Throwable|IOException|IllegalArgument|SecurityException)\b)""",
@@ -736,7 +737,10 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     persistStopwatchSnapshot(System.currentTimeMillis())
                     break
                 }
-                _stopwatchTickMillis.value = elapsed
+                val centisecond = elapsed / STOPWATCH_CENTISECOND_MS
+                if (centisecond != _stopwatchTickMillis.value / STOPWATCH_CENTISECOND_MS) {
+                    _stopwatchTickMillis.value = elapsed
+                }
             }
             stopwatchTickerJob = null
         }

@@ -348,8 +348,8 @@ private fun PrivacyAndDataSection(
     val syncSubtitle = if (isOfflineFlavor) {
         settingsText(
             isRu,
-            "Локальная папка на устройстве (облако отключено в офлайн-версии)",
-            "Local folder on this device (cloud disabled in Offline edition)"
+            "Локальная папка (облако отключено в офлайн-версии)",
+            "Local folder only (cloud off in Offline edition)"
         )
     } else {
         settingsText(
@@ -378,7 +378,7 @@ private fun PrivacyAndDataSection(
             title = settingsText(isRu, "Журнал сети", "Network log"),
             subtitle = settingsText(
                 isRu,
-                "Без телеметрии. Проверка исходящих запросов локально.",
+                "Без телеметрии. Локальная проверка запросов.",
                 "Zero telemetry. Review outbound requests locally."
             ),
             trailing = { RowChevronIcon() },
@@ -417,7 +417,7 @@ private fun ProjectAndSupportSection(
             title = settingsText(isRu, "Справка и руководство", "Help & guide"),
             subtitle = settingsText(
                 isRu,
-                "Будильники, таймеры, секундомер, мировое время и приватность",
+                "Будильники, таймеры, секундомер и приватность",
                 "Alarms, timers, stopwatch, world clock, and privacy"
             ),
             trailing = { RowChevronIcon() },

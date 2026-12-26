@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -64,7 +65,6 @@ private const val MILLIS_PER_CENTISECOND = 10L
 private const val CENTISECONDS_PER_SECOND = 100L
 private const val SECONDS_PER_MINUTE = 60L
 private const val MINUTES_PER_HOUR = 60L
-private const val MILLIS_PER_SECOND = 1000L
 private const val LAP_COOLDOWN_MS = 250L
 private const val RESET_COOLDOWN_MS = 500L
 private const val TOGGLE_COOLDOWN_MS = 300L
@@ -86,6 +86,28 @@ private val CopyIconSize = 20.dp
 private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
 private val LapsSurfaceShape = RoundedCornerShape(PharosCornerRadius.surface)
 private val LapHighlightAlpha = 0.12f
+private const val CURRENT_LAP_PLACEHOLDER = "%1\$s"
+
+private val StopwatchReadoutNormalStyle = PharosTextStyles.tabularNumberLarge.copy(
+    fontSize = 44.sp,
+    lineHeight = 52.sp,
+    fontWeight = FontWeight.Bold,
+    fontFeatureSettings = TABULAR_NUMBERS
+)
+private val StopwatchReadoutLargeStyle = PharosTextStyles.tabularNumberLarge.copy(
+    fontSize = 32.sp,
+    lineHeight = 38.sp,
+    fontWeight = FontWeight.Bold,
+    fontFeatureSettings = TABULAR_NUMBERS
+)
+private val LapNumberHighlightStyle = PharosTextStyles.tabularNumberBody.copy(
+    fontWeight = FontWeight.SemiBold,
+    fontFeatureSettings = TABULAR_NUMBERS
+)
+private val LapSplitStyle = PharosTextStyles.tabularNumberBody.copy(
+    fontWeight = FontWeight.Medium,
+    fontFeatureSettings = TABULAR_NUMBERS
+)
 
 @Composable
 fun StopwatchScreen(
@@ -98,10 +120,9 @@ fun StopwatchScreen(
     onCopiedMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val haptics = rememberPharosHaptics()
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val safeElapsed = elapsedMillis.coerceAtLeast(0L)
+    val hasElapsed = safeElapsed > 0L
     val lastActionAtMs = remember { HashMap<String, Long>() }
     val canRunAction: (String, Long) -> Boolean = remember {
         { actionKey, cooldownMs ->
@@ -143,12 +164,6 @@ fun StopwatchScreen(
         }
     }
     val orderedLaps = lapStats.orderedLaps
-    val fastestMillis = lapStats.fastestMillis
-    val slowestMillis = lapStats.slowestMillis
-    val currentLapMillis = (safeElapsed - lapStats.lastTotalMillis).coerceAtLeast(0L)
-
-    val clipboardLabel = stringResource(R.string.clock_stopwatch_clipboard_label)
-    val copiedMessage = stringResource(R.string.clock_stopwatch_laps_copied)
 
     Column(
         modifier = modifier
@@ -158,36 +173,16 @@ fun StopwatchScreen(
     ) {
         Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xxl))
 
-        Text(
-            text = formatStopwatchCentiseconds(safeElapsed),
-            style = PharosTextStyles.tabularNumberLarge.copy(
-                fontSize = if (isLargeFontScale) 32.sp else 44.sp,
-                lineHeight = if (isLargeFontScale) 38.sp else 52.sp,
-                fontWeight = FontWeight.Bold,
-                fontFeatureSettings = TABULAR_NUMBERS
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
+        StopwatchReadout(
+            elapsedMillis = safeElapsed,
+            isLargeFontScale = isLargeFontScale
         )
 
-        if (laps.isNotEmpty()) {
+        if (orderedLaps.isNotEmpty()) {
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
-            Text(
-                text = stringResource(
-                    R.string.clock_stopwatch_current_lap,
-                    formatStopwatchCentiseconds(currentLapMillis)
-                ),
-                style = PharosTextStyles.tabularNumberBody.copy(
-                    fontFeatureSettings = TABULAR_NUMBERS
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+            CurrentLapReadout(
+                elapsedMillis = safeElapsed,
+                lastTotalMillis = lapStats.lastTotalMillis
             )
         } else {
             Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.sm else PharosSpacing.lg))
@@ -195,196 +190,347 @@ fun StopwatchScreen(
 
         Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl))
 
-        val secondaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-            if (!isRunning && safeElapsed > 0L) {
-                FilledTonalButton(
-                    onClick = {
-                        if (canRunAction("reset", RESET_COOLDOWN_MS)) {
-                            onReset()
-                        }
-                    },
-                    shape = PillShape,
-                    contentPadding = PaddingValues(horizontal = PharosSpacing.md),
-                    modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Replay,
-                        contentDescription = null,
-                        modifier = Modifier.size(ControlIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = stringResource(R.string.clock_stopwatch_action_reset),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = {
-                        if (canRunAction("lap", LAP_COOLDOWN_MS)) {
-                            onLap()
-                        }
-                    },
-                    enabled = isRunning,
-                    shape = PillShape,
-                    contentPadding = PaddingValues(horizontal = PharosSpacing.md),
-                    modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Flag,
-                        contentDescription = null,
-                        modifier = Modifier.size(ControlIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = stringResource(R.string.clock_stopwatch_action_lap),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        val primaryActionButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-            Button(
-                onClick = {
-                    if (canRunAction("toggle", TOGGLE_COOLDOWN_MS)) {
-                        onToggleStartPause()
-                    }
-                },
-                shape = PillShape,
-                contentPadding = PaddingValues(horizontal = PharosSpacing.md),
-                modifier = buttonModifier.defaultMinSize(minHeight = ControlPillHeight)
-            ) {
-                Icon(
-                    imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(ControlIconSize)
-                )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                Text(
-                    text = when {
-                        isRunning -> stringResource(R.string.clock_stopwatch_action_pause)
-                        safeElapsed > 0L -> stringResource(R.string.clock_stopwatch_action_resume)
-                        else -> stringResource(R.string.clock_stopwatch_action_start)
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        if (isLargeFontScale) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                primaryActionButton(Modifier.fillMaxWidth())
-                secondaryActionButton(Modifier.fillMaxWidth())
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                secondaryActionButton(Modifier.weight(1f))
-                primaryActionButton(Modifier.weight(1f))
-            }
-        }
+        StopwatchControls(
+            isRunning = isRunning,
+            hasElapsed = hasElapsed,
+            isLargeFontScale = isLargeFontScale,
+            canRunAction = canRunAction,
+            onToggleStartPause = onToggleStartPause,
+            onReset = onReset,
+            onLap = onLap
+        )
 
         if (orderedLaps.isNotEmpty()) {
             Spacer(modifier = Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                    .padding(start = PharosSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.clock_stopwatch_laps_title),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { heading() }
-                )
-                IconButton(
-                    onClick = {
-                        if (canRunAction("copy", COPY_COOLDOWN_MS)) {
-                            val exported = formatLapsForClipboard(orderedLaps.asReversed())
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, exported))
-                            haptics.confirm()
-                            onCopiedMessage(copiedMessage)
-                        }
-                    },
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = stringResource(R.string.clock_stopwatch_copy_laps_cd),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(CopyIconSize)
-                    )
-                }
-            }
-
-            val border = if (!PharosTheme.colors.isDark) {
-                BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
-            } else {
-                null
-            }
-
-            Surface(
+            StopwatchLapsSection(
+                orderedLaps = orderedLaps,
+                fastestMillis = lapStats.fastestMillis,
+                slowestMillis = lapStats.slowestMillis,
+                canRunAction = canRunAction,
+                onCopiedMessage = onCopiedMessage,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(bottom = PharosSpacing.md),
-                shape = LapsSurfaceShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = border,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp
+            )
+        }
+    }
+}
+
+@Composable
+private fun StopwatchReadout(
+    elapsedMillis: Long,
+    isLargeFontScale: Boolean
+) {
+    val centiseconds = elapsedMillis / MILLIS_PER_CENTISECOND
+    val formatted = remember(centiseconds) { formatStopwatchFromCentiseconds(centiseconds) }
+    Text(
+        text = formatted,
+        style = if (isLargeFontScale) StopwatchReadoutLargeStyle else StopwatchReadoutNormalStyle,
+        color = MaterialTheme.colorScheme.onBackground,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer()
+    )
+}
+
+@Composable
+private fun CurrentLapReadout(
+    elapsedMillis: Long,
+    lastTotalMillis: Long
+) {
+    val template = stringResource(R.string.clock_stopwatch_current_lap)
+    val templateParts = remember(template) {
+        val placeholderIndex = template.indexOf(CURRENT_LAP_PLACEHOLDER)
+        if (placeholderIndex >= 0) {
+            template.substring(0, placeholderIndex) to
+                template.substring(placeholderIndex + CURRENT_LAP_PLACEHOLDER.length)
+        } else {
+            null
+        }
+    }
+    val currentLapCentiseconds = (elapsedMillis - lastTotalMillis).coerceAtLeast(0L) / MILLIS_PER_CENTISECOND
+    val formatted = remember(currentLapCentiseconds, template, templateParts) {
+        val duration = formatStopwatchFromCentiseconds(currentLapCentiseconds)
+        if (templateParts != null) {
+            buildString(templateParts.first.length + duration.length + templateParts.second.length) {
+                append(templateParts.first)
+                append(duration)
+                append(templateParts.second)
+            }
+        } else {
+            String.format(Locale.getDefault(), template, duration)
+        }
+    }
+    Text(
+        text = formatted,
+        style = PharosTextStyles.tabularNumberBody,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer()
+    )
+}
+
+@Composable
+private fun StopwatchControls(
+    isRunning: Boolean,
+    hasElapsed: Boolean,
+    isLargeFontScale: Boolean,
+    canRunAction: (String, Long) -> Boolean,
+    onToggleStartPause: () -> Unit,
+    onReset: () -> Unit,
+    onLap: () -> Unit
+) {
+    if (isLargeFontScale) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            PrimaryActionButton(
+                isRunning = isRunning,
+                hasElapsed = hasElapsed,
+                canRunAction = canRunAction,
+                onToggleStartPause = onToggleStartPause,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SecondaryActionButton(
+                isRunning = isRunning,
+                hasElapsed = hasElapsed,
+                canRunAction = canRunAction,
+                onReset = onReset,
+                onLap = onLap,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SecondaryActionButton(
+                isRunning = isRunning,
+                hasElapsed = hasElapsed,
+                canRunAction = canRunAction,
+                onReset = onReset,
+                onLap = onLap,
+                modifier = Modifier.weight(1f)
+            )
+            PrimaryActionButton(
+                isRunning = isRunning,
+                hasElapsed = hasElapsed,
+                canRunAction = canRunAction,
+                onToggleStartPause = onToggleStartPause,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecondaryActionButton(
+    isRunning: Boolean,
+    hasElapsed: Boolean,
+    canRunAction: (String, Long) -> Boolean,
+    onReset: () -> Unit,
+    onLap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!isRunning && hasElapsed) {
+        FilledTonalButton(
+            onClick = {
+                if (canRunAction("reset", RESET_COOLDOWN_MS)) {
+                    onReset()
+                }
+            },
+            shape = PillShape,
+            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+            modifier = modifier.defaultMinSize(minHeight = ControlPillHeight)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Replay,
+                contentDescription = null,
+                modifier = Modifier.size(ControlIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = stringResource(R.string.clock_stopwatch_action_reset),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        FilledTonalButton(
+            onClick = {
+                if (canRunAction("lap", LAP_COOLDOWN_MS)) {
+                    onLap()
+                }
+            },
+            enabled = isRunning,
+            shape = PillShape,
+            contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+            modifier = modifier.defaultMinSize(minHeight = ControlPillHeight)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Flag,
+                contentDescription = null,
+                modifier = Modifier.size(ControlIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = stringResource(R.string.clock_stopwatch_action_lap),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrimaryActionButton(
+    isRunning: Boolean,
+    hasElapsed: Boolean,
+    canRunAction: (String, Long) -> Boolean,
+    onToggleStartPause: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = {
+            if (canRunAction("toggle", TOGGLE_COOLDOWN_MS)) {
+                onToggleStartPause()
+            }
+        },
+        shape = PillShape,
+        contentPadding = PaddingValues(horizontal = PharosSpacing.md),
+        modifier = modifier.defaultMinSize(minHeight = ControlPillHeight)
+    ) {
+        Icon(
+            imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = null,
+            modifier = Modifier.size(ControlIconSize)
+        )
+        Spacer(modifier = Modifier.width(PharosSpacing.xs))
+        Text(
+            text = when {
+                isRunning -> stringResource(R.string.clock_stopwatch_action_pause)
+                hasElapsed -> stringResource(R.string.clock_stopwatch_action_resume)
+                else -> stringResource(R.string.clock_stopwatch_action_start)
+            },
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun StopwatchLapsSection(
+    orderedLaps: List<StopwatchLap>,
+    fastestMillis: Long?,
+    slowestMillis: Long?,
+    canRunAction: (String, Long) -> Boolean,
+    onCopiedMessage: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptics = rememberPharosHaptics()
+    val clipboardLabel = stringResource(R.string.clock_stopwatch_clipboard_label)
+    val copiedMessage = stringResource(R.string.clock_stopwatch_laps_copied)
+    val isDark = PharosTheme.colors.isDark
+    val hairlineColor = PharosTheme.colors.hairline
+    val border = remember(isDark, hairlineColor) {
+        if (!isDark) BorderStroke(HairlineWidth, hairlineColor) else null
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .padding(start = PharosSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.clock_stopwatch_laps_title),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() }
+            )
+            IconButton(
+                onClick = {
+                    if (canRunAction("copy", COPY_COOLDOWN_MS)) {
+                        val exported = formatLapsForClipboard(orderedLaps.asReversed())
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, exported))
+                        haptics.confirm()
+                        onCopiedMessage(copiedMessage)
+                    }
+                },
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    LapsHeaderRow()
-                    PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(
-                            items = orderedLaps,
-                            key = { _, lap -> lap.number },
-                            contentType = { _, _ -> "stopwatch_lap" }
-                        ) { index, lap ->
-                            val isFastest = fastestMillis != null && lap.lapMillis == fastestMillis
-                            val isSlowest = slowestMillis != null && lap.lapMillis == slowestMillis
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = stringResource(R.string.clock_stopwatch_copy_laps_cd),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(CopyIconSize)
+                )
+            }
+        }
 
-                            LapRow(
-                                lap = lap,
-                                isFastest = isFastest,
-                                isSlowest = isSlowest
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(bottom = PharosSpacing.md),
+            shape = LapsSurfaceShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                LapsHeaderRow()
+                PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(
+                        items = orderedLaps,
+                        key = { _, lap -> lap.number },
+                        contentType = { _, _ -> "stopwatch_lap" }
+                    ) { index, lap ->
+                        val isFastest = fastestMillis != null && lap.lapMillis == fastestMillis
+                        val isSlowest = slowestMillis != null && lap.lapMillis == slowestMillis
+
+                        LapRow(
+                            lap = lap,
+                            isFastest = isFastest,
+                            isSlowest = isSlowest
+                        )
+
+                        if (index < orderedLaps.lastIndex) {
+                            PharosInsetDivider(
+                                startIndent = PharosSpacing.md,
+                                endIndent = PharosSpacing.md
                             )
-
-                            if (index < orderedLaps.lastIndex) {
-                                PharosInsetDivider(
-                                    startIndent = PharosSpacing.md,
-                                    endIndent = PharosSpacing.md
-                                )
-                            }
                         }
                     }
                 }
@@ -437,14 +583,18 @@ private fun LapRow(
     isFastest: Boolean,
     isSlowest: Boolean
 ) {
-    val backgroundColor = when {
-        isFastest -> PharosTheme.colors.success.copy(alpha = LapHighlightAlpha)
-        isSlowest -> PharosTheme.colors.danger.copy(alpha = LapHighlightAlpha)
-        else -> Color.Transparent
+    val successColor = PharosTheme.colors.success
+    val dangerColor = PharosTheme.colors.danger
+    val backgroundColor = remember(isFastest, isSlowest, successColor, dangerColor) {
+        when {
+            isFastest -> successColor.copy(alpha = LapHighlightAlpha)
+            isSlowest -> dangerColor.copy(alpha = LapHighlightAlpha)
+            else -> Color.Transparent
+        }
     }
     val accentColor = when {
-        isFastest -> PharosTheme.colors.success
-        isSlowest -> PharosTheme.colors.danger
+        isFastest -> successColor
+        isSlowest -> dangerColor
         else -> MaterialTheme.colorScheme.onSurface
     }
     val tagText = when {
@@ -471,10 +621,7 @@ private fun LapRow(
         ) {
             Text(
                 text = stringResource(R.string.clock_stopwatch_lap_number, lap.number),
-                style = PharosTextStyles.tabularNumberBody.copy(
-                    fontWeight = if (isFastest || isSlowest) FontWeight.SemiBold else FontWeight.Normal,
-                    fontFeatureSettings = TABULAR_NUMBERS
-                ),
+                style = if (isFastest || isSlowest) LapNumberHighlightStyle else PharosTextStyles.tabularNumberBody,
                 color = accentColor,
                 maxLines = 1,
                 softWrap = false,
@@ -493,10 +640,7 @@ private fun LapRow(
 
         Text(
             text = splitText,
-            style = PharosTextStyles.tabularNumberBody.copy(
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = TABULAR_NUMBERS
-            ),
+            style = LapSplitStyle,
             color = accentColor,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -507,9 +651,7 @@ private fun LapRow(
 
         Text(
             text = totalText,
-            style = PharosTextStyles.tabularNumberBody.copy(
-                fontFeatureSettings = TABULAR_NUMBERS
-            ),
+            style = PharosTextStyles.tabularNumberBody,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -520,11 +662,13 @@ private fun LapRow(
     }
 }
 
-private fun formatStopwatchCentiseconds(millis: Long): String {
-    val safeMillis = millis.coerceAtLeast(0L)
-    val totalCentiseconds = safeMillis / MILLIS_PER_CENTISECOND
-    val centiseconds = (totalCentiseconds % CENTISECONDS_PER_SECOND).toInt()
-    val totalSeconds = safeMillis / MILLIS_PER_SECOND
+private fun formatStopwatchCentiseconds(millis: Long): String =
+    formatStopwatchFromCentiseconds(millis.coerceAtLeast(0L) / MILLIS_PER_CENTISECOND)
+
+private fun formatStopwatchFromCentiseconds(totalCentiseconds: Long): String {
+    val safeCentiseconds = totalCentiseconds.coerceAtLeast(0L)
+    val centiseconds = (safeCentiseconds % CENTISECONDS_PER_SECOND).toInt()
+    val totalSeconds = safeCentiseconds / CENTISECONDS_PER_SECOND
     val seconds = (totalSeconds % SECONDS_PER_MINUTE).toInt()
     val totalMinutes = totalSeconds / SECONDS_PER_MINUTE
     val minutes = (totalMinutes % MINUTES_PER_HOUR).toInt()
