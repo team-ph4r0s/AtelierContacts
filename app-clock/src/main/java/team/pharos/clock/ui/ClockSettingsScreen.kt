@@ -198,10 +198,7 @@ fun ClockSettingsScreen(
                 onOpenAuditLog()
             },
             screenProtectionEnabled = screenProtectionEnabled,
-            onScreenProtectionChange = { enabled ->
-                haptics.tick()
-                onScreenProtectionChange(enabled)
-            }
+            onScreenProtectionChange = onScreenProtectionChange
         )
 
         PharosUpdatesSettingsSection(

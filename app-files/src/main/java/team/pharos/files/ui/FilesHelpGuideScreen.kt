@@ -59,8 +59,8 @@ private fun buildRussianFilesGuideSections(): List<PharosGuideSection> = listOf(
 
 private fun workspaceAndFoldersSectionEn() = PharosGuideSection(
     id = "workspace_folders",
-    title = "Local workspace & linked folders",
-    summary = "Multi-tab browsing, sorting, hidden files, and why broad all-files permission is never requested",
+    title = "Workspace",
+    summary = "Local workspace & linked folders: multi-tab browsing, sorting, hidden files, and why all-files permission is never requested",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -95,8 +95,8 @@ private fun workspaceAndFoldersSectionEn() = PharosGuideSection(
 
 private fun workspaceAndFoldersSectionRu() = PharosGuideSection(
     id = "workspace_folders",
-    title = "Локальная рабочая область и внешние папки",
-    summary = "Вкладки папок, сортировка, скрытые файлы и почему не запрашивается доступ ко всем файлам",
+    title = "Папки",
+    summary = "Локальная рабочая область и внешние папки: вкладки, сортировка, скрытые файлы и без доступа ко всем файлам",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -131,8 +131,8 @@ private fun workspaceAndFoldersSectionRu() = PharosGuideSection(
 
 private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
     id = "vaults_archives",
-    title = "Encrypted vaults (.phvault) & archives",
-    summary = "Create, inspect, and extract .phvault, ZIP, and TAR archives with streaming safety",
+    title = "Vaults",
+    summary = "Create, inspect, and extract encrypted .phvault vaults, ZIP, and TAR archives with streaming safety",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -146,13 +146,12 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
                 "encrypted", "passphrase", "extract", "inspect", "compress", "backup"
             ),
             table = PharosGuideTable(
-                headers = listOf("Format", "Encrypted", "Inspect contents", "Best for"),
+                headers = listOf("Format", "Encrypted", "Best for"),
                 rows = listOf(
-                    listOf(".phvault", "Yes (your passphrase)", "Yes, after unlocking", "Private backups and sensitive transfers"),
-                    listOf("ZIP", "No", "Yes", "Everyday sharing across phones and PCs"),
-                    listOf("TAR", "No", "Yes", "Preserving folder structure without compression")
-                ),
-                caption = "Scroll horizontally to see every column."
+                    listOf(".phvault", "Yes (passphrase)", "Private backups; inspect after unlock"),
+                    listOf("ZIP", "No", "Everyday sharing; inspect anytime"),
+                    listOf("TAR", "No", "Folder structure, no compression; inspect anytime")
+                )
             )
         ),
         PharosGuideItem(
@@ -175,8 +174,8 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
 
 private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
     id = "vaults_archives",
-    title = "Зашифрованные хранилища (.phvault) и архивы",
-    summary = "Создание, просмотр и распаковка .phvault, ZIP и TAR с безопасной потоковой обработкой",
+    title = "Хранилища",
+    summary = "Создание, просмотр и распаковка зашифрованных .phvault, архивов ZIP и TAR с потоковой безопасностью",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -190,13 +189,12 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
                 "зашифрованный", "пароль", "парольная фраза", "распаковка", "просмотр", "копия"
             ),
             table = PharosGuideTable(
-                headers = listOf("Формат", "Шифрование", "Просмотр содержимого", "Для чего подходит"),
+                headers = listOf("Формат", "Шифрование", "Для чего подходит"),
                 rows = listOf(
-                    listOf(".phvault", "Да (ваша парольная фраза)", "Да, после ввода пароля", "Приватные копии и передача личных файлов"),
-                    listOf("ZIP", "Нет", "Да", "Повседневный обмен между телефоном и ПК"),
-                    listOf("TAR", "Нет", "Да", "Сохранение структуры папок без сжатия")
-                ),
-                caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы."
+                    listOf(".phvault", "Да (пароль)", "Приватные копии; просмотр после открытия"),
+                    listOf("ZIP", "Нет", "Обмен между устройствами; просмотр всегда"),
+                    listOf("TAR", "Нет", "Структура папок без сжатия; просмотр всегда")
+                )
             )
         ),
         PharosGuideItem(
@@ -219,8 +217,8 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
 
 private fun checksumsSectionEn() = PharosGuideSection(
     id = "checksums_verification",
-    title = "Checksums & file verification",
-    summary = "Compute SHA-256 and SHA-512 fingerprints locally to confirm file integrity",
+    title = "Checksums",
+    summary = "File verification: compute SHA-256 and SHA-512 fingerprints locally to confirm integrity",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -231,7 +229,7 @@ private fun checksumsSectionEn() = PharosGuideSection(
                 "Even a single changed byte produces a completely different fingerprint.",
             keywords = listOf(
                 "checksum", "hash", "sha-256", "sha256", "sha-512", "sha512",
-                "verify", "integrity", "corrupted", "tampered", "copy"
+                "verify", "verification", "integrity", "corrupted", "tampered", "copy"
             ),
             callout = PharosGuideCallout(
                 title = "Tip for large transfers",
@@ -244,8 +242,8 @@ private fun checksumsSectionEn() = PharosGuideSection(
 
 private fun checksumsSectionRu() = PharosGuideSection(
     id = "checksums_verification",
-    title = "Контрольные суммы и проверка файлов",
-    summary = "Локальный расчёт SHA-256 и SHA-512 для подтверждения целостности данных",
+    title = "Контрольные суммы",
+    summary = "Проверка файлов: локальный расчёт SHA-256 и SHA-512 для подтверждения целостности данных",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -269,8 +267,8 @@ private fun checksumsSectionRu() = PharosGuideSection(
 
 private fun remoteStorageSecuritySectionEn() = PharosGuideSection(
     id = "remote_storage_security",
-    title = "Remote storage security comparison",
-    summary = "SFTP, FTPS, WebDAV HTTPS, SMB 2/3, and why plain FTP is disabled by default (standard edition only)",
+    title = "Remote",
+    summary = "Remote storage security comparison: SFTP, FTPS, WebDAV HTTPS, SMB 2/3, and why plain FTP is disabled by default (standard edition only)",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -285,15 +283,15 @@ private fun remoteStorageSecuritySectionEn() = PharosGuideSection(
                 "standard", "offline", "comparison", "security", "server", "nas"
             ),
             table = PharosGuideTable(
-                headers = listOf("Protocol", "Transport encryption", "Authentication & verification", "Default status"),
+                headers = listOf("Protocol", "Encryption & auth", "Default"),
                 rows = listOf(
-                    listOf("SFTP", "Encrypted (SSH)", "SSH key or password + TOFU host-key pinning", "Recommended"),
-                    listOf("FTPS (Explicit / Implicit)", "Encrypted (TLS)", "Password + TLS certificate verification", "Enabled"),
-                    listOf("WebDAV HTTPS", "Encrypted (TLS)", "Password + TLS certificate verification", "Enabled"),
-                    listOf("SMB 2/3", "Signing + encryption", "Account credentials with SMB signing/encryption", "Enabled"),
-                    listOf("Plain FTP", "Unencrypted (cleartext)", "Password and files travel unencrypted", "Disabled by default")
+                    listOf("SFTP", "SSH; key or password + TOFU pin", "Recommended"),
+                    listOf("FTPS", "Explicit/Implicit TLS; password + cert check", "Enabled"),
+                    listOf("WebDAV HTTPS", "TLS; password + cert check", "Enabled"),
+                    listOf("SMB 2/3", "Signing + encryption; account login", "Enabled"),
+                    listOf("Plain FTP", "Unencrypted (cleartext)", "Disabled")
                 ),
-                caption = "Scroll horizontally to see every column. Plain FTP requires explicit opt-in."
+                caption = "Plain FTP requires explicit opt-in."
             ),
             callout = PharosGuideCallout(
                 title = "Plain FTP warning",
@@ -306,8 +304,8 @@ private fun remoteStorageSecuritySectionEn() = PharosGuideSection(
 
 private fun remoteStorageSecuritySectionRu() = PharosGuideSection(
     id = "remote_storage_security",
-    title = "Сравнение безопасности удалённых хранилищ",
-    summary = "SFTP, FTPS, WebDAV HTTPS, SMB 2/3 и почему обычный FTP отключён по умолчанию (только версия standard)",
+    title = "Удалённые",
+    summary = "Сравнение безопасности удалённых хранилищ: SFTP, FTPS, WebDAV HTTPS, SMB 2/3 и обычный FTP (только версия standard)",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -322,15 +320,15 @@ private fun remoteStorageSecuritySectionRu() = PharosGuideSection(
                 "standard", "offline", "сравнение", "безопасность", "сервер", "nas"
             ),
             table = PharosGuideTable(
-                headers = listOf("Протокол", "Шифрование канала", "Вход и проверка сервера", "По умолчанию"),
+                headers = listOf("Протокол", "Шифрование и вход", "По умолчанию"),
                 rows = listOf(
-                    listOf("SFTP", "Шифруется (SSH)", "SSH-ключ или пароль + TOFU-фиксация ключа", "Рекомендуется"),
-                    listOf("FTPS (Explicit / Implicit)", "Шифруется (TLS)", "Пароль + проверка TLS-сертификата", "Включён"),
-                    listOf("WebDAV HTTPS", "Шифруется (TLS)", "Пароль + проверка TLS-сертификата", "Включён"),
-                    listOf("SMB 2/3", "Подпись + шифрование", "Учётные данные с подписью и шифрованием SMB", "Включён"),
-                    listOf("Обычный FTP", "Без шифрования", "Пароль и файлы передаются открытым текстом", "Отключён")
+                    listOf("SFTP", "SSH; ключ/пароль + TOFU-пин", "Рекомендуется"),
+                    listOf("FTPS", "Explicit/Implicit TLS; пароль + сертификат", "Включён"),
+                    listOf("WebDAV HTTPS", "TLS; пароль + сертификат", "Включён"),
+                    listOf("SMB 2/3", "Подпись + шифрование; учётная запись", "Включён"),
+                    listOf("Обычный FTP", "Без шифрования (открытый текст)", "Отключён")
                 ),
-                caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы. Обычный FTP требует явного включения."
+                caption = "Обычный FTP требует явного включения."
             ),
             callout = PharosGuideCallout(
                 title = "Предупреждение об обычном FTP",
@@ -343,8 +341,8 @@ private fun remoteStorageSecuritySectionRu() = PharosGuideSection(
 
 private fun sshKeysAndTofuSectionEn() = PharosGuideSection(
     id = "ssh_keys_tofu",
-    title = "SSH keys & TOFU host-key guide",
-    summary = "Ed25519 vs RSA-4096, public-only (.pub) export, and handling host-key mismatch warnings",
+    title = "SSH keys",
+    summary = "TOFU host-key guide: Ed25519 vs RSA-4096, public-only (.pub) export, and handling mismatch warnings",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -358,10 +356,10 @@ private fun sshKeysAndTofuSectionEn() = PharosGuideSection(
                 "private key", "authorized_keys", "export", "sftp"
             ),
             table = PharosGuideTable(
-                headers = listOf("Key type", "Speed & size", "Compatibility", "Recommendation"),
+                headers = listOf("Key type", "Characteristics", "Recommendation"),
                 rows = listOf(
-                    listOf("Ed25519", "Compact and very fast", "Modern OpenSSH & NAS servers", "Default choice"),
-                    listOf("RSA-4096", "Larger key, slower signing", "Older SSH servers lacking Ed25519", "Use only for legacy servers")
+                    listOf("Ed25519", "Compact, very fast; modern OpenSSH & NAS", "Default choice"),
+                    listOf("RSA-4096", "Larger, slower; older SSH servers without Ed25519", "Legacy servers only")
                 )
             )
         ),
@@ -386,8 +384,8 @@ private fun sshKeysAndTofuSectionEn() = PharosGuideSection(
 
 private fun sshKeysAndTofuSectionRu() = PharosGuideSection(
     id = "ssh_keys_tofu",
-    title = "SSH-ключи и проверка TOFU",
-    summary = "Ed25519 и RSA-4096, экспорт только .pub и что делать при предупреждении о смене ключа сервера",
+    title = "SSH-ключи",
+    summary = "Проверка TOFU: Ed25519 и RSA-4096, экспорт только .pub и действия при смене ключа сервера",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -401,10 +399,10 @@ private fun sshKeysAndTofuSectionRu() = PharosGuideSection(
                 "закрытый ключ", "authorized_keys", "экспорт", "sftp"
             ),
             table = PharosGuideTable(
-                headers = listOf("Тип ключа", "Размер и скорость", "Совместимость", "Рекомендация"),
+                headers = listOf("Тип ключа", "Особенности", "Рекомендация"),
                 rows = listOf(
-                    listOf("Ed25519", "Компактный и очень быстрый", "Современные серверы OpenSSH и NAS", "Выбор по умолчанию"),
-                    listOf("RSA-4096", "Крупнее и медленнее", "Старые SSH-серверы без Ed25519", "Только для старых серверов")
+                    listOf("Ed25519", "Компактный, быстрый; современные OpenSSH и NAS", "По умолчанию"),
+                    listOf("RSA-4096", "Крупнее, медленнее; старые серверы без Ed25519", "Только для старых")
                 )
             )
         ),
@@ -429,8 +427,8 @@ private fun sshKeysAndTofuSectionRu() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy, editions & Network log",
-    summary = "Offline vs standard editions, zero telemetry, and local outbound request logging",
+    title = "Privacy",
+    summary = "Privacy, offline vs standard editions, zero telemetry, and local Network log",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -448,7 +446,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
             id = "network_log_and_no_telemetry",
             title = "Zero telemetry & Network log",
             body = "PharosFiles contains zero analytics, zero ads, zero trackers, and zero background profiling. " +
-                "Open Settings -> Privacy & data -> Network log to inspect outbound requests made by the app (such as release checks in the standard edition). " +
+                "Open Settings → Privacy & data → Network log to inspect outbound requests made by the app (such as release checks in the standard edition). " +
                 "Passphrases, SSH keys, file contents, and credentials are never recorded in the log.",
             keywords = listOf(
                 "telemetry", "analytics", "ads", "trackers", "zero telemetry",
@@ -460,8 +458,8 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Приватность, версии и журнал сети",
-    summary = "Офлайн- и стандартная версии, отсутствие телеметрии и локальный журнал исходящих запросов",
+    title = "Приватность",
+    summary = "Приватность, офлайн- и стандартная версии, отсутствие телеметрии и локальный журнал сети",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -479,7 +477,7 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "network_log_and_no_telemetry",
             title = "Без телеметрии и журнал сети",
             body = "В PharosFiles нет аналитики, рекламы, трекеров и скрытого сбора данных. " +
-                "Откройте «Настройки» -> «Приватность и данные» -> «Журнал сети», чтобы просматривать исходящие запросы приложения (например, проверку релизов в стандартной версии). " +
+                "Откройте «Настройки» → «Приватность и данные» → «Журнал сети», чтобы просматривать исходящие запросы приложения (например, проверку релизов в стандартной версии). " +
                 "Парольные фразы, SSH-ключи, содержимое файлов и учётные данные в журнал не попадают.",
             keywords = listOf(
                 "телеметрия", "аналитика", "реклама", "трекеры", "без телеметрии",

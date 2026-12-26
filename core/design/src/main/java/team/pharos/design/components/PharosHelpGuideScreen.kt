@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -81,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -97,9 +99,11 @@ private val CardBorderWidth = 0.5.dp
 private val CalloutStripWidth = 3.dp
 private val ActionIconSize = 18.dp
 private val TableBaseColumnWidth = 148.dp
+private val TableThreeColumnMinWidth = 280.dp
 private const val EXPAND_ANIMATION_MS = 200
 private const val COPIED_FEEDBACK_DURATION_MS = 1800L
 private const val TABLE_FONT_SCALE_MAX = 1.6f
+private const val TABLE_LARGE_FONT_SCALE = 1.3f
 
 enum class PharosCalloutTone {
     NEUTRAL,
@@ -679,7 +683,9 @@ private fun PharosGuideComparisonTable(
 ) {
     if (table.headers.isEmpty() && table.rows.isEmpty()) return
 
-    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, TABLE_FONT_SCALE_MAX)
+    val rawFontScale = LocalDensity.current.fontScale
+    val fontScale = rawFontScale.coerceIn(1f, TABLE_FONT_SCALE_MAX)
+    val isLargeFontScale = rawFontScale >= TABLE_LARGE_FONT_SCALE
     val columnWidth = TableBaseColumnWidth * fontScale
     val columnCount = maxOf(
         table.headers.size,
@@ -703,65 +709,29 @@ private fun PharosGuideComparisonTable(
             shadowElevation = 0.dp,
             border = BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                Column(modifier = Modifier.width(columnWidth * columnCount)) {
-                    if (table.headers.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(PharosTheme.colors.surfaceSubtle)
-                        ) {
-                            for (column in 0 until columnCount) {
-                                Text(
-                                    text = table.headers.getOrNull(column).orEmpty(),
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .width(columnWidth)
-                                        .padding(
-                                            horizontal = PharosSpacing.sm,
-                                            vertical = PharosSpacing.xs
-                                        )
-                                )
-                            }
-                        }
-                        HorizontalDivider(
-                            thickness = CardBorderWidth,
-                            color = PharosTheme.colors.hairline
-                        )
-                    }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fitToViewport = columnCount <= 2 ||
+                    (columnCount == 3 && !isLargeFontScale && maxWidth >= TableThreeColumnMinWidth)
 
-                    table.rows.forEachIndexed { rowIndex, row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            for (column in 0 until columnCount) {
-                                Text(
-                                    text = row.getOrNull(column).orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .width(columnWidth)
-                                        .padding(
-                                            horizontal = PharosSpacing.sm,
-                                            vertical = PharosSpacing.xs
-                                        )
-                                )
-                            }
-                        }
-                        if (rowIndex < table.rows.lastIndex) {
-                            HorizontalDivider(
-                                thickness = CardBorderWidth,
-                                color = PharosTheme.colors.hairline
-                            )
-                        }
+                if (fitToViewport) {
+                    PharosGuideTableContent(
+                        table = table,
+                        columnCount = columnCount,
+                        fixedColumnWidth = null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        PharosGuideTableContent(
+                            table = table,
+                            columnCount = columnCount,
+                            fixedColumnWidth = columnWidth,
+                            modifier = Modifier.width(columnWidth * columnCount)
+                        )
                     }
                 }
             }
@@ -774,6 +744,77 @@ private fun PharosGuideComparisonTable(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = PharosSpacing.xxs)
             )
+        }
+    }
+}
+
+@Composable
+private fun PharosGuideTableContent(
+    table: PharosGuideTable,
+    columnCount: Int,
+    fixedColumnWidth: Dp?,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        if (table.headers.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(PharosTheme.colors.surfaceSubtle)
+            ) {
+                for (column in 0 until columnCount) {
+                    val cellModifier = if (fixedColumnWidth != null) {
+                        Modifier.width(fixedColumnWidth)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                    Text(
+                        text = table.headers.getOrNull(column).orEmpty(),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = cellModifier.padding(
+                            horizontal = PharosSpacing.sm,
+                            vertical = PharosSpacing.xs
+                        )
+                    )
+                }
+            }
+            HorizontalDivider(
+                thickness = CardBorderWidth,
+                color = PharosTheme.colors.hairline
+            )
+        }
+
+        table.rows.forEachIndexed { rowIndex, row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                for (column in 0 until columnCount) {
+                    val cellModifier = if (fixedColumnWidth != null) {
+                        Modifier.width(fixedColumnWidth)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                    Text(
+                        text = row.getOrNull(column).orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = cellModifier.padding(
+                            horizontal = PharosSpacing.sm,
+                            vertical = PharosSpacing.xs
+                        )
+                    )
+                }
+            }
+            if (rowIndex < table.rows.lastIndex) {
+                HorizontalDivider(
+                    thickness = CardBorderWidth,
+                    color = PharosTheme.colors.hairline
+                )
+            }
         }
     }
 }

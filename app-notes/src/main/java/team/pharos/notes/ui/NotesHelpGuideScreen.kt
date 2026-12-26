@@ -120,8 +120,8 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
 
 private fun markdownGuideSectionEn() = PharosGuideSection(
     id = "markdown_guide",
-    title = "Markdown formatting guide",
-    summary = "Headings, emphasis, lists, checklists, callouts, code, links, and tables",
+    title = "Markdown",
+    summary = "Formatting guide: headings, emphasis, lists, checklists, callouts, code, links, and tables",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -187,8 +187,8 @@ private fun markdownGuideSectionEn() = PharosGuideSection(
 
 private fun markdownGuideSectionRu() = PharosGuideSection(
     id = "markdown_guide",
-    title = "Форматирование Markdown",
-    summary = "Заголовки, стили текста, списки, задачи, врезки, код, ссылки и таблицы",
+    title = "Markdown",
+    summary = "Форматирование: заголовки, стили текста, списки, задачи, врезки, код, ссылки и таблицы",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -254,8 +254,8 @@ private fun markdownGuideSectionRu() = PharosGuideSection(
 
 private fun wikilinksAndGraphSectionEn() = PharosGuideSection(
     id = "wikilinks_graph",
-    title = "Wikilinks, backlinks & graph",
-    summary = "Connect related notes into a local knowledge network",
+    title = "Links & graph",
+    summary = "Wikilinks, backlinks, colored graph edges, and relation labels",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -264,7 +264,7 @@ private fun wikilinksAndGraphSectionEn() = PharosGuideSection(
             body = "Link to another note by writing its title inside double square brackets. " +
                 "Use a vertical bar to show custom label text while keeping the link aimed at the target note. " +
                 "Tapping a link to a title that does not exist yet creates a new note with that title.",
-            keywords = listOf("wikilink", "link", "alias", "double brackets", "connect", "notes"),
+            keywords = listOf("wikilink", "wikilinks", "link", "alias", "double brackets", "connect", "notes"),
             codeExamples = listOf(
                 PharosGuideCodeExample(
                     label = "Standard wikilink",
@@ -278,18 +278,20 @@ private fun wikilinksAndGraphSectionEn() = PharosGuideSection(
         ),
         PharosGuideItem(
             id = "backlinks_and_graph",
-            title = "Backlinks & interactive graph",
+            title = "Backlinks, graph & colored links",
             body = "Open the graph from the Notes top bar, from Settings, or from inside any note editor to see every outgoing link and incoming backlink. " +
+                "Switch edge color modes between Auto, By Tag, By Notebook, and Direction (Incoming, Outgoing, Mutual), and tap legend pills to highlight matching links. " +
+                "Edit an individual link's style to assign a color preset (Default, Contact, Project, Idea, Task, Reference, or Important) and a short relation label. " +
                 "Tap any node to jump straight to that note.",
-            keywords = listOf("backlink", "graph", "network", "connections", "map", "links")
+            keywords = listOf("backlink", "backlinks", "graph", "network", "connections", "map", "links", "color", "colored", "edge", "mode", "preset", "relation", "label", "tag", "notebook", "direction")
         )
     )
 )
 
 private fun wikilinksAndGraphSectionRu() = PharosGuideSection(
     id = "wikilinks_graph",
-    title = "Вики-ссылки, обратные ссылки и граф",
-    summary = "Связывайте заметки в единую локальную базу знаний",
+    title = "Граф связей",
+    summary = "Вики-ссылки, обратные ссылки, цветные связи и подписи отношений",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -298,7 +300,7 @@ private fun wikilinksAndGraphSectionRu() = PharosGuideSection(
             body = "Чтобы сослаться на другую заметку, укажите её название в двойных квадратных скобках. " +
                 "Через вертикальную черту можно задать удобный текст ссылки, сохранив переход к нужной записи. " +
                 "Если заметки с таким названием ещё нет, нажатие создаст её автоматически.",
-            keywords = listOf("вики-ссылка", "ссылка", "псевдоним", "скобки", "связать", "заметки"),
+            keywords = listOf("вики-ссылка", "вики-ссылки", "ссылка", "псевдоним", "скобки", "связать", "заметки"),
             codeExamples = listOf(
                 PharosGuideCodeExample(
                     label = "Обычная ссылка",
@@ -312,10 +314,12 @@ private fun wikilinksAndGraphSectionRu() = PharosGuideSection(
         ),
         PharosGuideItem(
             id = "backlinks_and_graph",
-            title = "Обратные ссылки и граф",
+            title = "Обратные ссылки, граф и цветные связи",
             body = "Откройте граф из верхней панели списка заметок, из настроек или прямо из редактора, чтобы увидеть все исходящие и обратные связи. " +
+                "Переключайте режимы цвета связей: «Авто», «По тегу», «По блокноту» и «Направление» (входящие, исходящие, взаимные), а нажатием на легенду подсвечивайте нужные связи. " +
+                "Для отдельной связи можно выбрать цветовой пресет («Обычный», «Контакт», «Проект», «Идея», «Задача», «Справка», «Важное») и короткую подпись. " +
                 "Нажатие на любой узел сразу открывает соответствующую заметку.",
-            keywords = listOf("обратные ссылки", "граф", "связи", "карта", "сеть")
+            keywords = listOf("обратные ссылки", "граф", "связи", "карта", "сеть", "цвет", "цветные", "режим", "пресет", "подпись", "тег", "блокнот", "направление")
         )
     )
 )
@@ -350,8 +354,8 @@ private fun lockedNotesSectionEn() = PharosGuideSection(
 
 private fun lockedNotesSectionRu() = PharosGuideSection(
     id = "locked_notes",
-    title = "Защищённые заметки",
-    summary = "Пароль для отдельной заметки, приватность клавиатуры и без лазеек",
+    title = "Защита",
+    summary = "Защищённые заметки: пароль, приватность клавиатуры и без лазеек",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -378,8 +382,8 @@ private fun lockedNotesSectionRu() = PharosGuideSection(
 
 private fun attachmentsSectionEn() = PharosGuideSection(
     id = "attachments",
-    title = "Voice memos, sketches & photos",
-    summary = "Capture audio, draw quick ideas, and inspect images inline",
+    title = "Attachments",
+    summary = "Voice memos, sketches, and photos inline",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -401,8 +405,8 @@ private fun attachmentsSectionEn() = PharosGuideSection(
 
 private fun attachmentsSectionRu() = PharosGuideSection(
     id = "attachments",
-    title = "Голосовые заметки, наброски и фото",
-    summary = "Запись звука с паузой, рисунки и просмотр изображений",
+    title = "Вложения",
+    summary = "Голосовые заметки с паузой, наброски и фото",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -431,7 +435,7 @@ private fun exportAndBackupSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "export_comparison",
             title = "Choosing the right format",
-            body = "Use Settings -> Privacy & data for encrypted backups, or export individual notes from the editor menu.",
+            body = "Use Settings → Privacy & data for encrypted backups, or export individual notes from the editor menu.",
             keywords = listOf("export", "backup", "phvault", "vault", "md", "markdown", "html", "pdf", "txt", "zip", "folder", "sync"),
             table = PharosGuideTable(
                 headers = listOf("Option", "What's included", "Protection", "Best for"),
@@ -475,14 +479,14 @@ private fun exportAndBackupSectionEn() = PharosGuideSection(
 
 private fun exportAndBackupSectionRu() = PharosGuideSection(
     id = "export_backup",
-    title = "Экспорт и резервные копии",
-    summary = "Сравнение зашифрованного архива .phvault, локальной папки и обычных файлов",
+    title = "Экспорт и копии",
+    summary = "Резервные копии .phvault, локальная папка и обычные файлы",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "export_comparison",
             title = "Какой формат выбрать",
-            body = "Создавайте зашифрованные копии в «Настройки» -> «Приватность и данные», а отдельные заметки экспортируйте из меню редактора.",
+            body = "Создавайте зашифрованные копии в «Настройки» → «Приватность и данные», а отдельные заметки экспортируйте из меню редактора.",
             keywords = listOf("экспорт", "резервная копия", "phvault", "архив", "md", "markdown", "html", "pdf", "txt", "zip", "папка", "синхронизация"),
             table = PharosGuideTable(
                 headers = listOf("Способ", "Что входит", "Защита", "Для чего подходит"),
@@ -526,7 +530,7 @@ private fun exportAndBackupSectionRu() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy & editions",
+    title = "Privacy",
     summary = "Offline vs standard edition, zero telemetry, and Network log",
     initiallyExpanded = false,
     items = listOf(
@@ -541,7 +545,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Zero telemetry & Network log",
             body = "PharosNotes has no analytics, no ad SDKs, no crash trackers, and no background data collection. " +
-                "Open Settings -> Privacy & data -> Network log to review outbound requests (such as optional release checks in the standard edition). " +
+                "Open Settings → Privacy & data → Network log to review outbound requests (such as optional release checks in the standard edition). " +
                 "Log entries never contain passphrases, keys, or note text.",
             keywords = listOf("privacy", "telemetry", "analytics", "ads", "tracking", "network", "log", "audit")
         )
@@ -550,7 +554,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Приватность и версии",
+    title = "Приватность",
     summary = "Офлайн- и стандартная версии, отсутствие телеметрии и журнал сети",
     initiallyExpanded = false,
     items = listOf(
@@ -565,7 +569,7 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "zero_telemetry",
             title = "Без телеметрии и с журналом сети",
             body = "В PharosNotes нет аналитики, рекламных модулей, трекеров и скрытого сбора данных. " +
-                "В «Настройки» -> «Приватность и данные» -> «Журнал сети» можно проверить исходящие запросы " +
+                "В «Настройки» → «Приватность и данные» → «Журнал сети» можно проверить исходящие запросы " +
                 "(например, проверку релизов в стандартной версии). Пароли, ключи и текст заметок в журнал не попадают.",
             keywords = listOf("приватность", "телеметрия", "аналитика", "реклама", "трекеры", "журнал", "сеть")
         )

@@ -110,8 +110,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Список контактов (светлая тема)"
         PrimaryCaptionEn  = "Contacts list (light theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w36_contacts_birthdays.png"; Target = "contacts-birthdays.png"; CaptionRu = "Дни рождения"; CaptionEn = "Birthdays" },
-            @{ Source = "w36_contacts_hygiene.png"; Target = "contacts-hygiene.png"; CaptionRu = "Очистка и дубликаты"; CaptionEn = "Cleanup and duplicates" }
+            @{ Source = "contacts-birthdays.png"; Target = "contacts-birthdays.png"; CaptionRu = "Дни рождения"; CaptionEn = "Birthdays" },
+            @{ Source = "contacts-transfer.png"; Target = "contacts-transfer.png"; CaptionRu = "Импорт, экспорт и копии"; CaptionEn = "Import, export and backups" }
         )
         Description       = "Open-source offline-first Android contacts app with duplicate cleanup, vCard, QR sharing, and opt-in E2EE sync."
         TaglineRu         = "Открытая адресная книга для Android: работа офлайн, ноль телеметрии, добровольная E2EE-синхронизация"
@@ -147,8 +147,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Клавиатура T9 (светлая тема)"
         PrimaryCaptionEn  = "T9 keypad (light theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w36_dialer_recents.png"; Target = "dialer-recents.png"; CaptionRu = "Журнал вызовов"; CaptionEn = "Call history" },
-            @{ Source = "w36_dialer_recordings.png"; Target = "dialer-recordings.png"; CaptionRu = "Записи звонков"; CaptionEn = "Call recordings" }
+            @{ Source = "dialer-recents.png"; Target = "dialer-recents.png"; CaptionRu = "Журнал вызовов"; CaptionEn = "Call history" },
+            @{ Source = "dialer-recordings.png"; Target = "dialer-recordings.png"; CaptionRu = "Записи звонков"; CaptionEn = "Call recordings" }
         )
         Description       = "Open-source offline-first Android dialer with RU/EN T9 keypad, call screening, blocklist, and opt-in 3-tier call recording."
         TaglineRu         = "Открытая звонилка для Android с кириллическим/латинским T9, фильтрацией вызовов и нулём телеметрии"
@@ -180,11 +180,12 @@ $Repositories = @(
         PackageId         = "team.pharos.messages"
         AccentHex         = "2563EB"
         AccentLabel       = "BLUE"
-        PrimaryScreenshot = "messages-logo.png"
-        PrimaryCaptionRu  = "Логотип PharosMessages"
-        PrimaryCaptionEn  = "PharosMessages logo"
+        PrimaryScreenshot = "messages-spam.png"
+        PrimaryCaptionRu  = "Фильтры спама и карантин"
+        PrimaryCaptionEn  = "Spam filters and quarantine"
         ExtraScreenshots  = @(
-            @{ Source = "messages-threads.png"; Target = "messages-threads.png"; CaptionRu = "Список диалогов"; CaptionEn = "Conversations list" }
+            @{ Source = "messages-threads.png"; Target = "messages-threads.png"; CaptionRu = "Список диалогов"; CaptionEn = "Conversations list" },
+            @{ Source = "messages-help.png"; Target = "messages-help.png"; CaptionRu = "Справка и руководство"; CaptionEn = "Help and guide" }
         )
         Description       = "Open-source offline-first Android SMS/MMS messaging app with Dual-SIM, local OTP extraction, offline link inspection, and opt-in E2EE sync."
         TaglineRu         = "Открытое приложение SMS/MMS для Android: Dual-SIM, локальные OTP-коды, проверка ссылок и ноль телеметрии"
@@ -224,8 +225,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Представление месяца (светлая тема)"
         PrimaryCaptionEn  = "Month view (light theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w37_calendar_agenda.png"; Target = "calendar-agenda.png"; CaptionRu = "Повестка"; CaptionEn = "Agenda view" },
-            @{ Source = "w37_calendar_grid.png"; Target = "calendar-grid.png"; CaptionRu = "Временная сетка"; CaptionEn = "Time grid" }
+            @{ Source = "calendar-agenda.png"; Target = "calendar-agenda.png"; CaptionRu = "Повестка"; CaptionEn = "Agenda view" },
+            @{ Source = "calendar-grid.png"; Target = "calendar-grid.png"; CaptionRu = "Временная сетка"; CaptionEn = "Time grid" }
         )
         Description       = "Open-source offline-first Android calendar with RFC 5545 (.ics), RU/EN natural-language entry, widgets, and opt-in E2EE sync."
         TaglineRu         = "Открытый календарь для Android: RFC 5545 (.ics), быстрый ввод RU/EN, ноль телеметрии"
@@ -261,8 +262,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Список заметок (тёмная тема)"
         PrimaryCaptionEn  = "Notes list (dark theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w37_notes_notebooks.png"; Target = "notes-notebooks.png"; CaptionRu = "Блокноты"; CaptionEn = "Notebooks" },
-            @{ Source = "w37_notes_editor_after_3_saves.png"; Target = "notes-editor.png"; CaptionRu = "Редактор заметок"; CaptionEn = "Note editor" }
+            @{ Source = "notes-notebooks.png"; Target = "notes-notebooks.png"; CaptionRu = "Блокноты"; CaptionEn = "Notebooks" },
+            @{ Source = "notes-archive.png"; Target = "notes-archive.png"; CaptionRu = "Архив заметок"; CaptionEn = "Notes archive" }
         )
         Description       = "Open-source offline-first Android Markdown notes with FTS4 search, wikilinks graph, locked notes, sketches, and local export."
         TaglineRu         = "Открытые заметки для Android: Markdown, FTS4-поиск, вики-ссылки, закрытые заметки и ноль телеметрии"
@@ -300,9 +301,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Будильники (светлая тема)"
         PrimaryCaptionEn  = "Alarms (light theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w38_clock_world.png"; Target = "clock-world.png"; CaptionRu = "Мировое время"; CaptionEn = "World clock" },
-            @{ Source = "w38_clock_timers.png"; Target = "clock-timers.png"; CaptionRu = "Таймеры"; CaptionEn = "Timers" },
-            @{ Source = "w38_clock_stopwatch.png"; Target = "clock-stopwatch.png"; CaptionRu = "Секундомер"; CaptionEn = "Stopwatch" }
+            @{ Source = "clock-timers.png"; Target = "clock-timers.png"; CaptionRu = "Таймеры"; CaptionEn = "Timers" },
+            @{ Source = "clock-stopwatch.png"; Target = "clock-stopwatch.png"; CaptionRu = "Секундомер"; CaptionEn = "Stopwatch" }
         )
         Description       = "Open-source offline-first Android clock with alarms, dismiss challenges, boot reschedule, world clock, timers, and stopwatch."
         TaglineRu         = "Открытые часы для Android: будильники с задачами, мировое время, таймеры и секундомер без рекламы"
@@ -338,8 +338,8 @@ $Repositories = @(
         PrimaryCaptionRu  = "Браузер файлов (светлая тема)"
         PrimaryCaptionEn  = "File browser (light theme)"
         ExtraScreenshots  = @(
-            @{ Source = "w38_files_search.png"; Target = "files-search.png"; CaptionRu = "Поиск файлов"; CaptionEn = "File search" },
-            @{ Source = "w38_files_vault.png"; Target = "files-vault.png"; CaptionRu = "Инспектор .phvault"; CaptionEn = ".phvault inspector" }
+            @{ Source = "files-vault.png"; Target = "files-vault.png"; CaptionRu = "Хранилище .phvault"; CaptionEn = ".phvault vault" },
+            @{ Source = "files-remote.png"; Target = "files-remote.png"; CaptionRu = "Удалённые подключения"; CaptionEn = "Remote connections" }
         )
         Description       = "Open-source offline-first Android file manager with multi-tab browsing, ZIP/TAR archives, .phvault inspection, and checksums."
         TaglineRu         = "Открытый файловый менеджер для Android: вкладки, архивы ZIP/TAR, .phvault и контрольные суммы"

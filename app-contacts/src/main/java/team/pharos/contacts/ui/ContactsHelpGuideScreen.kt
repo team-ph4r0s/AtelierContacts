@@ -57,7 +57,7 @@ private fun buildRussianGuideSections(): List<PharosGuideSection> = listOf(
 
 private fun gettingStartedSectionEn() = PharosGuideSection(
     id = "getting_started",
-    title = "Getting started & search",
+    title = "Getting started",
     summary = "Permissions, smart search, and local-only blocking",
     initiallyExpanded = true,
     items = listOf(
@@ -93,7 +93,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
 
 private fun gettingStartedSectionRu() = PharosGuideSection(
     id = "getting_started",
-    title = "Начало работы и поиск",
+    title = "Начало работы",
     summary = "Доступ к контактам, умный поиск и блокировка",
     initiallyExpanded = true,
     items = listOf(
@@ -128,8 +128,8 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
 
 private fun cleanupSectionEn() = PharosGuideSection(
     id = "cleanup_trash_undo",
-    title = "Cleanup, duplicates, Trash & Undo",
-    summary = "Tidy up records safely and know what can be restored",
+    title = "Cleanup",
+    summary = "Duplicates, Trash, Undo, and safe record tidying",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -164,8 +164,8 @@ private fun cleanupSectionEn() = PharosGuideSection(
 
 private fun cleanupSectionRu() = PharosGuideSection(
     id = "cleanup_trash_undo",
-    title = "Очистка, дубликаты, корзина и отмена",
-    summary = "Безопасное наведение порядка и правила восстановления",
+    title = "Очистка",
+    summary = "Дубликаты, корзина, отмена и правила восстановления",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -200,8 +200,8 @@ private fun cleanupSectionRu() = PharosGuideSection(
 
 private fun birthdaysSectionEn() = PharosGuideSection(
     id = "birthdays",
-    title = "Birthdays & calendar sync",
-    summary = "Upcoming reminders, dynamic age, and time-zone-safe dates",
+    title = "Birthdays",
+    summary = "Upcoming reminders, dynamic age, and time-zone-safe calendar sync",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -224,8 +224,8 @@ private fun birthdaysSectionEn() = PharosGuideSection(
 
 private fun birthdaysSectionRu() = PharosGuideSection(
     id = "birthdays",
-    title = "Дни рождения и календарь",
-    summary = "Ближайшие даты, расчёт возраста и защита от сдвига часовых поясов",
+    title = "Дни рождения",
+    summary = "Ближайшие даты, возраст и календарь без сдвига часовых поясов",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -248,14 +248,14 @@ private fun birthdaysSectionRu() = PharosGuideSection(
 
 private fun transferHubSectionEn() = PharosGuideSection(
     id = "transfer_hub",
-    title = "Transfer Hub & backups",
-    summary = "Compare SIM, .vcf, .phvault, and local folder sync",
+    title = "Transfer Hub",
+    summary = "Compare backups: SIM, .vcf, .phvault, and local folder sync",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "transfer_comparison",
             title = "Choosing the right format",
-            body = "Open Settings -> Import, export & backups to move contacts or create a backup.",
+            body = "Open Settings → Import, export & backups to move contacts or create a backup.",
             keywords = listOf("transfer", "import", "export", "sim", "vcf", "vcard", "phvault", "vault", "backup", "folder", "sync"),
             table = PharosGuideTable(
                 headers = listOf("Method", "What's included", "Encryption", "Best for"),
@@ -299,14 +299,14 @@ private fun transferHubSectionEn() = PharosGuideSection(
 
 private fun transferHubSectionRu() = PharosGuideSection(
     id = "transfer_hub",
-    title = "Перенос данных и копии",
-    summary = "Сравнение SIM-карты, .vcf, .phvault и локальной папки",
+    title = "Перенос",
+    summary = "Перенос данных и копии: SIM, .vcf, .phvault и локальная папка",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "transfer_comparison",
             title = "Какой способ выбрать",
-            body = "Откройте «Настройки» -> «Импорт, экспорт и копии», чтобы перенести контакты или сделать резервную копию.",
+            body = "Откройте «Настройки» → «Импорт, экспорт и копии», чтобы перенести контакты или сделать резервную копию.",
             keywords = listOf("перенос", "импорт", "экспорт", "sim", "vcf", "vcard", "phvault", "архив", "копия", "папка", "синхронизация"),
             table = PharosGuideTable(
                 headers = listOf("Способ", "Что переносится", "Шифрование", "Для чего подходит"),
@@ -350,8 +350,8 @@ private fun transferHubSectionRu() = PharosGuideSection(
 
 private fun privacySectionEn() = PharosGuideSection(
     id = "privacy",
-    title = "Privacy & zero telemetry",
-    summary = "No analytics, no ads, and verifiable network behavior",
+    title = "Privacy",
+    summary = "Zero telemetry, no analytics, no ads, and verifiable network behavior",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -371,7 +371,7 @@ private fun privacySectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "network_log",
             title = "Network log",
-            body = "Open Settings -> Network log to inspect outbound network requests recorded by the app. " +
+            body = "Open Settings → Network log to inspect outbound network requests recorded by the app. " +
                 "Entries never include passwords, tokens, or contact contents.",
             keywords = listOf("network", "log", "audit", "requests", "transparency")
         )
@@ -380,8 +380,8 @@ private fun privacySectionEn() = PharosGuideSection(
 
 private fun privacySectionRu() = PharosGuideSection(
     id = "privacy",
-    title = "Приватность и отсутствие телеметрии",
-    summary = "Без аналитики, рекламы и скрытой передачи данных",
+    title = "Приватность",
+    summary = "Без телеметрии, аналитики, рекламы и скрытой передачи данных",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -401,7 +401,7 @@ private fun privacySectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "network_log",
             title = "Журнал сети",
-            body = "В разделе «Настройки» -> «Журнал сети» можно проверить исходящие запросы приложения. " +
+            body = "В разделе «Настройки» → «Журнал сети» можно проверить исходящие запросы приложения. " +
                 "В журнале не сохраняются пароли, ключи и содержимое контактов.",
             keywords = listOf("журнал", "сеть", "запросы", "прозрачность", "проверка")
         )
