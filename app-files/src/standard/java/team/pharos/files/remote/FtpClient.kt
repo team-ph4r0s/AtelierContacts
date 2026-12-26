@@ -968,9 +968,10 @@ class FtpClient(
             val sslSocket = factory.createSocket(plainSocket, host, port, true) as SSLSocket
             val supported = sslSocket.supportedProtocols.toSet()
             val selected = PREFERRED_TLS_PROTOCOLS.filter { it in supported }.toTypedArray()
-            if (selected.isNotEmpty()) {
-                sslSocket.enabledProtocols = selected
+            if (selected.isEmpty()) {
+                throw SSLException("No supported TLS 1.2/1.3 protocol available")
             }
+            sslSocket.enabledProtocols = selected
             sslSocket.useClientMode = true
             val params = sslSocket.sslParameters
             params.endpointIdentificationAlgorithm = "HTTPS"

@@ -245,14 +245,14 @@ object ArchiveEngine {
 
                 val target = resolveSafeDestination(canonicalDest, header.name)
                 if (isDirectory) {
-                    ensureSafeNotSymlink(target)
+                    ensureNoSymlinkSegments(canonicalDest, header.name)
                     ensureDirectory(canonicalDest)
                     ensureDirectory(target)
                 } else {
                     totalBytes = checkCumulativeSize(totalBytes, header.sizeBytes)
                     val padding = tarPaddingSize(header.sizeBytes)
                     totalArchiveBytes = checkTarArchiveBytes(totalArchiveBytes, header.sizeBytes + padding)
-                    ensureSafeNotSymlink(target)
+                    ensureNoSymlinkSegments(canonicalDest, header.name)
                     ensureDirectory(canonicalDest)
                     extractTarFileEntry(input, target, header.sizeBytes, buffer)
                     if (padding > 0L) {
@@ -271,57 +271,71 @@ object ArchiveEngine {
         val parentDir = targetFile.parentFile
             ?: throw IllegalArgumentException("Invalid vault output path")
         ensureDirectory(parentDir)
-        val tempFile = Files.createTempFile(parentDir.toPath(), ".phvault_", ".tmp").toFile()
         val passwordCopy = passphrase.copyOf()
-        val pipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
-        val pipedOut = PipedOutputStream(pipedIn)
+        var tempFile: File? = null
+        var pipedIn: PipedInputStream? = null
+        var pipedOut: PipedOutputStream? = null
+        var producerThread: Thread? = null
         val entryCount = AtomicInteger(0)
         val producerError = AtomicReference<Throwable?>()
         var consumerError: Throwable? = null
         var succeeded = false
 
-        val producerThread = Thread(
-            {
-                try {
-                    entryCount.set(writeZipToStream(entries, pipedOut))
-                } catch (error: Throwable) {
-                    producerError.set(error)
-                } finally {
-                    closeQuietly(pipedOut)
+        try {
+            val activeTempFile = Files.createTempFile(parentDir.toPath(), ".phvault_", ".tmp").toFile()
+            tempFile = activeTempFile
+            val activePipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
+            pipedIn = activePipedIn
+            val activePipedOut = PipedOutputStream(activePipedIn)
+            pipedOut = activePipedOut
+
+            val activeProducer = Thread(
+                {
+                    try {
+                        entryCount.set(writeZipToStream(entries, activePipedOut))
+                    } catch (error: Throwable) {
+                        producerError.set(error)
+                    } finally {
+                        closeQuietly(activePipedOut)
+                    }
+                },
+                "pharos-vault-zip-producer"
+            ).apply {
+                isDaemon = true
+                start()
+            }
+            producerThread = activeProducer
+
+            try {
+                activeTempFile.outputStream().buffered(IO_BUFFER_BYTES).use { vaultOut ->
+                    PharosVaultStream.encryptStream(activePipedIn, vaultOut, passwordCopy)
                 }
-            },
-            "pharos-vault-zip-producer"
-        ).apply {
-            isDaemon = true
-            start()
-        }
-
-        try {
-            tempFile.outputStream().buffered(IO_BUFFER_BYTES).use { vaultOut ->
-                PharosVaultStream.encryptStream(pipedIn, vaultOut, passwordCopy)
+            } catch (error: Throwable) {
+                consumerError = error
+            } finally {
+                passwordCopy.fill('\u0000')
+                closeQuietly(activePipedIn)
+                if (consumerError != null) {
+                    activeProducer.interrupt()
+                }
+                activeProducer.join()
             }
-        } catch (error: Throwable) {
-            consumerError = error
-        } finally {
-            closeQuietly(pipedIn)
-            if (consumerError != null) {
-                producerThread.interrupt()
-            }
-            producerThread.join()
-            passwordCopy.fill('\u0000')
-        }
 
-        try {
             val resolvedError = resolveCreatePipeError(producerError.get(), consumerError)
             if (resolvedError != null) {
                 throw resolvedError
             }
-            moveReplacing(tempFile, targetFile)
+            moveReplacing(activeTempFile, targetFile)
             succeeded = true
             return entryCount.get()
         } finally {
+            passwordCopy.fill('\u0000')
+            if (producerThread == null) {
+                pipedOut?.let { closeQuietly(it) }
+                pipedIn?.let { closeQuietly(it) }
+            }
             if (!succeeded) {
-                tempFile.delete()
+                tempFile?.delete()
             }
         }
     }
@@ -329,75 +343,88 @@ object ArchiveEngine {
     fun listPhVault(vaultFile: File, passphrase: CharArray): List<ArchiveEntryInfo> {
         requireValidPassphrase(passphrase)
         val passwordCopy = passphrase.copyOf()
-        val vaultIn = try {
-            vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
-        } catch (error: Throwable) {
-            passwordCopy.fill('\u0000')
-            throw error
-        }
-        val pipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
-        val pipedOut = PipedOutputStream(pipedIn)
+        var vaultIn: InputStream? = null
+        var pipedIn: PipedInputStream? = null
+        var pipedOut: PipedOutputStream? = null
+        var decryptThread: Thread? = null
         val decryptError = AtomicReference<Throwable?>()
         var consumerError: Throwable? = null
         var results: List<ArchiveEntryInfo> = emptyList()
 
-        val decryptThread = startDecryptThread(vaultIn, pipedOut, passwordCopy, decryptError)
-
         try {
-            results = listZipStream(pipedIn)
-        } catch (error: Throwable) {
-            consumerError = error
-        } finally {
-            closeQuietly(pipedIn)
-            if (consumerError != null) {
-                decryptThread.interrupt()
-            }
-            decryptThread.join()
-            passwordCopy.fill('\u0000')
-        }
+            val activeVaultIn = vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
+            vaultIn = activeVaultIn
+            val activePipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
+            pipedIn = activePipedIn
+            val activePipedOut = PipedOutputStream(activePipedIn)
+            pipedOut = activePipedOut
+            val activeDecryptThread = startDecryptThread(activeVaultIn, activePipedOut, passwordCopy, decryptError)
+            decryptThread = activeDecryptThread
 
-        val resolvedError = resolveDecryptPipeError(decryptError.get(), consumerError)
-        if (resolvedError != null) {
-            throw resolvedError
+            try {
+                results = listZipStream(activePipedIn)
+            } catch (error: Throwable) {
+                consumerError = error
+            } finally {
+                closeQuietly(activePipedIn)
+                if (consumerError != null) {
+                    activeDecryptThread.interrupt()
+                }
+                activeDecryptThread.join()
+            }
+
+            val resolvedError = resolveDecryptPipeError(decryptError.get(), consumerError)
+            if (resolvedError != null) {
+                throw resolvedError
+            }
+            return results
+        } finally {
+            if (decryptThread == null) {
+                passwordCopy.fill('\u0000')
+                pipedOut?.let { closeQuietly(it) }
+                pipedIn?.let { closeQuietly(it) }
+                vaultIn?.let { closeQuietly(it) }
+            }
         }
-        return results
     }
 
     fun extractPhVault(vaultFile: File, destDir: File, passphrase: CharArray): Int {
         requireValidPassphrase(passphrase)
         val passwordCopy = passphrase.copyOf()
-        val vaultIn = try {
-            vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
-        } catch (error: Throwable) {
-            passwordCopy.fill('\u0000')
-            throw error
-        }
-        val canonicalDest = destDir.canonicalFile
-        val pipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
-        val pipedOut = PipedOutputStream(pipedIn)
+        var vaultIn: InputStream? = null
+        var pipedIn: PipedInputStream? = null
+        var pipedOut: PipedOutputStream? = null
+        var decryptThread: Thread? = null
         val decryptError = AtomicReference<Throwable?>()
         var consumerError: Throwable? = null
         var stagingDir: File? = null
         var entryCount = 0
 
-        val decryptThread = startDecryptThread(vaultIn, pipedOut, passwordCopy, decryptError)
-
         try {
-            entryCount = extractZipStreamStaged(pipedIn, canonicalDest) {
-                stagingDir ?: createStagingDirectory(canonicalDest).also { stagingDir = it }
-            }
-        } catch (error: Throwable) {
-            consumerError = error
-        } finally {
-            closeQuietly(pipedIn)
-            if (consumerError != null) {
-                decryptThread.interrupt()
-            }
-            decryptThread.join()
-            passwordCopy.fill('\u0000')
-        }
+            val activeVaultIn = vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
+            vaultIn = activeVaultIn
+            val canonicalDest = destDir.canonicalFile
+            val activePipedIn = PipedInputStream(PIPE_BUFFER_BYTES)
+            pipedIn = activePipedIn
+            val activePipedOut = PipedOutputStream(activePipedIn)
+            pipedOut = activePipedOut
+            val activeDecryptThread = startDecryptThread(activeVaultIn, activePipedOut, passwordCopy, decryptError)
+            decryptThread = activeDecryptThread
 
-        try {
+            try {
+                entryCount = extractZipStreamStaged(activePipedIn, canonicalDest) {
+                    stagingDir ?: createStagingDirectory(canonicalDest).also { stagingDir = it }
+                }
+            } catch (error: Throwable) {
+                consumerError = error
+            } finally {
+                closeQuietly(activePipedIn)
+                if (consumerError != null) {
+                    activeDecryptThread.interrupt()
+                }
+                activeDecryptThread.join()
+            }
+
             val resolvedError = resolveDecryptPipeError(decryptError.get(), consumerError)
             if (resolvedError != null) {
                 throw resolvedError
@@ -408,6 +435,12 @@ object ArchiveEngine {
             }
             return entryCount
         } finally {
+            if (decryptThread == null) {
+                passwordCopy.fill('\u0000')
+                pipedOut?.let { closeQuietly(it) }
+                pipedIn?.let { closeQuietly(it) }
+                vaultIn?.let { closeQuietly(it) }
+            }
             stagingDir?.let { deleteRecursivelyQuietly(it) }
         }
     }
@@ -488,7 +521,7 @@ object ArchiveEngine {
                     throw SecurityException("Archive exceeds maximum entry count")
                 }
                 val target = resolveSafeDestination(canonicalDest, entry.name)
-                ensureSafeNotSymlink(target)
+                ensureNoSymlinkSegments(canonicalDest, entry.name)
                 ensureDirectory(canonicalDest)
                 if (entry.isDirectory) {
                     ensureDirectory(target)
@@ -517,8 +550,8 @@ object ArchiveEngine {
                 if (entryCount > MAX_ENTRIES) {
                     throw SecurityException("Archive exceeds maximum entry count")
                 }
-                val finalTarget = resolveSafeDestination(canonicalDest, entry.name)
-                ensureSafeNotSymlink(finalTarget)
+                resolveSafeDestination(canonicalDest, entry.name)
+                ensureNoSymlinkSegments(canonicalDest, entry.name)
                 val stagingDir = stagingProvider()
                 val stagedTarget = resolveSafeDestination(stagingDir, entry.name)
                 if (entry.isDirectory) {
@@ -843,6 +876,7 @@ object ArchiveEngine {
             } catch (error: Throwable) {
                 decryptError.set(error)
             } finally {
+                passwordCopy.fill('\u0000')
                 closeQuietly(pipedOut)
             }
         },
@@ -905,9 +939,10 @@ object ArchiveEngine {
             val (srcDir, dstDir) = stack.removeFirst()
             val children = srcDir.listFiles() ?: continue
             for (child in children) {
-                val target = File(dstDir, child.name).canonicalFile
+                val rawTarget = File(dstDir, child.name)
+                ensureSafeNotSymlink(rawTarget)
+                val target = rawTarget.canonicalFile
                 ensureSafeContainedTarget(canonicalDest, target)
-                ensureSafeNotSymlink(target)
                 if (child.isDirectory) {
                     ensureDirectory(target)
                     stack.addLast(child to target)
@@ -955,6 +990,15 @@ object ArchiveEngine {
     private fun ensureSafeNotSymlink(file: File) {
         if (isSymbolicLink(file)) {
             throw SecurityException("Symbolic link path is forbidden")
+        }
+    }
+
+    private fun ensureNoSymlinkSegments(canonicalDest: File, entryName: String) {
+        val trimmed = entryName.trimEnd('/')
+        var current = canonicalDest
+        for (segment in trimmed.split('/')) {
+            current = File(current, segment)
+            ensureSafeNotSymlink(current)
         }
     }
 

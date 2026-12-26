@@ -10,6 +10,7 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -43,17 +44,6 @@ private const val KEY_SORT_BY = "pref_sort_by"
 private const val KEY_SORT_DIR = "pref_sort_dir"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val AUDIT_LIMIT = 200
-private val SAF_WORD_REGEX = Regex("(?i)\\bsaf\\b")
-private val JARGON_SUBSTRINGS = listOf(
-    "объектов:",
-    "снимок",
-    "в этой сборке",
-    "in this build",
-    "oauth",
-    "e2ee",
-    "pbkdf2",
-    "aes-256-gcm"
-)
 
 class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -161,12 +151,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     val resolved = repository.resolveContained(path)
-                    if (!resolved.isDirectory) {
-                        error(msg("Выбранный элемент не является папкой", "Target is not a folder"))
-                    }
-                    resolved.canonicalPath
+                    if (resolved.isDirectory) resolved.canonicalPath else null
                 }
             }.onSuccess { safeDir ->
+                if (safeDir == null) {
+                    showMessage(msg("Выбранный элемент не является папкой", "Target is not a folder"))
+                    return@onSuccess
+                }
                 _uiState.update { state ->
                     val updatedTabs = state.tabs.mapIndexed { idx, tab ->
                         if (idx == state.activeTabIndex) {
@@ -454,6 +445,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 secretCopy?.fill('\u0000')
             }
+        }.invokeOnCompletion {
+            secretCopy?.fill('\u0000')
         }
     }
 
@@ -489,6 +482,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 secretCopy?.fill('\u0000')
             }
+        }.invokeOnCompletion {
+            secretCopy?.fill('\u0000')
         }
     }
 
@@ -678,11 +673,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun userErrorMessage(error: Throwable, fallback: String): String {
-        val raw = error.message?.trim().orEmpty()
-        if (raw.isEmpty()) return fallback
-        val lower = raw.lowercase(Locale.ROOT)
-        val hasJargon = JARGON_SUBSTRINGS.any { it in lower } || SAF_WORD_REGEX.containsMatchIn(raw)
-        return if (hasJargon) fallback else raw
+        if (error is CancellationException) throw error
+        return fallback
     }
 
     private fun countItemsRu(count: Int): String {

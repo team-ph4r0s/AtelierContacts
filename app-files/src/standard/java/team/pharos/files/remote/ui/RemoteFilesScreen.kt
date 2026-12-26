@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -281,7 +282,7 @@ fun RemoteFilesScreen(
                 is RemoteOpResult.Failure -> {
                     activeProfile = profile
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -298,10 +299,10 @@ fun RemoteFilesScreen(
             val safeName = SafFileHelper.sanitizeFileName(displayName, fallback = "upload.bin")
             val targetPath = try {
                 RemotePathSanitizer.join(dirPath, safeName)
-            } catch (error: IllegalArgumentException) {
+            } catch (_: IllegalArgumentException) {
                 isLoading = false
                 transferStatus = null
-                errorMessage = error.message
+                errorMessage = if (isRu) "Недопустимое имя файла." else "Invalid file name."
                 return@launch
             }
             val result = executeWithRemoteClient(
@@ -346,7 +347,7 @@ fun RemoteFilesScreen(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -393,7 +394,7 @@ fun RemoteFilesScreen(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -402,8 +403,8 @@ fun RemoteFilesScreen(
     fun runMkdir(profile: RemoteProfile, dirPath: String, folderName: String) {
         val targetPath = try {
             RemotePathSanitizer.join(dirPath, folderName)
-        } catch (error: IllegalArgumentException) {
-            errorMessage = error.message
+        } catch (_: IllegalArgumentException) {
+            errorMessage = if (isRu) "Недопустимое имя папки." else "Invalid folder name."
             return
         }
         isLoading = true
@@ -434,7 +435,7 @@ fun RemoteFilesScreen(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -444,8 +445,8 @@ fun RemoteFilesScreen(
         val parentDir = runCatching { RemotePathSanitizer.parent(entry.path) }.getOrDefault(currentPath)
         val destinationPath = try {
             RemotePathSanitizer.join(parentDir, newName)
-        } catch (error: IllegalArgumentException) {
-            errorMessage = error.message
+        } catch (_: IllegalArgumentException) {
+            errorMessage = if (isRu) "Недопустимое имя." else "Invalid name."
             return
         }
         isLoading = true
@@ -476,7 +477,7 @@ fun RemoteFilesScreen(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -511,7 +512,7 @@ fun RemoteFilesScreen(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    errorMessage = result.message
+                    errorMessage = localizedRemoteErrorMessage(result.code, isRu)
                 }
             }
         }
@@ -823,8 +824,12 @@ fun RemoteFilesScreen(
                     }
                     pinned.onSuccess {
                         retry?.invoke()
-                    }.onFailure { err ->
-                        errorMessage = err.message
+                    }.onFailure {
+                        errorMessage = if (isRu) {
+                            "Не удалось сохранить ключ сервера."
+                        } else {
+                            "Could not save server key."
+                        }
                     }
                 }
             },
@@ -845,8 +850,12 @@ fun RemoteFilesScreen(
                     }
                     replaced.onSuccess {
                         retry?.invoke()
-                    }.onFailure { err ->
-                        errorMessage = err.message
+                    }.onFailure {
+                        errorMessage = if (isRu) {
+                            "Не удалось обновить ключ сервера."
+                        } else {
+                            "Could not update server key."
+                        }
                     }
                 }
             },
@@ -1462,12 +1471,20 @@ private fun RemoteNameInputDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var value by remember(initialValue) { mutableStateOf(initialValue) }
+    val valueState = remember(initialValue) { mutableStateOf(initialValue) }
+    var value by valueState
     val trimmed = value.trim()
     val valid = trimmed.isNotEmpty() && SafFileHelper.isValidEntryName(trimmed, MAX_NAME_LENGTH)
 
+    DisposableEffect(valueState) {
+        onDispose { valueState.value = "" }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            valueState.value = ""
+            onDismiss()
+        },
         title = {
             Text(
                 text = title,
@@ -1505,7 +1522,11 @@ private fun RemoteNameInputDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(trimmed) },
+                onClick = {
+                    val submitted = trimmed
+                    valueState.value = ""
+                    onConfirm(submitted)
+                },
                 enabled = valid,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
@@ -1514,7 +1535,10 @@ private fun RemoteNameInputDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = {
+                    valueState.value = ""
+                    onDismiss()
+                },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = if (isRu) "Отмена" else "Cancel")
@@ -1535,4 +1559,84 @@ private fun resolveDisplayName(context: Context, uri: Uri): String {
                 }
             }
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+}
+
+internal fun localizedRemoteErrorMessage(code: RemoteErrorCode, isRu: Boolean): String = when (code) {
+    RemoteErrorCode.AUTH_FAILED -> if (isRu) {
+        "Не удалось выполнить вход. Проверьте учётные данные."
+    } else {
+        "Authentication failed. Check your credentials."
+    }
+
+    RemoteErrorCode.HOST_KEY_UNKNOWN -> if (isRu) {
+        "Ключ сервера ещё не подтверждён."
+    } else {
+        "Server host key has not been verified yet."
+    }
+
+    RemoteErrorCode.HOST_KEY_MISMATCH -> if (isRu) {
+        "Ключ сервера изменился. Проверьте подключение."
+    } else {
+        "Server host key changed. Verify the connection."
+    }
+
+    RemoteErrorCode.PLAINTEXT_BLOCKED -> if (isRu) {
+        "Незашифрованное подключение заблокировано настройками профиля."
+    } else {
+        "Unencrypted connection is blocked by profile settings."
+    }
+
+    RemoteErrorCode.TLS_ERROR -> if (isRu) {
+        "Не удалось установить защищённое соединение."
+    } else {
+        "Could not establish a secure connection."
+    }
+
+    RemoteErrorCode.CONNECTION_FAILED -> if (isRu) {
+        "Не удалось подключиться к серверу."
+    } else {
+        "Could not connect to the server."
+    }
+
+    RemoteErrorCode.TIMEOUT -> if (isRu) {
+        "Время ожидания ответа сервера истекло."
+    } else {
+        "The server timed out."
+    }
+
+    RemoteErrorCode.NOT_FOUND -> if (isRu) {
+        "Файл или папка не найдены."
+    } else {
+        "File or folder not found."
+    }
+
+    RemoteErrorCode.PERMISSION_DENIED -> if (isRu) {
+        "Недостаточно прав для выполнения операции."
+    } else {
+        "Permission denied for this operation."
+    }
+
+    RemoteErrorCode.INVALID_PATH -> if (isRu) {
+        "Указан недопустимый путь."
+    } else {
+        "The specified path is invalid."
+    }
+
+    RemoteErrorCode.UNSUPPORTED -> if (isRu) {
+        "Операция не поддерживается для этого подключения."
+    } else {
+        "This operation is not supported for this connection."
+    }
+
+    RemoteErrorCode.SIZE_LIMIT_EXCEEDED -> if (isRu) {
+        "Файл превышает допустимый размер передачи."
+    } else {
+        "File exceeds the maximum transfer size."
+    }
+
+    RemoteErrorCode.IO_ERROR -> if (isRu) {
+        "Ошибка передачи данных."
+    } else {
+        "Data transfer failed."
+    }
 }

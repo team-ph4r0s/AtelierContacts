@@ -1,6 +1,5 @@
 package team.pharos.files.remote
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -733,7 +732,12 @@ class WebDavRemoteClient(
         private const val HTTP_GATEWAY_TIMEOUT = 504
 
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
-        private val SENSITIVE_REDIRECT_HEADERS = setOf("authorization", "cookie", "proxy-authorization")
+        private val SENSITIVE_REDIRECT_HEADERS = setOf(
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+            "destination"
+        )
         private val UNRESERVED_EXTRA_CHARS = setOf('-', '.', '_', '~')
         private val HEX_DIGITS = "0123456789ABCDEF".toCharArray()
 
@@ -976,12 +980,12 @@ class WebDavRemoteClient(
             if (xmlBytes.size.toLong() > MAX_PROPFIND_BYTES) {
                 throw RemoteSizeLimitExceededException("PROPFIND response exceeds maximum size")
             }
-            val rawUtf8 = String(xmlBytes, StandardCharsets.UTF_8)
-            if (DOCTYPE_OR_ENTITY_REGEX.containsMatchIn(rawUtf8)) {
+            val xmlText = String(xmlBytes, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+            if (DOCTYPE_OR_ENTITY_REGEX.containsMatchIn(xmlText)) {
                 throw IOException("Disallowed DOCTYPE or ENTITY declaration in PROPFIND XML")
             }
 
-            val document = parseXmlDocumentSecurely(xmlBytes)
+            val document = parseXmlDocumentSecurely(xmlText)
             val normalizedSelfPath = normalizeComparablePath(requestPath)
             val normalizedBasePath = normalizeComparablePath(basePath)
             val responses = findChildElementsByLocalName(document.documentElement, "response")
@@ -1041,13 +1045,13 @@ class WebDavRemoteClient(
             return entries
         }
 
-        private fun parseXmlDocumentSecurely(xmlBytes: ByteArray): Document {
+        private fun parseXmlDocumentSecurely(xmlText: String): Document {
             val factory = createSecureDocumentBuilderFactory()
             return try {
                 val builder = factory.newDocumentBuilder()
                 builder.setEntityResolver(BLOCKING_ENTITY_RESOLVER)
                 builder.setErrorHandler(STRICT_ERROR_HANDLER)
-                val source = InputSource(ByteArrayInputStream(xmlBytes))
+                val source = InputSource(StringReader(xmlText))
                 source.encoding = StandardCharsets.UTF_8.name()
                 builder.parse(source)
             } catch (e: ParserConfigurationException) {
@@ -1273,10 +1277,10 @@ class WebDavRemoteClient(
         }
 
         private fun validateHeaderPair(name: String, value: String) {
-            require(name.isNotBlank() && '\r' !in name && '\n' !in name) {
+            require(name.isNotBlank() && name.none { it.code < 0x20 || it.code == 0x7F }) {
                 "Invalid HTTP header name"
             }
-            require('\r' !in value && '\n' !in value) {
+            require(value.none { it.code < 0x20 || it.code == 0x7F }) {
                 "Invalid HTTP header value"
             }
         }

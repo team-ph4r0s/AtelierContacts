@@ -146,9 +146,12 @@ fun RemoteConnectionEditorSheet(
     var keyDropdownExpanded by remember { mutableStateOf(false) }
 
     // Credentials are strictly kept in remember as CharArray (NEVER rememberSaveable) and wiped on dispose.
-    var passwordBuf by remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
-    var tokenBuf by remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
-    var passphraseBuf by remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
+    val passwordState = remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
+    val tokenState = remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
+    val passphraseState = remember(existingProfile?.id) { mutableStateOf(CharArray(0)) }
+    var passwordBuf by passwordState
+    var tokenBuf by tokenState
+    var passphraseBuf by passphraseState
     var secretVisible by remember { mutableStateOf(false) }
 
     var testing by remember { mutableStateOf(false) }
@@ -157,11 +160,24 @@ fun RemoteConnectionEditorSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     var activeHostChallenge by remember { mutableStateOf<HostKeyVerificationResult?>(null) }
 
-    DisposableEffect(Unit) {
+    fun clearSecrets() {
+        Arrays.fill(passwordState.value, '\u0000')
+        Arrays.fill(tokenState.value, '\u0000')
+        Arrays.fill(passphraseState.value, '\u0000')
+        passwordState.value = CharArray(0)
+        tokenState.value = CharArray(0)
+        passphraseState.value = CharArray(0)
+        secretVisible = false
+    }
+
+    DisposableEffect(passwordState, tokenState, passphraseState) {
         onDispose {
-            Arrays.fill(passwordBuf, '\u0000')
-            Arrays.fill(tokenBuf, '\u0000')
-            Arrays.fill(passphraseBuf, '\u0000')
+            Arrays.fill(passwordState.value, '\u0000')
+            Arrays.fill(tokenState.value, '\u0000')
+            Arrays.fill(passphraseState.value, '\u0000')
+            passwordState.value = CharArray(0)
+            tokenState.value = CharArray(0)
+            passphraseState.value = CharArray(0)
         }
     }
 
@@ -211,7 +227,15 @@ fun RemoteConnectionEditorSheet(
             createdAtMillis = existingProfile?.createdAtMillis ?: now,
             updatedAtMillis = now
         )
-        return runCatching { validateProfile(rawProfile) }
+        return runCatching { validateProfile(rawProfile) }.recoverCatching {
+            throw IllegalArgumentException(
+                if (isRu) {
+                    "Проверьте поля подключения (название, хост, порт, путь)."
+                } else {
+                    "Check connection fields (label, host, port, path)."
+                }
+            )
+        }
     }
 
     fun buildSecretCopyOrNull(): RemoteSecret? = when (authMode) {
@@ -225,8 +249,8 @@ fun RemoteConnectionEditorSheet(
         testing = true
         validationError = null
         testBanner = null
+        val enteredSecret = buildSecretCopyOrNull()
         scope.launch {
-            val enteredSecret = buildSecretCopyOrNull()
             val result = withContext(Dispatchers.IO) {
                 var secretToUse = enteredSecret
                 var loadedFromStore = false
@@ -256,6 +280,7 @@ fun RemoteConnectionEditorSheet(
                     if (loadedFromStore || secretToUse != null) {
                         secretToUse?.wipe()
                     }
+                    enteredSecret?.wipe()
                 }
             }
             testing = false
@@ -274,9 +299,13 @@ fun RemoteConnectionEditorSheet(
 
                 is RemoteOpResult.Failure -> {
                     haptics.warning()
-                    testBanner = ConnectionTestBanner.Error(result.message)
+                    testBanner = ConnectionTestBanner.Error(
+                        localizedRemoteErrorMessage(result.code, isRu)
+                    )
                 }
             }
+        }.invokeOnCompletion {
+            enteredSecret?.wipe()
         }
     }
 
@@ -298,7 +327,12 @@ fun RemoteConnectionEditorSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            clearSecrets()
+            validationError = null
+            testBanner = null
+            onDismiss()
+        },
         sheetState = sheetState
     ) {
         Column(
@@ -757,8 +791,8 @@ fun RemoteConnectionEditorSheet(
                             .onSuccess { candidate ->
                                 saving = true
                                 validationError = null
+                                val secretCopy = buildSecretCopyOrNull()
                                 scope.launch {
-                                    val secretCopy = buildSecretCopyOrNull()
                                     val saveResult = withContext(Dispatchers.IO) {
                                         try {
                                             connectionStore.saveProfile(candidate, secretCopy)
@@ -769,6 +803,7 @@ fun RemoteConnectionEditorSheet(
                                     saving = false
                                     when (saveResult) {
                                         is RemoteSaveResult.Success -> {
+                                            clearSecrets()
                                             haptics.confirm()
                                             onStatusMessage(
                                                 if (isRu) "Подключение сохранено" else "Connection saved"
@@ -778,14 +813,24 @@ fun RemoteConnectionEditorSheet(
 
                                         is RemoteSaveResult.KeyInvalidated -> {
                                             haptics.warning()
-                                            validationError = saveResult.message
+                                            validationError = if (isRu) {
+                                                "Ключ хранения устарел. Повторите ввод данных входа."
+                                            } else {
+                                                "Encryption key was invalidated. Please re-enter credentials."
+                                            }
                                         }
 
                                         is RemoteSaveResult.Error -> {
                                             haptics.warning()
-                                            validationError = saveResult.message
+                                            validationError = if (isRu) {
+                                                "Не удалось сохранить подключение."
+                                            } else {
+                                                "Could not save connection."
+                                            }
                                         }
                                     }
+                                }.invokeOnCompletion {
+                                    secretCopy?.wipe()
                                 }
                             }
                             .onFailure { err ->
@@ -815,7 +860,12 @@ fun RemoteConnectionEditorSheet(
             }
 
             TextButton(
-                onClick = onDismiss,
+                onClick = {
+                    clearSecrets()
+                    validationError = null
+                    testBanner = null
+                    onDismiss()
+                },
                 enabled = !isBusy,
                 modifier = Modifier
                     .align(Alignment.End)
@@ -845,9 +895,9 @@ fun RemoteConnectionEditorSheet(
                     }
                     pinResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
-                    }.onFailure { err ->
+                    }.onFailure {
                         testBanner = ConnectionTestBanner.Error(
-                            err.message ?: if (isRu) "Не удалось сохранить ключ хоста." else "Failed to pin host key."
+                            if (isRu) "Не удалось сохранить ключ хоста." else "Failed to pin host key."
                         )
                     }
                 }
@@ -867,9 +917,9 @@ fun RemoteConnectionEditorSheet(
                     }
                     replaceResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
-                    }.onFailure { err ->
+                    }.onFailure {
                         testBanner = ConnectionTestBanner.Error(
-                            err.message ?: if (isRu) "Не удалось заменить ключ хоста." else "Failed to replace host key pin."
+                            if (isRu) "Не удалось заменить ключ хоста." else "Failed to replace host key pin."
                         )
                     }
                 }

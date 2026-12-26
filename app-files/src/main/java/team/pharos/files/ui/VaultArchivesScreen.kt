@@ -245,7 +245,11 @@ fun VaultArchivesScreen(
                     haptics.confirm()
                     isUnlockBusy = true; unlockError = null
                     scope.launch {
-                        val result = try { onInspectVault(activeUnlock.entry, passphrase) } finally { passphrase.fill('\u0000') }
+                        val result = try {
+                            onInspectVault(activeUnlock.entry, passphrase)
+                        } finally {
+                            passphrase.fill('\u0000')
+                        }
                         isUnlockBusy = false
                         result.onSuccess { entries ->
                             unlockRequest = null
@@ -254,6 +258,8 @@ fun VaultArchivesScreen(
                             haptics.warning()
                             unlockError = inspectFailedMessage
                         }
+                    }.invokeOnCompletion {
+                        passphrase.fill('\u0000')
                     }
                 }
             }
@@ -548,6 +554,8 @@ private fun CreateVaultSheet(
         confirmChars.fill('\u0000')
         passphraseChars = CharArray(0)
         confirmChars = CharArray(0)
+        passphraseVisible = false
+        errorText = null
     }
     val clearAndDismiss: () -> Unit = {
         clearSecrets()
@@ -817,7 +825,8 @@ private fun VaultUnlockDialog(
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
-    var passphraseChars by remember(request) { mutableStateOf(CharArray(0)) }
+    val passphraseState = remember(request) { mutableStateOf(CharArray(0)) }
+    var passphraseChars by passphraseState
     var passphraseVisible by remember(request) { mutableStateOf(false) }
     var localError by remember(request) { mutableStateOf<String?>(null) }
     var submitted by remember(request) { mutableStateOf(false) }
@@ -826,8 +835,10 @@ private fun VaultUnlockDialog(
     val displayError = localError ?: externalError
 
     val clearSecret: () -> Unit = {
-        passphraseChars.fill('\u0000')
-        passphraseChars = CharArray(0)
+        passphraseState.value.fill('\u0000')
+        passphraseState.value = CharArray(0)
+        passphraseVisible = false
+        localError = null
     }
 
     LaunchedEffect(isBusy, externalError) {
@@ -836,7 +847,12 @@ private fun VaultUnlockDialog(
         }
     }
 
-    DisposableEffect(Unit) { onDispose { clearSecret() } }
+    DisposableEffect(passphraseState) {
+        onDispose {
+            passphraseState.value.fill('\u0000')
+            passphraseState.value = CharArray(0)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) { clearSecret(); onDismiss() } },
