@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
@@ -53,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.launch
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
@@ -88,8 +92,11 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.dialer.BuildConfig
 import team.pharos.dialer.R
+import team.pharos.dialer.data.CallRecordingEntity
 import team.pharos.dialer.data.DialerSyncController
 import team.pharos.dialer.telecom.DefaultDialerHelper
+import team.pharos.interop.DeepLinkEvent
+import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.ui.ConflictResolverSheet
 import team.pharos.sync.ui.NetworkAuditLogScreen
@@ -121,10 +128,8 @@ fun PharosDialerApp(
     onHapticsEnabledChange: (Boolean) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
-    initialDialNumber: String? = null,
-    onInitialDialConsumed: () -> Unit = {},
-    initialOpenRecordings: Boolean = false,
-    onInitialOpenRecordingsConsumed: () -> Unit = {}
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
+    onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -154,6 +159,32 @@ fun PharosDialerApp(
     var syncAfterPassphrase by remember { mutableStateOf(false) }
     var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var activePlayerRecordingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var recordingsFilterPhone by rememberSaveable { mutableStateOf<String?>(null) }
+    val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
+
+    val clearAllOverlays = {
+        showSpeedDialSheet = false
+        showAboutSheet = false
+        showBlocklist = false
+        showDiagnostic = false
+        showCloudSync = false
+        showAuditLog = false
+        showConflictsSheet = false
+        showWebDavDialog = false
+        webDavTestState = WebDavTestState.Idle
+        showPassphraseDialog = false
+        syncAfterPassphrase = false
+        activePlayerRecordingId = null
+    }
+
+    val visibleRecordings = remember(recordings, recordingsFilterPhone) {
+        val target = recordingsFilterPhone?.trim().orEmpty()
+        if (target.isEmpty()) {
+            recordings
+        } else {
+            filterRecordingsByPhone(recordings, target)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -271,17 +302,27 @@ fun PharosDialerApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(initialDialNumber) {
-        val number = initialDialNumber?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        viewModel.setDialInput(number)
-        viewModel.selectTab(PharosDialerTab.KEYPAD)
-        onInitialDialConsumed()
-    }
+    LaunchedEffect(deepLinkEvent?.id) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        clearAllOverlays()
+        when (val link = event.link) {
+            is PharosDeepLink.DialNumber -> {
+                recordingsFilterPhone = null
+                val number = link.phone.trim().takeIf { it.isNotEmpty() }
+                if (number != null) {
+                    viewModel.setDialInput(number)
+                }
+                viewModel.selectTab(PharosDialerTab.KEYPAD)
+            }
 
-    LaunchedEffect(initialOpenRecordings) {
-        if (!initialOpenRecordings) return@LaunchedEffect
-        viewModel.selectTab(PharosDialerTab.RECORDINGS)
-        onInitialOpenRecordingsConsumed()
+            is PharosDeepLink.OpenRecordings -> {
+                recordingsFilterPhone = link.filterPhone?.trim()?.takeIf { it.isNotEmpty() }
+                viewModel.selectTab(PharosDialerTab.RECORDINGS)
+            }
+
+            else -> Unit
+        }
+        latestOnDeepLinkConsumed(event.id)
     }
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {
@@ -493,6 +534,9 @@ fun PharosDialerApp(
                     val nextTab = tabFromId(nextId)
                     if (nextTab != uiState.activeTab) {
                         haptics.tick()
+                        if (uiState.activeTab == PharosDialerTab.RECORDINGS) {
+                            recordingsFilterPhone = null
+                        }
                         viewModel.selectTab(nextTab)
                         if (nextTab == PharosDialerTab.RECENTS && uiState.missedCount > 0) {
                             viewModel.markMissedRead()
@@ -577,26 +621,40 @@ fun PharosDialerApp(
                         }
 
                         PharosDialerTab.RECORDINGS -> {
-                            RecordingsScreen(
-                                recordings = recordings,
-                                onOpenRecording = { recording ->
-                                    haptics.tick()
-                                    activePlayerRecordingId = recording.id
-                                },
-                                onToggleStar = { recording ->
-                                    viewModel.toggleRecordingStar(recording)
-                                },
-                                onDeleteRecording = { recording ->
-                                    if (activePlayerRecordingId == recording.id) {
-                                        activePlayerRecordingId = null
-                                    }
-                                    viewModel.deleteRecording(recording)
-                                },
-                                onOpenDiagnostic = {
-                                    haptics.tick()
-                                    showDiagnostic = true
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                val activePhoneFilter = recordingsFilterPhone?.takeIf { it.isNotBlank() }
+                                if (activePhoneFilter != null) {
+                                    ActivePhoneFilterBanner(
+                                        phone = activePhoneFilter,
+                                        isRu = isRu,
+                                        onClear = {
+                                            haptics.tick()
+                                            recordingsFilterPhone = null
+                                        }
+                                    )
                                 }
-                            )
+                                RecordingsScreen(
+                                    recordings = visibleRecordings,
+                                    onOpenRecording = { recording ->
+                                        haptics.tick()
+                                        activePlayerRecordingId = recording.id
+                                    },
+                                    onToggleStar = { recording ->
+                                        viewModel.toggleRecordingStar(recording)
+                                    },
+                                    onDeleteRecording = { recording ->
+                                        if (activePlayerRecordingId == recording.id) {
+                                            activePlayerRecordingId = null
+                                        }
+                                        viewModel.deleteRecording(recording)
+                                    },
+                                    onOpenDiagnostic = {
+                                        haptics.tick()
+                                        showDiagnostic = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
 
                         PharosDialerTab.SETTINGS -> {
@@ -973,6 +1031,83 @@ private fun sanitizeActionNumber(rawNumber: String): String? {
         }
     }.trim()
     return cleaned.takeIf { it.isNotEmpty() }
+}
+
+@Composable
+private fun ActivePhoneFilterBanner(
+    phone: String,
+    isRu: Boolean,
+    onClear: () -> Unit
+) {
+    val formatted = remember(phone) { PhoneNormalizer.format(phone).ifBlank { phone } }
+    val label = if (isRu) "Фильтр: $formatted" else "Filtered: $formatted"
+    val clearCd = if (isRu) "Сбросить фильтр" else "Clear filter"
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = PharosSpacing.screenHorizontal,
+                end = PharosSpacing.screenHorizontal,
+                top = PharosSpacing.xs
+            ),
+        shape = RoundedCornerShape(PharosCornerRadius.control),
+        color = PharosTheme.colors.accentSoft,
+        contentColor = PharosTheme.colors.accentInk,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = PharosSpacing.sm, end = PharosSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = PharosTheme.colors.accentInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = clearCd,
+                    tint = PharosTheme.colors.accentInk
+                )
+            }
+        }
+    }
+}
+
+private fun filterRecordingsByPhone(
+    recordings: List<CallRecordingEntity>,
+    rawFilterPhone: String
+): List<CallRecordingEntity> {
+    val trimmed = rawFilterPhone.trim()
+    if (trimmed.isEmpty()) return recordings
+    val targetCanonical = PhoneNormalizer.canonicalComparisonKey(trimmed)
+    val targetDigits = PhoneNormalizer.searchableDigits(trimmed)
+    val lowerTarget = trimmed.lowercase(Locale.getDefault())
+    return recordings.filter { recording ->
+        val recPhone = recording.phoneNumber
+        if (targetCanonical != null &&
+            PhoneNormalizer.canonicalComparisonKey(recPhone) == targetCanonical
+        ) {
+            return@filter true
+        }
+        if (targetDigits.isNotEmpty() &&
+            PhoneNormalizer.searchableDigits(recPhone).contains(targetDigits)
+        ) {
+            return@filter true
+        }
+        recPhone.lowercase(Locale.getDefault()).contains(lowerTarget)
+    }
 }
 
 private fun Context.hasPermission(permission: String): Boolean =

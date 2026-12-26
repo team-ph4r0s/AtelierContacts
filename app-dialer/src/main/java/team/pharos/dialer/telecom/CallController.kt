@@ -22,6 +22,7 @@ object CallController {
     private val idSequence = AtomicLong(1L)
     private val callsById = LinkedHashMap<String, Call>()
     private val callbacksById = HashMap<String, Call.Callback>()
+    private val disconnectingCallIds = HashSet<String>()
     private val endpointsByRoute = HashMap<AudioRoute, Any>()
 
     @Volatile
@@ -70,6 +71,7 @@ object CallController {
             val entry = callsById.entries.firstOrNull { it.value === call }
                 ?: return@synchronized null to null
             callsById.remove(entry.key)
+            disconnectingCallIds.remove(entry.key)
             val callback = callbacksById.remove(entry.key)
             entry.key to callback
         }
@@ -154,17 +156,117 @@ object CallController {
 
     fun answer(callId: String? = null) {
         val call = resolveTargetCall(callId, preferredStatus = CallStatus.RINGING) ?: return
+        if (isDisconnectingOrDisconnected(call)) return
         runCatching { call.answer(VideoProfile.STATE_AUDIO_ONLY) }
     }
 
+    fun answerWaitingCall(callId: String? = null) {
+        val (waitingId, waitingCall, activeCall) = synchronized(lock) {
+            val snapshot = _callState.value
+            val waitingUi = if (callId != null) {
+                snapshot.calls.firstOrNull { it.callId == callId && it.status == CallStatus.RINGING }
+            } else {
+                snapshot.waitingCall
+            } ?: return@synchronized Triple(null, null, null)
+
+            if (waitingUi.callId in disconnectingCallIds) {
+                return@synchronized Triple(null, null, null)
+            }
+            val waiting = callsById[waitingUi.callId]
+                ?: return@synchronized Triple(null, null, null)
+            val active = snapshot.calls
+                .firstOrNull { it.callId != waitingUi.callId && it.status == CallStatus.ACTIVE }
+                ?.callId?.let { callsById[it] }
+            Triple(waitingUi.callId, waiting, active)
+        }
+        if (waitingId == null || waitingCall == null) return
+        if (isDisconnectingOrDisconnected(waitingCall)) return
+
+        if (activeCall != null &&
+            !isDisconnectingOrDisconnected(activeCall) &&
+            activeCall.details?.can(Call.Details.CAPABILITY_HOLD) == true
+        ) {
+            runCatching { activeCall.hold() }
+        }
+        runCatching { waitingCall.answer(VideoProfile.STATE_AUDIO_ONLY) }
+    }
+
     fun reject(callId: String? = null) {
-        val call = resolveTargetCall(callId, preferredStatus = CallStatus.RINGING) ?: return
-        runCatching { call.reject(false, null) }
+        val (targetId, call) = synchronized(lock) {
+            val resolved = resolveTargetEntry(callId, preferredStatus = CallStatus.RINGING)
+                ?: return@synchronized null to null
+            val (id, targetCall) = resolved
+            val currentUiStatus = _callState.value.calls.firstOrNull { it.callId == id }?.status
+            if (id in disconnectingCallIds ||
+                currentUiStatus == CallStatus.DISCONNECTING ||
+                currentUiStatus == CallStatus.DISCONNECTED ||
+                isDisconnectingOrDisconnected(targetCall)
+            ) {
+                return@synchronized null to null
+            }
+            disconnectingCallIds.add(id)
+            id to targetCall
+        }
+        if (targetId == null || call == null) return
+        val result = runCatching { call.reject(false, null) }
+        if (result.isFailure) {
+            synchronized(lock) {
+                disconnectingCallIds.remove(targetId)
+            }
+        }
+    }
+
+    fun declineWaitingCall(callId: String? = null) {
+        val (waitingId, waitingCall) = synchronized(lock) {
+            val snapshot = _callState.value
+            val waitingUi = if (callId != null) {
+                snapshot.calls.firstOrNull { it.callId == callId && it.status == CallStatus.RINGING }
+            } else {
+                snapshot.waitingCall
+            } ?: return@synchronized null to null
+
+            if (waitingUi.callId in disconnectingCallIds) {
+                return@synchronized null to null
+            }
+            val waiting = callsById[waitingUi.callId]
+                ?: return@synchronized null to null
+            if (isDisconnectingOrDisconnected(waiting)) {
+                return@synchronized null to null
+            }
+            disconnectingCallIds.add(waitingUi.callId)
+            waitingUi.callId to waiting
+        }
+        if (waitingId == null || waitingCall == null) return
+        val result = runCatching { waitingCall.reject(false, null) }
+        if (result.isFailure) {
+            synchronized(lock) {
+                disconnectingCallIds.remove(waitingId)
+            }
+        }
     }
 
     fun disconnect(callId: String? = null) {
-        val call = resolveTargetCall(callId) ?: return
-        runCatching { call.disconnect() }
+        val (targetId, call) = synchronized(lock) {
+            val resolved = resolveTargetEntry(callId) ?: return@synchronized null to null
+            val (id, targetCall) = resolved
+            val currentUiStatus = _callState.value.calls.firstOrNull { it.callId == id }?.status
+            if (id in disconnectingCallIds ||
+                currentUiStatus == CallStatus.DISCONNECTING ||
+                currentUiStatus == CallStatus.DISCONNECTED ||
+                isDisconnectingOrDisconnected(targetCall)
+            ) {
+                return@synchronized null to null
+            }
+            disconnectingCallIds.add(id)
+            id to targetCall
+        }
+        if (targetId == null || call == null) return
+        val result = runCatching { call.disconnect() }
+        if (result.isFailure) {
+            synchronized(lock) {
+                disconnectingCallIds.remove(targetId)
+            }
+        }
     }
 
     fun setHold(callId: String? = null, hold: Boolean) {
@@ -316,6 +418,12 @@ object CallController {
         val nowMillis = System.currentTimeMillis()
         val detailsConnectTime = details?.connectTimeMillis ?: 0L
 
+        if (status == CallStatus.DISCONNECTING || status == CallStatus.DISCONNECTED) {
+            synchronized(lock) {
+                disconnectingCallIds.add(callId)
+            }
+        }
+
         _callState.update { current ->
             val existing = current.calls.firstOrNull { it.callId == callId }
             val connectedAtMillis = when {
@@ -345,14 +453,26 @@ object CallController {
         callId: String?,
         preferredStatus: CallStatus? = null
     ): Call? = synchronized(lock) {
+        resolveTargetEntry(callId, preferredStatus)?.second
+    }
+
+    private fun resolveTargetEntry(
+        callId: String?,
+        preferredStatus: CallStatus? = null
+    ): Pair<String, Call>? {
         if (callId != null) {
-            return callsById[callId]
+            return callsById[callId]?.let { callId to it }
         }
         val snapshot = _callState.value
         val targetId = preferredStatus?.let { status ->
             snapshot.calls.firstOrNull { it.status == status }?.callId
         } ?: snapshot.primaryCall?.callId
-        targetId?.let { callsById[it] }
+        return targetId?.let { id -> callsById[id]?.let { id to it } }
+    }
+
+    private fun isDisconnectingOrDisconnected(call: Call): Boolean {
+        val telecomState = resolveTelecomState(call)
+        return telecomState == Call.STATE_DISCONNECTING || telecomState == Call.STATE_DISCONNECTED
     }
 
     @Suppress("DEPRECATION")

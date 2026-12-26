@@ -1,9 +1,12 @@
 package team.pharos.dialer.telecom
 
 import android.content.Intent
+import android.os.Build
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
 import android.telecom.InCallService
+import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +17,7 @@ import team.pharos.common.PhoneNormalizer
 import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.recording.CallRecordingManager
+import team.pharos.dialer.recording.RecordingStatus
 import team.pharos.dialer.ui.InCallActivity
 
 class PharosInCallService : InCallService() {
@@ -32,6 +36,15 @@ class PharosInCallService : InCallService() {
                     recordingManager.stopAndSeal()
                     CallNotificationManager.cancelAll(this@PharosInCallService)
                 } else {
+                    val recState = recordingManager.recordingState.value
+                    val recordedCallId = recState.activeCallId
+                        ?.takeIf { recState.status == RecordingStatus.RECORDING }
+                    if (recordedCallId != null) {
+                        val recordedCall = state.calls.firstOrNull { it.callId == recordedCallId }
+                        if (recordedCall == null || recordedCall.status == CallStatus.DISCONNECTED) {
+                            recordingManager.stopAndSeal(recordedCallId)
+                        }
+                    }
                     CallNotificationManager.updateForState(
                         context = this@PharosInCallService,
                         state = state,
@@ -69,11 +82,29 @@ class PharosInCallService : InCallService() {
         val removedCallIds = beforeCallIds - afterCallIds
         autoRecordEvaluatedCallIds.removeAll(removedCallIds)
 
-        val activeRecordingCallId = recordingManager.recordingState.value.activeCallId
-        val removedRecordedCall = activeRecordingCallId != null && activeRecordingCallId in removedCallIds
-        val noActiveCallsRemain = afterState.calls.none { it.status == CallStatus.ACTIVE }
-        if (removedRecordedCall || noActiveCallsRemain) {
-            recordingManager.stopAndSeal()
+        val recState = recordingManager.recordingState.value
+        val activeRecordingCallId = recState.activeCallId
+            ?.takeIf { recState.status == RecordingStatus.RECORDING }
+        val recordedCall = activeRecordingCallId?.let { id ->
+            afterState.calls.firstOrNull { it.callId == id }
+        }
+        val shouldStopRecording = when {
+            afterState.calls.isEmpty() -> true
+            activeRecordingCallId != null ->
+                activeRecordingCallId in removedCallIds ||
+                    recordedCall == null ||
+                    recordedCall.status == CallStatus.DISCONNECTED ||
+                    recordedCall.status == CallStatus.DISCONNECTING
+            else -> afterState.calls.none {
+                it.status != CallStatus.DISCONNECTED && it.status != CallStatus.DISCONNECTING
+            }
+        }
+        if (shouldStopRecording) {
+            if (activeRecordingCallId != null) {
+                recordingManager.stopAndSeal(activeRecordingCallId)
+            } else {
+                recordingManager.stopAndSeal()
+            }
         }
         super.onCallRemoved(call)
     }
@@ -82,6 +113,30 @@ class PharosInCallService : InCallService() {
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         super.onCallAudioStateChanged(audioState)
         CallController.onCallAudioStateChanged(audioState)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
+        super.onCallEndpointChanged(callEndpoint)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            CallController.onCallEndpointChanged(callEndpoint)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    override fun onAvailableCallEndpointsChanged(availableEndpoints: MutableList<CallEndpoint>) {
+        super.onAvailableCallEndpointsChanged(availableEndpoints)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            CallController.onAvailableCallEndpointsChanged(availableEndpoints)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    override fun onMuteStateChanged(isMuted: Boolean) {
+        super.onMuteStateChanged(isMuted)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            CallController.onMuteStateChanged(isMuted)
+        }
     }
 
     private fun maybeEvaluateAutoRecord(primary: ActiveCallUi?) {

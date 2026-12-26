@@ -26,7 +26,9 @@ import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CallMerge
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Mic
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.SwapCalls
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -58,8 +61,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -116,12 +121,32 @@ fun InCallScreen(
     onSwapCalls: () -> Unit,
     onMergeConference: () -> Unit,
     onToggleRecording: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recordingErrorMessage: String? = null,
+    onDismissRecordingError: () -> Unit = {},
+    onAnswerWaiting: (String) -> Unit = onAnswer,
+    onDeclineWaiting: (String) -> Unit = onReject
 ) {
     val haptics = rememberPharosHaptics()
     val primaryCall = state.primaryCall
+    val waitingCall = state.waitingCall
+    val nonWaitingCalls = remember(state.calls, waitingCall?.callId) {
+        if (waitingCall == null) {
+            state.calls
+        } else {
+            state.calls.filterNot { it.callId == waitingCall.callId }
+        }
+    }
     var showDtmfSheet by remember { mutableStateOf(false) }
     var showAudioRouteSheet by remember { mutableStateOf(false) }
+    var dismissedErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(recordingErrorMessage) {
+        dismissedErrorMessage = null
+    }
+    val visibleRecordingError = recordingErrorMessage?.takeIf { message ->
+        message.isNotBlank() && message != dismissedErrorMessage
+    }
 
     LaunchedEffect(primaryCall?.callId, primaryCall?.status) {
         val status = primaryCall?.status
@@ -147,9 +172,18 @@ fun InCallScreen(
                     .padding(top = PharosSpacing.md, bottom = PharosSpacing.xxl),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (state.calls.size >= 2) {
+                if (waitingCall != null) {
+                    InCallWaitingCallBanner(
+                        waitingCall = waitingCall,
+                        onAnswer = onAnswerWaiting,
+                        onDecline = onDeclineWaiting
+                    )
+                    Spacer(modifier = Modifier.height(PharosSpacing.md))
+                }
+
+                if (nonWaitingCalls.size >= 2) {
                     InCallConferenceBar(
-                        calls = state.calls,
+                        calls = nonWaitingCalls,
                         onSwap = onSwapCalls,
                         onMerge = onMergeConference
                     )
@@ -168,6 +202,25 @@ fun InCallScreen(
                         recordingElapsedSeconds = recordingElapsedSeconds,
                         recordingLevel = recordingLevel
                     )
+                }
+
+                AnimatedVisibility(
+                    visible = visibleRecordingError != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    visibleRecordingError?.let { message ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            RecordingErrorBanner(
+                                message = message,
+                                onDismiss = {
+                                    dismissedErrorMessage = message
+                                    onDismissRecordingError()
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(PharosSpacing.md))
+                        }
+                    }
                 }
 
                 if (primaryCall.status == CallStatus.RINGING) {
@@ -215,6 +268,7 @@ fun InCallScreen(
                         },
                         onToggleRecording = {
                             haptics.confirm()
+                            dismissedErrorMessage = null
                             onToggleRecording()
                         },
                         onHangup = {
@@ -384,6 +438,57 @@ private fun CallerHeroSection(
             textAlign = TextAlign.Center,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun RecordingErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(PharosCornerRadius.surface),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = PharosSpacing.md, end = PharosSpacing.xxs, top = PharosSpacing.xxs, bottom = PharosSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.action_close),
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
     }
 }
 

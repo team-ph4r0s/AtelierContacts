@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -88,6 +89,8 @@ private const val SECONDS_PER_MINUTE = 60L
 private const val SECONDS_PER_HOUR = 3600L
 private const val BYTES_PER_KB = 1024L
 private const val BYTES_PER_MB = 1024L * 1024L
+private const val PHONE_CANONICAL_SUFFIX_LENGTH = 10
+private const val TABULAR_NUMBERS = "tnum"
 
 private val RowAvatarSize = 42.dp
 private val RowSlotSpacing = 12.dp
@@ -110,13 +113,18 @@ fun RecordingsScreen(
     onToggleStar: (CallRecordingEntity) -> Unit,
     onDeleteRecording: (CallRecordingEntity) -> Unit,
     onOpenDiagnostic: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    filterPhone: String? = null,
+    onClearFilterPhone: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     var query by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(RecordingsFilter.ALL) }
     var selectedSort by rememberSaveable { mutableStateOf(RecordingsSort.NEWEST) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val activeFilterPhone = remember(filterPhone) {
+        filterPhone?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     if (recordings.isEmpty()) {
         Box(
@@ -140,18 +148,21 @@ fun RecordingsScreen(
         return
     }
 
-    val filteredRecordings = remember(recordings, query, selectedFilter, selectedSort) {
+    val filteredRecordings = remember(recordings, query, selectedFilter, selectedSort, activeFilterPhone) {
         filterAndSortRecordings(
             recordings = recordings,
             query = query,
             filter = selectedFilter,
-            sort = selectedSort
+            sort = selectedSort,
+            filterPhone = activeFilterPhone
         )
     }
     val totalSizeBytes = remember(recordings) {
         recordings.sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
     }
-    val hasActiveFilter = selectedFilter != RecordingsFilter.ALL || query.isNotBlank()
+    val hasActiveFilter = selectedFilter != RecordingsFilter.ALL ||
+        query.isNotBlank() ||
+        activeFilterPhone != null
 
     Column(
         modifier = modifier
@@ -173,6 +184,11 @@ fun RecordingsScreen(
         RecordingsControlsRow(
             selectedSort = selectedSort,
             selectedFilter = selectedFilter,
+            activeFilterPhone = activeFilterPhone,
+            onClearFilterPhone = {
+                haptics.tick()
+                onClearFilterPhone()
+            },
             onSelectSort = { sort ->
                 haptics.tick()
                 selectedSort = sort
@@ -224,6 +240,9 @@ fun RecordingsScreen(
                                 haptics.tick()
                                 query = ""
                                 selectedFilter = RecordingsFilter.ALL
+                                if (activeFilterPhone != null) {
+                                    onClearFilterPhone()
+                                }
                             }
                         } else {
                             null
@@ -292,6 +311,8 @@ fun RecordingsScreen(
 private fun RecordingsControlsRow(
     selectedSort: RecordingsSort,
     selectedFilter: RecordingsFilter,
+    activeFilterPhone: String?,
+    onClearFilterPhone: () -> Unit,
     onSelectSort: (RecordingsSort) -> Unit,
     onSelectFilter: (RecordingsFilter) -> Unit,
     modifier: Modifier = Modifier
@@ -332,6 +353,45 @@ private fun RecordingsControlsRow(
                 .padding(start = PharosSpacing.xs, end = PharosSpacing.screenHorizontal),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
+            if (activeFilterPhone != null) {
+                val formattedPhone = remember(activeFilterPhone) {
+                    PhoneNormalizer.format(activeFilterPhone)
+                }
+                FilterChip(
+                    selected = true,
+                    onClick = onClearFilterPhone,
+                    label = {
+                        Text(
+                            text = formattedPhone,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.action_clear),
+                            modifier = Modifier.size(SortIconSize)
+                        )
+                    },
+                    shape = ChipShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = PharosTheme.colors.accentSoft,
+                        selectedLabelColor = PharosTheme.colors.accentInk,
+                        selectedTrailingIconColor = PharosTheme.colors.accentInk
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = true,
+                        borderColor = Color.Transparent,
+                        selectedBorderColor = Color.Transparent
+                    )
+                )
+            }
             filters.forEach { (filter, labelRes) ->
                 val selected = filter == selectedFilter
                 FilterChip(
@@ -706,14 +766,28 @@ private fun filterAndSortRecordings(
     recordings: List<CallRecordingEntity>,
     query: String,
     filter: RecordingsFilter,
-    sort: RecordingsSort
+    sort: RecordingsSort,
+    filterPhone: String? = null
 ): List<CallRecordingEntity> {
     val trimmedQuery = query.trim()
     val lowercaseQuery = trimmedQuery.lowercase(Locale.getDefault())
     val queryDigits = PhoneNormalizer.searchableDigits(trimmedQuery)
+    val trimmedFilterPhone = filterPhone?.trim().orEmpty()
+    val filterPhoneLower = trimmedFilterPhone.lowercase(Locale.getDefault())
+    val filterPhoneKey = if (trimmedFilterPhone.isNotEmpty()) {
+        PhoneNormalizer.canonicalComparisonKey(trimmedFilterPhone)
+    } else {
+        null
+    }
+    val filterPhoneDigits = if (trimmedFilterPhone.isNotEmpty()) {
+        PhoneNormalizer.searchableDigits(trimmedFilterPhone)
+    } else {
+        ""
+    }
 
     val filtered = recordings.filter { recording ->
-        matchesRecordingFilter(recording, filter) &&
+        matchesRecordingPhoneFilter(recording.phoneNumber, filterPhoneKey, filterPhoneDigits, filterPhoneLower) &&
+            matchesRecordingFilter(recording, filter) &&
             (trimmedQuery.isEmpty() || matchesRecordingQuery(recording, lowercaseQuery, queryDigits))
     }
 
@@ -731,6 +805,30 @@ private fun filterAndSortRecordings(
                 .thenByDescending { it.id }
     }
     return filtered.sortedWith(comparator)
+}
+
+private fun matchesRecordingPhoneFilter(
+    recordingPhone: String,
+    filterKey: String?,
+    filterDigits: String,
+    trimmedFilterLower: String
+): Boolean {
+    if (trimmedFilterLower.isEmpty()) return true
+    val recordingKey = PhoneNormalizer.canonicalComparisonKey(recordingPhone)
+    if (filterKey != null && recordingKey != null) {
+        return recordingKey == filterKey
+    }
+    val recordingDigits = PhoneNormalizer.searchableDigits(recordingPhone)
+    if (filterDigits.isNotEmpty() && recordingDigits.isNotEmpty()) {
+        if (recordingDigits == filterDigits) return true
+        if (filterDigits.length >= PHONE_CANONICAL_SUFFIX_LENGTH &&
+            recordingDigits.length >= PHONE_CANONICAL_SUFFIX_LENGTH
+        ) {
+            return recordingDigits.takeLast(PHONE_CANONICAL_SUFFIX_LENGTH) ==
+                filterDigits.takeLast(PHONE_CANONICAL_SUFFIX_LENGTH)
+        }
+    }
+    return recordingPhone.trim().equals(trimmedFilterLower, ignoreCase = true)
 }
 
 private fun matchesRecordingFilter(

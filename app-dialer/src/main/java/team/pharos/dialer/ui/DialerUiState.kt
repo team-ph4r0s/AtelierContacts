@@ -36,6 +36,7 @@ data class DialerUiState(
     val simAccounts: List<SimAccountInfo> = emptyList(),
     val selectedSimIndex: Int = 0,
     val recordingsCount: Int = 0,
+    val recordingsFilterPhone: String? = null,
     val missedCount: Int = 0,
     val isDefaultDialer: Boolean = false,
     val hasCallLogPermission: Boolean = false,

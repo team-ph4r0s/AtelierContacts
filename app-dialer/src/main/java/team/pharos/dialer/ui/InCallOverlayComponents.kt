@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.SwapCalls
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -53,10 +56,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import team.pharos.common.PhoneNormalizer
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.haptics.rememberPharosHaptics
-import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -72,6 +75,9 @@ private val HairlineWidth = 0.5.dp
 private val RouteIconSize = 22.dp
 private val ConferenceActionIconSize = 18.dp
 private val RouteDividerIndent = 56.dp
+private val WaitingAnswerColor = Color(0xFF0B7550)
+private val WaitingDeclineColor = Color(0xFFC62828)
+private val WaitingButtonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
 
 @Immutable
 private data class DtmfKey(
@@ -115,9 +121,7 @@ fun InCallDtmfSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val prefs = remember(context) { PharosDesignPreferences(context) }
-    val haptics = rememberPharosHaptics(enabled = prefs.hapticsEnabled)
+    val haptics = rememberPharosHaptics()
     var enteredDigits by remember { mutableStateOf("") }
 
     Column(
@@ -169,9 +173,7 @@ fun InCallAudioRouteSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val prefs = remember(context) { PharosDesignPreferences(context) }
-    val haptics = rememberPharosHaptics(enabled = prefs.hapticsEnabled)
+    val haptics = rememberPharosHaptics()
     val routes = remember(available, current) {
         val filtered = OrderedAudioRoutes.filter { it in available }
         if (filtered.isNotEmpty()) filtered else listOf(current)
@@ -259,12 +261,11 @@ fun InCallConferenceBar(
 ) {
     if (calls.size < 2) return
 
-    val context = LocalContext.current
-    val prefs = remember(context) { PharosDesignPreferences(context) }
-    val haptics = rememberPharosHaptics(enabled = prefs.hapticsEnabled)
+    val haptics = rememberPharosHaptics()
 
     val primaryCall = calls.firstOrNull { it.status == CallStatus.ACTIVE } ?: calls.first()
     val secondaryCall = calls.firstOrNull { it.status == CallStatus.HOLDING }
+        ?: calls.firstOrNull { it.callId != primaryCall.callId && it.status != CallStatus.RINGING }
         ?: calls.firstOrNull { it.callId != primaryCall.callId }
         ?: return
     val canMerge = calls.any { it.status == CallStatus.ACTIVE } &&
@@ -338,6 +339,139 @@ fun InCallConferenceBar(
                     },
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun InCallWaitingCallBanner(
+    waitingCall: ActiveCallUi,
+    onAnswer: (String) -> Unit,
+    onDecline: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberPharosHaptics()
+    val unknownCaller = stringResource(R.string.recents_unknown)
+    val incomingLabel = stringResource(R.string.incall_status_incoming)
+    val formattedNumber = remember(waitingCall.number) {
+        if (waitingCall.number.isBlank()) "" else PhoneNormalizer.format(waitingCall.number)
+    }
+    val callerTitle = when {
+        waitingCall.displayName.isNotBlank() -> waitingCall.displayName
+        formattedNumber.isNotBlank() -> formattedNumber
+        else -> unknownCaller
+    }
+    val subtitle = buildString {
+        append(incomingLabel)
+        if (formattedNumber.isNotBlank() && callerTitle != formattedNumber) {
+            append(" · ")
+            append(formattedNumber)
+        } else if (!waitingCall.simLabel.isNullOrBlank()) {
+            append(" · ")
+            append(waitingCall.simLabel)
+        }
+    }
+    val border = if (!PharosTheme.colors.isDark) {
+        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PharosCornerRadius.surface),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            PharosListRow(
+                title = callerTitle,
+                subtitle = subtitle,
+                leading = {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = null,
+                        tint = WaitingAnswerColor,
+                        modifier = Modifier.size(RouteIconSize)
+                    )
+                }
+            )
+
+            PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        haptics.warning()
+                        onDecline(waitingCall.callId)
+                    },
+                    shape = RoundedCornerShape(PharosCornerRadius.pill),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WaitingDeclineColor,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = WaitingButtonContentPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CallEnd,
+                        contentDescription = null,
+                        modifier = Modifier.size(ConferenceActionIconSize)
+                    )
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = stringResource(R.string.incall_action_decline),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onAnswer(waitingCall.callId)
+                    },
+                    shape = RoundedCornerShape(PharosCornerRadius.pill),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WaitingAnswerColor,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = WaitingButtonContentPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = null,
+                        modifier = Modifier.size(ConferenceActionIconSize)
+                    )
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = stringResource(R.string.incall_action_answer),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

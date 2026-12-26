@@ -46,6 +46,26 @@ data class CallUiState(
             ?: calls.firstOrNull { it.status == CallStatus.CONNECTING }
             ?: calls.firstOrNull { it.status == CallStatus.HOLDING }
             ?: calls.firstOrNull()
+
+    val waitingCall: ActiveCallUi?
+        get() {
+            val primaryId = primaryCall?.callId ?: return null
+            return calls.firstOrNull {
+                it.callId != primaryId && it.status == CallStatus.RINGING
+            }
+        }
+
+    val secondaryCall: ActiveCallUi?
+        get() {
+            val primaryId = primaryCall?.callId ?: return null
+            return waitingCall
+                ?: calls.firstOrNull { it.callId != primaryId && it.status == CallStatus.HOLDING }
+                ?: calls.firstOrNull {
+                    it.callId != primaryId &&
+                        it.status != CallStatus.DISCONNECTING &&
+                        it.status != CallStatus.DISCONNECTED
+                }
+        }
 }
 
 object CallStateReducer {

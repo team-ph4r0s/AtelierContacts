@@ -1,5 +1,7 @@
 package team.pharos.dialer.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -7,8 +9,12 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
@@ -20,6 +26,7 @@ import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.dialer.recording.CallRecordingManager
 import team.pharos.dialer.recording.RecordingStatus
+import team.pharos.dialer.telecom.ActiveCallUi
 import team.pharos.dialer.telecom.AudioRoute
 import team.pharos.dialer.telecom.CallController
 import team.pharos.dialer.telecom.CallStatus
@@ -29,6 +36,10 @@ private const val DISCONNECT_FINISH_DELAY_MS = 1_200L
 private const val DTMF_TONE_DURATION_MS = 120L
 private const val PROXIMITY_WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1_000L
 private const val PROXIMITY_WAKE_LOCK_TAG = "PharosDialer:InCallProximity"
+private const val RECORD_AUDIO_DENIED_MESSAGE =
+    "Microphone permission is required to record calls."
+private const val RECORD_AUDIO_SETTINGS_HINT =
+    "Microphone permission is denied. Allow it in app settings to record calls."
 
 class InCallActivity : ComponentActivity() {
     private var proximityWakeLock: PowerManager.WakeLock? = null
@@ -36,6 +47,33 @@ class InCallActivity : ComponentActivity() {
     private var isActivityResumed = false
     private var finishJob: Job? = null
     private var stopDtmfJob: Job? = null
+    private var pendingRecordCall: ActiveCallUi? = null
+    private var recordingPermissionError by mutableStateOf<String?>(null)
+
+    private val recordAudioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        val requestedCall = pendingRecordCall
+        pendingRecordCall = null
+        if (isGranted) {
+            recordingPermissionError = null
+            val targetCall = requestedCall?.let { pending ->
+                CallController.callState.value.calls.firstOrNull { it.callId == pending.callId }
+                    ?: pending
+            } ?: CallController.callState.value.primaryCall
+            if (targetCall != null && targetCall.status == CallStatus.ACTIVE) {
+                startRecordingForCall(targetCall)
+            }
+        } else {
+            recordingPermissionError = if (
+                shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            ) {
+                RECORD_AUDIO_DENIED_MESSAGE
+            } else {
+                RECORD_AUDIO_SETTINGS_HINT
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,14 +94,18 @@ class InCallActivity : ComponentActivity() {
         setContent {
             val prefs = remember { PharosDesignPreferences(this) }
             val themeMode = remember(prefs) { prefs.themeMode }
+            val hapticsEnabled = remember(prefs) { prefs.hapticsEnabled }
             val callState by CallController.callState.collectAsStateWithLifecycle()
             val recordingManager = remember { CallRecordingManager.getInstance(applicationContext) }
             val recState by recordingManager.recordingState.collectAsStateWithLifecycle()
+            val recordingErrorMessage = recordingPermissionError
+                ?: recState.errorMessage?.takeIf { it.isNotBlank() }
 
             PharosTheme(
                 accent = PharosAppAccent.EMERALD,
                 mode = themeMode,
-                dynamicColor = false
+                dynamicColor = false,
+                hapticsEnabled = hapticsEnabled
             ) {
                 InCallScreen(
                     state = callState,
@@ -80,15 +122,12 @@ class InCallActivity : ComponentActivity() {
                     onSwapCalls = { CallController.swapCalls() },
                     onMergeConference = { CallController.mergeConference() },
                     onToggleRecording = {
-                        callState.primaryCall?.let { call ->
-                            recordingManager.toggleRecording(
-                                call.callId,
-                                call.number,
-                                call.displayName,
-                                if (call.isIncoming) "INCOMING" else "OUTGOING"
-                            )
-                        }
-                    }
+                        callState.primaryCall?.let(::handleRecordToggle)
+                    },
+                    recordingErrorMessage = recordingErrorMessage,
+                    onDismissRecordingError = { recordingPermissionError = null },
+                    onAnswerWaiting = { callId -> CallController.answerWaitingCall(callId) },
+                    onDeclineWaiting = { callId -> CallController.declineWaitingCall(callId) }
                 )
             }
         }
@@ -109,6 +148,7 @@ class InCallActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pendingRecordCall = null
         finishJob?.cancel()
         stopDtmfJob?.cancel()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -223,6 +263,52 @@ class InCallActivity : ComponentActivity() {
                 finish()
             }
         }
+    }
+
+    private fun handleRecordToggle(call: ActiveCallUi) {
+        val recordingManager = CallRecordingManager.getInstance(applicationContext)
+        val status = recordingManager.recordingState.value.status
+        if (status == RecordingStatus.RECORDING || status == RecordingStatus.SEALING) {
+            recordingManager.toggleRecording(
+                call.callId,
+                call.number,
+                call.displayName,
+                if (call.isIncoming) "INCOMING" else "OUTGOING"
+            )
+            return
+        }
+
+        recordingPermissionError = null
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasMicPermission) {
+            recordingManager.toggleRecording(
+                call.callId,
+                call.number,
+                call.displayName,
+                if (call.isIncoming) "INCOMING" else "OUTGOING"
+            )
+        } else {
+            pendingRecordCall = call
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun startRecordingForCall(call: ActiveCallUi) {
+        val recordingManager = CallRecordingManager.getInstance(applicationContext)
+        val status = recordingManager.recordingState.value.status
+        if (status == RecordingStatus.RECORDING || status == RecordingStatus.SEALING) {
+            return
+        }
+        recordingManager.startRecording(
+            call.callId,
+            call.number,
+            call.displayName,
+            if (call.isIncoming) "INCOMING" else "OUTGOING"
+        )
     }
 
     private fun playShortDtmf(callId: String, digit: Char) {

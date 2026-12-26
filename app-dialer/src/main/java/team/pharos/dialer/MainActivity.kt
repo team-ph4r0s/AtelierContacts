@@ -18,18 +18,20 @@ import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.dialer.ui.DialerViewModel
 import team.pharos.dialer.ui.PharosDialerApp
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosDeepLinkParser
 
 class MainActivity : ComponentActivity() {
-    private var initialDialNumber by mutableStateOf<String?>(null)
-    private var initialOpenRecordings by mutableStateOf(false)
+    private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            applyIncomingIntent(intent)
+            extractDeepLink(intent)?.let { link ->
+                pendingDeepLink = DeepLinkEvent.next(link)
+            }
         }
         enableEdgeToEdge()
         setContent {
@@ -44,7 +46,8 @@ class MainActivity : ComponentActivity() {
             PharosTheme(
                 accent = PharosAppAccent.EMERALD,
                 mode = themeMode,
-                dynamicColor = dynamicColor
+                dynamicColor = dynamicColor,
+                hapticsEnabled = hapticsEnabled
             ) {
                 PharosDialerApp(
                     viewModel = dialerViewModel,
@@ -68,10 +71,12 @@ class MainActivity : ComponentActivity() {
                         prefs.dynamicColor = next
                         haptics.tick()
                     },
-                    initialDialNumber = initialDialNumber,
-                    onInitialDialConsumed = { initialDialNumber = null },
-                    initialOpenRecordings = initialOpenRecordings,
-                    onInitialOpenRecordingsConsumed = { initialOpenRecordings = false }
+                    deepLinkEvent = pendingDeepLink,
+                    onDeepLinkConsumed = { eventId ->
+                        if (pendingDeepLink?.id == eventId) {
+                            pendingDeepLink = null
+                        }
+                    }
                 )
             }
         }
@@ -80,28 +85,31 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyIncomingIntent(intent)
+        extractDeepLink(intent)?.let { link ->
+            pendingDeepLink = DeepLinkEvent.next(link)
+        }
     }
 
-    private fun applyIncomingIntent(intent: Intent?) {
-        if (intent == null) return
+    private fun extractDeepLink(intent: Intent?): PharosDeepLink? {
+        if (intent == null) return null
         extractTelNumber(intent)?.let { number ->
-            initialDialNumber = number
-            return
+            return PharosDeepLink.DialNumber(phone = number)
         }
 
-        val rawUri = intent.dataString ?: return
-        val deepLink = PharosDeepLinkParser.parse(rawUri) ?: return
-        when (deepLink) {
+        val rawUri = intent.dataString ?: return null
+        val deepLink = PharosDeepLinkParser.parse(rawUri) ?: return null
+        return when (deepLink) {
             is PharosDeepLink.DialNumber -> {
                 sanitizeDialablePhone(deepLink.phone)?.let { sanitized ->
-                    initialDialNumber = sanitized
+                    PharosDeepLink.DialNumber(phone = sanitized)
                 }
             }
             is PharosDeepLink.OpenRecordings -> {
-                initialOpenRecordings = true
+                PharosDeepLink.OpenRecordings(
+                    filterPhone = sanitizePhoneFilter(deepLink.filterPhone)
+                )
             }
-            else -> Unit
+            else -> null
         }
     }
 
@@ -111,6 +119,11 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return null
         if (!data.scheme.equals("tel", ignoreCase = true)) return null
         val raw = data.schemeSpecificPart ?: return null
+        return sanitizePhoneFilter(raw)
+    }
+
+    private fun sanitizePhoneFilter(raw: String?): String? {
+        if (raw == null) return null
         val sanitized = buildString(raw.length) {
             for (ch in raw) {
                 if (ch >= ' ' && ch != '\u007F') append(ch)

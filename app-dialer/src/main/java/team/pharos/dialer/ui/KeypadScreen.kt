@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.Voicemail
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,7 +72,6 @@ import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.haptics.rememberPharosHaptics
-import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -207,9 +204,7 @@ fun KeypadScreen(
     onOpenSpeedDial: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val prefs = remember(context) { PharosDesignPreferences(context) }
-    val haptics = rememberPharosHaptics(enabled = prefs.hapticsEnabled)
+    val haptics = rememberPharosHaptics()
     val toneGenerator = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_DTMF, DTMF_TONE_VOLUME) }.getOrNull()
     }
@@ -288,9 +283,6 @@ fun KeypadScreen(
             haptics = haptics,
             onCallClick = onCallClick,
             onSelectSimIndex = onSelectSimIndex,
-            onBackspace = onBackspace,
-            onClearInput = onClearInput,
-            onOpenSpeedDial = onOpenSpeedDial,
             modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
         )
     }
@@ -866,7 +858,6 @@ private fun DialpadKeyButton(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BottomCallBar(
     dialInput: String,
@@ -875,15 +866,9 @@ private fun BottomCallBar(
     haptics: PharosHaptics,
     onCallClick: (String) -> Unit,
     onSelectSimIndex: (Int) -> Unit,
-    onBackspace: () -> Unit,
-    onClearInput: () -> Unit,
-    onOpenSpeedDial: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val callLabel = stringResource(R.string.action_call)
-    val speedDialLabel = stringResource(R.string.keypad_speed_dial)
-    val backspaceLabel = stringResource(R.string.keypad_backspace)
-    val clearLabel = stringResource(R.string.keypad_clear)
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -927,40 +912,7 @@ private fun BottomCallBar(
             }
         }
 
-        Box(
-            modifier = Modifier.width(ActionSlotWidth),
-            contentAlignment = Alignment.CenterEnd
-        ) {
-            if (dialInput.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(PharosSpacing.minTouchTarget)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            role = Role.Button,
-                            onClickLabel = backspaceLabel,
-                            onLongClickLabel = clearLabel,
-                            onClick = {
-                                haptics.tick()
-                                onBackspace()
-                            },
-                            onLongClick = {
-                                haptics.warning()
-                                onClearInput()
-                            }
-                        )
-                        .semantics { contentDescription = backspaceLabel },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
+        Spacer(modifier = Modifier.width(ActionSlotWidth))
     }
 }
 
