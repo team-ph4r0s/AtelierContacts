@@ -4,6 +4,7 @@ import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
+import team.pharos.sync.model.SyncConflict
 
 enum class PharosNotesTab {
     NOTES,
@@ -28,6 +29,14 @@ data class NotesUiState(
     val searchResults: List<NoteItem> = emptyList(),
     val allTags: List<String> = emptyList(),
     val selectedNoteIds: Set<Long> = emptySet(),
+    val activeDraft: NoteItem? = null,
+    val currentNote: NoteItem? = null,
+    val editorSessionKey: String? = null,
+    val persistedNoteId: Long = 0L,
+    val isSaving: Boolean = false,
+    val isRecordingVoiceMemo: Boolean = false,
+    val attachmentRefCounts: Map<String, Int> = emptyMap(),
+    val syncConflicts: List<SyncConflict> = emptyList(),
     val isLoading: Boolean = true,
     val pendingSnackbarMessage: String? = null,
 )

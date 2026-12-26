@@ -19,6 +19,7 @@ private const val AUDIO_SAMPLE_RATE_HZ = 44_100
 private const val AUDIO_BIT_RATE_BPS = 96_000
 private const val AUDIO_CHANNELS_MONO = 1
 private const val MAX_AMPLITUDE_RAW = 32_767f
+private const val MIN_VALID_M4A_BYTES = 16L
 
 /**
  * Metadata for a finalized local voice memo stored under app-private files storage.
@@ -32,18 +33,33 @@ data class RecordedVoiceMemo(
 /**
  * Local-only voice memo recorder producing MPEG-4/AAC (.m4a) files under
  * `filesDir/attachments/voice/<uuid>.m4a`.
+ *
+ * All lifecycle transitions are serialized under [lock] with an explicit state machine
+ * to guard against rapid double-taps, illegal [MediaRecorder] calls, hardware leaks,
+ * and orphaned temporary files.
  */
 class InlineVoiceMemoRecorder(
     context: Context,
 ) {
+    private enum class RecorderState {
+        IDLE,
+        PREPARING,
+        RECORDING,
+        PAUSED,
+        STOPPING,
+    }
+
     private val appContext: Context = context.applicationContext ?: context
     private val lock = Any()
+
+    @Volatile
+    private var state: RecorderState = RecorderState.IDLE
 
     private var mediaRecorder: MediaRecorder? = null
     private var activeOutputFile: File? = null
     private var activeRelativePath: String? = null
-    private var startedAtElapsedMs: Long = 0L
-    private var recording: Boolean = false
+    private var segmentStartedAtElapsedMs: Long = 0L
+    private var accumulatedDurationMs: Long = 0L
 
     fun hasRecordAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -52,66 +68,164 @@ class InlineVoiceMemoRecorder(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun isRecording(): Boolean = state == RecorderState.RECORDING
+
+    fun isPaused(): Boolean = state == RecorderState.PAUSED
+
     fun startRecording(): Result<File> = synchronized(lock) {
         if (!hasRecordAudioPermission()) {
             return Result.failure(SecurityException("RECORD_AUDIO permission is not granted"))
         }
 
-        if (recording || mediaRecorder != null) {
+        if (state != RecorderState.IDLE) {
+            return Result.failure(IllegalStateException("Recorder is already active ($state)"))
+        }
+        if (mediaRecorder != null || activeOutputFile != null) {
             cancelRecordingLocked()
         }
 
-        val voiceDir = File(appContext.filesDir, VOICE_ATTACHMENTS_DIR)
+        val voiceDir = try {
+            File(appContext.filesDir, VOICE_ATTACHMENTS_DIR).canonicalFile
+        } catch (e: IOException) {
+            return Result.failure(e)
+        } catch (e: SecurityException) {
+            return Result.failure(e)
+        }
         if (!voiceDir.exists() && !voiceDir.mkdirs()) {
             return Result.failure(IOException("Unable to create voice memo directory"))
         }
 
         val fileName = "${UUID.randomUUID()}.m4a"
-        val outputFile = File(voiceDir, fileName)
+        val outputFile = try {
+            val candidate = File(voiceDir, fileName).canonicalFile
+            val rootPrefix = voiceDir.path.let { path ->
+                if (path.endsWith(File.separator)) path else path + File.separator
+            }
+            if (!candidate.path.startsWith(rootPrefix)) {
+                return Result.failure(SecurityException("Voice memo output path escaped containment"))
+            }
+            candidate
+        } catch (e: IOException) {
+            return Result.failure(e)
+        } catch (e: SecurityException) {
+            return Result.failure(e)
+        }
         val relativePath = "$VOICE_ATTACHMENTS_DIR/$fileName"
 
-        val recorder = createPlatformRecorder()
+        state = RecorderState.PREPARING
+        var recorder: MediaRecorder? = null
+        var started = false
         return try {
-            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            recorder.setAudioChannels(AUDIO_CHANNELS_MONO)
-            recorder.setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
-            recorder.setAudioEncodingBitRate(AUDIO_BIT_RATE_BPS)
-            recorder.setOutputFile(outputFile.absolutePath)
-            recorder.prepare()
-            recorder.start()
+            recorder = createPlatformRecorder().apply {
+                setOnErrorListener { failedRecorder, _, _ ->
+                    handleRecorderError(failedRecorder)
+                }
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioChannels(AUDIO_CHANNELS_MONO)
+                setAudioSamplingRate(AUDIO_SAMPLE_RATE_HZ)
+                setAudioEncodingBitRate(AUDIO_BIT_RATE_BPS)
+                setOutputFile(outputFile.absolutePath)
+                prepare()
+                start()
+            }
 
             mediaRecorder = recorder
             activeOutputFile = outputFile
             activeRelativePath = relativePath
-            startedAtElapsedMs = SystemClock.elapsedRealtime()
-            recording = true
+            accumulatedDurationMs = 0L
+            segmentStartedAtElapsedMs = SystemClock.elapsedRealtime()
+            state = RecorderState.RECORDING
+            started = true
             Result.success(outputFile)
         } catch (_: SecurityException) {
-            cleanupFailedStart(recorder, outputFile)
             Result.failure(SecurityException("Microphone access denied"))
         } catch (e: IOException) {
-            cleanupFailedStart(recorder, outputFile)
             Result.failure(e)
         } catch (e: RuntimeException) {
-            cleanupFailedStart(recorder, outputFile)
             Result.failure(e)
+        } finally {
+            if (!started) {
+                clearActiveStateLocked()
+                releaseRecorderSafely(recorder)
+                safeDelete(outputFile)
+            }
+        }
+    }
+
+    fun pauseRecording(): Boolean = synchronized(lock) {
+        val recorder = mediaRecorder
+        if (state != RecorderState.RECORDING || recorder == null) {
+            return false
+        }
+        return try {
+            recorder.pause()
+            accumulatedDurationMs += elapsedSinceSegmentStart()
+            segmentStartedAtElapsedMs = 0L
+            state = RecorderState.PAUSED
+            true
+        } catch (_: IllegalStateException) {
+            cancelRecordingLocked()
+            false
+        } catch (_: RuntimeException) {
+            cancelRecordingLocked()
+            false
+        }
+    }
+
+    fun resumeRecording(): Boolean = synchronized(lock) {
+        val recorder = mediaRecorder
+        if (state != RecorderState.PAUSED || recorder == null) {
+            return false
+        }
+        return try {
+            recorder.resume()
+            segmentStartedAtElapsedMs = SystemClock.elapsedRealtime()
+            state = RecorderState.RECORDING
+            true
+        } catch (_: IllegalStateException) {
+            cancelRecordingLocked()
+            false
+        } catch (_: RuntimeException) {
+            cancelRecordingLocked()
+            false
         }
     }
 
     fun stopRecording(): RecordedVoiceMemo? = synchronized(lock) {
+        val currentState = state
+        if (currentState != RecorderState.RECORDING && currentState != RecorderState.PAUSED) {
+            if (currentState == RecorderState.IDLE && (mediaRecorder != null || activeOutputFile != null)) {
+                cancelRecordingLocked()
+            }
+            return null
+        }
+
         val recorder = mediaRecorder
         val outputFile = activeOutputFile
         val relativePath = activeRelativePath
-        val wasRecording = recording
-        val durationMillis = (SystemClock.elapsedRealtime() - startedAtElapsedMs).coerceAtLeast(0L)
+        val activeSegmentMs = if (currentState == RecorderState.RECORDING) {
+            elapsedSinceSegmentStart()
+        } else {
+            0L
+        }
+        val durationMillis = (accumulatedDurationMs + activeSegmentMs).coerceAtLeast(0L)
 
-        clearActiveStateLocked()
+        state = RecorderState.STOPPING
+        mediaRecorder = null
+        activeOutputFile = null
+        activeRelativePath = null
+        segmentStartedAtElapsedMs = 0L
+        accumulatedDurationMs = 0L
 
-        if (!wasRecording || recorder == null || outputFile == null || relativePath == null) {
-            runCatching { recorder?.release() }
-            safeDelete(outputFile)
+        if (recorder == null || outputFile == null || relativePath == null) {
+            try {
+                releaseRecorderSafely(recorder)
+                safeDelete(outputFile)
+            } finally {
+                state = RecorderState.IDLE
+            }
             return null
         }
 
@@ -119,15 +233,17 @@ class InlineVoiceMemoRecorder(
         try {
             recorder.stop()
             stoppedCleanly = true
+        } catch (_: IllegalStateException) {
+            stoppedCleanly = false
         } catch (_: RuntimeException) {
             stoppedCleanly = false
         } finally {
-            runCatching { recorder.reset() }
-            runCatching { recorder.release() }
+            releaseRecorderSafely(recorder)
+            state = RecorderState.IDLE
         }
 
-        val sizeBytes = if (outputFile.exists()) outputFile.length() else 0L
-        if (!stoppedCleanly || sizeBytes <= 0L) {
+        val sizeBytes = if (outputFile.isFile) outputFile.length() else 0L
+        if (!stoppedCleanly || sizeBytes < MIN_VALID_M4A_BYTES) {
             safeDelete(outputFile)
             return null
         }
@@ -145,11 +261,13 @@ class InlineVoiceMemoRecorder(
 
     fun maxAmplitudeNormalized(): Float = synchronized(lock) {
         val recorder = mediaRecorder
-        if (!recording || recorder == null) {
+        if (state != RecorderState.RECORDING || recorder == null) {
             return 0f
         }
         val rawAmplitude = try {
             recorder.maxAmplitude
+        } catch (_: IllegalStateException) {
+            0
         } catch (_: RuntimeException) {
             0
         }
@@ -164,32 +282,58 @@ class InlineVoiceMemoRecorder(
         cancelRecording()
     }
 
+    private fun handleRecorderError(failedRecorder: MediaRecorder?) = synchronized(lock) {
+        if (failedRecorder != null && mediaRecorder === failedRecorder) {
+            cancelRecordingLocked()
+        }
+    }
+
     private fun cancelRecordingLocked() {
+        val currentState = state
         val recorder = mediaRecorder
         val outputFile = activeOutputFile
-        clearActiveStateLocked()
-
-        if (recorder != null) {
-            runCatching { recorder.stop() }
-            runCatching { recorder.reset() }
-            runCatching { recorder.release() }
+        if (currentState == RecorderState.IDLE && recorder == null && outputFile == null) {
+            return
         }
-        safeDelete(outputFile)
+
+        val shouldStop = currentState == RecorderState.RECORDING || currentState == RecorderState.PAUSED
+        state = RecorderState.STOPPING
+        mediaRecorder = null
+        activeOutputFile = null
+        activeRelativePath = null
+        segmentStartedAtElapsedMs = 0L
+        accumulatedDurationMs = 0L
+
+        try {
+            if (recorder != null && shouldStop) {
+                runCatching { recorder.stop() }
+            }
+        } finally {
+            releaseRecorderSafely(recorder)
+            safeDelete(outputFile)
+            state = RecorderState.IDLE
+        }
     }
 
     private fun clearActiveStateLocked() {
         mediaRecorder = null
         activeOutputFile = null
         activeRelativePath = null
-        startedAtElapsedMs = 0L
-        recording = false
+        segmentStartedAtElapsedMs = 0L
+        accumulatedDurationMs = 0L
+        state = RecorderState.IDLE
     }
 
-    private fun cleanupFailedStart(recorder: MediaRecorder, outputFile: File) {
-        clearActiveStateLocked()
+    private fun elapsedSinceSegmentStart(): Long {
+        if (segmentStartedAtElapsedMs <= 0L) return 0L
+        return (SystemClock.elapsedRealtime() - segmentStartedAtElapsedMs).coerceAtLeast(0L)
+    }
+
+    private fun releaseRecorderSafely(recorder: MediaRecorder?) {
+        if (recorder == null) return
+        runCatching { recorder.setOnErrorListener(null) }
         runCatching { recorder.reset() }
         runCatching { recorder.release() }
-        safeDelete(outputFile)
     }
 
     private fun createPlatformRecorder(): MediaRecorder {
@@ -256,18 +400,32 @@ class VoiceMemoPlayer {
                     .build(),
             )
             player.setDataSource(targetPath)
-            player.setOnCompletionListener {
-                synchronized(lock) {
-                    paused = false
-                    stopLocked()
+            player.setOnCompletionListener { completedPlayer ->
+                val shouldNotify = synchronized(lock) {
+                    if (mediaPlayer === completedPlayer) {
+                        paused = false
+                        stopLocked()
+                        true
+                    } else {
+                        false
+                    }
                 }
-                onCompleted()
+                if (shouldNotify) {
+                    onCompleted()
+                }
             }
-            player.setOnErrorListener { _, _, _ ->
-                synchronized(lock) {
-                    stopLocked()
+            player.setOnErrorListener { errorPlayer, _, _ ->
+                val shouldNotify = synchronized(lock) {
+                    if (mediaPlayer === errorPlayer) {
+                        stopLocked()
+                        true
+                    } else {
+                        false
+                    }
                 }
-                onCompleted()
+                if (shouldNotify) {
+                    onCompleted()
+                }
                 true
             }
             player.prepare()
@@ -279,10 +437,10 @@ class VoiceMemoPlayer {
             paused = false
             true
         } catch (_: IOException) {
-            runCatching { player.release() }
+            releasePlayerSafely(player)
             false
         } catch (_: RuntimeException) {
-            runCatching { player.release() }
+            releasePlayerSafely(player)
             false
         }
     }
@@ -349,8 +507,14 @@ class VoiceMemoPlayer {
                     player.stop()
                 }
             }
-            runCatching { player.reset() }
-            runCatching { player.release() }
+            runCatching { player.setOnCompletionListener(null) }
+            runCatching { player.setOnErrorListener(null) }
+            releasePlayerSafely(player)
         }
+    }
+
+    private fun releasePlayerSafely(player: MediaPlayer) {
+        runCatching { player.reset() }
+        runCatching { player.release() }
     }
 }

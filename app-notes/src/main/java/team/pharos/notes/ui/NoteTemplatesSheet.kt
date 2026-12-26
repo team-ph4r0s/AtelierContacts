@@ -1,5 +1,6 @@
 package team.pharos.notes.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +31,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -64,6 +70,7 @@ private val TemplateIconSize = 20.dp
 private val RowChevronSize = 18.dp
 private val TemplateRowDividerIndent = 68.dp
 private val TemplateRowMinHeight = 68.dp
+private const val ACTION_COOLDOWN_MS = 450L
 
 data class NoteTemplateSpec(
     val id: String,
@@ -82,10 +89,29 @@ fun NoteTemplatesSheetContent(
 ) {
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) {
-        configuration.locales.get(0) ?: Locale.getDefault()
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
     val isRussian = locale.language.equals("ru", ignoreCase = true)
     val haptics = rememberPharosHaptics()
+
+    var selectionCommitted by remember { mutableStateOf(false) }
+    var lastDismissElapsedMs by remember { mutableLongStateOf(0L) }
+
+    val handleSelectTemplate: (NoteTemplateSpec) -> Unit = { spec ->
+        if (!selectionCommitted) {
+            selectionCommitted = true
+            haptics.tick()
+            onSelectTemplate(spec.defaultTitle, spec.markdownBody, spec.defaultTags)
+        }
+    }
+
+    val handleDismiss: () -> Unit = {
+        val now = SystemClock.elapsedRealtime()
+        if (!selectionCommitted && now - lastDismissElapsedMs >= ACTION_COOLDOWN_MS) {
+            lastDismissElapsedMs = now
+            onDismiss()
+        }
+    }
 
     val templates = remember(isRussian) { buildNoteTemplates(isRussian) }
     val everydayTemplates = remember(templates) {
@@ -100,7 +126,7 @@ fun NoteTemplatesSheetContent(
             .fillMaxWidth()
             .navigationBarsPadding(),
     ) {
-        TemplatesSheetHeader(onDismiss = onDismiss)
+        TemplatesSheetHeader(onDismiss = handleDismiss)
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
 
@@ -118,10 +144,8 @@ fun NoteTemplatesSheetContent(
                 TemplateGroupSection(
                     title = stringResource(R.string.notes_templates_group_everyday),
                     templates = everydayTemplates,
-                    onSelect = { spec ->
-                        haptics.tick()
-                        onSelectTemplate(spec.defaultTitle, spec.markdownBody, spec.defaultTags)
-                    },
+                    enabled = !selectionCommitted,
+                    onSelect = handleSelectTemplate,
                 )
             }
 
@@ -129,10 +153,8 @@ fun NoteTemplatesSheetContent(
                 TemplateGroupSection(
                     title = stringResource(R.string.notes_templates_group_work),
                     templates = workTemplates,
-                    onSelect = { spec ->
-                        haptics.tick()
-                        onSelectTemplate(spec.defaultTitle, spec.markdownBody, spec.defaultTags)
-                    },
+                    enabled = !selectionCommitted,
+                    onSelect = handleSelectTemplate,
                 )
             }
         }
@@ -157,14 +179,14 @@ private fun TemplatesSheetHeader(onDismiss: () -> Unit) {
                 text = stringResource(R.string.notes_templates_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = stringResource(R.string.notes_templates_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -185,12 +207,14 @@ private fun TemplatesSheetHeader(onDismiss: () -> Unit) {
 private fun TemplateGroupSection(
     title: String,
     templates: List<NoteTemplateSpec>,
+    enabled: Boolean,
     onSelect: (NoteTemplateSpec) -> Unit,
 ) {
     PharosGroupedSection(title = title) {
         templates.forEachIndexed { index, spec ->
             TemplateRow(
                 spec = spec,
+                enabled = enabled,
                 onClick = { onSelect(spec) },
             )
             if (index < templates.lastIndex) {
@@ -203,13 +227,14 @@ private fun TemplateGroupSection(
 @Composable
 private fun TemplateRow(
     spec: NoteTemplateSpec,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = TemplateRowMinHeight)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -238,14 +263,14 @@ private fun TemplateRow(
                 text = stringResource(spec.titleRes),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = stringResource(spec.descRes),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -297,13 +322,13 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
                 Участники:
 
                 ## Повестка
-                -
+                - 
 
                 ## Решения
-                -
+                - 
 
                 ## Задачи
-                - [ ]
+                - [ ] 
                 """.trimIndent()
             } else {
                 """
@@ -311,13 +336,13 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
                 Participants:
 
                 ## Agenda
-                -
+                - 
 
                 ## Decisions
-                -
+                - 
 
                 ## Action items
-                - [ ]
+                - [ ] 
                 """.trimIndent()
             },
             defaultTags = if (isRussian) listOf("встреча") else listOf("meeting"),
@@ -330,24 +355,24 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
             markdownBody = if (isRussian) {
                 """
                 ## Фокус
-                -
+                - 
 
                 ## Журнал
-                -
+                - 
 
                 ## Итоги
-                -
+                - 
                 """.trimIndent()
             } else {
                 """
                 ## Focus
-                -
+                - 
 
                 ## Log
-                -
+                - 
 
                 ## Review
-                -
+                - 
                 """.trimIndent()
             },
             defaultTags = if (isRussian) listOf("дневник") else listOf("journal"),
@@ -402,28 +427,28 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
             markdownBody = if (isRussian) {
                 """
                 ## Главное
-                - [ ]
-                - [ ]
+                - [ ] 
+                - [ ] 
 
                 ## Позиции
-                - [ ]
-                - [ ]
+                - [ ] 
+                - [ ] 
 
                 ## Перед выходом
-                - [ ]
+                - [ ] 
                 """.trimIndent()
             } else {
                 """
                 ## Essentials
-                - [ ]
-                - [ ]
+                - [ ] 
+                - [ ] 
 
                 ## Items
-                - [ ]
-                - [ ]
+                - [ ] 
+                - [ ] 
 
                 ## Before leaving
-                - [ ]
+                - [ ] 
                 """.trimIndent()
             },
             defaultTags = if (isRussian) listOf("список") else listOf("checklist"),
@@ -432,36 +457,46 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
             id = TEMPLATE_ID_READING,
             titleRes = R.string.notes_templates_reading_title,
             descRes = R.string.notes_templates_reading_desc,
-            defaultTitle = if (isRussian) "Конспект" else "Reading notes",
+            defaultTitle = if (isRussian) "Заметки по книге" else "Reading notes",
             markdownBody = if (isRussian) {
                 """
                 Автор / Источник:
+                Дата: $isoDate
+                Статус: Читаю
 
-                ## Кратко
+                ## Краткое содержание
 
                 ## Ключевые идеи
-                -
+                - 
 
                 ## Цитаты
-                >
+                > 
+
+                ## Выводы
+                - 
 
                 ## Связанные заметки
-                - [[ ]]
+                - 
                 """.trimIndent()
             } else {
                 """
                 Author / Source:
+                Date: $isoDate
+                Status: Reading
 
                 ## Summary
 
                 ## Key ideas
-                -
+                - 
 
                 ## Quotes
-                >
+                > 
 
-                ## Related
-                - [[ ]]
+                ## Takeaways
+                - 
+
+                ## Related notes
+                - 
                 """.trimIndent()
             },
             defaultTags = if (isRussian) listOf("чтение") else listOf("reading"),

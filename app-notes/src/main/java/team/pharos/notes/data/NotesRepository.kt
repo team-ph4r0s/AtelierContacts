@@ -1,11 +1,11 @@
 package team.pharos.notes.data
 
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import java.io.File
 import java.util.Locale
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import team.pharos.common.runCatchingCancellable
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.NoteAttachment
@@ -30,6 +31,14 @@ class NotesRepository(
     private val database: PharosNotesDatabase = PharosNotesDatabase.getInstance(appContext)
     private val dao: PharosNotesDao = database.notesDao()
     private val defaultNotebookMutex = Mutex()
+    private val notebookCreationMutex = Mutex()
+    private val uidLockTableGuard = Any()
+    private val noteUidLocks = HashMap<String, RefCountedMutex>()
+
+    private class RefCountedMutex {
+        val mutex = Mutex()
+        var waiters = 0
+    }
 
     suspend fun ensureDefaultNotebook(): List<Notebook> = withContext(ioDispatcher) {
         ensureDefaultNotebookEntities().map { it.toDomain() }
@@ -67,15 +76,25 @@ class NotesRepository(
     ): Long = withContext(ioDispatcher) {
         val trimmedName = name.trim()
         require(trimmedName.isNotEmpty()) { "Notebook name must not be blank" }
-        ensureDefaultNotebookEntities()
-        dao.upsertNotebook(
-            NotebookEntity(
-                name = trimmedName,
-                colorArgb = colorArgb,
-                isDefault = false,
-                createdAtMillis = System.currentTimeMillis(),
-            )
-        )
+        notebookCreationMutex.withLock {
+            ensureDefaultNotebookEntities()
+            database.withTransaction {
+                val existing = dao.getNotebooks().firstOrNull { notebook ->
+                    notebook.name.trim().equals(trimmedName, ignoreCase = true)
+                }
+                if (existing != null) {
+                    return@withTransaction existing.id
+                }
+                dao.upsertNotebook(
+                    NotebookEntity(
+                        name = trimmedName,
+                        colorArgb = colorArgb,
+                        isDefault = false,
+                        createdAtMillis = System.currentTimeMillis(),
+                    )
+                )
+            }
+        }
     }
 
     suspend fun updateNotebook(
@@ -112,6 +131,15 @@ class NotesRepository(
     }
 
     // Note CRUD
+    /**
+     * Persists [note] idempotently, serialized per note `uid`.
+     *
+     * Matches an existing row by positive `id` or by `uid`, updating in place while preserving
+     * `id` and `createdAtMillis`. On a cross-instance `SQLiteConstraintException` on `notes(uid)`,
+     * reloads by `uid` and updates that row instead of creating a duplicate.
+     *
+     * @return the persisted row `id`.
+     */
     suspend fun saveNote(
         note: NoteItem,
         createRevisionSnapshot: Boolean = true,
@@ -121,68 +149,164 @@ class NotesRepository(
         val validNotebookIds = notebooks.mapTo(HashSet()) { it.id }
         val targetNotebookId = if (note.notebookId in validNotebookIds) note.notebookId else defaultNotebookId
         val now = System.currentTimeMillis()
-        val resolvedUid = note.uid.trim().ifBlank { generateUid() }
+        val resolvedUid = resolveCanonicalUid(note)
 
-        database.withTransaction {
-            val existing = if (note.id > 0L) dao.getNoteById(note.id) else null
-            val preserveLocked = existing?.isLocked == true || note.isLocked
-            val contentToStore = if (preserveLocked) "" else note.contentMarkdown
-            val tagsCsvToStore = if (preserveLocked) {
-                ""
-            } else {
-                mergeTags(note.tags, note.contentMarkdown).joinToString(",")
+        withNoteUidLock(resolvedUid) {
+            try {
+                persistNoteInTransaction(
+                    note = note,
+                    resolvedUid = resolvedUid,
+                    targetNotebookId = targetNotebookId,
+                    now = now,
+                    createRevisionSnapshot = createRevisionSnapshot,
+                    allowInsert = true,
+                )
+            } catch (constraint: SQLiteConstraintException) {
+                recoverFromUidConflict(
+                    note = note,
+                    resolvedUid = resolvedUid,
+                    targetNotebookId = targetNotebookId,
+                    now = now,
+                    createRevisionSnapshot = createRevisionSnapshot,
+                    originalError = constraint,
+                )
             }
-            val encryptedPayloadToStore = if (existing?.isLocked == true) {
-                existing.encryptedPayload
-            } else {
-                null
-            }
+        }
+    }
 
-            if (existing != null && !existing.isLocked && !preserveLocked && createRevisionSnapshot) {
-                val changedMeaningfully = existing.title != note.title ||
-                    existing.contentMarkdown != note.contentMarkdown
-                val hadContent = existing.title.isNotBlank() || existing.contentMarkdown.isNotBlank()
-                if (changedMeaningfully && hadContent) {
-                    dao.insertRevision(
-                        NoteRevisionEntity(
-                            noteId = existing.id,
-                            title = existing.title,
-                            contentMarkdown = existing.contentMarkdown,
-                            createdAtMillis = now,
-                        )
+    private suspend fun resolveCanonicalUid(note: NoteItem): String {
+        val explicitUid = note.uid.trim()
+        if (explicitUid.isNotEmpty()) return explicitUid
+        if (note.id > 0L) {
+            val existingUid = dao.getNoteById(note.id)?.uid?.trim().orEmpty()
+            if (existingUid.isNotEmpty()) return existingUid
+        }
+        return generateUid()
+    }
+
+    private suspend fun persistNoteInTransaction(
+        note: NoteItem,
+        resolvedUid: String,
+        targetNotebookId: Long,
+        now: Long,
+        createRevisionSnapshot: Boolean,
+        allowInsert: Boolean,
+    ): Long = database.withTransaction {
+        val existingById = if (note.id > 0L) dao.getNoteById(note.id) else null
+        val existing = existingById ?: dao.getNoteByUid(resolvedUid)
+        if (existing == null && !allowInsert) {
+            return@withTransaction INVALID_NOTE_ID
+        }
+        val entity = buildEntityForSave(
+            existing = existing,
+            note = note,
+            resolvedUid = resolvedUid,
+            targetNotebookId = targetNotebookId,
+            now = now,
+            createRevisionSnapshot = createRevisionSnapshot,
+        )
+        if (existing != null) {
+            dao.updateNote(entity)
+            existing.id
+        } else {
+            dao.insertNoteOrThrow(entity)
+        }
+    }
+
+    private suspend fun recoverFromUidConflict(
+        note: NoteItem,
+        resolvedUid: String,
+        targetNotebookId: Long,
+        now: Long,
+        createRevisionSnapshot: Boolean,
+        originalError: SQLiteConstraintException,
+    ): Long {
+        val recoveredId = persistNoteInTransaction(
+            note = note,
+            resolvedUid = resolvedUid,
+            targetNotebookId = targetNotebookId,
+            now = now,
+            createRevisionSnapshot = createRevisionSnapshot,
+            allowInsert = false,
+        )
+        if (recoveredId > 0L) return recoveredId
+        throw originalError
+    }
+
+    private suspend fun buildEntityForSave(
+        existing: NoteEntity?,
+        note: NoteItem,
+        resolvedUid: String,
+        targetNotebookId: Long,
+        now: Long,
+        createRevisionSnapshot: Boolean,
+    ): NoteEntity {
+        val preserveLocked = existing?.isLocked == true || note.isLocked
+        val contentToStore = if (preserveLocked) "" else note.contentMarkdown
+        val tagsCsvToStore = if (preserveLocked) {
+            ""
+        } else {
+            mergeTags(note.tags, note.contentMarkdown).joinToString(",")
+        }
+        val encryptedPayloadToStore = if (existing?.isLocked == true) {
+            existing.encryptedPayload
+        } else {
+            null
+        }
+
+        if (existing != null && !existing.isLocked && !preserveLocked && createRevisionSnapshot) {
+            val changedMeaningfully = existing.title != note.title ||
+                existing.contentMarkdown != note.contentMarkdown
+            val hadContent = existing.title.isNotBlank() || existing.contentMarkdown.isNotBlank()
+            if (changedMeaningfully && hadContent) {
+                dao.insertRevision(
+                    NoteRevisionEntity(
+                        noteId = existing.id,
+                        title = existing.title,
+                        contentMarkdown = existing.contentMarkdown,
+                        createdAtMillis = now,
                     )
-                    dao.trimRevisionsForNote(existing.id, MAX_REVISIONS_PER_NOTE)
+                )
+                dao.trimRevisionsForNote(existing.id, MAX_REVISIONS_PER_NOTE)
+            }
+        }
+
+        val createdAt = when {
+            existing != null && existing.createdAtMillis > 0L -> existing.createdAtMillis
+            note.createdAtMillis > 0L -> note.createdAtMillis
+            else -> now
+        }
+        return NoteEntity(
+            id = existing?.id ?: 0L,
+            uid = existing?.uid?.ifBlank { resolvedUid } ?: resolvedUid,
+            notebookId = targetNotebookId,
+            title = note.title,
+            contentMarkdown = contentToStore,
+            tagsCsv = tagsCsvToStore,
+            colorArgb = note.colorArgb,
+            isPinned = note.isPinned,
+            isArchived = note.isArchived,
+            isTrashed = note.isTrashed,
+            isLocked = preserveLocked,
+            encryptedPayload = encryptedPayloadToStore,
+            createdAtMillis = createdAt,
+            updatedAtMillis = now,
+            trashedAtMillis = if (note.isTrashed) note.trashedAtMillis ?: now else null,
+        )
+    }
+
+    private suspend fun <T> withNoteUidLock(uid: String, block: suspend () -> T): T {
+        val entry = synchronized(uidLockTableGuard) {
+            noteUidLocks.getOrPut(uid) { RefCountedMutex() }.also { it.waiters++ }
+        }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(uidLockTableGuard) {
+                entry.waiters--
+                if (entry.waiters <= 0 && noteUidLocks[uid] === entry) {
+                    noteUidLocks.remove(uid)
                 }
-            }
-
-            val createdAt = when {
-                note.createdAtMillis > 0L -> note.createdAtMillis
-                existing != null && existing.createdAtMillis > 0L -> existing.createdAtMillis
-                else -> now
-            }
-            val entity = NoteEntity(
-                id = existing?.id ?: 0L,
-                uid = existing?.uid?.ifBlank { resolvedUid } ?: resolvedUid,
-                notebookId = targetNotebookId,
-                title = note.title,
-                contentMarkdown = contentToStore,
-                tagsCsv = tagsCsvToStore,
-                colorArgb = note.colorArgb,
-                isPinned = note.isPinned,
-                isArchived = note.isArchived,
-                isTrashed = note.isTrashed,
-                isLocked = preserveLocked,
-                encryptedPayload = encryptedPayloadToStore,
-                createdAtMillis = createdAt,
-                updatedAtMillis = now,
-                trashedAtMillis = if (note.isTrashed) note.trashedAtMillis ?: now else null,
-            )
-
-            if (existing != null) {
-                dao.updateNote(entity)
-                existing.id
-            } else {
-                dao.upsertNote(entity)
             }
         }
     }
@@ -192,35 +316,36 @@ class NotesRepository(
         dao.getNoteById(id)?.toDomain()
     }
 
+    suspend fun getNoteByUid(uid: String): NoteItem? = withContext(ioDispatcher) {
+        val trimmed = uid.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        dao.getNoteByUid(trimmed)?.toDomain()
+    }
+
     suspend fun lockNote(noteId: Long, passphrase: CharArray): Result<Unit> =
         withContext(ioDispatcher) {
             try {
-                if (noteId <= 0L) {
-                    return@withContext Result.failure(IllegalArgumentException("Invalid note id: $noteId"))
-                }
-                val existing = dao.getNoteById(noteId)
-                    ?: return@withContext Result.failure(IllegalArgumentException("Note not found: $noteId"))
-                if (existing.isLocked) {
-                    return@withContext Result.failure(IllegalStateException("Note is already locked"))
-                }
-                val encrypted = LockedNoteCrypto.encryptBody(existing.contentMarkdown, passphrase)
-                val now = System.currentTimeMillis()
-                database.withTransaction {
-                    dao.updateNote(
-                        existing.copy(
-                            contentMarkdown = "",
-                            tagsCsv = "",
-                            isLocked = true,
-                            encryptedPayload = encrypted,
-                            updatedAtMillis = now,
+                runCatchingCancellable {
+                    require(noteId > 0L) { "Invalid note id: $noteId" }
+                    val existing = dao.getNoteById(noteId)
+                        ?: throw IllegalArgumentException("Note not found: $noteId")
+                    check(!existing.isLocked) { "Note is already locked" }
+                    val encrypted = LockedNoteCrypto.encryptBody(existing.contentMarkdown, passphrase)
+                    val now = System.currentTimeMillis()
+                    database.withTransaction {
+                        dao.updateNote(
+                            existing.copy(
+                                contentMarkdown = "",
+                                tagsCsv = "",
+                                isLocked = true,
+                                encryptedPayload = encrypted,
+                                updatedAtMillis = now,
+                            )
                         )
-                    )
-                    dao.deleteRevisionsForNote(noteId)
+                        dao.deleteRevisionsForNote(noteId)
+                    }
+                    Unit
                 }
-                Result.success(Unit)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Result.failure(t)
             } finally {
                 LockedNoteCrypto.wipeChars(passphrase)
             }
@@ -229,20 +354,15 @@ class NotesRepository(
     suspend fun unlockNoteContent(noteId: Long, passphrase: CharArray): Result<String> =
         withContext(ioDispatcher) {
             try {
-                if (noteId <= 0L) {
-                    return@withContext Result.failure(IllegalArgumentException("Invalid note id: $noteId"))
+                runCatchingCancellable {
+                    require(noteId > 0L) { "Invalid note id: $noteId" }
+                    val existing = dao.getNoteById(noteId)
+                        ?: throw IllegalArgumentException("Note not found: $noteId")
+                    check(existing.isLocked) { "Note is not locked" }
+                    val payload = existing.encryptedPayload
+                        ?: throw IllegalStateException("Locked note has no encrypted payload")
+                    LockedNoteCrypto.decryptBody(payload, passphrase)
                 }
-                val existing = dao.getNoteById(noteId)
-                    ?: return@withContext Result.failure(IllegalArgumentException("Note not found: $noteId"))
-                if (!existing.isLocked) {
-                    return@withContext Result.failure(IllegalStateException("Note is not locked"))
-                }
-                val payload = existing.encryptedPayload
-                    ?: return@withContext Result.failure(IllegalStateException("Locked note has no encrypted payload"))
-                Result.success(LockedNoteCrypto.decryptBody(payload, passphrase))
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Result.failure(t)
             } finally {
                 LockedNoteCrypto.wipeChars(passphrase)
             }
@@ -251,32 +371,27 @@ class NotesRepository(
     suspend fun removeLock(noteId: Long, passphrase: CharArray): Result<String> =
         withContext(ioDispatcher) {
             try {
-                if (noteId <= 0L) {
-                    return@withContext Result.failure(IllegalArgumentException("Invalid note id: $noteId"))
-                }
-                val existing = dao.getNoteById(noteId)
-                    ?: return@withContext Result.failure(IllegalArgumentException("Note not found: $noteId"))
-                if (!existing.isLocked) {
-                    return@withContext Result.failure(IllegalStateException("Note is not locked"))
-                }
-                val payload = existing.encryptedPayload
-                    ?: return@withContext Result.failure(IllegalStateException("Locked note has no encrypted payload"))
-                val plaintext = LockedNoteCrypto.decryptBody(payload, passphrase)
-                val restoredTagsCsv = mergeTags(emptyList(), plaintext).joinToString(",")
-                val now = System.currentTimeMillis()
-                dao.updateNote(
-                    existing.copy(
-                        contentMarkdown = plaintext,
-                        tagsCsv = restoredTagsCsv,
-                        isLocked = false,
-                        encryptedPayload = null,
-                        updatedAtMillis = now,
+                runCatchingCancellable {
+                    require(noteId > 0L) { "Invalid note id: $noteId" }
+                    val existing = dao.getNoteById(noteId)
+                        ?: throw IllegalArgumentException("Note not found: $noteId")
+                    check(existing.isLocked) { "Note is not locked" }
+                    val payload = existing.encryptedPayload
+                        ?: throw IllegalStateException("Locked note has no encrypted payload")
+                    val plaintext = LockedNoteCrypto.decryptBody(payload, passphrase)
+                    val restoredTagsCsv = mergeTags(emptyList(), plaintext).joinToString(",")
+                    val now = System.currentTimeMillis()
+                    dao.updateNote(
+                        existing.copy(
+                            contentMarkdown = plaintext,
+                            tagsCsv = restoredTagsCsv,
+                            isLocked = false,
+                            encryptedPayload = null,
+                            updatedAtMillis = now,
+                        )
                     )
-                )
-                Result.success(plaintext)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Result.failure(t)
+                    plaintext
+                }
             } finally {
                 LockedNoteCrypto.wipeChars(passphrase)
             }
@@ -288,44 +403,57 @@ class NotesRepository(
         passphrase: CharArray,
     ): Result<Unit> = withContext(ioDispatcher) {
         try {
-            if (noteId <= 0L) {
-                return@withContext Result.failure(IllegalArgumentException("Invalid note id: $noteId"))
-            }
-            val existing = dao.getNoteById(noteId)
-                ?: return@withContext Result.failure(IllegalArgumentException("Note not found: $noteId"))
-            if (!existing.isLocked) {
-                return@withContext Result.failure(IllegalStateException("Note is not locked"))
-            }
-            val currentPayload = existing.encryptedPayload
-                ?: return@withContext Result.failure(IllegalStateException("Locked note has no encrypted payload"))
-            // Verify passphrase matches existing payload before overwriting it.
-            LockedNoteCrypto.decryptBody(currentPayload, passphrase)
-            val reencrypted = LockedNoteCrypto.encryptBody(newPlaintext, passphrase)
-            val now = System.currentTimeMillis()
-            database.withTransaction {
-                dao.updateNote(
-                    existing.copy(
-                        contentMarkdown = "",
-                        tagsCsv = "",
-                        isLocked = true,
-                        encryptedPayload = reencrypted,
-                        updatedAtMillis = now,
+            runCatchingCancellable {
+                require(noteId > 0L) { "Invalid note id: $noteId" }
+                val existing = dao.getNoteById(noteId)
+                    ?: throw IllegalArgumentException("Note not found: $noteId")
+                check(existing.isLocked) { "Note is not locked" }
+                val currentPayload = existing.encryptedPayload
+                    ?: throw IllegalStateException("Locked note has no encrypted payload")
+                // Verify passphrase matches existing payload before overwriting it.
+                LockedNoteCrypto.decryptBody(currentPayload, passphrase)
+                val reencrypted = LockedNoteCrypto.encryptBody(newPlaintext, passphrase)
+                val now = System.currentTimeMillis()
+                database.withTransaction {
+                    dao.updateNote(
+                        existing.copy(
+                            contentMarkdown = "",
+                            tagsCsv = "",
+                            isLocked = true,
+                            encryptedPayload = reencrypted,
+                            updatedAtMillis = now,
+                        )
                     )
-                )
-                dao.deleteRevisionsForNote(noteId)
+                    dao.deleteRevisionsForNote(noteId)
+                }
+                Unit
             }
-            Result.success(Unit)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Result.failure(t)
         } finally {
             LockedNoteCrypto.wipeChars(passphrase)
         }
     }
 
+    /**
+     * Sets the note's pin state explicitly to [pinned] (target boolean state, never inverted).
+     */
     suspend fun setPinned(id: Long, pinned: Boolean) = withContext(ioDispatcher) {
         if (id <= 0L) return@withContext
         dao.setPinned(id, pinned)
+    }
+
+    /**
+     * Atomically flips the persisted `isPinned` flag for note [id].
+     *
+     * @return the new persisted `isPinned` value, or `null` if the note does not exist.
+     */
+    suspend fun togglePin(id: Long): Boolean? = withContext(ioDispatcher) {
+        if (id <= 0L) return@withContext null
+        database.withTransaction {
+            val existing = dao.getNoteById(id) ?: return@withTransaction null
+            val nextPinned = !existing.isPinned
+            dao.setPinned(id, nextPinned)
+            nextPinned
+        }
     }
 
     suspend fun setArchived(id: Long, archived: Boolean) = withContext(ioDispatcher) {
@@ -345,21 +473,26 @@ class NotesRepository(
 
     suspend fun deletePermanently(id: Long) = withContext(ioDispatcher) {
         if (id <= 0L) return@withContext
-        val attachments = database.withTransaction {
+        val (attachments, stillReferencedPaths) = database.withTransaction {
             val existingAttachments = dao.getAttachments(id)
             dao.deleteAttachmentsForNote(id)
             dao.deleteRevisionsForNote(id)
             dao.deleteNoteById(id)
-            existingAttachments
+            val remaining = if (existingAttachments.isEmpty()) {
+                emptySet()
+            } else {
+                dao.getAllAttachmentPaths().mapTo(HashSet()) { it.trim() }
+            }
+            existingAttachments to remaining
         }
-        attachments.forEach { deleteAttachmentFileSafely(it.relativePath) }
+        deleteUnreferencedAttachmentFiles(attachments, stillReferencedPaths)
     }
 
     suspend fun emptyTrash(): Int = withContext(ioDispatcher) {
-        val (deletedCount, attachments) = database.withTransaction {
+        val (deletedCount, attachments, stillReferencedPaths) = database.withTransaction {
             val trashed = dao.getAllNotes().filter { it.isTrashed }
             if (trashed.isEmpty()) {
-                return@withTransaction 0 to emptyList<NoteAttachmentEntity>()
+                return@withTransaction Triple(0, emptyList<NoteAttachmentEntity>(), emptySet<String>())
             }
             val collected = ArrayList<NoteAttachmentEntity>()
             for (note in trashed) {
@@ -368,21 +501,26 @@ class NotesRepository(
                 dao.deleteRevisionsForNote(note.id)
                 dao.deleteNoteById(note.id)
             }
-            trashed.size to collected
+            val remaining = if (collected.isEmpty()) {
+                emptySet()
+            } else {
+                dao.getAllAttachmentPaths().mapTo(HashSet()) { it.trim() }
+            }
+            Triple(trashed.size, collected, remaining)
         }
-        attachments.forEach { deleteAttachmentFileSafely(it.relativePath) }
+        deleteUnreferencedAttachmentFiles(attachments, stillReferencedPaths)
         deletedCount
     }
 
     suspend fun purgeOldTrash(maxAgeDays: Long = DEFAULT_TRASH_MAX_AGE_DAYS): Int =
         withContext(ioDispatcher) {
             val cutoffMillis = System.currentTimeMillis() - maxAgeDays.coerceAtLeast(0L) * MILLIS_PER_DAY
-            val (deletedCount, attachments) = database.withTransaction {
+            val (deletedCount, attachments, stillReferencedPaths) = database.withTransaction {
                 val expired = dao.getAllNotes().filter { note ->
                     note.isTrashed && note.trashedAtMillis != null && note.trashedAtMillis < cutoffMillis
                 }
                 if (expired.isEmpty()) {
-                    return@withTransaction 0 to emptyList<NoteAttachmentEntity>()
+                    return@withTransaction Triple(0, emptyList<NoteAttachmentEntity>(), emptySet<String>())
                 }
                 val collected = ArrayList<NoteAttachmentEntity>()
                 for (note in expired) {
@@ -391,9 +529,14 @@ class NotesRepository(
                     dao.deleteRevisionsForNote(note.id)
                     dao.deleteNoteById(note.id)
                 }
-                expired.size to collected
+                val remaining = if (collected.isEmpty()) {
+                    emptySet()
+                } else {
+                    dao.getAllAttachmentPaths().mapTo(HashSet()) { it.trim() }
+                }
+                Triple(expired.size, collected, remaining)
             }
-            attachments.forEach { deleteAttachmentFileSafely(it.relativePath) }
+            deleteUnreferencedAttachmentFiles(attachments, stillReferencedPaths)
             deletedCount
         }
 
@@ -434,16 +577,56 @@ class NotesRepository(
 
     suspend fun deleteAttachment(attachmentId: Long) = withContext(ioDispatcher) {
         if (attachmentId <= 0L) return@withContext
-        val removed = database.withTransaction {
+        val (removed, stillReferencedPaths) = database.withTransaction {
             val existing = dao.getAllAttachments().firstOrNull { it.id == attachmentId }
             if (existing != null) {
                 dao.deleteAttachmentById(attachmentId)
             }
-            existing
+            val remaining = if (existing == null) {
+                emptySet()
+            } else {
+                dao.getAllAttachmentPaths().mapTo(HashSet()) { it.trim() }
+            }
+            existing to remaining
         }
         if (removed != null) {
-            deleteAttachmentFileSafely(removed.relativePath)
+            deleteUnreferencedAttachmentFiles(listOf(removed), stillReferencedPaths)
         }
+    }
+
+    /**
+     * Deletes orphaned attachment files (images, sketches, voice memos) inside app-private
+     * `files/attachments/` that are not referenced by any `note_attachments` row and are older
+     * than [minAgeMillis], avoiding interference with active recordings or in-flight imports.
+     */
+    suspend fun cleanupOrphanAttachmentFiles(
+        minAgeMillis: Long = ORPHAN_ATTACHMENT_MIN_AGE_MS,
+    ): Int = withContext(ioDispatcher) {
+        val rootDir = File(appContext.filesDir, ATTACHMENTS_DIR_NAME)
+        val canonicalRoot = runCatchingCancellable { rootDir.canonicalFile }.getOrNull()
+            ?: return@withContext 0
+        if (!canonicalRoot.isDirectory) return@withContext 0
+
+        val rootPath = canonicalRoot.path
+        val rootPrefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+        val referencedCanonicalPaths = dao.getAllAttachmentPaths()
+            .asSequence()
+            .mapNotNull { resolveContainedAttachmentFile(it.trim())?.path }
+            .toHashSet()
+        val cutoffMillis = System.currentTimeMillis() - minAgeMillis.coerceAtLeast(0L)
+
+        var deletedCount = 0
+        for (file in canonicalRoot.walkTopDown()) {
+            if (!file.isFile) continue
+            val canonicalFile = runCatchingCancellable { file.canonicalFile }.getOrNull() ?: continue
+            if (!canonicalFile.path.startsWith(rootPrefix)) continue
+            if (canonicalFile.path in referencedCanonicalPaths) continue
+            if (canonicalFile.lastModified() > cutoffMillis) continue
+            if (runCatchingCancellable { canonicalFile.delete() }.getOrDefault(false)) {
+                deletedCount++
+            }
+        }
+        deletedCount
     }
 
     private suspend fun ensureDefaultNotebookEntities(): List<NotebookEntity> {
@@ -466,23 +649,47 @@ class NotesRepository(
     }
 
     private fun resolveContainedAttachmentFile(relativePath: String): File? {
-        if (relativePath.isEmpty() || relativePath.contains('\u0000')) return null
-        val candidate = File(relativePath)
-        if (candidate.isAbsolute) return null
+        if (!isSafeRelativeAttachmentPath(relativePath)) return null
         val rootDir = File(appContext.filesDir, ATTACHMENTS_DIR_NAME)
-        val canonicalRoot = runCatching { rootDir.canonicalFile }.getOrNull() ?: return null
-        val canonicalTarget = runCatching { File(canonicalRoot, relativePath).canonicalFile }.getOrNull()
-            ?: return null
+        val canonicalRoot = runCatchingCancellable { rootDir.canonicalFile }.getOrNull() ?: return null
+        val canonicalTarget = runCatchingCancellable { File(canonicalRoot, relativePath).canonicalFile }
+            .getOrNull() ?: return null
         val rootPath = canonicalRoot.path
         val rootPrefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
         if (!canonicalTarget.path.startsWith(rootPrefix)) return null
         return canonicalTarget
     }
 
-    private fun deleteAttachmentFileSafely(relativePath: String) {
-        val target = resolveContainedAttachmentFile(relativePath.trim()) ?: return
+    private fun isSafeRelativeAttachmentPath(relativePath: String): Boolean {
+        if (relativePath.isBlank()) return false
+        if (relativePath.contains('\u0000')) return false
+        if (relativePath.contains('\\')) return false
+        if (relativePath.startsWith('/')) return false
+        if (File(relativePath).isAbsolute) return false
+        return relativePath.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    private fun deleteUnreferencedAttachmentFiles(
+        candidates: List<NoteAttachmentEntity>,
+        stillReferencedPaths: Set<String>,
+    ) {
+        if (candidates.isEmpty()) return
+        val referencedCanonicalPaths = stillReferencedPaths
+            .asSequence()
+            .mapNotNull { resolveContainedAttachmentFile(it)?.path }
+            .toHashSet()
+        for (attachment in candidates) {
+            val normalized = attachment.relativePath.trim()
+            if (normalized in stillReferencedPaths) continue
+            val target = resolveContainedAttachmentFile(normalized) ?: continue
+            if (target.path in referencedCanonicalPaths) continue
+            deleteAttachmentFileSafely(target)
+        }
+    }
+
+    private fun deleteAttachmentFileSafely(target: File) {
         if (target.exists() && target.isFile) {
-            runCatching { target.delete() }
+            runCatchingCancellable { target.delete() }
         }
     }
 
@@ -563,7 +770,9 @@ class NotesRepository(
         const val MAX_REVISIONS_PER_NOTE: Int = 30
         const val DEFAULT_TRASH_MAX_AGE_DAYS: Long = 30L
         const val ATTACHMENTS_DIR_NAME: String = "attachments"
+        const val ORPHAN_ATTACHMENT_MIN_AGE_MS: Long = 10L * 60L * 1_000L
 
+        private const val INVALID_NOTE_ID = -1L
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val UID_DOMAIN = "pharos.local"
         private const val MAX_SEARCH_TOKENS = 32

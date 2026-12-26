@@ -8,7 +8,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,10 +21,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
@@ -48,6 +57,8 @@ private const val KEY_USE_MASONRY_GRID = "pref_use_masonry_grid"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val TRASH_RETENTION_DAYS = 30L
 private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
+private const val DRAFT_UID_DOMAIN = "pharos.local"
+private const val ATTACHMENTS_PREFIX = "attachments/"
 
 enum class NoteExportFormat {
     MARKDOWN,
@@ -124,6 +135,9 @@ fun computeDisplayedNotes(state: NotesUiState): List<NoteItem> {
 private fun normalizeTag(raw: String?): String? =
     raw?.trim()?.removePrefix("#")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
 
+private fun normalizeAttachmentPath(rawPath: String): String =
+    rawPath.trim().removePrefix(ATTACHMENTS_PREFIX)
+
 private fun deriveAllTags(notes: List<NoteItem>): List<String> =
     notes.asSequence()
         .filter { !it.isTrashed && !it.isLocked }
@@ -132,6 +146,8 @@ private fun deriveAllTags(notes: List<NoteItem>): List<String> =
         .distinct()
         .sorted()
         .toList()
+
+private fun generateDraftUid(): String = "${UUID.randomUUID()}@$DRAFT_UID_DOMAIN"
 
 class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
@@ -159,6 +175,33 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionLock = Any()
     private val unlockedSessionPassphrases = HashMap<Long, CharArray>()
+    private val sessionKeyToPersistedId = HashMap<String, Long>()
+    private val inFlightSaveFingerprints = HashMap<String, SaveFingerprint>()
+    private val lockEpochs = HashMap<Long, Long>()
+    private val lockingNoteIds = HashSet<Long>()
+    private var activeEditorSessionKey: String? = null
+    private var inFlightSaveCount: Int = 0
+
+    // Serializes saves with lock/unlock/removeLock transitions to prevent plaintext/ciphertext races.
+    private val saveMutex = Mutex()
+    private val pinActionGuard = KeyedActionGuard<Long>()
+    private val lockActionGuard = KeyedActionGuard<Long>()
+    private val notebookCreateGuard = IdempotentActionGuard()
+    private val notebookUpdateGuard = KeyedActionGuard<Long>()
+    private val notebookDeleteGuard = KeyedActionGuard<Long>()
+    private val voiceMemoRecordGuard = IdempotentActionGuard()
+    private val voiceMemoAttachGuard = KeyedActionGuard<String>()
+    private val sketchAttachGuard = KeyedActionGuard<String>()
+    private val photoAttachGuard = KeyedActionGuard<String>()
+    private val attachmentDeleteGuard = KeyedActionGuard<Long>()
+    private val syncActionGuard = IdempotentActionGuard()
+    private val voiceRecordingActive = AtomicBoolean(false)
+
+    private val attachmentRefLock = Any()
+    private val observedAttachmentsByNote = HashMap<Long, Map<String, Int>>()
+    private val manualAttachmentUsageCounts = HashMap<String, Int>()
+    private val trackedLocalAttachmentCounts = HashMap<String, Int>()
+
     private var searchJob: Job? = null
 
     init {
@@ -243,64 +286,232 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Opens a new draft session with a single immutable [editorSessionKey] (`draftUid`)
+     * and `persistedNoteId = 0L`. Subsequent saves update `persistedNoteId` without
+     * changing `editorSessionKey`.
+     */
+    fun openNewNoteDraft(
+        notebookId: Long = 0L,
+        title: String = "",
+        contentMarkdown: String = "",
+        tags: List<String> = emptyList(),
+    ): String {
+        val draftUid = generateDraftUid()
+        val draft = NoteItem(
+            id = 0L,
+            uid = draftUid,
+            notebookId = notebookId,
+            title = title,
+            contentMarkdown = contentMarkdown,
+            tags = tags,
+        )
+        val previousPersistedId = synchronized(sessionLock) {
+            val prev = activeEditorSessionKey?.let { sessionKeyToPersistedId[it] } ?: 0L
+            activeEditorSessionKey = draftUid
+            prev
+        }
+        if (previousPersistedId > 0L) {
+            clearUnlockedSession(previousPersistedId)
+        }
+        _uiState.update { current ->
+            current.copy(
+                editorSessionKey = draftUid,
+                persistedNoteId = 0L,
+                activeDraft = draft,
+                currentNote = draft,
+            )
+        }
+        return draftUid
+    }
+
+    /**
+     * Opens an editor session for an existing or externally constructed [note],
+     * keeping its `editorSessionKey` stable across subsequent saves.
+     */
+    fun openEditorSession(note: NoteItem): String {
+        val sessionKey = note.uid.trim().ifBlank { generateDraftUid() }
+        val sanitizedNote = if (note.isLocked || note.hasEncryptedPayload) {
+            note.copy(uid = sessionKey, contentMarkdown = "", tags = emptyList())
+        } else {
+            note.copy(uid = sessionKey)
+        }
+        val previousPersistedId = synchronized(sessionLock) {
+            val prev = activeEditorSessionKey?.let { sessionKeyToPersistedId[it] } ?: 0L
+            activeEditorSessionKey = sessionKey
+            if (note.id > 0L) {
+                sessionKeyToPersistedId[sessionKey] = note.id
+            }
+            prev
+        }
+        if (previousPersistedId > 0L && previousPersistedId != note.id) {
+            clearUnlockedSession(previousPersistedId)
+        }
+        _uiState.update { current ->
+            current.copy(
+                editorSessionKey = sessionKey,
+                persistedNoteId = note.id.coerceAtLeast(0L),
+                activeDraft = sanitizedNote,
+                currentNote = sanitizedNote,
+            )
+        }
+        return sessionKey
+    }
+
+    /**
+     * Closes the current editor session and wipes any cached unlocked passphrase.
+     */
+    fun closeEditorSession(noteId: Long = _uiState.value.persistedNoteId) {
+        if (noteId > 0L) {
+            clearUnlockedSession(noteId)
+        }
+        synchronized(sessionLock) {
+            val activeKey = activeEditorSessionKey
+            if (activeKey != null) {
+                sessionKeyToPersistedId.remove(activeKey)
+            }
+            activeEditorSessionKey = null
+        }
+        _uiState.update { current ->
+            current.copy(
+                editorSessionKey = null,
+                persistedNoteId = 0L,
+                activeDraft = null,
+                currentNote = null,
+            )
+        }
+    }
+
     fun saveNote(
         note: NoteItem,
         plaintext: String,
         createRevision: Boolean = true,
     ) {
-        viewModelScope.launch {
-            if (note.isLocked) {
-                val sessionCopy = copySessionPassphrase(note.id)
-                if (sessionCopy == null) {
-                    showSnackbar(
-                        ru = "Разблокируйте заметку перед редактированием",
-                        en = "Unlock the note before editing",
-                    )
-                    return@launch
-                }
-                val result = try {
-                    repository.saveLockedNoteContent(
-                        noteId = note.id,
-                        newPlaintext = plaintext,
-                        passphrase = sessionCopy,
-                    )
-                } finally {
-                    LockedNoteCrypto.wipeChars(sessionCopy)
-                }
-                result.onSuccess {
-                    val metadataOnly = note.copy(contentMarkdown = "", tags = emptyList())
-                    runSafely {
-                        repository.saveNote(metadataOnly, createRevisionSnapshot = false)
-                    }
-                    refreshSearchIfActive()
-                }.onFailure { error ->
-                    showCryptoErrorSnackbar(error)
-                }
-                return@launch
+        val now = System.currentTimeMillis()
+        val prepared = synchronized(sessionLock) {
+            val resolvedSessionKey = resolveEditorSessionKeyLocked(note)
+            val resolvedId = resolvePersistedIdLocked(note, resolvedSessionKey)
+            val noteIsLockedOrEncrypted = note.isLocked || note.hasEncryptedPayload
+            val isLockingNow = resolvedId > 0L && resolvedId in lockingNoteIds
+            val capturedEpoch = if (resolvedId > 0L) (lockEpochs[resolvedId] ?: 0L) else 0L
+            // Snapshot unlocked key synchronously so an immediate Back/closeEditor() wipe
+            // does not drop an in-flight encrypted auto-save.
+            val sessionPassphraseSnapshot = if (resolvedId > 0L && !isLockingNow) {
+                unlockedSessionPassphrases[resolvedId]?.copyOf()
+            } else {
+                null
             }
+            val fingerprint = SaveFingerprint(
+                sessionKey = resolvedSessionKey,
+                noteId = resolvedId,
+                notebookId = note.notebookId,
+                title = note.title,
+                plaintext = plaintext,
+                tags = if (noteIsLockedOrEncrypted) emptyList() else note.tags,
+                colorArgb = note.colorArgb,
+                isPinned = note.isPinned,
+                isArchived = note.isArchived,
+                isTrashed = note.isTrashed,
+                isLocked = noteIsLockedOrEncrypted,
+            )
+            if (inFlightSaveFingerprints[resolvedSessionKey] == fingerprint) {
+                sessionPassphraseSnapshot?.let(LockedNoteCrypto::wipeChars)
+                return@synchronized null
+            }
+            inFlightSaveFingerprints[resolvedSessionKey] = fingerprint
+            inFlightSaveCount += 1
+            activeEditorSessionKey = resolvedSessionKey
+            if (resolvedId > 0L) {
+                sessionKeyToPersistedId[resolvedSessionKey] = resolvedId
+            }
+            PreparedSave(
+                sessionKey = resolvedSessionKey,
+                initialResolvedId = resolvedId,
+                note = note.copy(
+                    id = resolvedId,
+                    uid = resolvedSessionKey,
+                    updatedAtMillis = if (note.updatedAtMillis > 0L) note.updatedAtMillis else now,
+                ),
+                plaintext = plaintext,
+                createRevision = createRevision,
+                wasLockedOrEncrypted = noteIsLockedOrEncrypted,
+                capturedLockEpoch = capturedEpoch,
+                sessionPassphraseSnapshot = sessionPassphraseSnapshot,
+                fingerprint = fingerprint,
+            )
+        } ?: return
 
-            val updated = note.copy(contentMarkdown = plaintext)
-            runSafely {
-                repository.saveNote(updated, createRevisionSnapshot = createRevision)
-                refreshSearchIfActive()
+        _uiState.update { current ->
+            val nextPersistedId = if (prepared.initialResolvedId > 0L) {
+                prepared.initialResolvedId
+            } else if (current.editorSessionKey == prepared.sessionKey) {
+                current.persistedNoteId
+            } else {
+                0L
+            }
+            current.copy(
+                editorSessionKey = prepared.sessionKey,
+                persistedNoteId = nextPersistedId,
+                isSaving = true,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                saveMutex.withLock {
+                    executeSerializedSave(prepared)
+                }
+            } finally {
+                prepared.sessionPassphraseSnapshot?.let(LockedNoteCrypto::wipeChars)
+                val stillSaving = synchronized(sessionLock) {
+                    if (inFlightSaveFingerprints[prepared.sessionKey] == prepared.fingerprint) {
+                        inFlightSaveFingerprints.remove(prepared.sessionKey)
+                    }
+                    inFlightSaveCount = (inFlightSaveCount - 1).coerceAtLeast(0)
+                    inFlightSaveCount > 0
+                }
+                _uiState.update { current ->
+                    if (current.isSaving == stillSaving) current else current.copy(isSaving = stillSaving)
+                }
             }
         }
     }
 
     fun toggleChecklistLine(note: NoteItem, lineIndex: Int) {
-        if (note.isLocked) return
+        if (note.isLocked || note.hasEncryptedPayload) return
         val updatedMarkdown = MarkdownBlockParser.toggleChecklistAtLine(note.contentMarkdown, lineIndex)
         if (updatedMarkdown == note.contentMarkdown) return
         saveNote(note = note, plaintext = updatedMarkdown, createRevision = false)
     }
 
+    /**
+     * Toggles the pinned state against the authoritative stored value so callers that pass
+     * either the previous or optimistically-updated [NoteItem] never double-invert.
+     */
     fun togglePin(note: NoteItem) {
         if (note.id <= 0L) return
-        val nextPinned = !note.isPinned
-        viewModelScope.launch {
-            runSafely {
-                repository.setPinned(note.id, nextPinned)
-                refreshSearchIfActive()
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            pinActionGuard.runOrSkip(note.id) {
+                runSafely {
+                    val current = repository.getNoteById(note.id) ?: return@runSafely
+                    val nextPinned = !current.isPinned
+                    repository.setPinned(note.id, nextPinned)
+                    updateActiveNoteIfMatching(note.id) { it.copy(isPinned = nextPinned) }
+                    refreshSearchIfActive()
+                }
+            }
+        }
+    }
+
+    fun setNotePinned(noteId: Long, pinned: Boolean) {
+        if (noteId <= 0L) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            pinActionGuard.runOrSkip(noteId) {
+                runSafely {
+                    repository.setPinned(noteId, pinned)
+                    updateActiveNoteIfMatching(noteId) { it.copy(isPinned = pinned) }
+                    refreshSearchIfActive()
+                }
             }
         }
     }
@@ -311,6 +522,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             runSafely {
                 repository.setArchived(noteId, archived = true)
                 removeFromSelection(noteId)
+                updateActiveNoteIfMatching(noteId) { it.copy(isArchived = true) }
                 refreshSearchIfActive()
                 showSnackbar(ru = "Заметка в архиве", en = "Note archived")
             }
@@ -323,6 +535,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             runSafely {
                 repository.setArchived(noteId, archived = false)
                 removeFromSelection(noteId)
+                updateActiveNoteIfMatching(noteId) { it.copy(isArchived = false) }
                 refreshSearchIfActive()
                 showSnackbar(ru = "Заметка возвращена из архива", en = "Note unarchived")
             }
@@ -331,11 +544,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun trashNote(noteId: Long) {
         if (noteId <= 0L) return
-        clearUnlockedSession(noteId)
+        bumpLockEpochAndClearSession(noteId)
         viewModelScope.launch {
             runSafely {
-                repository.moveToTrash(noteId)
+                saveMutex.withLock {
+                    repository.moveToTrash(noteId)
+                }
                 removeFromSelection(noteId)
+                updateActiveNoteIfMatching(noteId) { it.copy(isTrashed = true) }
                 refreshSearchIfActive()
                 showSnackbar(ru = "Заметка перемещена в корзину", en = "Note moved to trash")
             }
@@ -348,6 +564,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             runSafely {
                 repository.restoreFromTrash(noteId)
                 removeFromSelection(noteId)
+                updateActiveNoteIfMatching(noteId) { it.copy(isTrashed = false, trashedAtMillis = null) }
                 refreshSearchIfActive()
                 showSnackbar(ru = "Заметка восстановлена", en = "Note restored")
             }
@@ -356,11 +573,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteNotePermanently(noteId: Long) {
         if (noteId <= 0L) return
-        clearUnlockedSession(noteId)
+        bumpLockEpochAndClearSession(noteId)
         viewModelScope.launch {
             runSafely {
-                repository.deletePermanently(noteId)
+                saveMutex.withLock {
+                    repository.deletePermanently(noteId)
+                }
                 removeFromSelection(noteId)
+                synchronized(attachmentRefLock) {
+                    observedAttachmentsByNote.remove(noteId)
+                    publishAttachmentRefCountsLocked()
+                }
                 refreshSearchIfActive()
                 showSnackbar(ru = "Заметка удалена навсегда", en = "Note permanently deleted")
             }
@@ -369,10 +592,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun emptyTrash() {
         val trashedIds = _uiState.value.trashedNotes.map { it.id }
-        trashedIds.forEach(::clearUnlockedSession)
+        trashedIds.forEach(::bumpLockEpochAndClearSession)
         viewModelScope.launch {
             runSafely {
-                val removedCount = repository.emptyTrash()
+                val removedCount = saveMutex.withLock {
+                    repository.emptyTrash()
+                }
+                synchronized(attachmentRefLock) {
+                    trashedIds.forEach(observedAttachmentsByNote::remove)
+                    publishAttachmentRefCountsLocked()
+                }
                 clearSelection()
                 if (removedCount > 0) {
                     showSnackbar(
@@ -387,6 +616,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun lockNote(noteId: Long, passphrase: CharArray) {
         val passphraseCopy = passphrase.copyOf()
         LockedNoteCrypto.wipeChars(passphrase)
+        if (noteId <= 0L) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
+            return
+        }
         if (passphraseCopy.size < LockedNoteCrypto.MIN_PASSPHRASE_LENGTH) {
             LockedNoteCrypto.wipeChars(passphraseCopy)
             showSnackbar(
@@ -395,19 +628,45 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        clearUnlockedSession(noteId)
-        viewModelScope.launch {
-            val result = try {
-                repository.lockNote(noteId, passphraseCopy)
-            } finally {
-                LockedNoteCrypto.wipeChars(passphraseCopy)
+        var acquired = false
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            lockActionGuard.runOrSkip(noteId) {
+                acquired = true
+                synchronized(sessionLock) {
+                    lockingNoteIds.add(noteId)
+                    bumpLockEpochLocked(noteId)
+                }
+                clearUnlockedSession(noteId)
+                try {
+                    val result = saveMutex.withLock {
+                        runCatchingCancellable {
+                            repository.lockNote(noteId, passphraseCopy)
+                        }.getOrElse { error -> Result.failure(error) }
+                    }
+                    result.onSuccess {
+                        updateActiveNoteIfMatching(noteId) {
+                            it.copy(
+                                contentMarkdown = "",
+                                tags = emptyList(),
+                                isLocked = true,
+                                hasEncryptedPayload = true,
+                            )
+                        }
+                        refreshSearchIfActive()
+                        showSnackbar(ru = "Заметка защищена паролем", en = "Note locked")
+                    }.onFailure { error ->
+                        showCryptoErrorSnackbar(error)
+                    }
+                } finally {
+                    LockedNoteCrypto.wipeChars(passphraseCopy)
+                    synchronized(sessionLock) {
+                        lockingNoteIds.remove(noteId)
+                    }
+                }
             }
-            result.onSuccess {
-                refreshSearchIfActive()
-                showSnackbar(ru = "Заметка защищена паролем", en = "Note locked")
-            }.onFailure { error ->
-                showCryptoErrorSnackbar(error)
-            }
+        }
+        if (!acquired) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
         }
     }
 
@@ -416,16 +675,26 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val sessionCandidate = passphrase.copyOf()
         LockedNoteCrypto.wipeChars(passphrase)
         return try {
-            val result = repository.unlockNoteContent(noteId, decryptCopy)
-            if (result.isSuccess) {
+            val guarded = lockActionGuard.runOrSkip(noteId) {
+                saveMutex.withLock {
+                    runCatchingCancellable {
+                        repository.unlockNoteContent(noteId, decryptCopy)
+                    }.getOrElse { error -> Result.failure(error) }
+                }
+            }
+            if (guarded == null) {
+                LockedNoteCrypto.wipeChars(sessionCandidate)
+                return Result.failure(IllegalStateException("Lock operation already in progress"))
+            }
+            if (guarded.isSuccess) {
                 storeSessionPassphrase(noteId, sessionCandidate)
             } else {
                 LockedNoteCrypto.wipeChars(sessionCandidate)
             }
-            result
-        } catch (ce: CancellationException) {
+            guarded
+        } catch (t: Throwable) {
             LockedNoteCrypto.wipeChars(sessionCandidate)
-            throw ce
+            throw t
         } finally {
             LockedNoteCrypto.wipeChars(decryptCopy)
         }
@@ -438,20 +707,49 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val passphraseCopy = passphrase.copyOf()
         LockedNoteCrypto.wipeChars(passphrase)
-        viewModelScope.launch {
-            val result = try {
-                repository.removeLock(noteId, passphraseCopy)
-            } finally {
-                LockedNoteCrypto.wipeChars(passphraseCopy)
+        if (noteId <= 0L) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
+            onResult(Result.failure(IllegalArgumentException("Invalid note id: $noteId")))
+            return
+        }
+        var acquired = false
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            lockActionGuard.runOrSkip(noteId) {
+                acquired = true
+                synchronized(sessionLock) {
+                    lockingNoteIds.add(noteId)
+                }
+                try {
+                    val result = saveMutex.withLock {
+                        runCatchingCancellable {
+                            repository.removeLock(noteId, passphraseCopy)
+                        }.getOrElse { error -> Result.failure(error) }
+                    }
+                    result.onSuccess { decryptedPlaintext ->
+                        bumpLockEpochAndClearSession(noteId)
+                        updateActiveNoteIfMatching(noteId) {
+                            it.copy(
+                                contentMarkdown = decryptedPlaintext,
+                                isLocked = false,
+                                hasEncryptedPayload = false,
+                            )
+                        }
+                        refreshSearchIfActive()
+                        showSnackbar(ru = "Блокировка снята", en = "Lock removed")
+                    }.onFailure { error ->
+                        showCryptoErrorSnackbar(error)
+                    }
+                    onResult(result)
+                } finally {
+                    LockedNoteCrypto.wipeChars(passphraseCopy)
+                    synchronized(sessionLock) {
+                        lockingNoteIds.remove(noteId)
+                    }
+                }
             }
-            result.onSuccess {
-                clearUnlockedSession(noteId)
-                refreshSearchIfActive()
-                showSnackbar(ru = "Блокировка снята", en = "Lock removed")
-            }.onFailure { error ->
-                showCryptoErrorSnackbar(error)
-            }
-            onResult(result)
+        }
+        if (!acquired) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
         }
     }
 
@@ -459,9 +757,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val removed = synchronized(sessionLock) {
             unlockedSessionPassphrases.remove(noteId)
         }
-        if (removed != null) {
-            LockedNoteCrypto.wipeChars(removed)
-        }
+        removed?.let(LockedNoteCrypto::wipeChars)
     }
 
     fun createNotebook(name: String, colorArgb: Int = DEFAULT_NOTEBOOK_COLOR_ARGB) {
@@ -470,46 +766,54 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             showSnackbar(ru = "Введите название блокнота", en = "Enter a notebook name")
             return
         }
-        viewModelScope.launch {
-            runSafely {
-                repository.createNotebook(name = trimmed, colorArgb = colorArgb)
-                showSnackbar(ru = "Блокнот создан", en = "Notebook created")
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            notebookCreateGuard.runOrSkip {
+                runSafely {
+                    repository.createNotebook(name = trimmed, colorArgb = colorArgb)
+                    showSnackbar(ru = "Блокнот создан", en = "Notebook created")
+                }
             }
         }
     }
 
     fun updateNotebook(id: Long, name: String, colorArgb: Int) {
+        if (id <= 0L) return
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
             showSnackbar(ru = "Введите название блокнота", en = "Enter a notebook name")
             return
         }
-        viewModelScope.launch {
-            runSafely {
-                repository.updateNotebook(id = id, name = trimmed, colorArgb = colorArgb)
-                showSnackbar(ru = "Блокнот обновлён", en = "Notebook updated")
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            notebookUpdateGuard.runOrSkip(id) {
+                runSafely {
+                    repository.updateNotebook(id = id, name = trimmed, colorArgb = colorArgb)
+                    showSnackbar(ru = "Блокнот обновлён", en = "Notebook updated")
+                }
             }
         }
     }
 
     fun deleteNotebook(id: Long) {
-        viewModelScope.launch {
-            runSafely {
-                val deleted = repository.deleteNotebook(id)
-                if (deleted) {
-                    _uiState.update { current ->
-                        if (current.selectedNotebookId == id) {
-                            current.copy(selectedNotebookId = null)
-                        } else {
-                            current
+        if (id <= 0L) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            notebookDeleteGuard.runOrSkip(id) {
+                runSafely {
+                    val deleted = repository.deleteNotebook(id)
+                    if (deleted) {
+                        _uiState.update { current ->
+                            if (current.selectedNotebookId == id) {
+                                current.copy(selectedNotebookId = null)
+                            } else {
+                                current
+                            }
                         }
+                        showSnackbar(ru = "Блокнот удалён", en = "Notebook deleted")
+                    } else {
+                        showSnackbar(
+                            ru = "Нельзя удалить основной блокнот",
+                            en = "Default notebook cannot be deleted",
+                        )
                     }
-                    showSnackbar(ru = "Блокнот удалён", en = "Notebook deleted")
-                } else {
-                    showSnackbar(
-                        ru = "Нельзя удалить основной блокнот",
-                        en = "Default notebook cannot be deleted",
-                    )
                 }
             }
         }
@@ -537,11 +841,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val ids = _uiState.value.selectedNoteIds.toList()
         if (ids.isEmpty()) return
         clearSelection()
-        ids.forEach(::clearUnlockedSession)
+        ids.forEach(::bumpLockEpochAndClearSession)
         viewModelScope.launch {
             runSafely {
-                for (id in ids) {
-                    repository.moveToTrash(id)
+                saveMutex.withLock {
+                    for (id in ids) {
+                        repository.moveToTrash(id)
+                    }
                 }
                 refreshSearchIfActive()
                 showSnackbar(
@@ -556,46 +862,140 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         repository.observeRevisions(noteId)
 
     fun observeAttachments(noteId: Long): Flow<List<NoteAttachment>> =
-        repository.observeAttachments(noteId)
+        repository.observeAttachments(noteId).onEach { attachments ->
+            val counts = HashMap<String, Int>()
+            for (attachment in attachments) {
+                val normalized = normalizeAttachmentPath(attachment.relativePath)
+                if (normalized.isNotEmpty()) {
+                    counts[normalized] = (counts[normalized] ?: 0) + 1
+                }
+            }
+            synchronized(attachmentRefLock) {
+                observedAttachmentsByNote[noteId] = counts
+                publishAttachmentRefCountsLocked()
+            }
+        }
+
+    fun tryBeginVoiceMemoRecording(): Boolean {
+        if (!voiceRecordingActive.compareAndSet(false, true)) {
+            return false
+        }
+        val accepted = voiceMemoRecordGuard.runOrSkip {
+            _uiState.update { current ->
+                if (current.isRecordingVoiceMemo) current else current.copy(isRecordingVoiceMemo = true)
+            }
+            true
+        } ?: false
+        if (!accepted) {
+            voiceRecordingActive.set(false)
+        }
+        return accepted
+    }
+
+    fun tryStopVoiceMemoRecording(): Boolean {
+        if (!voiceRecordingActive.compareAndSet(true, false)) {
+            return false
+        }
+        val accepted = voiceMemoRecordGuard.runOrSkip {
+            _uiState.update { current ->
+                if (!current.isRecordingVoiceMemo) current else current.copy(isRecordingVoiceMemo = false)
+            }
+            true
+        } ?: false
+        if (!accepted) {
+            _uiState.update { current ->
+                if (!current.isRecordingVoiceMemo) current else current.copy(isRecordingVoiceMemo = false)
+            }
+        }
+        return accepted
+    }
+
+    fun registerAttachmentUsage(relativePath: String) {
+        val normalized = normalizeAttachmentPath(relativePath)
+        if (normalized.isEmpty()) return
+        synchronized(attachmentRefLock) {
+            manualAttachmentUsageCounts[normalized] = (manualAttachmentUsageCounts[normalized] ?: 0) + 1
+            publishAttachmentRefCountsLocked()
+        }
+    }
+
+    fun releaseAttachmentUsage(relativePath: String) {
+        val normalized = normalizeAttachmentPath(relativePath)
+        if (normalized.isEmpty()) return
+        synchronized(attachmentRefLock) {
+            val current = manualAttachmentUsageCounts[normalized] ?: return
+            if (current <= 1) {
+                manualAttachmentUsageCounts.remove(normalized)
+            } else {
+                manualAttachmentUsageCounts[normalized] = current - 1
+            }
+            publishAttachmentRefCountsLocked()
+        }
+    }
+
+    fun getAttachmentRefCount(relativePath: String): Int {
+        val normalized = normalizeAttachmentPath(relativePath)
+        if (normalized.isEmpty()) return 0
+        return synchronized(attachmentRefLock) {
+            computeAttachmentRefCountLocked(normalized)
+        }
+    }
 
     fun attachPhotoFromUri(noteId: Long, uri: Uri) {
         if (noteId <= 0L) return
-        viewModelScope.launch {
-            val result = NoteAttachmentHelper.copyPhotoStrippingExif(appContext, uri)
-            result.onSuccess { saved ->
-                try {
-                    repository.addAttachment(
-                        noteId = noteId,
-                        kind = AttachmentKind.IMAGE,
-                        relativePath = saved.relativePath,
-                        mimeType = saved.mimeType,
-                        sizeBytes = saved.sizeBytes,
-                    )
-                    showSnackbar(ru = "Фото добавлено", en = "Photo added")
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    NoteAttachmentHelper.deleteAttachmentFile(appContext, saved.relativePath)
+        val guardKey = "$noteId:$uri"
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            photoAttachGuard.runOrSkip(guardKey) {
+                val result = NoteAttachmentHelper.copyPhotoStrippingExif(appContext, uri)
+                result.onSuccess { saved ->
+                    val saveAttachmentResult = runCatchingCancellable {
+                        repository.addAttachment(
+                            noteId = noteId,
+                            kind = AttachmentKind.IMAGE,
+                            relativePath = saved.relativePath,
+                            mimeType = saved.mimeType,
+                            sizeBytes = saved.sizeBytes,
+                        )
+                    }
+                    saveAttachmentResult.onSuccess {
+                        incrementLocalTrackedAttachment(saved.relativePath)
+                        showSnackbar(ru = "Фото добавлено", en = "Photo added")
+                    }.onFailure {
+                        NoteAttachmentHelper.deleteAttachmentFile(appContext, saved.relativePath)
+                        showSnackbar(ru = "Не удалось добавить фото", en = "Could not add photo")
+                    }
+                }.onFailure {
                     showSnackbar(ru = "Не удалось добавить фото", en = "Could not add photo")
                 }
-            }.onFailure {
-                showSnackbar(ru = "Не удалось добавить фото", en = "Could not add photo")
             }
         }
     }
 
     fun addSketchAttachment(noteId: Long, relativePath: String, sizeBytes: Long) {
         if (noteId <= 0L) return
-        viewModelScope.launch {
-            runSafely {
-                repository.addAttachment(
-                    noteId = noteId,
-                    kind = AttachmentKind.SKETCH,
-                    relativePath = relativePath,
-                    mimeType = "image/png",
-                    sizeBytes = sizeBytes,
-                )
-                showSnackbar(ru = "Набросок сохранён", en = "Sketch saved")
+        val normalizedPath = normalizeAttachmentPath(relativePath)
+        if (normalizedPath.isEmpty()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sketchAttachGuard.runOrSkip(normalizedPath) {
+                registerAttachmentUsage(normalizedPath)
+                try {
+                    runCatchingCancellable {
+                        repository.addAttachment(
+                            noteId = noteId,
+                            kind = AttachmentKind.SKETCH,
+                            relativePath = normalizedPath,
+                            mimeType = "image/png",
+                            sizeBytes = sizeBytes,
+                        )
+                    }.onSuccess {
+                        incrementLocalTrackedAttachment(normalizedPath)
+                        showSnackbar(ru = "Набросок сохранён", en = "Sketch saved")
+                    }.onFailure {
+                        showSnackbar(ru = "Операция не выполнена", en = "Action failed")
+                    }
+                } finally {
+                    releaseAttachmentUsage(normalizedPath)
+                }
             }
         }
     }
@@ -607,28 +1007,51 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         durationMillis: Long,
     ) {
         if (noteId <= 0L) return
-        val normalizedPath = relativePath.trim().removePrefix("attachments/")
-        viewModelScope.launch {
-            runSafely {
-                repository.addAttachment(
-                    noteId = noteId,
-                    kind = AttachmentKind.VOICE,
-                    relativePath = normalizedPath,
-                    mimeType = "audio/mp4",
-                    sizeBytes = sizeBytes,
-                    durationMillis = durationMillis,
-                )
-                showSnackbar(ru = "Голосовая заметка добавлена", en = "Voice memo added")
+        val normalizedPath = normalizeAttachmentPath(relativePath)
+        if (normalizedPath.isEmpty()) return
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            voiceMemoAttachGuard.runOrSkip(normalizedPath) {
+                registerAttachmentUsage(normalizedPath)
+                try {
+                    runCatchingCancellable {
+                        repository.addAttachment(
+                            noteId = noteId,
+                            kind = AttachmentKind.VOICE,
+                            relativePath = normalizedPath,
+                            mimeType = "audio/mp4",
+                            sizeBytes = sizeBytes,
+                            durationMillis = durationMillis,
+                        )
+                    }.onSuccess {
+                        incrementLocalTrackedAttachment(normalizedPath)
+                        showSnackbar(ru = "Голосовая заметка добавлена", en = "Voice memo added")
+                    }.onFailure {
+                        showSnackbar(ru = "Операция не выполнена", en = "Action failed")
+                    }
+                } finally {
+                    releaseAttachmentUsage(normalizedPath)
+                }
             }
         }
     }
 
     fun deleteAttachment(attachment: NoteAttachment) {
         if (attachment.id <= 0L) return
-        viewModelScope.launch {
-            runSafely {
-                repository.deleteAttachment(attachment.id)
-                showSnackbar(ru = "Вложение удалено", en = "Attachment removed")
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            attachmentDeleteGuard.runOrSkip(attachment.id) {
+                runSafely {
+                    val normalizedPath = normalizeAttachmentPath(attachment.relativePath)
+                    if (isAttachmentStillReferenced(attachment, normalizedPath)) {
+                        showSnackbar(
+                            ru = "Вложение используется другой заметкой или версией",
+                            en = "Attachment is still referenced by another note or revision",
+                        )
+                        return@runSafely
+                    }
+                    repository.deleteAttachment(attachment.id)
+                    decrementLocalTrackedAttachment(normalizedPath)
+                    showSnackbar(ru = "Вложение удалено", en = "Attachment removed")
+                }
             }
         }
     }
@@ -639,14 +1062,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             .coerceAtMost(NoteExportEngine.MAX_ZIP_NOTES)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                try {
+                runCatchingCancellable {
                     val zipBytes = NoteExportEngine.exportZipBytes(snapshot)
                     writeBytesToUri(uri, zipBytes)
-                    Result.success(exportableCount)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (error: Throwable) {
-                    Result.failure(error)
+                    exportableCount
                 }
             }
             result.onSuccess { count ->
@@ -672,7 +1091,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val exportNote = note.copy(contentMarkdown = plaintext)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                try {
+                runCatchingCancellable {
                     val resolver = appContext.contentResolver
                     val stream = try {
                         resolver.openOutputStream(uri, "wt")
@@ -701,11 +1120,6 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-                    Result.success(Unit)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (error: Throwable) {
-                    Result.failure(error)
                 }
             }
             result.onSuccess {
@@ -735,7 +1149,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val result = syncController.exportToSaf(uri, passphraseCopy)
+                val result = runCatchingCancellable {
+                    syncController.exportToSaf(uri, passphraseCopy)
+                }.getOrElse { error -> Result.failure(error) }
                 result.onSuccess { count ->
                     showSnackbar(
                         ru = "Резервная копия сохранена (объектов: $count)",
@@ -767,7 +1183,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {
-                val result = syncController.importFromSaf(uri, passphraseCopy)
+                val result = runCatchingCancellable {
+                    syncController.importFromSaf(uri, passphraseCopy)
+                }.getOrElse { error -> Result.failure(error) }
                 result.onSuccess { count ->
                     refreshSearchIfActive()
                     _uiState.update { it.copy(isLoading = false) }
@@ -806,12 +1224,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         inlineError: String? = null,
     ) {
         viewModelScope.launch {
-            val state = syncController.buildSyncSetupUiState(
-                passphraseConfigured = passphraseConfigured,
-                isBusy = isBusy,
-                inlineError = inlineError,
-            )
-            _syncSetupState.value = state
+            runCatchingCancellable {
+                syncController.buildSyncSetupUiState(
+                    passphraseConfigured = passphraseConfigured,
+                    isBusy = isBusy,
+                    inlineError = inlineError,
+                )
+            }.onSuccess { state ->
+                _syncSetupState.value = state
+            }
         }
     }
 
@@ -827,6 +1248,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSync() {
         syncController.saveSafFolderUri(null)
         syncController.saveProvider(null)
+        _uiState.update { current ->
+            if (current.syncConflicts.isEmpty()) current else current.copy(syncConflicts = emptyList())
+        }
         refreshSyncState(passphraseConfigured = false)
         showSnackbar(
             ru = "Синхронизация отключена",
@@ -855,49 +1279,84 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        viewModelScope.launch {
-            try {
-                refreshSyncState(passphraseConfigured = true, isBusy = true)
-                val (result, itemCount) = syncController.syncWithSafBridge(passphraseCopy)
-                when (result) {
-                    is SyncResult.Success -> {
-                        refreshSearchIfActive()
-                        refreshSyncState(passphraseConfigured = true, isBusy = false)
-                        showSnackbar(
-                            ru = "Синхронизация завершена (объектов: $itemCount)",
-                            en = "Sync completed ($itemCount items)",
-                        )
+        var acquired = false
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            syncActionGuard.runOrSkip {
+                acquired = true
+                try {
+                    refreshSyncState(passphraseConfigured = true, isBusy = true)
+                    val syncOutcome = runCatchingCancellable {
+                        syncController.syncWithSafBridge(passphraseCopy)
                     }
-                    is SyncResult.Skipped -> {
-                        refreshSyncState(passphraseConfigured = true, isBusy = false)
-                        postInfoMessage(result.reason)
-                    }
-                    is SyncResult.Failure -> {
+                    syncOutcome.onFailure {
                         refreshSyncState(
                             passphraseConfigured = true,
                             isBusy = false,
-                            inlineError = result.message,
+                            inlineError = localized(
+                                ru = "Не удалось выполнить синхронизацию",
+                                en = "Sync failed",
+                            ),
                         )
-                        postInfoMessage(result.message)
+                        showSnackbar(
+                            ru = "Не удалось выполнить синхронизацию",
+                            en = "Sync failed",
+                        )
+                    }.onSuccess { (result, itemCount) ->
+                        when (result) {
+                            is SyncResult.Success -> {
+                                val conflictList = result.conflicts
+                                val conflictCount = conflictList.size
+                                _uiState.update { current ->
+                                    current.copy(syncConflicts = conflictList)
+                                }
+                                refreshSearchIfActive()
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                if (conflictCount > 0) {
+                                    showSnackbar(
+                                        ru = "Синхронизация завершена (объектов: $itemCount, конфликтов: $conflictCount)",
+                                        en = "Sync completed ($itemCount items, $conflictCount conflicts)",
+                                    )
+                                } else {
+                                    showSnackbar(
+                                        ru = "Синхронизация завершена (объектов: $itemCount)",
+                                        en = "Sync completed ($itemCount items)",
+                                    )
+                                }
+                            }
+                            is SyncResult.Skipped -> {
+                                refreshSyncState(passphraseConfigured = true, isBusy = false)
+                                postInfoMessage(result.reason)
+                            }
+                            is SyncResult.Failure -> {
+                                refreshSyncState(
+                                    passphraseConfigured = true,
+                                    isBusy = false,
+                                    inlineError = result.message,
+                                )
+                                postInfoMessage(result.message)
+                            }
+                        }
                     }
+                } finally {
+                    LockedNoteCrypto.wipeChars(passphraseCopy)
                 }
-            } finally {
-                LockedNoteCrypto.wipeChars(passphraseCopy)
             }
+        }
+        if (!acquired) {
+            LockedNoteCrypto.wipeChars(passphraseCopy)
         }
     }
 
     fun clearAuditLog() {
         viewModelScope.launch {
-            try {
+            runCatchingCancellable {
                 syncController.clearAuditLog()
+            }.onSuccess {
                 showSnackbar(
                     ru = "Журнал сети очищен",
                     en = "Network audit log cleared",
                 )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
+            }.onFailure {
                 showSnackbar(
                     ru = "Не удалось очистить журнал сети",
                     en = "Failed to clear network audit log",
@@ -939,9 +1398,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val toWipe = synchronized(sessionLock) {
             val snapshot = unlockedSessionPassphrases.values.toList()
             unlockedSessionPassphrases.clear()
+            sessionKeyToPersistedId.clear()
+            inFlightSaveFingerprints.clear()
+            lockEpochs.clear()
+            lockingNoteIds.clear()
+            activeEditorSessionKey = null
             snapshot
         }
         toWipe.forEach(LockedNoteCrypto::wipeChars)
+        voiceRecordingActive.set(false)
         super.onCleared()
     }
 
@@ -1014,15 +1479,278 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun executeSerializedSave(prepared: PreparedSave) {
+        val resolvedId = synchronized(sessionLock) {
+            resolvePersistedIdLocked(prepared.note, prepared.sessionKey)
+        }
+        val isTransitioningLock = synchronized(sessionLock) {
+            resolvedId > 0L && (
+                resolvedId in lockingNoteIds ||
+                    (prepared.initialResolvedId > 0L && (lockEpochs[resolvedId] ?: 0L) != prepared.capturedLockEpoch)
+                )
+        }
+        if (isTransitioningLock) {
+            return
+        }
+
+        // Fail closed if DB lookup fails on an existing note so plaintext never overwrites ciphertext.
+        val existingDbNote = if (resolvedId > 0L) {
+            val lookupResult = runCatchingCancellable { repository.getNoteById(resolvedId) }
+            if (lookupResult.isFailure) {
+                showSnackbar(ru = "Операция не выполнена", en = "Action failed")
+                return
+            }
+            lookupResult.getOrNull()
+        } else {
+            null
+        }
+
+        val effectiveLocked = prepared.wasLockedOrEncrypted ||
+            existingDbNote?.isLocked == true ||
+            existingDbNote?.hasEncryptedPayload == true
+
+        if (effectiveLocked) {
+            if (resolvedId <= 0L) {
+                if (prepared.createRevision) {
+                    showSnackbar(
+                        ru = "Разблокируйте заметку перед редактированием",
+                        en = "Unlock the note before editing",
+                    )
+                }
+                return
+            }
+            val lockChanged = synchronized(sessionLock) {
+                (lockEpochs[resolvedId] ?: 0L) != prepared.capturedLockEpoch ||
+                    resolvedId in lockingNoteIds
+            }
+            if (lockChanged) {
+                return
+            }
+            val sessionCopy = prepared.sessionPassphraseSnapshot?.copyOf()
+                ?: copySessionPassphrase(resolvedId)
+            if (sessionCopy == null) {
+                // Never write plaintext over a locked/encrypted note when unlocked key is absent.
+                if (prepared.createRevision) {
+                    showSnackbar(
+                        ru = "Разблокируйте заметку перед редактированием",
+                        en = "Unlock the note before editing",
+                    )
+                }
+                return
+            }
+            val encryptResult = try {
+                runCatchingCancellable {
+                    repository.saveLockedNoteContent(
+                        noteId = resolvedId,
+                        newPlaintext = prepared.plaintext,
+                        passphrase = sessionCopy,
+                    )
+                }.getOrElse { error -> Result.failure(error) }
+            } finally {
+                LockedNoteCrypto.wipeChars(sessionCopy)
+            }
+            encryptResult.onSuccess {
+                val metadataOnly = prepared.note.copy(
+                    id = resolvedId,
+                    uid = prepared.sessionKey,
+                    contentMarkdown = "",
+                    tags = emptyList(),
+                    isLocked = true,
+                    hasEncryptedPayload = true,
+                )
+                runCatchingCancellable {
+                    val savedId = repository.saveNote(metadataOnly, createRevisionSnapshot = false)
+                    recordPersistedNote(
+                        sessionKey = prepared.sessionKey,
+                        savedId = savedId,
+                        savedNote = metadataOnly.copy(id = savedId),
+                    )
+                    refreshSearchIfActive()
+                }.onFailure {
+                    showSnackbar(ru = "Операция не выполнена", en = "Action failed")
+                }
+            }.onFailure { error ->
+                showCryptoErrorSnackbar(error)
+            }
+            return
+        }
+
+        val noteToSave = prepared.note.copy(
+            id = resolvedId,
+            uid = prepared.sessionKey,
+            contentMarkdown = prepared.plaintext,
+            isLocked = false,
+            hasEncryptedPayload = false,
+        )
+        runCatchingCancellable {
+            val savedId = repository.saveNote(
+                note = noteToSave,
+                createRevisionSnapshot = prepared.createRevision,
+            )
+            recordPersistedNote(
+                sessionKey = prepared.sessionKey,
+                savedId = savedId,
+                savedNote = noteToSave.copy(id = savedId),
+            )
+            refreshSearchIfActive()
+        }.onFailure {
+            showSnackbar(ru = "Операция не выполнена", en = "Action failed")
+        }
+    }
+
+    private fun resolveEditorSessionKeyLocked(note: NoteItem): String {
+        val candidateUid = note.uid.trim()
+        if (candidateUid.isNotEmpty()) {
+            return candidateUid
+        }
+        val activeKey = activeEditorSessionKey
+        if (activeKey != null && (note.id <= 0L || sessionKeyToPersistedId[activeKey] == note.id)) {
+            return activeKey
+        }
+        return generateDraftUid()
+    }
+
+    private fun resolvePersistedIdLocked(note: NoteItem, sessionKey: String): Long {
+        if (note.id > 0L) return note.id
+        return sessionKeyToPersistedId[sessionKey] ?: 0L
+    }
+
+    private fun recordPersistedNote(
+        sessionKey: String,
+        savedId: Long,
+        savedNote: NoteItem,
+    ) {
+        if (savedId <= 0L) return
+        synchronized(sessionLock) {
+            sessionKeyToPersistedId[sessionKey] = savedId
+        }
+        _uiState.update { current ->
+            val shouldUpdateActive = current.editorSessionKey == null || current.editorSessionKey == sessionKey
+            if (!shouldUpdateActive) {
+                current
+            } else {
+                // Keep editorSessionKey unchanged so the editor never resets cursor or flickers.
+                current.copy(
+                    editorSessionKey = sessionKey,
+                    persistedNoteId = savedId,
+                    activeDraft = savedNote,
+                    currentNote = savedNote,
+                )
+            }
+        }
+    }
+
+    private fun updateActiveNoteIfMatching(
+        noteId: Long,
+        transform: (NoteItem) -> NoteItem,
+    ) {
+        _uiState.update { current ->
+            val nextDraft = current.activeDraft?.takeIf { it.id == noteId }?.let(transform) ?: current.activeDraft
+            val nextCurrent = current.currentNote?.takeIf { it.id == noteId }?.let(transform) ?: current.currentNote
+            if (nextDraft === current.activeDraft && nextCurrent === current.currentNote) {
+                current
+            } else {
+                current.copy(activeDraft = nextDraft, currentNote = nextCurrent)
+            }
+        }
+    }
+
+    private suspend fun isAttachmentStillReferenced(
+        attachment: NoteAttachment,
+        normalizedPath: String,
+    ): Boolean {
+        if (normalizedPath.isEmpty()) return false
+        val refCount = synchronized(attachmentRefLock) {
+            computeAttachmentRefCountLocked(normalizedPath)
+        }
+        if (refCount > 1) return true
+
+        val rawPath = attachment.relativePath.trim()
+        val stateSnapshot = _uiState.value
+        val referencedByOtherNote = stateSnapshot.allNonTrashedNotes.any { note ->
+            note.id != attachment.noteId &&
+                !note.isLocked &&
+                (note.contentMarkdown.contains(normalizedPath) ||
+                    (rawPath.isNotEmpty() && note.contentMarkdown.contains(rawPath)))
+        } || stateSnapshot.trashedNotes.any { note ->
+            note.id != attachment.noteId &&
+                !note.isLocked &&
+                (note.contentMarkdown.contains(normalizedPath) ||
+                    (rawPath.isNotEmpty() && note.contentMarkdown.contains(rawPath)))
+        }
+        if (referencedByOtherNote) return true
+
+        val revisionsResult = runCatchingCancellable {
+            repository.observeRevisions(attachment.noteId).first()
+        }
+        if (revisionsResult.isFailure) return false
+        val revisions = revisionsResult.getOrNull().orEmpty()
+        return revisions.any { revision ->
+            revision.contentMarkdown.contains(normalizedPath) ||
+                (rawPath.isNotEmpty() && revision.contentMarkdown.contains(rawPath))
+        }
+    }
+
+    private fun incrementLocalTrackedAttachment(relativePath: String) {
+        val normalized = normalizeAttachmentPath(relativePath)
+        if (normalized.isEmpty()) return
+        synchronized(attachmentRefLock) {
+            trackedLocalAttachmentCounts[normalized] = (trackedLocalAttachmentCounts[normalized] ?: 0) + 1
+            publishAttachmentRefCountsLocked()
+        }
+    }
+
+    private fun decrementLocalTrackedAttachment(relativePath: String) {
+        val normalized = normalizeAttachmentPath(relativePath)
+        if (normalized.isEmpty()) return
+        synchronized(attachmentRefLock) {
+            val current = trackedLocalAttachmentCounts[normalized] ?: return
+            if (current <= 1) {
+                trackedLocalAttachmentCounts.remove(normalized)
+            } else {
+                trackedLocalAttachmentCounts[normalized] = current - 1
+            }
+            publishAttachmentRefCountsLocked()
+        }
+    }
+
+    private fun computeAttachmentRefCountLocked(normalizedPath: String): Int {
+        var observedCount = 0
+        for (perNote in observedAttachmentsByNote.values) {
+            observedCount += perNote[normalizedPath] ?: 0
+        }
+        val localCount = trackedLocalAttachmentCounts[normalizedPath] ?: 0
+        val usageCount = manualAttachmentUsageCounts[normalizedPath] ?: 0
+        return maxOf(observedCount, localCount) + usageCount
+    }
+
+    private fun publishAttachmentRefCountsLocked() {
+        val allPaths = HashSet<String>()
+        for (perNote in observedAttachmentsByNote.values) {
+            allPaths.addAll(perNote.keys)
+        }
+        allPaths.addAll(trackedLocalAttachmentCounts.keys)
+        allPaths.addAll(manualAttachmentUsageCounts.keys)
+        val snapshot = HashMap<String, Int>(allPaths.size)
+        for (path in allPaths) {
+            val count = computeAttachmentRefCountLocked(path)
+            if (count > 0) {
+                snapshot[path] = count
+            }
+        }
+        _uiState.update { current ->
+            if (current.attachmentRefCounts == snapshot) current else current.copy(attachmentRefCounts = snapshot)
+        }
+    }
+
     private suspend fun executeSearch(query: String) {
-        try {
-            val results = repository.searchNotes(query)
+        runCatchingCancellable {
+            repository.searchNotes(query)
+        }.onSuccess { results ->
             if (_uiState.value.searchQuery == query) {
                 _uiState.update { it.copy(searchResults = results) }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
+        }.onFailure {
             if (_uiState.value.searchQuery == query) {
                 _uiState.update {
                     it.copy(
@@ -1048,15 +1776,25 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val previous = synchronized(sessionLock) {
             unlockedSessionPassphrases.put(noteId, passphraseCopy)
         }
-        if (previous != null) {
-            LockedNoteCrypto.wipeChars(previous)
-        }
+        previous?.let(LockedNoteCrypto::wipeChars)
     }
 
     private fun copySessionPassphrase(noteId: Long): CharArray? =
         synchronized(sessionLock) {
             unlockedSessionPassphrases[noteId]?.copyOf()
         }
+
+    private fun bumpLockEpochLocked(noteId: Long) {
+        lockEpochs[noteId] = (lockEpochs[noteId] ?: 0L) + 1L
+    }
+
+    private fun bumpLockEpochAndClearSession(noteId: Long) {
+        val removed = synchronized(sessionLock) {
+            bumpLockEpochLocked(noteId)
+            unlockedSessionPassphrases.remove(noteId)
+        }
+        removed?.let(LockedNoteCrypto::wipeChars)
+    }
 
     private fun removeFromSelection(noteId: Long) {
         _uiState.update { current ->
@@ -1069,11 +1807,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun runSafely(block: suspend () -> Unit) {
-        try {
+        runCatchingCancellable {
             block()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
+        }.onFailure {
             showSnackbar(
                 ru = "Операция не выполнена",
                 en = "Action failed",
@@ -1120,6 +1856,32 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun localized(ru: String, en: String): String =
         if (Locale.getDefault().language == "ru") ru else en
+
+    private data class SaveFingerprint(
+        val sessionKey: String,
+        val noteId: Long,
+        val notebookId: Long,
+        val title: String,
+        val plaintext: String,
+        val tags: List<String>,
+        val colorArgb: Int,
+        val isPinned: Boolean,
+        val isArchived: Boolean,
+        val isTrashed: Boolean,
+        val isLocked: Boolean,
+    )
+
+    private data class PreparedSave(
+        val sessionKey: String,
+        val initialResolvedId: Long,
+        val note: NoteItem,
+        val plaintext: String,
+        val createRevision: Boolean,
+        val wasLockedOrEncrypted: Boolean,
+        val capturedLockEpoch: Long,
+        val sessionPassphraseSnapshot: CharArray?,
+        val fingerprint: SaveFingerprint,
+    )
 
     private data class PrimarySnapshot(
         val notebooks: List<Notebook>,

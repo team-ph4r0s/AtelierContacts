@@ -152,7 +152,9 @@ object MarkdownTableCodec {
         TableAlignment.RIGHT -> TableAlignment.LEFT
     }
 
-    private fun parseAlignment(separatorCell: String): TableAlignment {
+    internal fun isSeparatorCell(cell: String): Boolean = separatorCellRegex.matches(cell)
+
+    internal fun parseAlignment(separatorCell: String): TableAlignment {
         val startsWithColon = separatorCell.startsWith(':')
         val endsWithColon = separatorCell.endsWith(':')
         return when {
@@ -162,7 +164,7 @@ object MarkdownTableCodec {
         }
     }
 
-    private fun formatAlignment(alignment: TableAlignment): String = when (alignment) {
+    internal fun formatAlignment(alignment: TableAlignment): String = when (alignment) {
         TableAlignment.LEFT -> "---"
         TableAlignment.CENTER -> ":---:"
         TableAlignment.RIGHT -> "---:"
@@ -171,14 +173,41 @@ object MarkdownTableCodec {
     private fun formatRow(cells: List<String>): String =
         cells.joinToString(separator = " | ", prefix = "| ", postfix = " |")
 
-    private fun escapeCell(value: String): String =
-        value
+    private fun escapeCell(value: String): String {
+        val cleaned = value
             .replace('\r', ' ')
             .replace('\n', ' ')
             .trim()
-            .replace("|", "\\|")
+        if (!cleaned.contains('|') && !cleaned.contains('\\')) return cleaned
+        val out = StringBuilder(cleaned.length + 4)
+        var i = 0
+        while (i < cleaned.length) {
+            val ch = cleaned[i]
+            if (ch == '\\') {
+                var runEnd = i
+                while (runEnd < cleaned.length && cleaned[runEnd] == '\\') {
+                    runEnd += 1
+                }
+                val runLen = runEnd - i
+                val nextIsPipe = runEnd < cleaned.length && cleaned[runEnd] == '|'
+                if (nextIsPipe || runLen > 1) {
+                    repeat(runLen * 2) { out.append('\\') }
+                } else {
+                    out.append('\\')
+                }
+                i = runEnd
+            } else if (ch == '|') {
+                out.append("\\|")
+                i += 1
+            } else {
+                out.append(ch)
+                i += 1
+            }
+        }
+        return out.toString()
+    }
 
-    private fun splitRow(line: String): List<String> {
+    internal fun splitRow(line: String): List<String> {
         val trimmed = line.trim()
         val start = if (trimmed.startsWith('|')) 1 else 0
         val end = if (trimmed.endsWith('|') && !isEscaped(trimmed, trimmed.lastIndex)) {
@@ -193,10 +222,13 @@ object MarkdownTableCodec {
         var index = start
         while (index < end) {
             val ch = trimmed[index]
-            if (ch == '\\' && index + 1 < end && trimmed[index + 1] == '|') {
-                current.append('|')
-                index += 2
-                continue
+            if (ch == '\\' && index + 1 < end) {
+                val next = trimmed[index + 1]
+                if (next == '|' || next == '\\') {
+                    current.append(next)
+                    index += 2
+                    continue
+                }
             }
             if (ch == '|') {
                 cells.add(current.toString().trim())
@@ -221,12 +253,14 @@ object MarkdownTableCodec {
     }
 
     private fun normalizeRow(cells: List<String>, targetSize: Int): List<String> {
+        if (targetSize <= 0) return emptyList()
         if (cells.size == targetSize) return cells
         if (cells.size > targetSize) return cells.take(targetSize)
         return cells + List(targetSize - cells.size) { "" }
     }
 
     private fun normalizeAlignments(alignments: List<TableAlignment>, targetSize: Int): List<TableAlignment> {
+        if (targetSize <= 0) return emptyList()
         if (alignments.size == targetSize) return alignments
         if (alignments.size > targetSize) return alignments.take(targetSize)
         return alignments + List(targetSize - alignments.size) { TableAlignment.LEFT }

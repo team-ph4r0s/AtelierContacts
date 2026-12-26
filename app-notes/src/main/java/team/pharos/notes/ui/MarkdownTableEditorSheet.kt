@@ -41,12 +41,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -57,20 +62,72 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
 import team.pharos.notes.core.EditableTable
 import team.pharos.notes.core.MarkdownTableCodec
 import team.pharos.notes.core.TableAlignment
 
 private val TableHairlineWidth = 0.5.dp
-private val EditorColumnWidth = 136.dp
+private val EditorColumnWidth = 148.dp
+private val RowIndexColumnWidth = 32.dp
 private val RowActionColumnWidth = 48.dp
 private val GridMaxHeight = 360.dp
 private val ColumnActionIconSize = 18.dp
 private val InlineActionIconSize = 18.dp
+
+private val EditableTableSaver: Saver<EditableTable, ArrayList<String>> = Saver(
+    save = { table ->
+        val colCount = table.headers.size
+        val encoded = ArrayList<String>(2 + colCount * 2 + table.rows.size * colCount)
+        encoded.add(colCount.toString())
+        encoded.add(table.rows.size.toString())
+        repeat(colCount) { col ->
+            encoded.add(table.headers[col])
+            encoded.add(table.alignments.getOrElse(col) { TableAlignment.LEFT }.name)
+        }
+        table.rows.forEach { row ->
+            repeat(colCount) { col ->
+                encoded.add(row.getOrNull(col).orEmpty())
+            }
+        }
+        encoded
+    },
+    restore = { saved ->
+        runCatching {
+            val colCount = saved.getOrNull(0)?.toIntOrNull() ?: return@runCatching null
+            val rowCount = saved.getOrNull(1)?.toIntOrNull() ?: return@runCatching null
+            if (colCount <= 0 || rowCount < 0) return@runCatching null
+            var cursor = 2
+            val headers = ArrayList<String>(colCount)
+            val alignments = ArrayList<TableAlignment>(colCount)
+            repeat(colCount) {
+                headers.add(saved.getOrNull(cursor).orEmpty())
+                cursor += 1
+                val rawAlign = saved.getOrNull(cursor)
+                cursor += 1
+                alignments.add(
+                    TableAlignment.entries.firstOrNull { it.name == rawAlign }
+                        ?: TableAlignment.LEFT,
+                )
+            }
+            val rows = ArrayList<List<String>>(rowCount)
+            repeat(rowCount) {
+                val row = ArrayList<String>(colCount)
+                repeat(colCount) {
+                    row.add(saved.getOrNull(cursor).orEmpty())
+                    cursor += 1
+                }
+                rows.add(row)
+            }
+            EditableTable(headers = headers, alignments = alignments, rows = rows)
+        }.getOrNull() ?: MarkdownTableCodec.defaultTable()
+    },
+)
 
 @Composable
 fun MarkdownTableEditorSheetContent(
@@ -79,13 +136,16 @@ fun MarkdownTableEditorSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var table by remember(initialMarkdownTable) {
+    val haptics = rememberPharosHaptics()
+    var table by rememberSaveable(initialMarkdownTable, stateSaver = EditableTableSaver) {
         mutableStateOf(
             initialMarkdownTable
                 ?.let(MarkdownTableCodec::parse)
                 ?: MarkdownTableCodec.defaultTable(),
         )
     }
+    var scrollToEndColumnToken by remember { mutableIntStateOf(0) }
+    var scrollToBottomRowToken by remember { mutableIntStateOf(0) }
 
     val canRemoveColumn = table.headers.size > MarkdownTableCodec.MIN_COLUMNS
     val canAddColumn = table.headers.size < MarkdownTableCodec.MAX_COLUMNS
@@ -110,35 +170,70 @@ fun MarkdownTableEditorSheetContent(
             table = table,
             canRemoveColumn = canRemoveColumn,
             canRemoveRow = canRemoveRow,
+            scrollToEndColumnToken = scrollToEndColumnToken,
+            scrollToBottomRowToken = scrollToBottomRowToken,
             onHeaderChange = { col, value ->
-                table = MarkdownTableCodec.updateHeader(table, col, value)
+                table = MarkdownTableCodec.updateHeader(table, col, sanitizeSingleLine(value))
             },
             onCellChange = { row, col, value ->
-                table = MarkdownTableCodec.updateCell(table, row, col, value)
+                table = MarkdownTableCodec.updateCell(table, row, col, sanitizeSingleLine(value))
             },
             onCycleAlignment = { col ->
+                haptics.tick()
                 table = MarkdownTableCodec.cycleAlignment(table, col)
             },
             onRemoveColumn = { col ->
-                table = MarkdownTableCodec.removeColumn(table, col)
+                val updated = MarkdownTableCodec.removeColumn(table, col)
+                if (updated !== table) {
+                    haptics.warning()
+                    table = updated
+                }
             },
             onRemoveRow = { row ->
-                table = MarkdownTableCodec.removeRow(table, row)
+                val updated = MarkdownTableCodec.removeRow(table, row)
+                if (updated !== table) {
+                    haptics.warning()
+                    table = updated
+                }
             },
         )
 
         TableStructureActions(
             canAddColumn = canAddColumn,
-            onAddRow = { table = MarkdownTableCodec.addRow(table) },
-            onAddColumn = { table = MarkdownTableCodec.addColumn(table) },
+            onAddRow = {
+                val updated = MarkdownTableCodec.addRow(table)
+                if (updated !== table) {
+                    haptics.tick()
+                    table = updated
+                    scrollToBottomRowToken += 1
+                }
+            },
+            onAddColumn = {
+                val updated = MarkdownTableCodec.addColumn(table)
+                if (updated !== table) {
+                    haptics.tick()
+                    table = updated
+                    scrollToEndColumnToken += 1
+                }
+            },
         )
 
         TableSheetFooter(
             onDismiss = onDismiss,
-            onInsert = { onInsertTable(MarkdownTableCodec.serialize(table)) },
+            onInsert = {
+                haptics.confirm()
+                onInsertTable(MarkdownTableCodec.serialize(table))
+            },
         )
     }
 }
+
+private fun sanitizeSingleLine(input: String): String =
+    if (!input.contains('\r') && !input.contains('\n')) {
+        input
+    } else {
+        input.replace('\r', ' ').replace('\n', ' ')
+    }
 
 @Composable
 private fun TableSheetHeader(
@@ -166,7 +261,10 @@ private fun TableSheetHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onDismiss) {
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(PharosSpacing.minTouchTarget),
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(R.string.notes_table_close),
@@ -181,6 +279,8 @@ private fun TableEditableGrid(
     table: EditableTable,
     canRemoveColumn: Boolean,
     canRemoveRow: Boolean,
+    scrollToEndColumnToken: Int,
+    scrollToBottomRowToken: Int,
     onHeaderChange: (col: Int, value: String) -> Unit,
     onCellChange: (row: Int, col: Int, value: String) -> Unit,
     onCycleAlignment: (col: Int) -> Unit,
@@ -190,6 +290,17 @@ private fun TableEditableGrid(
     val hairline = PharosTheme.colors.hairline
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
+
+    LaunchedEffect(scrollToEndColumnToken) {
+        if (scrollToEndColumnToken > 0) {
+            horizontalScrollState.animateScrollTo(horizontalScrollState.maxValue)
+        }
+    }
+    LaunchedEffect(scrollToBottomRowToken) {
+        if (scrollToBottomRowToken > 0) {
+            verticalScrollState.animateScrollTo(verticalScrollState.maxValue)
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -246,13 +357,30 @@ private fun TableHeaderRow(
             .background(PharosTheme.colors.surfaceSubtle),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .width(RowIndexColumnWidth)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "#",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(TableHairlineWidth)
+                .fillMaxHeight()
+                .background(hairline),
+        )
         headers.forEachIndexed { colIndex, header ->
             val alignment = alignments.getOrElse(colIndex) { TableAlignment.LEFT }
             Column(
                 modifier = Modifier
                     .width(EditorColumnWidth)
-                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xxs),
             ) {
                 TableColumnControlStrip(
                     colIndex = colIndex,
@@ -310,12 +438,20 @@ private fun TableColumnControlStrip(
                 .size(PharosSpacing.minTouchTarget)
                 .semantics { contentDescription = alignDescription },
         ) {
-            Icon(
-                imageVector = alignment.iconVector(),
-                contentDescription = null,
-                tint = PharosTheme.colors.accentInk,
-                modifier = Modifier.size(ColumnActionIconSize),
-            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                    .background(PharosTheme.colors.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = alignment.iconVector(),
+                    contentDescription = null,
+                    tint = PharosTheme.colors.accentInk,
+                    modifier = Modifier.size(ColumnActionIconSize),
+                )
+            }
         }
         IconButton(
             onClick = onRemoveColumn,
@@ -355,13 +491,33 @@ private fun TableBodyRow(
         modifier = Modifier.height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .width(RowIndexColumnWidth)
+                .fillMaxHeight()
+                .background(PharosTheme.colors.surfaceSubtle),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = (rowIndex + 1).toString(),
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(TableHairlineWidth)
+                .fillMaxHeight()
+                .background(hairline),
+        )
         repeat(columnCount) { colIndex ->
             val alignment = alignments.getOrElse(colIndex) { TableAlignment.LEFT }
             val cellValue = row.getOrNull(colIndex).orEmpty()
             Box(
                 modifier = Modifier
                     .width(EditorColumnWidth)
-                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
+                    .heightIn(min = PharosSpacing.minTouchTarget)
+                    .padding(horizontal = PharosSpacing.xs),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 TableCellField(
@@ -386,7 +542,9 @@ private fun TableBodyRow(
             IconButton(
                 onClick = { onRemoveRow(rowIndex) },
                 enabled = canRemoveRow,
-                modifier = Modifier.semantics { contentDescription = removeRowDesc },
+                modifier = Modifier
+                    .size(PharosSpacing.minTouchTarget)
+                    .semantics { contentDescription = removeRowDesc },
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
@@ -431,9 +589,14 @@ private fun TableCellField(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = PharosSpacing.xxs),
+            .heightIn(min = PharosSpacing.minTouchTarget),
         decorationBox = { innerTextField ->
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xs),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
@@ -471,6 +634,7 @@ private fun TableStructureActions(
                 onClick = onAddRow,
                 contentPadding = buttonContentPadding,
                 shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -490,6 +654,7 @@ private fun TableStructureActions(
                 enabled = canAddColumn,
                 contentPadding = buttonContentPadding,
                 shape = RoundedCornerShape(PharosCornerRadius.control),
+                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -528,13 +693,17 @@ private fun TableSheetFooter(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onDismiss) {
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+        ) {
             Text(text = stringResource(R.string.notes_table_cancel))
         }
         Spacer(modifier = Modifier.width(PharosSpacing.xs))
         Button(
             onClick = onInsert,
             shape = RoundedCornerShape(PharosCornerRadius.control),
+            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
         ) {
             Text(
                 text = stringResource(R.string.notes_table_insert),

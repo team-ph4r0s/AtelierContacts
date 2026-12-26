@@ -27,6 +27,7 @@ object NoteExportEngine {
     private const val MIN_ZIP_TIMESTAMP_MILLIS = 315_532_800_000L // 1980-01-01T00:00:00Z
     private const val MAX_INLINE_DEPTH = 4
     private const val MAX_LANG_LENGTH = 32
+    private const val MAX_HTML_LANG_LENGTH = 16
     private const val MAX_LIST_INDENT = 8
     private const val INDENT_STEP_REM = 1.25
 
@@ -35,6 +36,54 @@ object NoteExportEngine {
         RegexOption.IGNORE_CASE,
     )
     private val safeCodeLangRegex = Regex("""[^A-Za-z0-9_+-]""")
+    private val safeHtmlLangRegex = Regex("""[^A-Za-z0-9-]""")
+    private val htmlHeadingRegex = Regex("""^[ \t]{0,3}(#{1,6})[ \t]+(.*)$""")
+
+    /**
+     * Honest result summary for ZIP archive exports, distinguishing written notes from
+     * locked, encrypted, empty, and cap-exceeded entries.
+     */
+    data class ZipExportResult(
+        val bytes: ByteArray,
+        val exportedCount: Int,
+        val skippedLockedCount: Int,
+        val skippedEncryptedCount: Int,
+        val skippedEmptyCount: Int,
+        val skippedOverLimitCount: Int,
+        val totalInputCount: Int,
+    ) {
+        val skippedCount: Int
+            get() = skippedLockedCount + skippedEncryptedCount + skippedEmptyCount + skippedOverLimitCount
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ZipExportResult) return false
+            return bytes.contentEquals(other.bytes) &&
+                exportedCount == other.exportedCount &&
+                skippedLockedCount == other.skippedLockedCount &&
+                skippedEncryptedCount == other.skippedEncryptedCount &&
+                skippedEmptyCount == other.skippedEmptyCount &&
+                skippedOverLimitCount == other.skippedOverLimitCount &&
+                totalInputCount == other.totalInputCount
+        }
+
+        override fun hashCode(): Int {
+            var result = bytes.contentHashCode()
+            result = 31 * result + exportedCount
+            result = 31 * result + skippedLockedCount
+            result = 31 * result + skippedEncryptedCount
+            result = 31 * result + skippedEmptyCount
+            result = 31 * result + skippedOverLimitCount
+            result = 31 * result + totalInputCount
+            return result
+        }
+    }
+
+    private enum class TableAlign(val cssValue: String) {
+        LEFT("left"),
+        CENTER("center"),
+        RIGHT("right"),
+    }
 
     private const val HTML_STYLES = """
         :root { color-scheme: light dark; }
@@ -59,7 +108,10 @@ object NoteExportEngine {
         header h1 { margin: 0 0 8px 0; font-size: 1.9rem; line-height: 1.25; }
         .meta { font-size: 0.875rem; color: #57606a; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         .tag { background: #eff1f3; color: #24292f; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; }
-        h1, h2, h3 { line-height: 1.3; margin-top: 1.4em; margin-bottom: 0.5em; }
+        h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin-top: 1.4em; margin-bottom: 0.5em; }
+        h4 { font-size: 1.05rem; }
+        h5 { font-size: 0.95rem; }
+        h6 { font-size: 0.875rem; color: #57606a; }
         p { margin: 0.7em 0; }
         ul, ol { padding-left: 1.5em; margin: 0.6em 0; }
         ul.checklist { list-style: none; padding-left: 0; }
@@ -142,16 +194,25 @@ object NoteExportEngine {
      * Exports a note as a self-contained, zero-JavaScript, zero-external-resource HTML5 document.
      * All untrusted text and attribute values are strictly HTML-entity escaped.
      */
-    fun exportHtml(note: NoteItem): String {
+    fun exportHtml(note: NoteItem): String = exportHtml(note, Locale.getDefault())
+
+    /**
+     * Exports a note as a self-contained, zero-JavaScript, zero-external-resource HTML5 document
+     * using [locale] for the document `lang` attribute and default callout titles.
+     */
+    fun exportHtml(note: NoteItem, locale: Locale): String {
         val displayTitle = note.title.trim().ifEmpty { DEFAULT_FALLBACK_NAME }
         val escapedTitle = escapeHtml(displayTitle)
         val tags = note.tags.map(String::trim).filter(String::isNotEmpty)
         val updatedIso = formatIsoTimestamp(note.updatedAtMillis)
+        val rawLines = note.contentMarkdown.lines()
         val blocks = MarkdownBlockParser.parseBlocks(note.contentMarkdown)
+        val isRussian = locale.language.equals("ru", ignoreCase = true)
+        val htmlLang = sanitizeHtmlLanguage(locale.language)
 
         val sb = StringBuilder(note.contentMarkdown.length * 2 + HTML_STYLES.length + 512)
         sb.append("<!DOCTYPE html>\n")
-        sb.append("<html lang=\"en\">\n<head>\n")
+        sb.append("<html lang=\"").append(htmlLang).append("\">\n<head>\n")
         sb.append("<meta charset=\"utf-8\">\n")
         sb.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
         sb.append("<meta http-equiv=\"Content-Security-Policy\" ")
@@ -175,9 +236,36 @@ object NoteExportEngine {
         }
         sb.append("</header>\n")
 
-        renderHtmlBlocks(blocks, sb)
+        renderHtmlBlocks(blocks, rawLines, isRussian, sb)
         sb.append("</article>\n</body>\n</html>\n")
         return sb.toString()
+    }
+
+    /**
+     * Validates a single ZIP entry name against path traversal (`..`, `/`, `\`), null bytes,
+     * control characters, and leading dots.
+     */
+    fun isSafeZipEntryName(entryName: String): Boolean {
+        if (entryName.isBlank()) return false
+        if (entryName.contains('\u0000')) return false
+        if (entryName.contains('/') || entryName.contains('\\')) return false
+        if (entryName.contains("..")) return false
+        if (entryName == "." || entryName.startsWith('.')) return false
+        return entryName.none { it.code < 0x20 || it.code == 0x7F }
+    }
+
+    /**
+     * Returns the honest count of notes eligible for ZIP export under [MAX_ZIP_NOTES].
+     */
+    fun countExportableNotes(notes: List<NoteItem>, skipEmptyNotes: Boolean = false): Int {
+        var count = 0
+        for (note in notes) {
+            if (note.isLocked || note.hasEncryptedPayload) continue
+            if (skipEmptyNotes && note.title.isBlank() && note.contentMarkdown.isBlank()) continue
+            count += 1
+            if (count >= MAX_ZIP_NOTES) break
+        }
+        return count
     }
 
     /**
@@ -185,35 +273,93 @@ object NoteExportEngine {
      * Locked notes and notes carrying encrypted payloads are skipped so ciphertext is never leaked.
      * Deduplicates colliding filenames case-insensitively and enforces [MAX_ZIP_NOTES] / [MAX_ZIP_BYTES].
      */
-    fun exportZipBytes(notes: List<NoteItem>): ByteArray {
+    fun exportZipBytes(notes: List<NoteItem>): ByteArray =
+        exportZipWithStats(notes, skipEmptyNotes = false).bytes
+
+    /**
+     * Packs unlocked notes into an in-memory UTF-8 ZIP archive and returns honest counts of
+     * exported versus skipped entries. Guarantees `exportedCount + skippedCount == notes.size`.
+     */
+    fun exportZipWithStats(
+        notes: List<NoteItem>,
+        skipEmptyNotes: Boolean = false,
+    ): ZipExportResult {
         val output = ByteArrayOutputStream()
         val usedNames = HashSet<String>()
         var addedCount = 0
+        var skippedLocked = 0
+        var skippedEncrypted = 0
+        var skippedEmpty = 0
+        var skippedOverLimit = 0
         var totalPayloadBytes = 0L
+        var byteLimitReached = false
 
         ZipOutputStream(output, Charsets.UTF_8).use { zip ->
             for (note in notes) {
-                if (note.isLocked || note.hasEncryptedPayload) continue
-                if (addedCount >= MAX_ZIP_NOTES) break
+                when {
+                    note.isLocked -> {
+                        skippedLocked += 1
+                        continue
+                    }
+                    note.hasEncryptedPayload -> {
+                        skippedEncrypted += 1
+                        continue
+                    }
+                    skipEmptyNotes && note.title.isBlank() && note.contentMarkdown.isBlank() -> {
+                        skippedEmpty += 1
+                        continue
+                    }
+                    byteLimitReached || addedCount >= MAX_ZIP_NOTES -> {
+                        skippedOverLimit += 1
+                        continue
+                    }
+                }
 
                 val payload = exportMarkdown(note).toByteArray(Charsets.UTF_8)
-                if (totalPayloadBytes + payload.size > MAX_ZIP_BYTES) break
+                if (totalPayloadBytes + payload.size > MAX_ZIP_BYTES) {
+                    byteLimitReached = true
+                    skippedOverLimit += 1
+                    continue
+                }
 
                 val baseName = sanitizeFileName(note.title)
                 val entryName = nextUniqueEntryName(baseName, usedNames)
-                val entry = ZipEntry(entryName)
-                if (note.updatedAtMillis >= MIN_ZIP_TIMESTAMP_MILLIS) {
-                    entry.time = note.updatedAtMillis
+                if (!isSafeZipEntryName(entryName)) {
+                    val fallbackEntry = nextUniqueEntryName(DEFAULT_FALLBACK_NAME, usedNames)
+                    if (!isSafeZipEntryName(fallbackEntry)) {
+                        skippedOverLimit += 1
+                        continue
+                    }
+                    val entry = ZipEntry(fallbackEntry)
+                    if (note.updatedAtMillis >= MIN_ZIP_TIMESTAMP_MILLIS) {
+                        entry.time = note.updatedAtMillis
+                    }
+                    zip.putNextEntry(entry)
+                    zip.write(payload)
+                    zip.closeEntry()
+                } else {
+                    val entry = ZipEntry(entryName)
+                    if (note.updatedAtMillis >= MIN_ZIP_TIMESTAMP_MILLIS) {
+                        entry.time = note.updatedAtMillis
+                    }
+                    zip.putNextEntry(entry)
+                    zip.write(payload)
+                    zip.closeEntry()
                 }
-                zip.putNextEntry(entry)
-                zip.write(payload)
-                zip.closeEntry()
 
                 addedCount += 1
                 totalPayloadBytes += payload.size
             }
         }
-        return output.toByteArray()
+        return ZipExportResult(
+            bytes = output.toByteArray(),
+            exportedCount = addedCount,
+            skippedLockedCount = skippedLocked,
+            skippedEncryptedCount = skippedEncrypted,
+            skippedEmptyCount = skippedEmpty,
+            skippedOverLimitCount = skippedOverLimit,
+            totalInputCount = notes.size,
+        )
     }
 
     internal fun escapeHtml(raw: String): String {
@@ -348,7 +494,12 @@ object NoteExportEngine {
         is MarkdownBlock.Divider -> "---"
     }
 
-    private fun renderHtmlBlocks(blocks: List<MarkdownBlock>, sb: StringBuilder) {
+    private fun renderHtmlBlocks(
+        blocks: List<MarkdownBlock>,
+        rawLines: List<String>,
+        isRussian: Boolean,
+        sb: StringBuilder,
+    ) {
         var i = 0
         while (i < blocks.size) {
             when (val block = blocks[i]) {
@@ -377,14 +528,14 @@ object NoteExportEngine {
                     while (i < blocks.size && blocks[i] is MarkdownBlock.NumberedItem) {
                         val item = blocks[i] as MarkdownBlock.NumberedItem
                         val style = indentStyleAttr(item.indentLevel)
-                        sb.append("<li value=\"").append(item.number).append("\"").append(style).append(">")
+                        sb.append("<li value=\"").append(item.number.coerceAtLeast(1)).append("\"").append(style).append(">")
                             .append(renderInlineHtml(item.text)).append("</li>\n")
                         i += 1
                     }
                     sb.append("</ol>\n")
                 }
                 else -> {
-                    renderSingleHtmlBlock(block, sb)
+                    renderSingleHtmlBlock(block, rawLines, isRussian, sb)
                     i += 1
                 }
             }
@@ -401,17 +552,20 @@ object NoteExportEngine {
             .append("</li>\n")
     }
 
-    private fun renderSingleHtmlBlock(block: MarkdownBlock, sb: StringBuilder) {
+    private fun renderSingleHtmlBlock(
+        block: MarkdownBlock,
+        rawLines: List<String>,
+        isRussian: Boolean,
+        sb: StringBuilder,
+    ) {
         when (block) {
             is MarkdownBlock.Heading -> {
-                val level = block.level.coerceIn(1, 3)
+                val level = block.level.coerceIn(1, 6)
                 sb.append("<h").append(level).append(">")
                     .append(renderInlineHtml(block.text))
                     .append("</h").append(level).append(">\n")
             }
-            is MarkdownBlock.Paragraph -> {
-                sb.append("<p>").append(renderInlineHtmlLines(block.text)).append("</p>\n")
-            }
+            is MarkdownBlock.Paragraph -> renderHtmlParagraphWithHeadings(block.text, sb)
             is MarkdownBlock.Quote -> {
                 sb.append("<blockquote>").append(renderInlineHtmlLines(block.text)).append("</blockquote>\n")
             }
@@ -421,8 +575,9 @@ object NoteExportEngine {
                     CalloutKind.TIP -> "tip"
                     CalloutKind.WARN -> "warn"
                 }
+                val resolvedTitle = resolveCalloutTitle(block.kind, block.title, isRussian)
                 sb.append("<aside class=\"callout callout-").append(kindClass).append("\">\n")
-                    .append("<div class=\"callout-title\">").append(escapeHtml(block.title)).append("</div>\n")
+                    .append("<div class=\"callout-title\">").append(escapeHtml(resolvedTitle)).append("</div>\n")
                     .append("<div class=\"callout-body\">").append(renderInlineHtmlLines(block.body)).append("</div>\n")
                     .append("</aside>\n")
             }
@@ -433,7 +588,7 @@ object NoteExportEngine {
                     .append(escapeHtml(block.code))
                     .append("</code></pre>\n")
             }
-            is MarkdownBlock.Table -> renderHtmlTable(block, sb)
+            is MarkdownBlock.Table -> renderHtmlTable(block, rawLines, sb)
             is MarkdownBlock.Divider -> sb.append("<hr>\n")
             is MarkdownBlock.ChecklistItem,
             is MarkdownBlock.BulletItem,
@@ -441,24 +596,97 @@ object NoteExportEngine {
         }
     }
 
-    private fun renderHtmlTable(table: MarkdownBlock.Table, sb: StringBuilder) {
+    private fun renderHtmlParagraphWithHeadings(text: String, sb: StringBuilder) {
+        val lines = text.lines()
+        val buffer = ArrayList<String>()
+        fun flushParagraph() {
+            if (buffer.isEmpty()) return
+            sb.append("<p>")
+                .append(buffer.joinToString("<br>") { renderInlineHtml(it) })
+                .append("</p>\n")
+            buffer.clear()
+        }
+
+        for (line in lines) {
+            val headingMatch = htmlHeadingRegex.matchEntire(line)
+            if (headingMatch != null) {
+                flushParagraph()
+                val level = headingMatch.groupValues[1].length.coerceIn(1, 6)
+                val headingText = headingMatch.groupValues[2].trim()
+                sb.append("<h").append(level).append(">")
+                    .append(renderInlineHtml(headingText))
+                    .append("</h").append(level).append(">\n")
+            } else {
+                buffer.add(line)
+            }
+        }
+        flushParagraph()
+    }
+
+    private fun resolveCalloutTitle(kind: CalloutKind, parsedTitle: String, isRussian: Boolean): String {
+        if (!isRussian) return parsedTitle
+        return when {
+            kind == CalloutKind.NOTE && parsedTitle == "Note" -> "Заметка"
+            kind == CalloutKind.TIP && parsedTitle == "Tip" -> "Совет"
+            kind == CalloutKind.WARN && parsedTitle == "Warning" -> "Внимание"
+            else -> parsedTitle
+        }
+    }
+
+    private fun renderHtmlTable(
+        table: MarkdownBlock.Table,
+        rawLines: List<String>,
+        sb: StringBuilder,
+    ) {
+        val alignments = parseTableAlignments(rawLines.getOrNull(table.lineIndex + 1), table.headers.size)
         sb.append("<table>\n<thead>\n<tr>")
-        for (header in table.headers) {
-            sb.append("<th>").append(renderInlineHtml(header)).append("</th>")
+        for (col in table.headers.indices) {
+            val alignAttr = tableAlignStyleAttr(alignments.getOrNull(col))
+            sb.append("<th").append(alignAttr).append(">")
+                .append(renderInlineHtml(table.headers[col]))
+                .append("</th>")
         }
         sb.append("</tr>\n</thead>\n<tbody>\n")
         for (row in table.rows) {
             sb.append("<tr>")
-            for (cell in row) {
-                sb.append("<td>").append(renderInlineHtml(cell)).append("</td>")
+            for (col in row.indices) {
+                val alignAttr = tableAlignStyleAttr(alignments.getOrNull(col))
+                sb.append("<td").append(alignAttr).append(">")
+                    .append(renderInlineHtml(row[col]))
+                    .append("</td>")
             }
             sb.append("</tr>\n")
         }
         sb.append("</tbody>\n</table>\n")
     }
 
+    private fun parseTableAlignments(separatorLine: String?, columnCount: Int): List<TableAlign?> {
+        if (separatorLine == null || !separatorLine.contains('|')) return List(columnCount) { null }
+        val trimmed = separatorLine.trim().removePrefix("|").removeSuffix("|")
+        val cells = trimmed.split('|').map(String::trim)
+        return List(columnCount) { index ->
+            val cell = cells.getOrNull(index).orEmpty()
+            val hasLeft = cell.startsWith(':')
+            val hasRight = cell.endsWith(':')
+            when {
+                hasLeft && hasRight -> TableAlign.CENTER
+                hasRight -> TableAlign.RIGHT
+                hasLeft -> TableAlign.LEFT
+                else -> null
+            }
+        }
+    }
+
+    private fun tableAlignStyleAttr(align: TableAlign?): String =
+        if (align == null) "" else " style=\"text-align: ${align.cssValue};\""
+
     private fun sanitizeCodeLanguage(raw: String): String =
         raw.trim().replace(safeCodeLangRegex, "").take(MAX_LANG_LENGTH)
+
+    private fun sanitizeHtmlLanguage(raw: String): String {
+        val cleaned = raw.trim().replace(safeHtmlLangRegex, "").take(MAX_HTML_LANG_LENGTH)
+        return cleaned.ifEmpty { "en" }
+    }
 
     private fun indentStyleAttr(indentLevel: Int): String {
         val clamped = indentLevel.coerceIn(0, MAX_LIST_INDENT)
@@ -528,8 +756,9 @@ object NoteExportEngine {
 
         val label = text.substring(start + 1, labelEnd)
         val url = text.substring(labelEnd + 2, urlEnd).trim()
+        val isSafeUrl = safeHrefRegex.matches(url) && url.none { it.code < 0x20 || it.code == 0x7F }
         if (htmlMode) {
-            if (safeHrefRegex.matches(url)) {
+            if (isSafeUrl) {
                 out.append("<a href=\"").append(escapeHtml(url))
                     .append("\" rel=\"noopener noreferrer\">")
                     .append(escapeHtml(label))
@@ -552,7 +781,7 @@ object NoteExportEngine {
     ): Int {
         if (text.startsWith("***", start)) {
             val close = text.indexOf("***", startIndex = start + 3)
-            if (close > start + 3) {
+            if (close > start + 3 && !text[start + 3].isWhitespace() && !text[close - 1].isWhitespace()) {
                 val inner = renderInline(text.substring(start + 3, close), depth + 1, htmlMode)
                 if (htmlMode) out.append("<strong><em>").append(inner).append("</em></strong>") else out.append(inner)
                 return (close + 3) - start
@@ -560,14 +789,14 @@ object NoteExportEngine {
         }
         if (text.startsWith("**", start)) {
             val close = text.indexOf("**", startIndex = start + 2)
-            if (close > start + 2) {
+            if (close > start + 2 && !text[start + 2].isWhitespace() && !text[close - 1].isWhitespace()) {
                 val inner = renderInline(text.substring(start + 2, close), depth + 1, htmlMode)
                 if (htmlMode) out.append("<strong>").append(inner).append("</strong>") else out.append(inner)
                 return (close + 2) - start
             }
         }
         val close = text.indexOf('*', startIndex = start + 1)
-        if (close > start + 1 && !text[start + 1].isWhitespace()) {
+        if (close > start + 1 && !text[start + 1].isWhitespace() && !text[close - 1].isWhitespace()) {
             val inner = renderInline(text.substring(start + 1, close), depth + 1, htmlMode)
             if (htmlMode) out.append("<em>").append(inner).append("</em>") else out.append(inner)
             return (close + 1) - start
@@ -583,16 +812,36 @@ object NoteExportEngine {
         out: StringBuilder,
     ): Int {
         if (start > 0 && text[start - 1].isLetterOrDigit()) return 0
+        if (text.startsWith("___", start)) {
+            val close = text.indexOf("___", startIndex = start + 3)
+            if (close > start + 3 &&
+                !text[start + 3].isWhitespace() &&
+                !text[close - 1].isWhitespace() &&
+                !isFollowedByWordChar(text, close + 3)
+            ) {
+                val inner = renderInline(text.substring(start + 3, close), depth + 1, htmlMode)
+                if (htmlMode) out.append("<strong><em>").append(inner).append("</em></strong>") else out.append(inner)
+                return (close + 3) - start
+            }
+        }
         if (text.startsWith("__", start)) {
             val close = text.indexOf("__", startIndex = start + 2)
-            if (close > start + 2 && !isFollowedByWordChar(text, close + 2)) {
+            if (close > start + 2 &&
+                !text[start + 2].isWhitespace() &&
+                !text[close - 1].isWhitespace() &&
+                !isFollowedByWordChar(text, close + 2)
+            ) {
                 val inner = renderInline(text.substring(start + 2, close), depth + 1, htmlMode)
                 if (htmlMode) out.append("<strong>").append(inner).append("</strong>") else out.append(inner)
                 return (close + 2) - start
             }
         }
         val close = text.indexOf('_', startIndex = start + 1)
-        if (close > start + 1 && !text[start + 1].isWhitespace() && !isFollowedByWordChar(text, close + 1)) {
+        if (close > start + 1 &&
+            !text[start + 1].isWhitespace() &&
+            !text[close - 1].isWhitespace() &&
+            !isFollowedByWordChar(text, close + 1)
+        ) {
             val inner = renderInline(text.substring(start + 1, close), depth + 1, htmlMode)
             if (htmlMode) out.append("<em>").append(inner).append("</em>") else out.append(inner)
             return (close + 1) - start

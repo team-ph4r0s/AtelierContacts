@@ -14,21 +14,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import team.pharos.common.PharosStrictMode
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosDeepLinkParser
 import team.pharos.notes.ui.NotesViewModel
 import team.pharos.notes.ui.PharosNotesApp
 
 class MainActivity : ComponentActivity() {
-    private var pendingDeepLink by mutableStateOf<PharosDeepLink?>(null)
+    private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         PharosStrictMode.installIfDebug(BuildConfig.DEBUG)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            handleDeepLinkIntent(intent)
+            extractDeepLink(intent)?.let { link ->
+                pendingDeepLink = DeepLinkEvent.next(link)
+            }
         }
         enableEdgeToEdge()
         setContent {
@@ -39,12 +43,15 @@ class MainActivity : ComponentActivity() {
             var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
             val haptics = rememberPharosHaptics(enabled = hapticsEnabled)
             val notesViewModel: NotesViewModel = viewModel()
+            val currentDeepLinkEvent = pendingDeepLink
 
             PharosTheme(
                 accent = PharosAppAccent.AMBER,
                 mode = themeMode,
-                dynamicColor = dynamicColor
+                dynamicColor = dynamicColor,
+                hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 PharosNotesApp(
                     viewModel = notesViewModel,
                     themeMode = themeMode,
@@ -63,11 +70,18 @@ class MainActivity : ComponentActivity() {
                     onHapticsEnabledChange = { next ->
                         hapticsEnabled = next
                         prefs.hapticsEnabled = next
-                        if (next) haptics.tick()
+                        if (next) {
+                            haptics.tick()
+                        }
                     },
                     haptics = haptics,
-                    pendingDeepLink = pendingDeepLink,
-                    onDeepLinkConsumed = { pendingDeepLink = null }
+                    pendingDeepLink = currentDeepLinkEvent?.link,
+                    onDeepLinkConsumed = {
+                        val eventId = currentDeepLinkEvent?.id
+                        if (eventId != null && pendingDeepLink?.id == eventId) {
+                            pendingDeepLink = null
+                        }
+                    }
                 )
             }
         }
@@ -76,16 +90,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDeepLinkIntent(intent)
+        extractDeepLink(intent)?.let { link ->
+            pendingDeepLink = DeepLinkEvent.next(link)
+        }
     }
 
-    private fun handleDeepLinkIntent(intent: Intent?) {
-        val rawUri = intent?.dataString ?: return
-        val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return
-        when (parsed) {
+    private fun extractDeepLink(intent: Intent?): PharosDeepLink? {
+        val rawUri = intent?.dataString ?: return null
+        val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return null
+        return when (parsed) {
             is PharosDeepLink.OpenNote,
-            is PharosDeepLink.CreateNote -> pendingDeepLink = parsed
-            else -> Unit
+            is PharosDeepLink.CreateNote -> parsed
+            else -> null
         }
     }
 }

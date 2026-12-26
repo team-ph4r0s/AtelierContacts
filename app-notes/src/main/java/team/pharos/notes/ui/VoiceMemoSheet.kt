@@ -1,6 +1,8 @@
 package team.pharos.notes.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
@@ -27,16 +29,19 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,12 +61,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -71,22 +79,27 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
 import team.pharos.notes.media.InlineVoiceMemoRecorder
+import team.pharos.notes.media.NoteAttachmentHelper
 import team.pharos.notes.media.RecordedVoiceMemo
 import team.pharos.notes.media.VoiceMemoPlayer
 
 private const val AMPLITUDE_BAR_COUNT = 32
 private const val AMPLITUDE_POLL_MS = 50L
 private const val PLAYBACK_POLL_MS = 60L
+private const val ACTION_DEBOUNCE_MS = 350L
 private const val MIN_BAR_FRACTION = 0.08f
 private const val VOICE_DIR_PREFIX = "attachments/voice/"
+private const val ATTACHMENTS_PREFIX = "attachments/"
 private val WaveformHeight = 64.dp
 private val PrimaryControlSize = 72.dp
+private val SecondaryControlSize = 56.dp
 private val StatusDotSize = 8.dp
 private val HairlineWidth = 0.5.dp
 
 private enum class VoiceMemoPhase {
     IDLE,
     RECORDING,
+    RECORDING_PAUSED,
     PREVIEW,
 }
 
@@ -96,7 +109,11 @@ private class VoiceMemoLifecycleTracker {
 }
 
 /**
- * Modal sheet body for recording, previewing, discarding, and saving a local voice memo.
+ * Modal sheet body for recording (with pause/resume), previewing (with pause/resume and
+ * read-only playback progress slider), discarding, and saving a local voice memo.
+ *
+ * Preview metadata survives configuration changes via [rememberSaveable], while hardware
+ * recorder/player instances are always released on dispose.
  */
 @Composable
 fun VoiceMemoSheetContent(
@@ -108,24 +125,81 @@ fun VoiceMemoSheetContent(
 ) {
     val context = LocalContext.current
     val haptics = rememberPharosHaptics()
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+        locale.language.equals("ru", ignoreCase = true)
+    }
+
     val recorder = remember(context) { InlineVoiceMemoRecorder(context) }
     val player = remember { VoiceMemoPlayer() }
     val lifecycleTracker = remember { VoiceMemoLifecycleTracker() }
 
-    var phase by remember { mutableStateOf(VoiceMemoPhase.IDLE) }
-    var elapsedMillis by remember { mutableLongStateOf(0L) }
-    var recordingStartElapsedMs by remember { mutableLongStateOf(0L) }
+    // Survive rotation for finalized preview recordings.
+    var savedPreviewPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedPreviewSizeBytes by rememberSaveable { mutableLongStateOf(0L) }
+    var savedPreviewDurationMs by rememberSaveable { mutableLongStateOf(0L) }
+
+    val restoredMemo = remember(savedPreviewPath, savedPreviewSizeBytes, savedPreviewDurationMs, context) {
+        val path = savedPreviewPath ?: return@remember null
+        val file = resolveVoiceFileSafely(context, path)
+        if (file != null && file.isFile && file.length() > 0L) {
+            RecordedVoiceMemo(
+                relativePath = path,
+                sizeBytes = savedPreviewSizeBytes.takeIf { it > 0L } ?: file.length(),
+                durationMillis = savedPreviewDurationMs.coerceAtLeast(0L),
+            )
+        } else {
+            null
+        }
+    }
+
+    var phase by remember {
+        mutableStateOf(if (restoredMemo != null) VoiceMemoPhase.PREVIEW else VoiceMemoPhase.IDLE)
+    }
+    var elapsedMillis by remember { mutableLongStateOf(restoredMemo?.durationMillis ?: 0L) }
+    var accumulatedRecordingMs by remember { mutableLongStateOf(0L) }
+    var recordingSegmentStartMs by remember { mutableLongStateOf(0L) }
     var amplitudeBars by remember { mutableStateOf(List(AMPLITUDE_BAR_COUNT) { 0f }) }
-    var recordedMemo by remember { mutableStateOf<RecordedVoiceMemo?>(null) }
+    var recordedMemo by remember { mutableStateOf(restoredMemo) }
     var isPlayingPreview by remember { mutableStateOf(false) }
+    var isPreviewPaused by remember { mutableStateOf(false) }
     var playbackPositionMs by remember { mutableIntStateOf(0) }
     var errorResId by remember { mutableStateOf<Int?>(null) }
+    var lastActionElapsedMs by remember { mutableLongStateOf(0L) }
+    var saveCommitted by remember { mutableStateOf(false) }
+
+    // Keep saveable fields cleared if a restored file vanished from disk.
+    LaunchedEffect(restoredMemo) {
+        if (savedPreviewPath != null && restoredMemo == null) {
+            savedPreviewPath = null
+            savedPreviewSizeBytes = 0L
+            savedPreviewDurationMs = 0L
+            if (phase == VoiceMemoPhase.PREVIEW) {
+                phase = VoiceMemoPhase.IDLE
+                elapsedMillis = 0L
+            }
+        }
+        lifecycleTracker.pendingRelativePath = recordedMemo?.relativePath
+    }
+
+    val runGuarded: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionElapsedMs >= ACTION_DEBOUNCE_MS) {
+            lastActionElapsedMs = now
+            action()
+        }
+    }
 
     LaunchedEffect(hasAudioPermission) {
-        if (!hasAudioPermission && phase == VoiceMemoPhase.RECORDING) {
+        if (!hasAudioPermission &&
+            (phase == VoiceMemoPhase.RECORDING || phase == VoiceMemoPhase.RECORDING_PAUSED)
+        ) {
             recorder.cancelRecording()
             phase = VoiceMemoPhase.IDLE
             elapsedMillis = 0L
+            accumulatedRecordingMs = 0L
+            recordingSegmentStartMs = 0L
             amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
         }
     }
@@ -134,7 +208,12 @@ fun VoiceMemoSheetContent(
         if (phase != VoiceMemoPhase.RECORDING) return@LaunchedEffect
         while (true) {
             val sample = recorder.maxAmplitudeNormalized()
-            elapsedMillis = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+            val activeSegment = if (recordingSegmentStartMs > 0L) {
+                (SystemClock.elapsedRealtime() - recordingSegmentStartMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            elapsedMillis = (accumulatedRecordingMs + activeSegment).coerceAtLeast(0L)
             amplitudeBars = amplitudeBars.drop(1) + sample
             delay(AMPLITUDE_POLL_MS)
         }
@@ -142,7 +221,7 @@ fun VoiceMemoSheetContent(
 
     LaunchedEffect(isPlayingPreview) {
         if (!isPlayingPreview) return@LaunchedEffect
-        while (player.isPlaying()) {
+        while (isPlayingPreview && player.isPlaying()) {
             playbackPositionMs = player.currentPositionMs()
             delay(PLAYBACK_POLL_MS)
         }
@@ -153,41 +232,64 @@ fun VoiceMemoSheetContent(
             player.release()
             recorder.release()
             val pendingPath = lifecycleTracker.pendingRelativePath
-            if (pendingPath != null && pendingPath != lifecycleTracker.savedRelativePath) {
+            if (pendingPath != null &&
+                pendingPath != lifecycleTracker.savedRelativePath &&
+                !context.isActivityChangingConfigurations()
+            ) {
                 deleteVoiceFileSafely(context, pendingPath)
             }
         }
+    }
+
+    val clearPreviewState: () -> Unit = {
+        savedPreviewPath = null
+        savedPreviewSizeBytes = 0L
+        savedPreviewDurationMs = 0L
+        lifecycleTracker.pendingRelativePath = null
+        recordedMemo = null
     }
 
     val handleDiscard: () -> Unit = {
         haptics.tick()
         player.stop()
         isPlayingPreview = false
+        isPreviewPaused = false
         playbackPositionMs = 0
         recordedMemo?.let { memo ->
             deleteVoiceFileSafely(context, memo.relativePath)
         }
-        lifecycleTracker.pendingRelativePath = null
-        recordedMemo = null
+        clearPreviewState()
         elapsedMillis = 0L
+        accumulatedRecordingMs = 0L
+        recordingSegmentStartMs = 0L
         amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
         errorResId = null
+        saveCommitted = false
         phase = VoiceMemoPhase.IDLE
     }
 
     val handleDismiss: () -> Unit = {
         player.stop()
         isPlayingPreview = false
-        if (phase == VoiceMemoPhase.RECORDING) {
+        isPreviewPaused = false
+        if (phase == VoiceMemoPhase.RECORDING || phase == VoiceMemoPhase.RECORDING_PAUSED) {
             recorder.cancelRecording()
         }
         val pendingPath = lifecycleTracker.pendingRelativePath
         if (pendingPath != null && pendingPath != lifecycleTracker.savedRelativePath) {
             deleteVoiceFileSafely(context, pendingPath)
-            lifecycleTracker.pendingRelativePath = null
+            clearPreviewState()
         }
         onDismiss()
     }
+
+    val pausedStatusLabel = if (isRussian) "Пауза" else "Paused"
+    val pauseRecordCd = if (isRussian) "Поставить запись на паузу" else "Pause recording"
+    val resumeRecordCd = if (isRussian) "Продолжить запись" else "Resume recording"
+    val pausePreviewLabel = if (isRussian) "Пауза" else "Pause"
+    val resumePreviewLabel = if (isRussian) "Продолжить" else "Resume"
+    val stopPreviewCd = if (isRussian) "Остановить воспроизведение" else "Stop playback"
+    val playbackProgressCd = if (isRussian) "Прогресс воспроизведения" else "Playback progress"
 
     Column(
         modifier = modifier
@@ -207,7 +309,7 @@ fun VoiceMemoSheetContent(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             IconButton(
-                onClick = handleDismiss,
+                onClick = { runGuarded(handleDismiss) },
                 modifier = Modifier.size(PharosSpacing.minTouchTarget),
             ) {
                 Icon(
@@ -227,12 +329,16 @@ fun VoiceMemoSheetContent(
 
         if (!hasAudioPermission) {
             MicrophonePermissionCard(
-                onRequestAudioPermission = onRequestAudioPermission,
+                onRequestAudioPermission = { runGuarded(onRequestAudioPermission) },
             )
         } else {
             val statusText = when {
                 phase == VoiceMemoPhase.RECORDING -> stringResource(R.string.notes_voice_status_recording)
-                phase == VoiceMemoPhase.PREVIEW && isPlayingPreview -> stringResource(R.string.notes_voice_status_playing)
+                phase == VoiceMemoPhase.RECORDING_PAUSED -> pausedStatusLabel
+                phase == VoiceMemoPhase.PREVIEW && isPlayingPreview -> {
+                    stringResource(R.string.notes_voice_status_playing)
+                }
+                phase == VoiceMemoPhase.PREVIEW && isPreviewPaused -> pausedStatusLabel
                 phase == VoiceMemoPhase.PREVIEW -> stringResource(R.string.notes_voice_status_preview)
                 else -> stringResource(R.string.notes_voice_status_ready)
             }
@@ -245,12 +351,18 @@ fun VoiceMemoSheetContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    if (phase == VoiceMemoPhase.RECORDING) {
+                    if (phase == VoiceMemoPhase.RECORDING || phase == VoiceMemoPhase.RECORDING_PAUSED) {
                         Box(
                             modifier = Modifier
                                 .size(StatusDotSize)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.error),
+                                .background(
+                                    if (phase == VoiceMemoPhase.RECORDING) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                ),
                         )
                         Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     }
@@ -268,7 +380,9 @@ fun VoiceMemoSheetContent(
                 Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
                 val displayedMillis = when {
-                    phase == VoiceMemoPhase.PREVIEW && isPlayingPreview -> playbackPositionMs.toLong()
+                    phase == VoiceMemoPhase.PREVIEW && (isPlayingPreview || isPreviewPaused) -> {
+                        playbackPositionMs.toLong()
+                    }
                     phase == VoiceMemoPhase.PREVIEW -> recordedMemo?.durationMillis ?: elapsedMillis
                     else -> elapsedMillis
                 }
@@ -300,9 +414,18 @@ fun VoiceMemoSheetContent(
 
                 Spacer(modifier = Modifier.height(PharosSpacing.md))
 
-                val playbackFraction = if (phase == VoiceMemoPhase.PREVIEW && isPlayingPreview) {
-                    val total = (recordedMemo?.durationMillis ?: 0L).coerceAtLeast(1L)
-                    (playbackPositionMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                val totalPreviewDurationMs = if (phase == VoiceMemoPhase.PREVIEW) {
+                    maxOf(
+                        recordedMemo?.durationMillis ?: 0L,
+                        player.durationMs().toLong(),
+                    ).coerceAtLeast(1L)
+                } else {
+                    1L
+                }
+                val playbackFraction = if (
+                    phase == VoiceMemoPhase.PREVIEW && (isPlayingPreview || isPreviewPaused)
+                ) {
+                    (playbackPositionMs.toFloat() / totalPreviewDurationMs.toFloat()).coerceIn(0f, 1f)
                 } else {
                     0f
                 }
@@ -313,6 +436,37 @@ fun VoiceMemoSheetContent(
                     playbackFraction = playbackFraction,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (phase == VoiceMemoPhase.PREVIEW && previewMemo != null) {
+                    Spacer(modifier = Modifier.height(PharosSpacing.sm))
+                    // Read-only progress slider: VoiceMemoPlayer exposes play/pause/stop/position
+                    // without seekTo(), so enabled = false avoids pretending to scrub.
+                    Slider(
+                        value = playbackFraction,
+                        onValueChange = {},
+                        enabled = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = playbackProgressCd },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = formatElapsedTenths(
+                                if (isPlayingPreview || isPreviewPaused) playbackPositionMs.toLong() else 0L,
+                            ),
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = formatElapsedTenths(totalPreviewDurationMs),
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
                 errorResId?.let { resId ->
                     Spacer(modifier = Modifier.height(PharosSpacing.sm))
@@ -330,19 +484,24 @@ fun VoiceMemoSheetContent(
                         PrimaryRecorderButton(
                             isRecording = false,
                             onClick = {
-                                errorResId = null
-                                player.stop()
-                                isPlayingPreview = false
-                                val result = recorder.startRecording()
-                                if (result.isSuccess) {
-                                    haptics.confirm()
-                                    recordingStartElapsedMs = SystemClock.elapsedRealtime()
-                                    elapsedMillis = 0L
-                                    amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
-                                    phase = VoiceMemoPhase.RECORDING
-                                } else {
-                                    haptics.warning()
-                                    errorResId = R.string.notes_voice_error_start
+                                runGuarded {
+                                    errorResId = null
+                                    saveCommitted = false
+                                    player.stop()
+                                    isPlayingPreview = false
+                                    isPreviewPaused = false
+                                    val result = recorder.startRecording()
+                                    if (result.isSuccess) {
+                                        haptics.confirm()
+                                        accumulatedRecordingMs = 0L
+                                        recordingSegmentStartMs = SystemClock.elapsedRealtime()
+                                        elapsedMillis = 0L
+                                        amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
+                                        phase = VoiceMemoPhase.RECORDING
+                                    } else {
+                                        haptics.warning()
+                                        errorResId = R.string.notes_voice_error_start
+                                    }
                                 }
                             },
                         )
@@ -354,31 +513,108 @@ fun VoiceMemoSheetContent(
                         )
                     }
 
-                    VoiceMemoPhase.RECORDING -> {
-                        PrimaryRecorderButton(
-                            isRecording = true,
-                            onClick = {
-                                val memo = recorder.stopRecording()
-                                if (memo != null) {
-                                    haptics.confirm()
-                                    recordedMemo = memo
-                                    lifecycleTracker.pendingRelativePath = memo.relativePath
-                                    elapsedMillis = memo.durationMillis
-                                    playbackPositionMs = 0
-                                    errorResId = null
-                                    phase = VoiceMemoPhase.PREVIEW
-                                } else {
-                                    haptics.warning()
-                                    elapsedMillis = 0L
-                                    amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
-                                    errorResId = R.string.notes_voice_error_stop
-                                    phase = VoiceMemoPhase.IDLE
-                                }
-                            },
-                        )
+                    VoiceMemoPhase.RECORDING,
+                    VoiceMemoPhase.RECORDING_PAUSED -> {
+                        val isPaused = phase == VoiceMemoPhase.RECORDING_PAUSED
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.lg),
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    runGuarded {
+                                        errorResId = null
+                                        if (isPaused) {
+                                            if (recorder.resumeRecording()) {
+                                                haptics.tick()
+                                                recordingSegmentStartMs = SystemClock.elapsedRealtime()
+                                                phase = VoiceMemoPhase.RECORDING
+                                            } else {
+                                                haptics.warning()
+                                                accumulatedRecordingMs = 0L
+                                                recordingSegmentStartMs = 0L
+                                                elapsedMillis = 0L
+                                                amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
+                                                errorResId = R.string.notes_voice_error_start
+                                                phase = VoiceMemoPhase.IDLE
+                                            }
+                                        } else {
+                                            if (recorder.pauseRecording()) {
+                                                haptics.tick()
+                                                val segment = if (recordingSegmentStartMs > 0L) {
+                                                    (SystemClock.elapsedRealtime() - recordingSegmentStartMs)
+                                                        .coerceAtLeast(0L)
+                                                } else {
+                                                    0L
+                                                }
+                                                accumulatedRecordingMs += segment
+                                                recordingSegmentStartMs = 0L
+                                                elapsedMillis = accumulatedRecordingMs
+                                                phase = VoiceMemoPhase.RECORDING_PAUSED
+                                            } else {
+                                                haptics.warning()
+                                                accumulatedRecordingMs = 0L
+                                                recordingSegmentStartMs = 0L
+                                                elapsedMillis = 0L
+                                                amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
+                                                errorResId = R.string.notes_voice_error_stop
+                                                phase = VoiceMemoPhase.IDLE
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(SecondaryControlSize)
+                                    .semantics {
+                                        contentDescription = if (isPaused) resumeRecordCd else pauseRecordCd
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = if (isPaused) Icons.Rounded.Mic else Icons.Rounded.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+
+                            PrimaryRecorderButton(
+                                isRecording = true,
+                                onClick = {
+                                    runGuarded {
+                                        val memo = recorder.stopRecording()
+                                        accumulatedRecordingMs = 0L
+                                        recordingSegmentStartMs = 0L
+                                        if (memo != null) {
+                                            haptics.confirm()
+                                            recordedMemo = memo
+                                            savedPreviewPath = memo.relativePath
+                                            savedPreviewSizeBytes = memo.sizeBytes
+                                            savedPreviewDurationMs = memo.durationMillis
+                                            lifecycleTracker.pendingRelativePath = memo.relativePath
+                                            elapsedMillis = memo.durationMillis
+                                            playbackPositionMs = 0
+                                            isPlayingPreview = false
+                                            isPreviewPaused = false
+                                            saveCommitted = false
+                                            errorResId = null
+                                            phase = VoiceMemoPhase.PREVIEW
+                                        } else {
+                                            haptics.warning()
+                                            elapsedMillis = 0L
+                                            amplitudeBars = List(AMPLITUDE_BAR_COUNT) { 0f }
+                                            errorResId = R.string.notes_voice_error_stop
+                                            phase = VoiceMemoPhase.IDLE
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         Spacer(modifier = Modifier.height(PharosSpacing.xs))
                         Text(
-                            text = stringResource(R.string.notes_voice_tap_to_stop),
+                            text = if (isPaused) {
+                                if (isRussian) "Пауза — продолжите или остановите" else "Paused — resume or stop"
+                            } else {
+                                stringResource(R.string.notes_voice_tap_to_stop)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -386,49 +622,88 @@ fun VoiceMemoSheetContent(
 
                     VoiceMemoPhase.PREVIEW -> {
                         val memo = recordedMemo
-                        FilledTonalButton(
-                            onClick = {
-                                if (memo == null) return@FilledTonalButton
-                                errorResId = null
-                                if (isPlayingPreview) {
-                                    haptics.tick()
-                                    player.stop()
-                                    isPlayingPreview = false
-                                    playbackPositionMs = 0
-                                } else {
-                                    val file = resolveVoiceFileSafely(context, memo.relativePath)
-                                    val started = file != null && player.play(file) {
-                                        isPlayingPreview = false
-                                        playbackPositionMs = 0
-                                    }
-                                    if (started) {
-                                        haptics.tick()
-                                        playbackPositionMs = 0
-                                        isPlayingPreview = true
-                                    } else {
-                                        haptics.warning()
-                                        errorResId = R.string.notes_voice_error_playback
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(PharosCornerRadius.control),
-                            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
                         ) {
-                            Icon(
-                                imageVector = if (isPlayingPreview) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                            Text(
-                                text = stringResource(
-                                    if (isPlayingPreview) {
-                                        R.string.notes_voice_preview_stop
+                            FilledTonalButton(
+                                onClick = {
+                                    runGuarded {
+                                        if (memo == null) return@runGuarded
+                                        errorResId = null
+                                        if (isPlayingPreview) {
+                                            haptics.tick()
+                                            player.pause()
+                                            playbackPositionMs = player.currentPositionMs()
+                                            isPlayingPreview = false
+                                            isPreviewPaused = true
+                                        } else {
+                                            val file = resolveVoiceFileSafely(context, memo.relativePath)
+                                            val started = file != null && player.play(file) {
+                                                isPlayingPreview = false
+                                                isPreviewPaused = false
+                                                playbackPositionMs = 0
+                                            }
+                                            if (started) {
+                                                haptics.tick()
+                                                if (!isPreviewPaused) {
+                                                    playbackPositionMs = 0
+                                                }
+                                                isPlayingPreview = true
+                                                isPreviewPaused = false
+                                            } else {
+                                                haptics.warning()
+                                                isPlayingPreview = false
+                                                isPreviewPaused = false
+                                                errorResId = R.string.notes_voice_error_playback
+                                            }
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(PharosCornerRadius.control),
+                                modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlayingPreview) {
+                                        Icons.Rounded.Pause
                                     } else {
-                                        R.string.notes_voice_preview_play
+                                        Icons.Rounded.PlayArrow
                                     },
-                                ),
-                            )
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                                Text(
+                                    text = when {
+                                        isPlayingPreview -> pausePreviewLabel
+                                        isPreviewPaused -> resumePreviewLabel
+                                        else -> stringResource(R.string.notes_voice_preview_play)
+                                    },
+                                )
+                            }
+
+                            if (isPlayingPreview || isPreviewPaused) {
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        runGuarded {
+                                            haptics.tick()
+                                            player.stop()
+                                            isPlayingPreview = false
+                                            isPreviewPaused = false
+                                            playbackPositionMs = 0
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(PharosSpacing.minTouchTarget)
+                                        .semantics { contentDescription = stopPreviewCd },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(PharosSpacing.md))
@@ -438,7 +713,8 @@ fun VoiceMemoSheetContent(
                             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
                         ) {
                             OutlinedButton(
-                                onClick = handleDiscard,
+                                onClick = { runGuarded(handleDiscard) },
+                                enabled = !saveCommitted,
                                 shape = RoundedCornerShape(PharosCornerRadius.control),
                                 modifier = Modifier
                                     .weight(1f)
@@ -455,17 +731,23 @@ fun VoiceMemoSheetContent(
 
                             Button(
                                 onClick = {
-                                    val memoToSave = recordedMemo ?: return@Button
-                                    haptics.confirm()
-                                    player.stop()
-                                    isPlayingPreview = false
-                                    lifecycleTracker.savedRelativePath = memoToSave.relativePath
-                                    onSaveMemo(
-                                        memoToSave.relativePath,
-                                        memoToSave.sizeBytes,
-                                        memoToSave.durationMillis,
-                                    )
+                                    runGuarded {
+                                        if (saveCommitted) return@runGuarded
+                                        val memoToSave = recordedMemo ?: return@runGuarded
+                                        saveCommitted = true
+                                        haptics.confirm()
+                                        player.stop()
+                                        isPlayingPreview = false
+                                        isPreviewPaused = false
+                                        lifecycleTracker.savedRelativePath = memoToSave.relativePath
+                                        onSaveMemo(
+                                            memoToSave.relativePath,
+                                            memoToSave.sizeBytes,
+                                            memoToSave.durationMillis,
+                                        )
+                                    }
                                 },
+                                enabled = !saveCommitted,
                                 shape = RoundedCornerShape(PharosCornerRadius.control),
                                 modifier = Modifier
                                     .weight(1f)
@@ -665,12 +947,10 @@ private fun formatElapsedTenths(durationMillis: Long): String {
 }
 
 private fun resolveVoiceFileSafely(context: Context, relativePath: String): File? {
-    if (!relativePath.startsWith(VOICE_DIR_PREFIX)) return null
-    return runCatching {
-        val voiceRoot = File(context.filesDir, "attachments/voice").canonicalFile
-        val target = File(context.filesDir, relativePath).canonicalFile
-        if (target.path.startsWith(voiceRoot.path + File.separator)) target else null
-    }.getOrNull()
+    val trimmed = relativePath.trim()
+    if (!trimmed.startsWith(VOICE_DIR_PREFIX)) return null
+    val helperRelative = trimmed.removePrefix(ATTACHMENTS_PREFIX)
+    return NoteAttachmentHelper.resolveContainedFile(context, helperRelative)
 }
 
 private fun deleteVoiceFileSafely(context: Context, relativePath: String) {
@@ -680,4 +960,15 @@ private fun deleteVoiceFileSafely(context: Context, relativePath: String) {
             file.delete()
         }
     }
+}
+
+private fun Context.isActivityChangingConfigurations(): Boolean {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) {
+            return current.isChangingConfigurations
+        }
+        current = current.baseContext
+    }
+    return false
 }

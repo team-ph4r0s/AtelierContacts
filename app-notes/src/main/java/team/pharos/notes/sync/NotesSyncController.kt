@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.notes.BuildConfig
@@ -36,16 +37,22 @@ import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.db.NetworkAuditLogEntity
+import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.db.SyncProviderConfigEntity
 import team.pharos.sync.engine.SyncEngine
 import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.hlc.SharedPrefsHlcStore
+import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
+import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.providers.ProtonDriveSafBridge
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -280,6 +287,26 @@ object NotesSyncCodec {
             notebooks = notebooks.sortedWith(NOTEBOOK_COMPARATOR),
             notes = notes.sortedWith(NOTE_COMPARATOR)
         )
+    }
+
+    /**
+     * Collects stable note UIDs marked as tombstoned (`deleted == true`) in [entities]
+     * so local database restoration can delete them instead of resurrecting deleted notes.
+     */
+    fun extractDeletedNoteUids(entities: List<SyncEntity>): Set<String> {
+        val deletedUids = LinkedHashSet<String>()
+        for (entity in entities) {
+            if (!entity.deleted || entity.entityType != ENTITY_TYPE_NOTE) continue
+            val uid = entity.readField("uid")?.takeIf { it.isNotBlank() }
+                ?: entity.entityId
+                    .takeIf { it.startsWith("$ENTITY_TYPE_NOTE:") }
+                    ?.removePrefix("$ENTITY_TYPE_NOTE:")
+                    ?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                deletedUids.add(uid)
+            }
+        }
+        return deletedUids
     }
 
     private fun writeNotebook(writer: BoundedBinaryWriter, notebook: NotebookEntity) {
@@ -644,7 +671,8 @@ class NotesSyncController(
     },
     private val syncDatabaseProvider: () -> SyncDatabase = {
         SyncDatabase.getInstance(context.applicationContext)
-    }
+    },
+    private val hlcStore: HlcStore = SharedPrefsHlcStore(context.applicationContext)
 ) {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -661,7 +689,7 @@ class NotesSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             plainBytes = NotesSyncCodec.encode(snapshot)
             PharosVaultStream.encryptBytes(plainBytes, passphraseCopy)
         } finally {
@@ -675,13 +703,23 @@ class NotesSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         return try {
-            require(bytes.isNotEmpty()) { "Encrypted vault is empty" }
-            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
-                "Encrypted vault exceeds maximum allowed size"
+            require(bytes.isNotEmpty()) {
+                localized("Файл резервной копии пуст", "Backup file is empty")
             }
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(bytes.size.toLong() <= MAX_VAULT_BYTES) {
+                localized(
+                    "Размер резервной копии превышает допустимый предел",
+                    "Backup file exceeds maximum allowed size"
+                )
+            }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             if (!hasPhar02Header(bytes)) {
-                throw DecryptionAuthException("Unsupported vault format")
+                throw DecryptionAuthException(
+                    localized(
+                        "Неподдерживаемый формат резервной копии",
+                        "Unsupported backup format"
+                    )
+                )
             }
             plainBytes = PharosVaultStream.decryptBytes(bytes, passphraseCopy)
             NotesSyncCodec.decode(plainBytes)
@@ -699,7 +737,7 @@ class NotesSyncController(
         val passphraseCopy = passphrase.copyOf()
         var plainBytes = ByteArray(0)
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = loadLocalSnapshot()
             plainBytes = NotesSyncCodec.encode(snapshot)
             PharosVaultStream.encryptStream(
@@ -725,7 +763,7 @@ class NotesSyncController(
     ): Result<Int> = withContext(ioDispatcher) {
         val passphraseCopy = passphrase.copyOf()
         try {
-            require(passphraseCopy.isNotEmpty()) { "Passphrase must not be empty" }
+            require(passphraseCopy.isNotEmpty()) { localizedPassphraseRequired() }
             val snapshot = decryptVaultStream(inputStream, passphraseCopy)
             val restoredCount = restoreSnapshot(snapshot)
             Result.success(restoredCount)
@@ -749,7 +787,14 @@ class NotesSyncController(
                 resolver.openOutputStream(uri, "w")
             } catch (_: UnsupportedOperationException) {
                 resolver.openOutputStream(uri, "w")
-            } ?: return@withContext Result.failure(IOException("Unable to open destination file"))
+            } ?: return@withContext Result.failure(
+                IOException(
+                    localized(
+                        "Не удалось открыть выбранный файл для записи",
+                        "Unable to open destination file"
+                    )
+                )
+            )
 
             outputStream.use { stream ->
                 exportEncryptedVault(passphraseCopy, stream)
@@ -769,7 +814,14 @@ class NotesSyncController(
         try {
             val resolver = appContext.contentResolver
             val inputStream = resolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IOException("Unable to open selected file"))
+                ?: return@withContext Result.failure(
+                    IOException(
+                        localized(
+                            "Не удалось открыть выбранный файл",
+                            "Unable to open selected file"
+                        )
+                    )
+                )
 
             inputStream.use { stream ->
                 importEncryptedVault(passphraseCopy, stream)
@@ -793,37 +845,65 @@ class NotesSyncController(
         try {
             localSnapshot = loadLocalSnapshot()
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to localSnapshot
+                return@withContext SyncResult.Skipped(
+                    localizedPassphraseRequired()
+                ) to localSnapshot
             }
 
             val deviceId = getOrCreateDeviceId()
             val clock = HybridLogicalClock(deviceId)
+            runCatchingCancellable { hlcStore.load(APP_ID) }.getOrNull()?.let { persisted ->
+                clock.seed(persisted)
+            }
             val localEntities = NotesSyncCodec.toSyncEntities(localSnapshot, clock)
             val engine = SyncEngine(
                 appId = APP_ID,
                 deviceId = deviceId,
-                clock = clock
+                clock = clock,
+                hlcStore = hlcStore
             )
 
-            val (result, mergedEntities) = engine.synchronize(
+            val (rawResult, mergedEntities) = engine.synchronize(
                 localEntities = localEntities,
                 remoteStorage = remoteStorage,
                 passphraseProvider = { passphraseCopy.copyOf() }
             )
 
-            val mergedSnapshot = NotesSyncCodec.fromSyncEntities(mergedEntities)
-            if (result is SyncResult.Success) {
-                restoreSnapshot(mergedSnapshot)
-                saveLastSyncEpochMillis(System.currentTimeMillis())
-            }
+            when (rawResult) {
+                is SyncResult.Success -> {
+                    val deletedNoteUids = NotesSyncCodec.extractDeletedNoteUids(mergedEntities)
+                    val mergedSnapshot = NotesSyncCodec.fromSyncEntities(mergedEntities)
+                    restoreSnapshot(mergedSnapshot, deletedNoteUids)
+                    saveLastSyncEpochMillis(System.currentTimeMillis())
+                    if (!rawResult.snapshotHash.isNullOrBlank()) {
+                        saveLastSnapshotHash(rawResult.snapshotHash)
+                    }
+                    if (rawResult.conflicts.isNotEmpty()) {
+                        runCatchingCancellable {
+                            syncDao().upsertConflicts(
+                                rawResult.conflicts.map { it.toEntity(APP_ID) }
+                            )
+                        }
+                    }
+                    rawResult to mergedSnapshot
+                }
 
-            result to mergedSnapshot
+                is SyncResult.Failure -> mapSyncFailure(rawResult) to localSnapshot
+                is SyncResult.Skipped -> mapSyncSkipped(rawResult) to localSnapshot
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Storage access permission was revoked") to localSnapshot
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to localSnapshot
         } catch (_: Exception) {
-            SyncResult.Failure("Notes sync failed") to localSnapshot
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to localSnapshot
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -848,15 +928,17 @@ class NotesSyncController(
         val passphraseCopy = passphrase.copyOf()
         try {
             if (passphraseCopy.isEmpty()) {
-                return@withContext SyncResult.Skipped("Sync passphrase is required") to 0
+                return@withContext SyncResult.Skipped(localizedPassphraseRequired()) to 0
             }
 
             val folderUri = getSavedSafFolderUri()
-                ?: return@withContext SyncResult.Skipped("Sync folder is not selected") to 0
+                ?: return@withContext SyncResult.Skipped(localizedFolderNotSelected()) to 0
 
             if (!ProtonDriveSafBridge.hasPersistedPermission(appContext, folderUri)) {
                 return@withContext SyncResult.Failure(
-                    message = "Folder access permission is missing. Choose the sync folder again."
+                    message = localizedStorageError(),
+                    requiresReauth = true,
+                    reason = SyncFailureReason.STORAGE_ERROR
                 ) to 0
             }
 
@@ -867,15 +949,26 @@ class NotesSyncController(
             )
             val (result, merged) = syncSnapshot(bridge, passphraseCopy)
             if (result is SyncResult.Success) {
-                persistSafConfigCheckpoint(folderUri = folderUri, lastSyncMillis = getLastSyncEpochMillis())
+                persistSafConfigCheckpoint(
+                    folderUri = folderUri,
+                    lastSyncMillis = getLastSyncEpochMillis(),
+                    snapshotHash = result.snapshotHash
+                )
             }
             result to merged.totalItemCount
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            SyncResult.Failure("Folder access permission was revoked") to 0
+            SyncResult.Failure(
+                message = localizedFolderRevokedError(),
+                requiresReauth = true,
+                reason = SyncFailureReason.STORAGE_ERROR
+            ) to 0
         } catch (_: Exception) {
-            SyncResult.Failure("Folder sync failed") to 0
+            SyncResult.Failure(
+                message = localizedDefaultSyncFailure(),
+                reason = SyncFailureReason.UNKNOWN
+            ) to 0
         } finally {
             passphraseCopy.fill('\u0000')
             passphrase.fill('\u0000')
@@ -883,6 +976,7 @@ class NotesSyncController(
     }
 
     fun observeAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): Flow<List<NetworkAuditEntry>> {
+        runCatching { PersistentNetworkAudit.getOrCreate(appContext) }
         val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
         return syncDao().observeAuditLog(safeLimit).map { rows ->
             rows.map(NetworkAuditLogEntity::toAuditEntry)
@@ -891,11 +985,13 @@ class NotesSyncController(
 
     suspend fun loadAuditEntries(limit: Int = DEFAULT_AUDIT_LIMIT): List<NetworkAuditEntry> =
         withContext(ioDispatcher) {
+            runCatchingCancellable { PersistentNetworkAudit.getOrCreate(appContext) }
             val safeLimit = limit.coerceIn(1, MAX_AUDIT_LIMIT)
             syncDao().getRecentAuditLog(safeLimit).map(NetworkAuditLogEntity::toAuditEntry)
         }
 
     suspend fun clearAuditLog(): Int = withContext(ioDispatcher) {
+        PersistentNetworkAudit.getOrCreate(appContext).clear()
         syncDao().clearAuditLog()
     }
 
@@ -996,8 +1092,8 @@ class NotesSyncController(
         inlineError: String? = null
     ): SyncSetupUiState = withContext(ioDispatcher) {
         val dao = syncDao()
-        val storedConfig = runCatching { dao.getProviderConfig(APP_ID) }.getOrNull()
-        val conflicts = runCatching { dao.countConflicts(APP_ID) }.getOrDefault(0)
+        val storedConfig = runCatchingCancellable { dao.getProviderConfig(APP_ID) }.getOrNull()
+        val conflicts = runCatchingCancellable { dao.countConflicts(APP_ID) }.getOrDefault(0)
 
         val configuredProvider = getSavedProvider()
             ?: storedConfig
@@ -1020,8 +1116,8 @@ class NotesSyncController(
         val remoteEndpoint = when (configuredProvider) {
             SyncProviderType.PROTON_DRIVE_BRIDGE -> safUri?.lastPathSegment
             SyncProviderType.WEBDAV -> storedConfig?.remoteEndpoint
-            SyncProviderType.GOOGLE_DRIVE -> if (isGoogleDriveOAuthConfigured) null else OAUTH_MISSING_LABEL
-            SyncProviderType.YANDEX_DISK -> if (isYandexDiskOAuthConfigured) null else OAUTH_MISSING_LABEL
+            SyncProviderType.GOOGLE_DRIVE -> null
+            SyncProviderType.YANDEX_DISK -> null
             SyncProviderType.SYSTEM_LOCAL, null -> null
         }
 
@@ -1054,63 +1150,130 @@ class NotesSyncController(
         )
     }
 
-    private suspend fun restoreSnapshot(snapshot: NotesSyncSnapshot): Int {
+    private suspend fun restoreSnapshot(
+        snapshot: NotesSyncSnapshot,
+        deletedNoteUids: Set<String> = emptySet()
+    ): Int {
         val db = notesDatabaseProvider()
         val dao = db.notesDao()
         return db.withTransaction {
+            val existingNotebooks = dao.getNotebooks().toMutableList()
+            val claimedLocalNotebookIds = HashSet<Long>(existingNotebooks.size)
             val notebookIdMap = HashMap<Long, Long>(snapshot.notebooks.size)
             var importedCount = 0
 
             for (notebook in snapshot.notebooks) {
-                val savedId = dao.upsertNotebook(notebook)
-                notebookIdMap[notebook.id] = savedId
+                val normalizedName = notebook.name.trim()
+                val matchedLocal = existingNotebooks.firstOrNull { candidate ->
+                    candidate.id !in claimedLocalNotebookIds &&
+                        candidate.name.trim().equals(normalizedName, ignoreCase = true)
+                } ?: if (notebook.createdAtMillis > 0L) {
+                    existingNotebooks.firstOrNull { candidate ->
+                        candidate.id !in claimedLocalNotebookIds &&
+                            candidate.createdAtMillis == notebook.createdAtMillis
+                    }
+                } else {
+                    null
+                } ?: if (notebook.isDefault) {
+                    existingNotebooks.firstOrNull { candidate ->
+                        candidate.id !in claimedLocalNotebookIds && candidate.isDefault
+                    }
+                } else {
+                    null
+                }
+
+                val savedId = if (matchedLocal != null) {
+                    val updatedNotebook = notebook.copy(
+                        id = matchedLocal.id,
+                        isDefault = matchedLocal.isDefault || notebook.isDefault
+                    )
+                    if (updatedNotebook != matchedLocal) {
+                        dao.updateNotebook(updatedNotebook)
+                    }
+                    val idx = existingNotebooks.indexOfFirst { it.id == matchedLocal.id }
+                    if (idx >= 0) existingNotebooks[idx] = updatedNotebook
+                    matchedLocal.id
+                } else {
+                    val toInsert = notebook.copy(id = 0L)
+                    val insertedId = dao.upsertNotebook(toInsert)
+                    existingNotebooks.add(toInsert.copy(id = insertedId))
+                    insertedId
+                }
+
+                claimedLocalNotebookIds.add(savedId)
+                if (notebook.id > 0L) {
+                    notebookIdMap[notebook.id] = savedId
+                }
                 importedCount++
             }
 
-            val allNotebooks = dao.getNotebooks().ifEmpty {
-                if (snapshot.notes.isNotEmpty()) {
-                    val defaultName = if (Locale.getDefault().language == "ru") "Общие" else "General"
-                    val defaultId = dao.upsertNotebook(
-                        NotebookEntity(
-                            name = defaultName,
-                            colorArgb = DEFAULT_NOTEBOOK_COLOR_ARGB,
-                            isDefault = true,
-                            createdAtMillis = System.currentTimeMillis()
-                        )
-                    )
-                    listOf(
-                        NotebookEntity(
-                            id = defaultId,
-                            name = defaultName,
-                            colorArgb = DEFAULT_NOTEBOOK_COLOR_ARGB,
-                            isDefault = true
-                        )
-                    )
-                } else {
-                    emptyList()
+            val existingNotesByUid = HashMap<String, NoteEntity>()
+            for (localNote in dao.getAllNotes()) {
+                val current = existingNotesByUid[localNote.uid]
+                if (current == null || localNote.id < current.id) {
+                    existingNotesByUid[localNote.uid] = localNote
                 }
             }
-            val knownNotebookIds = allNotebooks.mapTo(HashSet()) { it.id }
-            val fallbackNotebookId = allNotebooks.firstOrNull { it.isDefault }?.id
-                ?: allNotebooks.firstOrNull()?.id
+
+            if (deletedNoteUids.isNotEmpty()) {
+                for (deletedUid in deletedNoteUids) {
+                    val localToDelete = existingNotesByUid.remove(deletedUid) ?: continue
+                    dao.deleteNoteById(localToDelete.id)
+                }
+            }
+
+            val activeIncomingNotes = snapshot.notes.filter {
+                it.uid.isNotBlank() && it.uid !in deletedNoteUids
+            }
+            if (existingNotebooks.isEmpty() && activeIncomingNotes.isNotEmpty()) {
+                val defaultName = localized("Общие", "General")
+                val defaultNotebook = NotebookEntity(
+                    id = 0L,
+                    name = defaultName,
+                    colorArgb = DEFAULT_NOTEBOOK_COLOR_ARGB,
+                    isDefault = true,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+                val defaultId = dao.upsertNotebook(defaultNotebook)
+                existingNotebooks.add(defaultNotebook.copy(id = defaultId))
+            }
+
+            val knownNotebookIds = existingNotebooks.mapTo(HashSet()) { it.id }
+            val fallbackNotebookId = existingNotebooks.firstOrNull { it.isDefault }?.id
+                ?: existingNotebooks.firstOrNull()?.id
                 ?: 1L
 
-            for (note in snapshot.notes) {
+            for (note in activeIncomingNotes) {
                 val targetNotebookId = notebookIdMap[note.notebookId]
                     ?: note.notebookId.takeIf { it in knownNotebookIds }
                     ?: fallbackNotebookId
-                val existing = dao.getNoteByUid(note.uid)
-                if (existing != null && existing.updatedAtMillis > note.updatedAtMillis) {
-                    continue
-                }
-                val resolvedId = existing?.id ?: note.id.coerceAtLeast(0L)
-                dao.upsertNote(
-                    note.copy(
-                        id = resolvedId,
+                val existing = existingNotesByUid[note.uid]
+                if (existing != null) {
+                    val existingTs = effectiveNoteTimestamp(existing)
+                    val incomingTs = effectiveNoteTimestamp(note)
+                    val shouldSkip = when {
+                        existing.isTrashed && !note.isTrashed -> existingTs >= incomingTs
+                        else -> existingTs > incomingTs
+                    }
+                    if (shouldSkip) {
+                        continue
+                    }
+                    val updated = note.copy(
+                        id = existing.id,
                         notebookId = targetNotebookId,
                         encryptedPayload = note.encryptedPayload?.copyOf()
                     )
-                )
+                    dao.updateNote(updated)
+                    existingNotesByUid[note.uid] = updated
+                } else {
+                    val toInsert = note.copy(
+                        id = 0L,
+                        notebookId = targetNotebookId,
+                        encryptedPayload = note.encryptedPayload?.copyOf()
+                    )
+                    val insertedId = dao.upsertNote(toInsert)
+                    existingNotesByUid[note.uid] = toInsert.copy(id = insertedId)
+                }
                 importedCount++
             }
 
@@ -1124,10 +1287,20 @@ class NotesSyncController(
     ): NotesSyncSnapshot {
         val headerMagic = ByteArray(PHAR02_MAGIC.size)
         if (!readExact(inputStream, headerMagic)) {
-            throw DecryptionAuthException("Vault is truncated")
+            throw DecryptionAuthException(
+                localized(
+                    "Файл резервной копии повреждён или неполный",
+                    "Backup file is incomplete or damaged"
+                )
+            )
         }
         if (!headerMagic.contentEquals(PHAR02_MAGIC)) {
-            throw DecryptionAuthException("Unsupported vault format")
+            throw DecryptionAuthException(
+                localized(
+                    "Неподдерживаемый формат резервной копии",
+                    "Unsupported backup format"
+                )
+            )
         }
 
         val combinedInput = SequenceInputStream(
@@ -1148,26 +1321,134 @@ class NotesSyncController(
         }
     }
 
-    private suspend fun persistSafConfigCheckpoint(folderUri: Uri, lastSyncMillis: Long) {
-        runCatching {
+    private fun mapSyncFailure(failure: SyncResult.Failure): SyncResult.Failure {
+        val message = when (failure.reason) {
+            SyncFailureReason.AUTH_FAILED -> localized(
+                "Неверная парольная фраза. Попробуйте снова.",
+                "Incorrect sync passphrase. Please try again."
+            )
+            SyncFailureReason.CORRUPT_SNAPSHOT -> localized(
+                "Файл резервной копии повреждён или нечитаем.",
+                "The backup file could not be read or appears damaged."
+            )
+            SyncFailureReason.APP_MISMATCH -> localized(
+                "Эта резервная копия создана другим приложением.",
+                "This backup belongs to a different app."
+            )
+            SyncFailureReason.UPLOAD_FAILED -> localized(
+                "Не удалось сохранить резервную копию в папку синхронизации.",
+                "Couldn't save your encrypted backup to the sync folder."
+            )
+            SyncFailureReason.REAUTH_REQUIRED -> localized(
+                "Войдите снова, чтобы продолжить синхронизацию.",
+                "Sign in again to continue syncing."
+            )
+            SyncFailureReason.NETWORK_ERROR -> localized(
+                "Не удалось связаться с сервисом синхронизации. Проверьте подключение и попробуйте снова.",
+                "Couldn't reach the sync service. Check your connection and try again."
+            )
+            SyncFailureReason.STORAGE_ERROR -> localizedStorageError()
+            SyncFailureReason.UNKNOWN -> sanitizeUnknownFailureMessage(failure.message)
+        }
+        return failure.copy(message = message)
+    }
+
+    private fun mapSyncSkipped(skipped: SyncResult.Skipped): SyncResult.Skipped {
+        val raw = skipped.reason.trim()
+        val lower = raw.lowercase(Locale.ROOT)
+        val message = when {
+            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+                "Синхронизация пропущена",
+                "Sync skipped"
+            )
+            "passphrase" in lower -> localizedPassphraseRequired()
+            "folder" in lower && "not selected" in lower -> localizedFolderNotSelected()
+            else -> raw
+        }
+        return if (message == skipped.reason) skipped else skipped.copy(reason = message)
+    }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            return localizedDefaultSyncFailure()
+        }
+        return trimmed
+    }
+
+    private suspend fun persistSafConfigCheckpoint(
+        folderUri: Uri,
+        lastSyncMillis: Long,
+        snapshotHash: String?
+    ) {
+        runCatchingCancellable {
             val dao = syncDao()
             val existing = dao.getProviderConfig(APP_ID)
-            dao.upsertProviderConfig(
-                SyncProviderConfigEntity(
+            val resolvedHash = snapshotHash?.trim()?.takeIf { it.isNotEmpty() }
+                ?: getLastSnapshotHash()
+                ?: existing?.lastSnapshotHash
+            if (existing != null &&
+                existing.providerType == SyncProviderType.PROTON_DRIVE_BRIDGE.name &&
+                existing.safTreeUri == folderUri.toString() &&
+                existing.enabled
+            ) {
+                dao.updateSyncCheckpoint(
                     appId = APP_ID,
-                    providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
-                    enabled = true,
-                    remoteEndpoint = folderUri.lastPathSegment,
-                    safTreeUri = folderUri.toString(),
-                    autoSyncWifiOnly = isWifiOnly(),
-                    autoSyncChargingOnly = isChargingOnly(),
-                    intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
                     lastSyncMillis = lastSyncMillis,
-                    lastSnapshotHash = getLastSnapshotHash() ?: existing?.lastSnapshotHash
+                    lastSnapshotHash = resolvedHash
                 )
-            )
+            } else {
+                dao.upsertProviderConfig(
+                    SyncProviderConfigEntity(
+                        appId = APP_ID,
+                        providerType = SyncProviderType.PROTON_DRIVE_BRIDGE.name,
+                        enabled = true,
+                        remoteEndpoint = folderUri.lastPathSegment,
+                        safTreeUri = folderUri.toString(),
+                        autoSyncWifiOnly = isWifiOnly(),
+                        autoSyncChargingOnly = isChargingOnly(),
+                        intervalMinutes = existing?.intervalMinutes ?: DEFAULT_INTERVAL_MINUTES,
+                        lastSyncMillis = lastSyncMillis,
+                        lastSnapshotHash = resolvedHash
+                    )
+                )
+            }
         }
     }
+
+    private fun localizedPassphraseRequired(): String = localized(
+        "Для синхронизации нужна парольная фраза",
+        "Sync passphrase is required"
+    )
+
+    private fun localizedFolderNotSelected(): String = localized(
+        "Папка синхронизации не выбрана",
+        "Sync folder is not selected"
+    )
+
+    private fun localizedStorageError(): String = localized(
+        "Нет доступа к папке. Выберите папку синхронизации снова.",
+        "Folder access is missing. Choose the sync folder again."
+    )
+
+    private fun localizedFolderRevokedError(): String = localized(
+        "Доступ к папке отозван. Выберите папку синхронизации снова.",
+        "Folder access was removed. Choose the sync folder again."
+    )
+
+    private fun localizedDefaultSyncFailure(): String = localized(
+        "Не удалось завершить синхронизацию. Попробуйте снова.",
+        "Sync didn't finish. Please try again."
+    )
+
+    private fun effectiveNoteTimestamp(note: NoteEntity): Long =
+        maxOf(note.updatedAtMillis, note.trashedAtMillis ?: 0L)
+
+    private fun isRussianLocale(): Boolean =
+        Locale.getDefault().language == "ru"
+
+    private fun localized(ru: String, en: String): String =
+        if (isRussianLocale()) ru else en
 
     private fun parseAllowedProvider(raw: String): SyncProviderType? {
         val parsed = SyncProviderType.entries.firstOrNull { it.name == raw } ?: return null
@@ -1205,7 +1486,13 @@ class NotesSyncController(
         private fun account(delta: Long) {
             readBytes += delta
             if (readBytes > maxBytes) {
-                throw IOException("Encrypted vault exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1228,7 +1515,13 @@ class NotesSyncController(
 
         private fun ensureRoom(additional: Int) {
             if (additional < 0 || additional > maxBytes - count) {
-                throw IOException("Decrypted notes snapshot exceeds maximum allowed size")
+                throw IOException(
+                    if (Locale.getDefault().language == "ru") {
+                        "Размер резервной копии превышает допустимый предел"
+                    } else {
+                        "Backup file exceeds maximum allowed size"
+                    }
+                )
             }
         }
     }
@@ -1242,7 +1535,10 @@ class NotesSyncController(
 
         private const val FLAVOR_OFFLINE: String = "offline"
         private const val DEFAULT_INTERVAL_MINUTES: Int = 60
-        private const val OAUTH_MISSING_LABEL: String = "OAuth client ID not configured"
+        private val TECHNICAL_JARGON_REGEX = Regex(
+            "\\b(SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private val PHAR02_MAGIC: ByteArray = "PHAR02".toByteArray(Charsets.US_ASCII)
 
         private const val PREFS_NAME: String = "pharos_notes_sync_prefs"
@@ -1286,4 +1582,17 @@ private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAud
     providerType = providerType,
     blocked = blocked,
     errorNote = errorNote
+)
+
+private fun SyncConflict.toEntity(appId: String): SyncConflictEntity = SyncConflictEntity(
+    id = id,
+    appId = appId,
+    entityId = entityId,
+    entityType = entityType,
+    fieldName = fieldName,
+    localValue = localValue.value,
+    localHlc = localValue.hlc,
+    remoteValue = remoteValue.value,
+    remoteHlc = remoteValue.hlc,
+    detectedAtMillis = detectedAtMillis
 )

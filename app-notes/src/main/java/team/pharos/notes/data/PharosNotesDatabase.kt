@@ -14,6 +14,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "notebooks")
@@ -30,7 +32,7 @@ data class NotebookEntity(
     indices = [
         Index(value = ["notebookId"]),
         Index(value = ["updatedAtMillis"]),
-        Index(value = ["uid"]),
+        Index(value = ["uid"], unique = true),
         Index(value = ["isTrashed"]),
         Index(value = ["isArchived"])
     ]
@@ -200,8 +202,11 @@ interface PharosNotesDao {
     @Query("SELECT * FROM notes WHERE id = :id")
     suspend fun getNoteById(id: Long): NoteEntity?
 
-    @Query("SELECT * FROM notes WHERE uid = :uid ORDER BY id ASC LIMIT 1")
+    @Query("SELECT * FROM notes WHERE uid = :uid ORDER BY updatedAtMillis DESC, id DESC LIMIT 1")
     suspend fun getNoteByUid(uid: String): NoteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNoteOrThrow(note: NoteEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNote(note: NoteEntity): Long
@@ -280,6 +285,9 @@ interface PharosNotesDao {
     @Query("SELECT * FROM note_attachments ORDER BY createdAtMillis ASC, id ASC")
     suspend fun getAllAttachments(): List<NoteAttachmentEntity>
 
+    @Query("SELECT relativePath FROM note_attachments")
+    suspend fun getAllAttachmentPaths(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAttachment(attachment: NoteAttachmentEntity): Long
 
@@ -298,7 +306,7 @@ interface PharosNotesDao {
         NoteRevisionEntity::class,
         NoteAttachmentEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class PharosNotesDatabase : RoomDatabase() {
@@ -306,6 +314,74 @@ abstract class PharosNotesDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "pharos_notes.db"
+
+        /**
+         * Migrates schema v1 -> v2:
+         * 1. Assigns unique fallback UIDs to any blank/whitespace-only note UIDs.
+         * 2. Reparents revisions and attachments from duplicate UID rows to the winning row
+         *    (latest `updatedAtMillis`, breaking ties by highest `id`).
+         * 3. Deletes duplicate note rows sharing a UID.
+         * 4. Drops the legacy non-unique `index_notes_uid` and creates a UNIQUE index on `notes(uid)`.
+         * 5. Rebuilds `notes_fts` so FTS4 mirrors the deduplicated `notes` table.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE `notes` " +
+                        "SET `uid` = 'legacy-' || `id` || '-' || lower(hex(randomblob(8))) || '@pharos.local' " +
+                        "WHERE trim(`uid`) = ''"
+                )
+
+                val duplicateIdsSubquery =
+                    "SELECT dup.`id` FROM `notes` AS dup " +
+                        "WHERE EXISTS (" +
+                        "SELECT 1 FROM `notes` AS newer " +
+                        "WHERE newer.`uid` = dup.`uid` " +
+                        "AND (" +
+                        "newer.`updatedAtMillis` > dup.`updatedAtMillis` " +
+                        "OR (newer.`updatedAtMillis` = dup.`updatedAtMillis` AND newer.`id` > dup.`id`)" +
+                        ")" +
+                        ")"
+
+                db.execSQL(
+                    "UPDATE `note_revisions` " +
+                        "SET `noteId` = (" +
+                        "SELECT keeper.`id` FROM `notes` AS keeper " +
+                        "WHERE keeper.`uid` = (SELECT old.`uid` FROM `notes` AS old WHERE old.`id` = `note_revisions`.`noteId`) " +
+                        "ORDER BY keeper.`updatedAtMillis` DESC, keeper.`id` DESC " +
+                        "LIMIT 1" +
+                        ") " +
+                        "WHERE `noteId` IN ($duplicateIdsSubquery)"
+                )
+
+                db.execSQL(
+                    "UPDATE `note_attachments` " +
+                        "SET `noteId` = (" +
+                        "SELECT keeper.`id` FROM `notes` AS keeper " +
+                        "WHERE keeper.`uid` = (SELECT old.`uid` FROM `notes` AS old WHERE old.`id` = `note_attachments`.`noteId`) " +
+                        "ORDER BY keeper.`updatedAtMillis` DESC, keeper.`id` DESC " +
+                        "LIMIT 1" +
+                        ") " +
+                        "WHERE `noteId` IN ($duplicateIdsSubquery)"
+                )
+
+                db.execSQL(
+                    "DELETE FROM `notes` " +
+                        "WHERE EXISTS (" +
+                        "SELECT 1 FROM `notes` AS newer " +
+                        "WHERE newer.`uid` = `notes`.`uid` " +
+                        "AND (" +
+                        "newer.`updatedAtMillis` > `notes`.`updatedAtMillis` " +
+                        "OR (newer.`updatedAtMillis` = `notes`.`updatedAtMillis` AND newer.`id` > `notes`.`id`)" +
+                        ")" +
+                        ")"
+                )
+
+                db.execSQL("DROP INDEX IF EXISTS `index_notes_uid`")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_notes_uid` ON `notes` (`uid`)")
+                db.execSQL("INSERT INTO `notes_fts`(`notes_fts`) VALUES('rebuild')")
+            }
+        }
 
         @Volatile
         private var instance: PharosNotesDatabase? = null
@@ -317,6 +393,7 @@ abstract class PharosNotesDatabase : RoomDatabase() {
                     PharosNotesDatabase::class.java,
                     DATABASE_NAME
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { created ->
                         instance = created

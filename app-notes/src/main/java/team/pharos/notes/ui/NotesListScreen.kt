@@ -1,5 +1,6 @@
 package team.pharos.notes.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -73,9 +75,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,6 +130,10 @@ private val ActionIconSize = 18.dp
 private val SelectionBadgeSize = 22.dp
 private val SelectionIconSize = 14.dp
 private val ListBottomPadding = 88.dp
+private val ActiveTagChipMaxWidth = 220.dp
+private val NoteTagPillMaxWidth = 160.dp
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val ACTION_COOLDOWN_MS = 450L
 private const val MAX_VISIBLE_TAGS = 3
 private const val SNIPPET_MAX_CHARS = 240
 private const val SUCCESS_TINT_ALPHA = 0.12f
@@ -159,6 +167,21 @@ private data class NotesListSections(
     val other: List<NoteItem>,
     val showSectionHeaders: Boolean
 )
+
+private class KeyedTapCooldownGuard(private val cooldownMs: Long = ACTION_COOLDOWN_MS) {
+    private val lastTapByKey = HashMap<String, Long>()
+
+    fun allow(key: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastTapByKey[key] ?: 0L
+        if (now - previous < cooldownMs) return false
+        if (lastTapByKey.size > 64) {
+            lastTapByKey.entries.removeAll { (_, ts) -> now - ts >= cooldownMs }
+        }
+        lastTapByKey[key] = now
+        return true
+    }
+}
 
 @Composable
 fun NotesListScreen(
@@ -203,18 +226,121 @@ fun NotesListScreen(
         )
     }
     val haptics = rememberPharosHaptics()
+    val tapGuard = remember { KeyedTapCooldownGuard() }
     val isSelectionMode = uiState.selectedNoteIds.isNotEmpty()
     var pendingPermanentDelete by remember { mutableStateOf<NoteItem?>(null) }
+    var lastObservedTabName by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val isArchiveTab = uiState.activeTab == PharosNotesTab.ARCHIVE
+    val effectiveFilterMode = if (isArchiveTab) NoteFilterMode.ARCHIVED else uiState.filterMode
+
+    LaunchedEffect(uiState.activeTab) {
+        val previousTabName = lastObservedTabName
+        val currentTabName = uiState.activeTab.name
+        if (previousTabName != currentTabName) {
+            lastObservedTabName = currentTabName
+            if (uiState.activeTab == PharosNotesTab.ARCHIVE) {
+                if (uiState.filterMode != NoteFilterMode.ARCHIVED) {
+                    onSelectFilterMode(NoteFilterMode.ARCHIVED)
+                }
+                if (uiState.selectedNotebookId != null) {
+                    onSelectNotebook(null)
+                }
+            } else if (uiState.activeTab == PharosNotesTab.NOTES &&
+                uiState.filterMode == NoteFilterMode.ARCHIVED
+            ) {
+                // Returning to Notes from another tab must clear stale Archive pill state.
+                onSelectFilterMode(NoteFilterMode.ALL)
+            }
+        }
+    }
+
+    LaunchedEffect(effectiveFilterMode, uiState.selectedNotebookId, uiState.notebooks) {
+        val selectedId = uiState.selectedNotebookId ?: return@LaunchedEffect
+        val isNotebookHiddenByMode = effectiveFilterMode == NoteFilterMode.ARCHIVED ||
+            effectiveFilterMode == NoteFilterMode.TRASH ||
+            effectiveFilterMode == NoteFilterMode.LOCKED
+        val isStaleNotebook = uiState.notebooks.isNotEmpty() &&
+            uiState.notebooks.none { it.id == selectedId }
+        if (isNotebookHiddenByMode || isStaleNotebook) {
+            onSelectNotebook(null)
+        }
+    }
+
+    val safeNoteClick: (NoteItem) -> Unit = { note ->
+        if (tapGuard.allow("open:${note.id}")) onNoteClick(note)
+    }
+    val safeTogglePin: (NoteItem) -> Unit = { note ->
+        if (tapGuard.allow("pin:${note.id}")) {
+            haptics.tick()
+            onTogglePin(note)
+        }
+    }
+    val safeArchiveNote: (NoteItem) -> Unit = { note ->
+        if (tapGuard.allow("archive:${note.id}")) {
+            haptics.tick()
+            onArchiveNote(note)
+        }
+    }
+    val safeTrashNote: (NoteItem) -> Unit = { note ->
+        if (tapGuard.allow("trash:${note.id}")) {
+            haptics.warning()
+            onTrashNote(note)
+        }
+    }
+    val safeRestoreNote: (NoteItem) -> Unit = { note ->
+        if (tapGuard.allow("restore:${note.id}")) {
+            haptics.confirm()
+            onRestoreNote(note)
+        }
+    }
+    val safeCreateNote: () -> Unit = {
+        if (tapGuard.allow("create_note")) {
+            haptics.confirm()
+            onCreateNote()
+        }
+    }
+    val safeBulkTrash: () -> Unit = {
+        if (tapGuard.allow("bulk_trash")) {
+            haptics.warning()
+            onBulkTrash()
+        }
+    }
+
+    val effectiveNotes = remember(
+        displayedNotes,
+        isArchiveTab,
+        uiState.filterMode,
+        uiState.archivedNotes,
+        uiState.searchQuery,
+        uiState.selectedTag
+    ) {
+        if (isArchiveTab && uiState.filterMode != NoteFilterMode.ARCHIVED) {
+            val normalizedQuery = uiState.searchQuery.trim().lowercase(Locale.ROOT)
+            val normalizedTag = uiState.selectedTag?.trim()?.removePrefix("#")?.trim()
+                ?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            uiState.archivedNotes.filter { note ->
+                val matchesSearch = normalizedQuery.isEmpty() ||
+                    note.title.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    (!note.isLocked && note.contentMarkdown.lowercase(Locale.ROOT).contains(normalizedQuery))
+                val matchesTag = normalizedTag == null ||
+                    (!note.isLocked && note.tags.any { it.trim().removePrefix("#").lowercase(Locale.ROOT) == normalizedTag })
+                matchesSearch && matchesTag
+            }
+        } else {
+            displayedNotes
+        }
+    }
 
     val sections = remember(
-        displayedNotes,
-        uiState.filterMode,
+        effectiveNotes,
+        effectiveFilterMode,
         uiState.selectedTag,
         uiState.searchQuery
     ) {
         splitNoteSections(
-            notes = displayedNotes,
-            filterMode = uiState.filterMode,
+            notes = effectiveNotes,
+            filterMode = effectiveFilterMode,
             selectedTag = uiState.selectedTag,
             searchQuery = uiState.searchQuery
         )
@@ -233,15 +359,12 @@ fun NotesListScreen(
             if (selecting) {
                 MultiSelectBar(
                     selectedCount = uiState.selectedNoteIds.size,
-                    showBulkTrash = uiState.filterMode != NoteFilterMode.TRASH,
+                    showBulkTrash = effectiveFilterMode != NoteFilterMode.TRASH,
                     onClearSelection = {
                         haptics.tick()
                         onClearSelection()
                     },
-                    onBulkTrash = {
-                        haptics.warning()
-                        onBulkTrash()
-                    }
+                    onBulkTrash = safeBulkTrash
                 )
             } else {
                 NotesSearchAndSortBar(
@@ -263,12 +386,20 @@ fun NotesListScreen(
 
         if (!isSelectionMode) {
             NotesFilterStrip(
-                filterMode = uiState.filterMode,
+                isArchiveTab = isArchiveTab,
+                filterMode = effectiveFilterMode,
                 notebooks = uiState.notebooks,
                 selectedNotebookId = uiState.selectedNotebookId,
                 selectedTag = uiState.selectedTag,
                 onSelectFilterMode = { mode ->
                     haptics.tick()
+                    if ((mode == NoteFilterMode.ARCHIVED ||
+                            mode == NoteFilterMode.TRASH ||
+                            mode == NoteFilterMode.LOCKED) &&
+                        uiState.selectedNotebookId != null
+                    ) {
+                        onSelectNotebook(null)
+                    }
                     onSelectFilterMode(mode)
                 },
                 onSelectNotebook = { notebookId ->
@@ -288,20 +419,20 @@ fun NotesListScreen(
                 .fillMaxWidth()
         ) {
             when {
-                uiState.isLoading && displayedNotes.isEmpty() -> {
+                uiState.isLoading && effectiveNotes.isEmpty() -> {
                     PharosLoadingListSkeleton(
                         rowCount = 6,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                displayedNotes.isEmpty() -> {
+                effectiveNotes.isEmpty() -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         NotesEmptyStateView(
-                            filterMode = uiState.filterMode,
+                            filterMode = effectiveFilterMode,
                             searchQuery = uiState.searchQuery,
                             selectedTag = uiState.selectedTag,
                             onClearSearch = {
@@ -312,10 +443,7 @@ fun NotesListScreen(
                                 haptics.tick()
                                 onSelectTag(null)
                             },
-                            onCreateNote = {
-                                haptics.confirm()
-                                onCreateNote()
-                            }
+                            onCreateNote = safeCreateNote
                         )
                     }
                 }
@@ -345,20 +473,23 @@ fun NotesListScreen(
                             noteGridCardItems(
                                 notes = sections.pinned,
                                 keyPrefix = "pinned",
-                                filterMode = uiState.filterMode,
+                                filterMode = effectiveFilterMode,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 haptics = haptics,
-                                onNoteClick = onNoteClick,
+                                onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
                                 onSelectTag = onSelectTag,
-                                onTogglePin = onTogglePin,
-                                onArchiveNote = onArchiveNote,
-                                onTrashNote = onTrashNote,
-                                onRestoreNote = onRestoreNote,
-                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                onTogglePin = safeTogglePin,
+                                onArchiveNote = safeArchiveNote,
+                                onTrashNote = safeTrashNote,
+                                onRestoreNote = safeRestoreNote,
+                                onRequestPermanentDelete = {
+                                    haptics.tick()
+                                    pendingPermanentDelete = it
+                                }
                             )
 
                             if (sections.other.isNotEmpty()) {
@@ -374,40 +505,46 @@ fun NotesListScreen(
                                 noteGridCardItems(
                                     notes = sections.other,
                                     keyPrefix = "note",
-                                    filterMode = uiState.filterMode,
+                                    filterMode = effectiveFilterMode,
                                     selectedTag = uiState.selectedTag,
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
                                     haptics = haptics,
-                                    onNoteClick = onNoteClick,
+                                    onNoteClick = safeNoteClick,
                                     onToggleSelection = onToggleSelection,
                                     onSelectTag = onSelectTag,
-                                    onTogglePin = onTogglePin,
-                                    onArchiveNote = onArchiveNote,
-                                    onTrashNote = onTrashNote,
-                                    onRestoreNote = onRestoreNote,
-                                    onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                    onTogglePin = safeTogglePin,
+                                    onArchiveNote = safeArchiveNote,
+                                    onTrashNote = safeTrashNote,
+                                    onRestoreNote = safeRestoreNote,
+                                    onRequestPermanentDelete = {
+                                        haptics.tick()
+                                        pendingPermanentDelete = it
+                                    }
                                 )
                             }
                         } else {
                             noteGridCardItems(
-                                notes = displayedNotes,
+                                notes = effectiveNotes,
                                 keyPrefix = "note",
-                                filterMode = uiState.filterMode,
+                                filterMode = effectiveFilterMode,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 haptics = haptics,
-                                onNoteClick = onNoteClick,
+                                onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
                                 onSelectTag = onSelectTag,
-                                onTogglePin = onTogglePin,
-                                onArchiveNote = onArchiveNote,
-                                onTrashNote = onTrashNote,
-                                onRestoreNote = onRestoreNote,
-                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                onTogglePin = safeTogglePin,
+                                onArchiveNote = safeArchiveNote,
+                                onTrashNote = safeTrashNote,
+                                onRestoreNote = safeRestoreNote,
+                                onRequestPermanentDelete = {
+                                    haptics.tick()
+                                    pendingPermanentDelete = it
+                                }
                             )
                         }
                     }
@@ -433,20 +570,23 @@ fun NotesListScreen(
                             noteCardItems(
                                 notes = sections.pinned,
                                 keyPrefix = "pinned",
-                                filterMode = uiState.filterMode,
+                                filterMode = effectiveFilterMode,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 haptics = haptics,
-                                onNoteClick = onNoteClick,
+                                onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
                                 onSelectTag = onSelectTag,
-                                onTogglePin = onTogglePin,
-                                onArchiveNote = onArchiveNote,
-                                onTrashNote = onTrashNote,
-                                onRestoreNote = onRestoreNote,
-                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                onTogglePin = safeTogglePin,
+                                onArchiveNote = safeArchiveNote,
+                                onTrashNote = safeTrashNote,
+                                onRestoreNote = safeRestoreNote,
+                                onRequestPermanentDelete = {
+                                    haptics.tick()
+                                    pendingPermanentDelete = it
+                                }
                             )
 
                             if (sections.other.isNotEmpty()) {
@@ -459,40 +599,46 @@ fun NotesListScreen(
                                 noteCardItems(
                                     notes = sections.other,
                                     keyPrefix = "note",
-                                    filterMode = uiState.filterMode,
+                                    filterMode = effectiveFilterMode,
                                     selectedTag = uiState.selectedTag,
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
                                     haptics = haptics,
-                                    onNoteClick = onNoteClick,
+                                    onNoteClick = safeNoteClick,
                                     onToggleSelection = onToggleSelection,
                                     onSelectTag = onSelectTag,
-                                    onTogglePin = onTogglePin,
-                                    onArchiveNote = onArchiveNote,
-                                    onTrashNote = onTrashNote,
-                                    onRestoreNote = onRestoreNote,
-                                    onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                    onTogglePin = safeTogglePin,
+                                    onArchiveNote = safeArchiveNote,
+                                    onTrashNote = safeTrashNote,
+                                    onRestoreNote = safeRestoreNote,
+                                    onRequestPermanentDelete = {
+                                        haptics.tick()
+                                        pendingPermanentDelete = it
+                                    }
                                 )
                             }
                         } else {
                             noteCardItems(
-                                notes = displayedNotes,
+                                notes = effectiveNotes,
                                 keyPrefix = "note",
-                                filterMode = uiState.filterMode,
+                                filterMode = effectiveFilterMode,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 haptics = haptics,
-                                onNoteClick = onNoteClick,
+                                onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
                                 onSelectTag = onSelectTag,
-                                onTogglePin = onTogglePin,
-                                onArchiveNote = onArchiveNote,
-                                onTrashNote = onTrashNote,
-                                onRestoreNote = onRestoreNote,
-                                onRequestPermanentDelete = { pendingPermanentDelete = it }
+                                onTogglePin = safeTogglePin,
+                                onArchiveNote = safeArchiveNote,
+                                onTrashNote = safeTrashNote,
+                                onRestoreNote = safeRestoreNote,
+                                onRequestPermanentDelete = {
+                                    haptics.tick()
+                                    pendingPermanentDelete = it
+                                }
                             )
                         }
                     }
@@ -511,7 +657,9 @@ fun NotesListScreen(
             title = {
                 Text(
                     text = stringResource(R.string.notes_list_delete_confirm_title),
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
@@ -522,21 +670,33 @@ fun NotesListScreen(
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                     onClick = {
-                        haptics.warning()
-                        pendingPermanentDelete = null
-                        onDeletePermanently(deleteTarget)
+                        if (tapGuard.allow("delete:${deleteTarget.id}")) {
+                            haptics.warning()
+                            pendingPermanentDelete = null
+                            onDeletePermanently(deleteTarget)
+                        }
                     }
                 ) {
                     Text(
                         text = stringResource(R.string.notes_list_delete_confirm_action),
-                        color = PharosTheme.colors.danger
+                        color = PharosTheme.colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingPermanentDelete = null }) {
-                    Text(text = stringResource(R.string.notes_list_cancel))
+                TextButton(
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                    onClick = { pendingPermanentDelete = null }
+                ) {
+                    Text(
+                        text = stringResource(R.string.notes_list_cancel),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             containerColor = MaterialTheme.colorScheme.surface
@@ -608,19 +768,15 @@ private fun LazyListScope.noteCardItems(
                 onSelectTag(tag)
             },
             onTogglePin = {
-                haptics.tick()
                 onTogglePin(note)
             },
             onArchiveNote = {
-                haptics.tick()
                 onArchiveNote(note)
             },
             onTrashNote = {
-                haptics.warning()
                 onTrashNote(note)
             },
             onRestoreNote = {
-                haptics.confirm()
                 onRestoreNote(note)
             },
             onRequestPermanentDelete = {
@@ -681,19 +837,15 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
                 onSelectTag(tag)
             },
             onTogglePin = {
-                haptics.tick()
                 onTogglePin(note)
             },
             onArchiveNote = {
-                haptics.tick()
                 onArchiveNote(note)
             },
             onTrashNote = {
-                haptics.warning()
                 onTrashNote(note)
             },
             onRestoreNote = {
-                haptics.confirm()
                 onRestoreNote(note)
             },
             onRequestPermanentDelete = {
@@ -813,7 +965,9 @@ private fun SortMenuItem(
                     PharosTheme.colors.accentInk
                 } else {
                     MaterialTheme.colorScheme.onSurface
-                }
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         trailingIcon = if (selected) {
@@ -904,6 +1058,7 @@ private fun MultiSelectBar(
 
 @Composable
 private fun NotesFilterStrip(
+    isArchiveTab: Boolean,
     filterMode: NoteFilterMode,
     notebooks: List<Notebook>,
     selectedNotebookId: Long?,
@@ -912,7 +1067,8 @@ private fun NotesFilterStrip(
     onSelectNotebook: (Long?) -> Unit,
     onClearTag: () -> Unit
 ) {
-    val showNotebooks = notebooks.size > 1 &&
+    val showNotebooks = !isArchiveTab &&
+        notebooks.size > 1 &&
         filterMode != NoteFilterMode.TRASH &&
         filterMode != NoteFilterMode.ARCHIVED &&
         filterMode != NoteFilterMode.LOCKED
@@ -934,40 +1090,50 @@ private fun NotesFilterStrip(
             }
         }
 
-        item(key = "filter_all") {
-            FilterPillChip(
-                label = stringResource(R.string.notes_list_filter_all),
-                selected = filterMode == NoteFilterMode.ALL,
-                onClick = { onSelectFilterMode(NoteFilterMode.ALL) }
-            )
-        }
-        item(key = "filter_pinned") {
-            FilterPillChip(
-                label = stringResource(R.string.notes_list_filter_pinned),
-                selected = filterMode == NoteFilterMode.PINNED,
-                onClick = { onSelectFilterMode(NoteFilterMode.PINNED) }
-            )
-        }
-        item(key = "filter_archived") {
-            FilterPillChip(
-                label = stringResource(R.string.notes_list_filter_archived),
-                selected = filterMode == NoteFilterMode.ARCHIVED,
-                onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
-            )
-        }
-        item(key = "filter_locked") {
-            FilterPillChip(
-                label = stringResource(R.string.notes_list_filter_locked),
-                selected = filterMode == NoteFilterMode.LOCKED,
-                onClick = { onSelectFilterMode(NoteFilterMode.LOCKED) }
-            )
-        }
-        item(key = "filter_trash") {
-            FilterPillChip(
-                label = stringResource(R.string.notes_list_filter_trash),
-                selected = filterMode == NoteFilterMode.TRASH,
-                onClick = { onSelectFilterMode(NoteFilterMode.TRASH) }
-            )
+        if (isArchiveTab) {
+            item(key = "filter_archived") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_archived),
+                    selected = true,
+                    onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
+                )
+            }
+        } else {
+            item(key = "filter_all") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_all),
+                    selected = filterMode == NoteFilterMode.ALL,
+                    onClick = { onSelectFilterMode(NoteFilterMode.ALL) }
+                )
+            }
+            item(key = "filter_pinned") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_pinned),
+                    selected = filterMode == NoteFilterMode.PINNED,
+                    onClick = { onSelectFilterMode(NoteFilterMode.PINNED) }
+                )
+            }
+            item(key = "filter_archived") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_archived),
+                    selected = filterMode == NoteFilterMode.ARCHIVED,
+                    onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
+                )
+            }
+            item(key = "filter_locked") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_locked),
+                    selected = filterMode == NoteFilterMode.LOCKED,
+                    onClick = { onSelectFilterMode(NoteFilterMode.LOCKED) }
+                )
+            }
+            item(key = "filter_trash") {
+                FilterPillChip(
+                    label = stringResource(R.string.notes_list_filter_trash),
+                    selected = filterMode == NoteFilterMode.TRASH,
+                    onClick = { onSelectFilterMode(NoteFilterMode.TRASH) }
+                )
+            }
         }
 
         if (showNotebooks) {
@@ -1027,6 +1193,7 @@ private fun FilterPillChip(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
+            .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
             .semantics { this.selected = selected }
@@ -1070,6 +1237,7 @@ private fun ActiveTagClearChip(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier
+            .widthIn(max = ActiveTagChipMaxWidth)
             .heightIn(min = FilterChipMinHeight)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
             .clickable(
@@ -1219,7 +1387,7 @@ private fun NoteListCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = if (compactMode) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
@@ -1314,7 +1482,9 @@ private fun NoteListCard(
                                                     } else {
                                                         R.string.notes_list_action_pin
                                                     }
-                                                )
+                                                ),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
                                         leadingIcon = {
@@ -1342,7 +1512,9 @@ private fun NoteListCard(
                                                     } else {
                                                         R.string.notes_list_action_archive
                                                     }
-                                                )
+                                                ),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
                                         leadingIcon = {
@@ -1363,7 +1535,11 @@ private fun NoteListCard(
                                     )
                                     DropdownMenuItem(
                                         text = {
-                                            Text(text = stringResource(R.string.notes_list_action_select))
+                                            Text(
+                                                text = stringResource(R.string.notes_list_action_select),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -1381,7 +1557,9 @@ private fun NoteListCard(
                                         text = {
                                             Text(
                                                 text = stringResource(R.string.notes_list_action_trash),
-                                                color = PharosTheme.colors.danger
+                                                color = PharosTheme.colors.danger,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
                                         leadingIcon = {
@@ -1419,7 +1597,7 @@ private fun NoteListCard(
                             text = stringResource(R.string.notes_list_encrypted_label),
                             style = MaterialTheme.typography.bodyMedium,
                             color = PharosTheme.colors.accentInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1435,15 +1613,12 @@ private fun NoteListCard(
                 }
 
                 if (showMetadataRow) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = PharosSpacing.sm, top = PharosSpacing.xxs),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-                    ) {
+                    val stackMetadata = compactMode ||
+                        LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+                    val hasBadges = !isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())
+                    val badgesContent: @Composable (Modifier) -> Unit = { flowModifier ->
                         FlowRow(
-                            modifier = Modifier.weight(1f),
+                            modifier = flowModifier,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1471,15 +1646,48 @@ private fun NoteListCard(
                                 }
                             }
                         }
+                    }
 
-                        if (formattedDate.isNotEmpty()) {
-                            Text(
-                                text = formattedDate,
-                                style = PharosTextStyles.tabularNumberCaption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                    if (stackMetadata) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = PharosSpacing.sm, top = PharosSpacing.xxs),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (hasBadges) {
+                                badgesContent(Modifier.fillMaxWidth())
+                            }
+                            if (formattedDate.isNotEmpty()) {
+                                Text(
+                                    text = formattedDate,
+                                    style = PharosTextStyles.tabularNumberCaption,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = PharosSpacing.sm, top = PharosSpacing.xxs),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                        ) {
+                            badgesContent(Modifier.weight(1f))
+                            if (formattedDate.isNotEmpty()) {
+                                Text(
+                                    text = formattedDate,
+                                    style = PharosTextStyles.tabularNumberCaption,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -1567,6 +1775,7 @@ private fun NoteTagPill(
 
     Box(
         modifier = Modifier
+            .widthIn(max = NoteTagPillMaxWidth)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
             .background(bgColor)
             .clickable(role = Role.Button, onClick = onClick)

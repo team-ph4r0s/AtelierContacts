@@ -1,11 +1,15 @@
 package team.pharos.notes
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -15,7 +19,17 @@ import team.pharos.notes.data.NoteEntity
 import team.pharos.notes.data.NotebookEntity
 import team.pharos.notes.sync.NotesSyncCodec
 import team.pharos.notes.sync.NotesSyncSnapshot
+import team.pharos.sync.engine.SyncEngine
+import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.hlc.HlcStore
+import team.pharos.sync.hlc.HlcTimestamp
 import team.pharos.sync.hlc.HybridLogicalClock
+import team.pharos.sync.merge.SyncMergeEngine
+import team.pharos.sync.model.SyncConflict
+import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncFailureReason
+import team.pharos.sync.model.SyncResult
+import team.pharos.sync.model.SyncSnapshot
 
 class NotesSyncControllerTest {
 
@@ -302,6 +316,345 @@ class NotesSyncControllerTest {
         }
     }
 
+    @Test
+    fun syncEngineV2RoundTripExposesConflictsAndSnapshotHashWithNotesEntities() = runBlocking {
+        val baseMillis = 1_770_000_000_000L
+        val passphrase = "notes-sync-v2-passphrase"
+        val storage = FakeRemoteStorage()
+        val hlcStore = FakeHlcStore()
+        val clockA = HybridLogicalClock("notes-dev-a", nowMillis = { baseMillis })
+        val engineA = SyncEngine(
+            appId = "notes",
+            deviceId = "notes-dev-a",
+            clock = clockA,
+            hlcStore = hlcStore
+        )
+
+        val localSnapshot = NotesSyncSnapshot(
+            notebooks = listOf(NotebookEntity(id = 1L, name = "General", isDefault = true, createdAtMillis = baseMillis)),
+            notes = listOf(validNote().copy(uid = "uid-shared", title = "Local Title", updatedAtMillis = baseMillis))
+        )
+        val localEntities = NotesSyncCodec.toSyncEntities(localSnapshot, clockA)
+
+        val (firstResult, firstMerged) = engineA.synchronize(
+            localEntities = localEntities,
+            remoteStorage = storage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+        assertTrue(firstResult is SyncResult.Success)
+        val firstSuccess = firstResult as SyncResult.Success
+        assertTrue(firstSuccess.conflicts.isEmpty())
+        assertEquals(1, hlcStore.saveCalls)
+        assertNotNull(firstSuccess.snapshotHash)
+        assertTrue(Regex("^[0-9a-f]{64}$").matches(firstSuccess.snapshotHash!!))
+        assertEquals(2, firstMerged.size)
+
+        // Device B writes a concurrent update to the same note UID within the 60s conflict window.
+        val clockB = HybridLogicalClock("notes-dev-b", nowMillis = { baseMillis + 5_000L })
+        val remoteSnapshot = NotesSyncSnapshot(
+            notebooks = localSnapshot.notebooks,
+            notes = listOf(validNote().copy(uid = "uid-shared", title = "Remote Title", updatedAtMillis = baseMillis + 5_000L))
+        )
+        val remoteEntities = NotesSyncCodec.toSyncEntities(remoteSnapshot, clockB)
+        storage.blob = buildEncryptedSnapshot(
+            appId = "notes",
+            deviceId = "notes-dev-b",
+            hlcTimestamp = clockB.current().toString(),
+            entities = remoteEntities,
+            passphrase = passphrase
+        )
+
+        val (secondResult, secondMerged) = engineA.synchronize(
+            localEntities = firstMerged,
+            remoteStorage = storage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+        assertTrue(secondResult is SyncResult.Success)
+        val secondSuccess = secondResult as SyncResult.Success
+        val conflicts: List<SyncConflict> = secondSuccess.conflicts
+        assertTrue("Expected concurrent title conflict", conflicts.any {
+            it.entityId == "note:uid-shared" && it.fieldName == "title"
+        })
+        assertTrue(secondMerged.any { it.entityId == "note:uid-shared" })
+
+        val (wrongPassResult, preservedLocal) = engineA.synchronize(
+            localEntities = secondMerged,
+            remoteStorage = storage,
+            passphraseProvider = { "wrong-sync-passphrase".toCharArray() }
+        )
+        assertTrue(wrongPassResult is SyncResult.Failure)
+        val authFailure = wrongPassResult as SyncResult.Failure
+        assertEquals(SyncFailureReason.AUTH_FAILED, authFailure.reason)
+        assertEquals(secondMerged, preservedLocal)
+        assertNoDevJargon(authFailure.message)
+    }
+
+    @Test
+    fun syncEngineV2MapsFailureReasonsWithoutDevJargon() = runBlocking {
+        val baseMillis = 1_770_000_000_000L
+        val passphrase = "notes-sync-v2-failure-pass"
+        val clock = HybridLogicalClock("notes-dev-a", nowMillis = { baseMillis })
+        val local = NotesSyncCodec.toSyncEntities(
+            NotesSyncSnapshot(notes = listOf(validNote())),
+            clock
+        )
+
+        // Corrupt JSON payload wrapped in valid PHAR02 envelope.
+        val corruptStorage = FakeRemoteStorage(
+            blob = PharosVaultStream.encryptBytes(
+                "{not-valid-json".toByteArray(StandardCharsets.UTF_8),
+                passphrase.toCharArray()
+            )
+        )
+        val engine = SyncEngine(appId = "notes", deviceId = "notes-dev-a", clock = clock)
+        val (corruptResult, corruptPreserved) = engine.synchronize(
+            localEntities = local,
+            remoteStorage = corruptStorage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+        assertTrue(corruptResult is SyncResult.Failure)
+        assertEquals(SyncFailureReason.CORRUPT_SNAPSHOT, (corruptResult as SyncResult.Failure).reason)
+        assertEquals(local, corruptPreserved)
+        assertNoDevJargon(corruptResult.message)
+
+        // App identifier mismatch (e.g. contacts snapshot uploaded into notes folder).
+        val mismatchStorage = FakeRemoteStorage(
+            blob = buildEncryptedSnapshot(
+                appId = "contacts",
+                deviceId = "notes-dev-b",
+                hlcTimestamp = clock.tick().toString(),
+                entities = local,
+                passphrase = passphrase
+            )
+        )
+        val (mismatchResult, _) = engine.synchronize(
+            localEntities = local,
+            remoteStorage = mismatchStorage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+        assertTrue(mismatchResult is SyncResult.Failure)
+        assertEquals(SyncFailureReason.APP_MISMATCH, (mismatchResult as SyncResult.Failure).reason)
+        assertNoDevJargon((mismatchResult as SyncResult.Failure).message)
+
+        // Upload failure.
+        val failingUploadStorage = FakeRemoteStorage(blob = null, uploadResult = false)
+        val (uploadResult, _) = engine.synchronize(
+            localEntities = local,
+            remoteStorage = failingUploadStorage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+        assertTrue(uploadResult is SyncResult.Failure)
+        assertEquals(SyncFailureReason.UPLOAD_FAILED, (uploadResult as SyncResult.Failure).reason)
+        assertNoDevJargon((uploadResult as SyncResult.Failure).message)
+    }
+
+    @Test
+    fun mergeByUidUpdatesSameUidAcrossDifferentLocalIdsInPlace() {
+        val baseMillis = 1_770_000_000_000L
+        val clockA = HybridLogicalClock("dev-a", nowMillis = { baseMillis })
+        val clockB = HybridLogicalClock("dev-b", nowMillis = { baseMillis + 120_000L })
+
+        val localNote = validNote().copy(
+            id = 10L,
+            uid = "shared-note-uid",
+            title = "Old Title",
+            contentMarkdown = "Old Body",
+            updatedAtMillis = baseMillis
+        )
+        val remoteNote = validNote().copy(
+            id = 999L,
+            uid = "shared-note-uid",
+            title = "Updated Title",
+            contentMarkdown = "Updated Body",
+            updatedAtMillis = baseMillis + 120_000L
+        )
+
+        val localEntities = NotesSyncCodec.toSyncEntities(NotesSyncSnapshot(notes = listOf(localNote)), clockA)
+        val remoteEntities = NotesSyncCodec.toSyncEntities(NotesSyncSnapshot(notes = listOf(remoteNote)), clockB)
+
+        val outcome = SyncMergeEngine.mergeSnapshots(
+            local = localEntities,
+            remote = remoteEntities,
+            nowMillis = baseMillis + 120_000L
+        )
+        assertTrue(outcome.conflicts.isEmpty())
+        assertEquals(1, outcome.mergedEntities.size)
+
+        val mergedSnapshot = NotesSyncCodec.fromSyncEntities(outcome.mergedEntities)
+        assertEquals(1, mergedSnapshot.notes.size)
+        assertEquals("Updated Title", mergedSnapshot.notes.single().title)
+
+        val store = UidKeyedNoteStore()
+        val localInsertedId = store.upsertByUid(localNote)
+        assertEquals(10L, localInsertedId)
+
+        store.applyMergedSnapshot(mergedSnapshot)
+        val persisted = store.allNotes()
+        assertEquals(1, persisted.size)
+        assertEquals(localInsertedId, persisted.single().id)
+        assertEquals("shared-note-uid", persisted.single().uid)
+        assertEquals("Updated Title", persisted.single().title)
+        assertEquals("Updated Body", persisted.single().contentMarkdown)
+    }
+
+    @Test
+    fun mergeByUidPreservesBothNotesWhenDistinctUidsShareNumericId() {
+        val baseMillis = 1_770_000_000_000L
+        val clockA = HybridLogicalClock("dev-a", nowMillis = { baseMillis })
+        val clockB = HybridLogicalClock("dev-b", nowMillis = { baseMillis + 10_000L })
+
+        val localNote = validNote().copy(
+            id = 1L,
+            uid = "uid-local-alpha",
+            title = "Local Alpha",
+            contentMarkdown = "Created on device A",
+            updatedAtMillis = baseMillis
+        )
+        val remoteNote = validNote().copy(
+            id = 1L,
+            uid = "uid-remote-beta",
+            title = "Remote Beta",
+            contentMarkdown = "Created on device B with same local PK 1",
+            updatedAtMillis = baseMillis + 10_000L
+        )
+
+        val localEntities = NotesSyncCodec.toSyncEntities(NotesSyncSnapshot(notes = listOf(localNote)), clockA)
+        val remoteEntities = NotesSyncCodec.toSyncEntities(NotesSyncSnapshot(notes = listOf(remoteNote)), clockB)
+
+        val outcome = SyncMergeEngine.mergeSnapshots(local = localEntities, remote = remoteEntities)
+        assertEquals(2, outcome.mergedEntities.size)
+
+        val mergedSnapshot = NotesSyncCodec.fromSyncEntities(outcome.mergedEntities)
+        assertEquals(2, mergedSnapshot.notes.size)
+
+        val store = UidKeyedNoteStore()
+        val alphaId = store.upsertByUid(localNote)
+        assertEquals(1L, alphaId)
+
+        // Must never overwrite "uid-local-alpha" just because remoteNote carries id = 1L.
+        store.applyMergedSnapshot(mergedSnapshot)
+        val persisted = store.allNotes()
+        assertEquals(2, persisted.size)
+
+        val savedAlpha = persisted.first { it.uid == "uid-local-alpha" }
+        val savedBeta = persisted.first { it.uid == "uid-remote-beta" }
+        assertEquals(alphaId, savedAlpha.id)
+        assertEquals("Local Alpha", savedAlpha.title)
+        assertNotEquals(savedAlpha.id, savedBeta.id)
+        assertEquals("Remote Beta", savedBeta.title)
+    }
+
+    @Test
+    fun tombstonePropagationKeepsDeletedNoteDeletedAndDoesNotResurrect() {
+        val baseMillis = 1_770_000_000_000L
+        val clockCreate = HybridLogicalClock("dev-a", nowMillis = { baseMillis })
+        val clockDelete = HybridLogicalClock("dev-b", nowMillis = { baseMillis + 120_000L })
+
+        val liveNote = validNote().copy(
+            id = 7L,
+            uid = "uid-tombstone-target",
+            title = "To Delete",
+            updatedAtMillis = baseMillis
+        )
+        val liveEntity = NotesSyncCodec.toSyncEntities(
+            NotesSyncSnapshot(notes = listOf(liveNote)),
+            clockCreate
+        ).single()
+
+        val deleteHlc = clockDelete.tick().toString()
+        val tombstonedEntity = liveEntity.copy(
+            fields = liveEntity.fields.mapValues { (_, field) ->
+                field.copy(hlc = deleteHlc)
+            },
+            updatedHlc = deleteHlc,
+            deleted = true
+        )
+
+        val forward = SyncMergeEngine.mergeSnapshots(
+            local = listOf(liveEntity),
+            remote = listOf(tombstonedEntity),
+            nowMillis = baseMillis + 120_000L
+        )
+        val reverse = SyncMergeEngine.mergeSnapshots(
+            local = listOf(tombstonedEntity),
+            remote = listOf(liveEntity),
+            nowMillis = baseMillis + 120_000L
+        )
+
+        assertTrue(forward.mergedEntities.single().deleted)
+        assertTrue(reverse.mergedEntities.single().deleted)
+
+        val forwardSnapshot = NotesSyncCodec.fromSyncEntities(forward.mergedEntities)
+        val reverseSnapshot = NotesSyncCodec.fromSyncEntities(reverse.mergedEntities)
+        assertTrue(forwardSnapshot.notes.isEmpty())
+        assertTrue(reverseSnapshot.notes.isEmpty())
+
+        // Applying a strictly newer edit after an older tombstone preserves the newer live note.
+        val clockRecreate = HybridLogicalClock("dev-a", nowMillis = { baseMillis + 300_000L })
+        val recreatedEntity = NotesSyncCodec.toSyncEntities(
+            NotesSyncSnapshot(notes = listOf(liveNote.copy(title = "Recreated", updatedAtMillis = baseMillis + 300_000L))),
+            clockRecreate
+        ).single()
+        val afterRecreate = SyncMergeEngine.mergeSnapshots(
+            local = listOf(tombstonedEntity),
+            remote = listOf(recreatedEntity),
+            nowMillis = baseMillis + 300_000L
+        )
+        assertFalse(afterRecreate.mergedEntities.single().deleted)
+        assertEquals(
+            "Recreated",
+            NotesSyncCodec.fromSyncEntities(afterRecreate.mergedEntities).notes.single().title
+        )
+    }
+
+    @Test
+    fun hlcStoreContractAdvancesMonotonicallyAcrossTicksAndReceives() {
+        val baseMillis = 1_770_000_000_000L
+        val store = FakeHlcStore()
+        val clock = HybridLogicalClock("notes-dev-a", nowMillis = { baseMillis })
+
+        val first = clock.tick()
+        store.save("notes", first)
+        val remoteFuture = HlcTimestamp(baseMillis + 50_000L, 7, "notes-dev-b")
+        val merged = clock.receive(remoteFuture)
+        store.save("notes", merged)
+
+        val loaded = store.load("notes")
+        assertNotNull(loaded)
+        assertTrue(merged > first)
+        assertTrue(merged > remoteFuture)
+        assertEquals(merged, loaded)
+        assertEquals(loaded, HlcTimestamp.parse(loaded!!.toString()))
+
+        val stale = HlcTimestamp(baseMillis, 0, "notes-dev-old")
+        store.save("notes", stale)
+        assertEquals(merged, store.load("notes"))
+    }
+
+    @Test
+    fun notesSyncControllerContainsNoHardcodedOAuthClientIdJargon() {
+        val source = readProjectSource(
+            "src/main/java/team/pharos/notes/sync/NotesSyncController.kt",
+            "app-notes/src/main/java/team/pharos/notes/sync/NotesSyncController.kt"
+        )
+        assertFalse(
+            "NotesSyncController must not expose hardcoded OAuth client ID jargon",
+            source.contains("OAuth client ID not configured", ignoreCase = true)
+        )
+        assertFalse(
+            "NotesSyncController must not surface raw OAuth client ID strings in UI state",
+            source.contains("OAUTH_MISSING_LABEL = \"OAuth client ID", ignoreCase = true)
+        )
+        val viewModelSource = readProjectSource(
+            "src/main/java/team/pharos/notes/ui/NotesViewModel.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesViewModel.kt"
+        )
+        assertFalse(
+            "NotesViewModel must not expose hardcoded OAuth client ID jargon",
+            viewModelSource.contains("OAuth client ID not configured", ignoreCase = true)
+        )
+    }
+
     private fun sampleSnapshot(): NotesSyncSnapshot {
         val notebooks = listOf(
             NotebookEntity(
@@ -423,5 +776,119 @@ class NotesSyncControllerTest {
         } catch (_: IllegalArgumentException) {
             // Expected
         }
+    }
+
+    private fun assertNoDevJargon(message: String) {
+        val forbidden = listOf(
+            "OAuth client ID",
+            "NullPointerException",
+            "IllegalStateException",
+            "IllegalArgumentException",
+            "stack trace"
+        )
+        for (token in forbidden) {
+            assertFalse(
+                "Error message must not contain dev jargon '$token': $message",
+                message.contains(token, ignoreCase = true)
+            )
+        }
+    }
+
+    private fun buildEncryptedSnapshot(
+        appId: String,
+        deviceId: String,
+        hlcTimestamp: String,
+        entities: List<SyncEntity>,
+        passphrase: String
+    ): ByteArray {
+        val unsigned = SyncSnapshot(
+            appId = appId,
+            schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,
+            deviceId = deviceId,
+            hlcTimestamp = hlcTimestamp,
+            entities = entities,
+            sha256 = ""
+        )
+        val unsignedBytes = unsigned.toJsonBytes()
+        val digestHex = SyncSnapshot.computeSha256Hex(unsignedBytes)
+        val signedPlain = unsigned.copy(sha256 = digestHex).toJsonBytes()
+        return PharosVaultStream.encryptBytes(signedPlain, passphrase.toCharArray())
+    }
+
+    private fun readProjectSource(vararg candidates: String): String {
+        val file = candidates.map(::File).firstOrNull { it.isFile }
+            ?: error("Source file not found in any candidate path: ${candidates.joinToString()}")
+        return file.readText(StandardCharsets.UTF_8)
+    }
+
+    private class FakeRemoteStorage(
+        var blob: ByteArray? = null,
+        var uploadResult: Boolean = true
+    ) : SyncRemoteStorage {
+        override suspend fun downloadLatest(remoteKey: String): ByteArray? = blob?.copyOf()
+
+        override suspend fun upload(remoteKey: String, encryptedBytes: ByteArray): Boolean {
+            if (!uploadResult) return false
+            blob = encryptedBytes.copyOf()
+            return true
+        }
+    }
+
+    private class FakeHlcStore : HlcStore {
+        private val stored = LinkedHashMap<String, HlcTimestamp>()
+        var saveCalls: Int = 0
+
+        override fun load(appId: String): HlcTimestamp? = stored[appId]
+
+        override fun save(appId: String, timestamp: HlcTimestamp) {
+            saveCalls++
+            val existing = stored[appId]
+            if (existing == null || timestamp > existing) {
+                stored[appId] = timestamp
+            }
+        }
+    }
+
+    /**
+     * Pure-JVM mirror of the PK-collision-safe `uid`-based upsert contract:
+     * existing rows keep their local PK, and unseen `uid`s always allocate a fresh PK
+     * instead of adopting a remote numeric `id` that could overwrite another local note.
+     */
+    private class UidKeyedNoteStore {
+        private val byId = LinkedHashMap<Long, NoteEntity>()
+        private val idByUid = LinkedHashMap<String, Long>()
+        private var nextId = 1L
+
+        fun upsertByUid(note: NoteEntity): Long {
+            val existingId = idByUid[note.uid]
+            val targetId = when {
+                existingId != null -> existingId
+                note.id > 0L && !byId.containsKey(note.id) -> {
+                    nextId = maxOf(nextId, note.id + 1L)
+                    note.id
+                }
+                else -> {
+                    while (byId.containsKey(nextId)) nextId++
+                    nextId++
+                }
+            }
+            val stored = note.copy(id = targetId, encryptedPayload = note.encryptedPayload?.copyOf())
+            byId[targetId] = stored
+            idByUid[stored.uid] = targetId
+            return targetId
+        }
+
+        fun applyMergedSnapshot(snapshot: NotesSyncSnapshot) {
+            for (note in snapshot.notes) {
+                val existing = idByUid[note.uid]?.let(byId::get)
+                if (existing != null && existing.updatedAtMillis > note.updatedAtMillis) {
+                    continue
+                }
+                val resolvedId = existing?.id ?: 0L
+                upsertByUid(note.copy(id = resolvedId))
+            }
+        }
+
+        fun allNotes(): List<NoteEntity> = byId.values.toList()
     }
 }

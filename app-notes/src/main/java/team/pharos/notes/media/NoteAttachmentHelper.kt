@@ -14,12 +14,16 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
 
 /**
  * Metadata returned after safely storing a note attachment inside app-private storage.
@@ -40,26 +44,57 @@ data class SavedAttachmentFile(
 object NoteAttachmentHelper {
     const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
     const val MAX_DIMENSION_PX = 2048
+    const val DEFAULT_ORPHAN_GRACE_PERIOD_MS = 10L * 60L * 1000L
+    const val DEFAULT_SHARED_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
     private const val ATTACHMENTS_ROOT_DIR = "attachments"
     private const val IMAGES_SUBDIR = "images"
     private const val SKETCHES_SUBDIR = "sketches"
+    private const val SHARED_CACHE_DIR = "shared"
     private const val JPEG_QUALITY = 88
     private const val MAX_RAW_DIMENSION_PX = 32_768
+    private const val MAX_RAW_PIXELS = 64L * 1024L * 1024L
     private const val READ_BUFFER_BYTES = 16 * 1024
     private const val MIME_JPEG = "image/jpeg"
     private const val MIME_PNG = "image/png"
+    private const val MIME_OCTET_STREAM = "application/octet-stream"
     private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
+
+    private val ALLOWED_SOURCE_IMAGE_MIMES = setOf(
+        MIME_JPEG,
+        "image/jpg",
+        MIME_PNG,
+        "image/webp",
+        "image/heic",
+        "image/heif",
+        "image/bmp",
+        "image/gif",
+        MIME_OCTET_STREAM,
+    )
+
+    private val ALLOWED_DECODED_IMAGE_MIMES = setOf(
+        MIME_JPEG,
+        MIME_PNG,
+        "image/webp",
+        "image/heic",
+        "image/heif",
+        "image/bmp",
+        "image/gif",
+    )
 
     /**
      * Resolves [relativePath] strictly within `filesDir/attachments/`.
      * Returns `null` for traversal segments, absolute paths, null bytes, backslashes,
-     * symlinks escaping the root directory, or any canonicalization failure.
+     * symlinks within the attachment directory, symlinks escaping the root directory,
+     * or any canonicalization failure.
      */
     fun resolveContainedFile(context: Context, relativePath: String): File? {
         if (!isSafeRelativePath(relativePath)) return null
-        return runCatching {
+        return runCatchingCancellable {
             val rootCanonical = attachmentsRoot(context).canonicalFile
+            if (hasSymlinkSegmentInside(rootCanonical, relativePath)) {
+                return@runCatchingCancellable null
+            }
             val rootPrefix = rootCanonical.path.let { path ->
                 if (path.endsWith(File.separator)) path else path + File.separator
             }
@@ -79,7 +114,7 @@ object NoteAttachmentHelper {
     fun getShareableUri(context: Context, relativePath: String): Uri? {
         val file = resolveContainedFile(context, relativePath) ?: return null
         if (!file.isFile) return null
-        return runCatching {
+        return runCatchingCancellable {
             FileProvider.getUriForFile(
                 context,
                 "${context.packageName}$FILE_PROVIDER_SUFFIX",
@@ -89,9 +124,10 @@ object NoteAttachmentHelper {
     }
 
     /**
-     * Decodes a user-selected photo URI with bounded memory usage, normalizes EXIF
-     * orientation, scales down to fit [MAX_DIMENSION_PX], and re-encodes as JPEG (88)
-     * so all EXIF/GPS/camera metadata is stripped. Never copies raw source bytes.
+     * Decodes a user-selected photo URI with bounded memory usage, validates MIME type
+     * and pixel bounds, normalizes EXIF orientation, scales down to fit [MAX_DIMENSION_PX],
+     * and re-encodes as JPEG (88) so all EXIF/GPS/camera metadata is stripped. Never copies
+     * raw source bytes.
      */
     suspend fun copyPhotoStrippingExif(
         context: Context,
@@ -103,60 +139,77 @@ object NoteAttachmentHelper {
         var scaled: Bitmap? = null
         var flattened: Bitmap? = null
         try {
-            val scheme = sourceUri.scheme
-            require(
-                scheme == ContentResolver.SCHEME_CONTENT ||
-                    scheme == ContentResolver.SCHEME_ANDROID_RESOURCE
-            ) { "Unsupported image URI scheme" }
+            runCatchingCancellable {
+                val scheme = sourceUri.scheme
+                require(
+                    scheme == ContentResolver.SCHEME_CONTENT ||
+                        scheme == ContentResolver.SCHEME_ANDROID_RESOURCE
+                ) { "Unsupported image URI scheme" }
 
-            val rawBytes = readBoundedBytes(appContext.contentResolver, sourceUri, MAX_IMAGE_BYTES)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            val srcWidth = bounds.outWidth
-            val srcHeight = bounds.outHeight
-            require(srcWidth > 0 && srcHeight > 0) { "Source URI is not a valid image" }
-            require(srcWidth <= MAX_RAW_DIMENSION_PX && srcHeight <= MAX_RAW_DIMENSION_PX) {
-                "Image dimensions exceed safe decoding limits"
-            }
+                val resolver = appContext.contentResolver
+                val declaredMime = normalizeMimeType(resolver.getType(sourceUri))
+                require(declaredMime == null || declaredMime in ALLOWED_SOURCE_IMAGE_MIMES) {
+                    "Unsupported attachment MIME type"
+                }
 
-            val sampleSize = computeInSampleSize(srcWidth, srcHeight, MAX_DIMENSION_PX)
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
-                ?: throw IllegalArgumentException("Could not decode image")
+                val rawBytes = readBoundedBytes(resolver, sourceUri, MAX_IMAGE_BYTES)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                val srcWidth = bounds.outWidth
+                val srcHeight = bounds.outHeight
+                require(srcWidth > 0 && srcHeight > 0) { "Source URI is not a valid image" }
+                require(srcWidth <= MAX_RAW_DIMENSION_PX && srcHeight <= MAX_RAW_DIMENSION_PX) {
+                    "Image dimensions exceed safe decoding limits"
+                }
+                require(srcWidth.toLong() * srcHeight.toLong() <= MAX_RAW_PIXELS) {
+                    "Image pixel count exceeds safe decoding limits"
+                }
+                val decodedMime = normalizeMimeType(bounds.outMimeType)
+                require(decodedMime != null && decodedMime in ALLOWED_DECODED_IMAGE_MIMES) {
+                    "Unsupported image format"
+                }
 
-            val orientation = readExifOrientation(rawBytes)
-            oriented = applyExifOrientation(decoded, orientation)
+                val sampleSize = computeInSampleSize(srcWidth, srcHeight, MAX_DIMENSION_PX)
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decodedBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+                    ?: throw IllegalArgumentException("Could not decode image")
+                decoded = decodedBitmap
 
-            scaled = scaleDownIfNeeded(oriented, MAX_DIMENSION_PX)
-            flattened = flattenAlphaToWhite(scaled)
+                val orientation = readExifOrientation(rawBytes)
+                val orientedBitmap = applyExifOrientation(decodedBitmap, orientation)
+                oriented = orientedBitmap
 
-            val relativePath = "$IMAGES_SUBDIR/${UUID.randomUUID()}.jpg"
-            val savedFile = writeBitmapAtomically(
-                context = appContext,
-                relativePath = relativePath,
-                bitmap = flattened,
-                format = Bitmap.CompressFormat.JPEG,
-                quality = JPEG_QUALITY,
-            )
-            Result.success(
+                val scaledBitmap = scaleDownIfNeeded(orientedBitmap, MAX_DIMENSION_PX)
+                scaled = scaledBitmap
+                val flattenedBitmap = flattenAlphaToWhite(scaledBitmap)
+                flattened = flattenedBitmap
+
+                val relativePath = "$IMAGES_SUBDIR/${UUID.randomUUID()}.jpg"
+                val savedFile = writeBitmapAtomically(
+                    context = appContext,
+                    relativePath = relativePath,
+                    bitmap = flattenedBitmap,
+                    format = Bitmap.CompressFormat.JPEG,
+                    quality = JPEG_QUALITY,
+                )
                 SavedAttachmentFile(
                     relativePath = relativePath,
                     mimeType = MIME_JPEG,
                     sizeBytes = savedFile.length(),
                 )
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
+            }
         } finally {
-            if (flattened != null && flattened !== scaled) flattened.recycle()
-            if (scaled != null && scaled !== oriented) scaled.recycle()
-            if (oriented != null && oriented !== decoded) oriented.recycle()
-            decoded?.recycle()
+            val f = flattened
+            val s = scaled
+            val o = oriented
+            val d = decoded
+            if (f != null && f !== s) f.recycle()
+            if (s != null && s !== o) s.recycle()
+            if (o != null && o !== d) o.recycle()
+            d?.recycle()
         }
     }
 
@@ -171,48 +224,212 @@ object NoteAttachmentHelper {
         val appContext = context.applicationContext ?: context
         var bounded: Bitmap? = null
         try {
-            require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
-                "Invalid sketch bitmap"
-            }
-            bounded = scaleDownIfNeeded(bitmap, MAX_DIMENSION_PX)
+            runCatchingCancellable {
+                require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+                    "Invalid sketch bitmap"
+                }
+                val boundedBitmap = scaleDownIfNeeded(bitmap, MAX_DIMENSION_PX)
+                bounded = boundedBitmap
 
-            val relativePath = "$SKETCHES_SUBDIR/${UUID.randomUUID()}.png"
-            val savedFile = writeBitmapAtomically(
-                context = appContext,
-                relativePath = relativePath,
-                bitmap = bounded,
-                format = Bitmap.CompressFormat.PNG,
-                quality = 100,
-            )
-            Result.success(
+                val relativePath = "$SKETCHES_SUBDIR/${UUID.randomUUID()}.png"
+                val savedFile = writeBitmapAtomically(
+                    context = appContext,
+                    relativePath = relativePath,
+                    bitmap = boundedBitmap,
+                    format = Bitmap.CompressFormat.PNG,
+                    quality = 100,
+                )
                 SavedAttachmentFile(
                     relativePath = relativePath,
                     mimeType = MIME_PNG,
                     sizeBytes = savedFile.length(),
                 )
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
+            }
         } finally {
-            if (bounded != null && bounded !== bitmap) bounded.recycle()
+            val b = bounded
+            if (b != null && b !== bitmap) b.recycle()
         }
     }
 
     /**
      * Deletes a contained attachment file. Returns `false` if the path escapes containment,
-     * does not refer to a regular file, or deletion fails.
+     * is a symlink, does not refer to a regular file, or deletion fails.
      */
     fun deleteAttachmentFile(context: Context, relativePath: String): Boolean {
         val file = resolveContainedFile(context, relativePath) ?: return false
-        return runCatching {
+        return runCatchingCancellable {
             file.isFile && file.delete()
         }.getOrDefault(false)
     }
 
+    /**
+     * Deletes unreferenced attachment and voice memo files under `filesDir/attachments/`
+     * that are older than [gracePeriodMs]. Entries in [referencedPaths] may be relative
+     * paths (with or without a leading `attachments/` prefix) or bare filenames.
+     *
+     * Never throws if the managed directory does not exist, enforces canonical containment,
+     * skips symlinks, and ignores individual delete failures. Returns the number of
+     * deleted files.
+     */
+    fun cleanupOrphanFiles(
+        context: Context,
+        referencedPaths: Set<String>,
+        gracePeriodMs: Long = DEFAULT_ORPHAN_GRACE_PERIOD_MS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int = cleanupOrphanFilesInRoot(
+        rootDir = attachmentsRoot(context),
+        referencedPaths = referencedPaths,
+        gracePeriodMs = gracePeriodMs,
+        nowMillis = nowMillis,
+    )
+
+    /**
+     * Deletes stale exported/preview files under `cacheDir/shared/` via [SafFileHelper.cleanupSharedCache].
+     * Never throws if the cache directory does not exist. Returns the number of deleted entries.
+     */
+    fun cleanupSharedCache(
+        context: Context,
+        maxAgeMs: Long = DEFAULT_SHARED_CACHE_MAX_AGE_MS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int {
+        val sharedDir = File(context.cacheDir, SHARED_CACHE_DIR)
+        return runCatchingCancellable {
+            SafFileHelper.cleanupSharedCache(
+                cacheDir = sharedDir,
+                maxAgeMs = maxAgeMs,
+                nowMillis = nowMillis,
+            )
+        }.getOrDefault(0)
+    }
+
+    internal fun cleanupOrphanFilesInRoot(
+        rootDir: File,
+        referencedPaths: Set<String>,
+        gracePeriodMs: Long = DEFAULT_ORPHAN_GRACE_PERIOD_MS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Int {
+        require(gracePeriodMs >= 0L) { "gracePeriodMs must be non-negative, was $gracePeriodMs" }
+        if (!rootDir.exists() || !rootDir.isDirectory) return 0
+
+        val rootCanonical = try {
+            rootDir.canonicalFile
+        } catch (_: IOException) {
+            return 0
+        } catch (_: SecurityException) {
+            return 0
+        }
+        val rootPrefix = rootCanonical.path.let { path ->
+            if (path.endsWith(File.separator)) path else path + File.separator
+        }
+
+        val normalizedRelPaths = HashSet<String>(referencedPaths.size)
+        val referencedBareNames = HashSet<String>()
+        for (raw in referencedPaths) {
+            val trimmed = raw.trim().replace('\\', '/').trimStart('/')
+            if (trimmed.isEmpty()) continue
+            val withoutRootPrefix = trimmed.removePrefix("$ATTACHMENTS_ROOT_DIR/")
+            if (withoutRootPrefix.contains('/')) {
+                normalizedRelPaths.add(withoutRootPrefix)
+            } else {
+                referencedBareNames.add(withoutRootPrefix)
+            }
+        }
+
+        return deleteOrphansRecursively(
+            dir = rootCanonical,
+            relativeDir = "",
+            rootPrefix = rootPrefix,
+            normalizedRelPaths = normalizedRelPaths,
+            referencedBareNames = referencedBareNames,
+            gracePeriodMs = gracePeriodMs,
+            nowMillis = nowMillis,
+        )
+    }
+
+    private fun deleteOrphansRecursively(
+        dir: File,
+        relativeDir: String,
+        rootPrefix: String,
+        normalizedRelPaths: Set<String>,
+        referencedBareNames: Set<String>,
+        gracePeriodMs: Long,
+        nowMillis: Long,
+    ): Int {
+        val children = try {
+            dir.listFiles()
+        } catch (_: SecurityException) {
+            null
+        } ?: return 0
+
+        var deleted = 0
+        for (child in children) {
+            if (isSymbolicLinkSafely(child)) continue
+            val canonicalChild = try {
+                child.canonicalFile
+            } catch (_: IOException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+            if (!canonicalChild.path.startsWith(rootPrefix)) continue
+
+            val relPath = if (relativeDir.isEmpty()) child.name else "$relativeDir/${child.name}"
+            if (canonicalChild.isDirectory) {
+                deleted += deleteOrphansRecursively(
+                    dir = canonicalChild,
+                    relativeDir = relPath,
+                    rootPrefix = rootPrefix,
+                    normalizedRelPaths = normalizedRelPaths,
+                    referencedBareNames = referencedBareNames,
+                    gracePeriodMs = gracePeriodMs,
+                    nowMillis = nowMillis,
+                )
+            } else if (canonicalChild.isFile) {
+                val isReferenced = relPath in normalizedRelPaths || child.name in referencedBareNames
+                if (!isReferenced && isOlderThanGrace(canonicalChild.lastModified(), gracePeriodMs, nowMillis)) {
+                    val deletedOk = try {
+                        canonicalChild.delete()
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    if (deletedOk) {
+                        deleted++
+                    }
+                }
+            }
+        }
+        return deleted
+    }
+
+    private fun isOlderThanGrace(lastModified: Long, gracePeriodMs: Long, nowMillis: Long): Boolean {
+        if (lastModified <= 0L || lastModified > nowMillis) return false
+        return (nowMillis - lastModified) >= gracePeriodMs
+    }
+
     private fun attachmentsRoot(context: Context): File =
         File(context.filesDir, ATTACHMENTS_ROOT_DIR)
+
+    private fun hasSymlinkSegmentInside(rootCanonical: File, relativePath: String): Boolean {
+        var current = rootCanonical
+        for (segment in relativePath.split('/')) {
+            current = File(current, segment)
+            if (isSymbolicLinkSafely(current)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isSymbolicLinkSafely(file: File): Boolean = try {
+        Files.isSymbolicLink(file.toPath())
+    } catch (_: SecurityException) {
+        true
+    }
+
+    private fun normalizeMimeType(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return raw.substringBefore(';').trim().lowercase(Locale.ROOT).ifEmpty { null }
+    }
 
     private fun isSafeRelativePath(relativePath: String): Boolean {
         if (relativePath.isBlank()) return false
@@ -232,19 +449,9 @@ object NoteAttachmentHelper {
         val input = resolver.openInputStream(uri)
             ?: throw IllegalArgumentException("Could not open image stream")
         input.use { stream ->
-            val buffer = ByteArray(READ_BUFFER_BYTES)
             val output = ByteArrayOutputStream(READ_BUFFER_BYTES)
-            var total = 0
-            while (true) {
-                val read = stream.read(buffer)
-                if (read <= 0) break
-                total += read
-                if (total > maxBytes) {
-                    throw IllegalArgumentException("Image exceeds maximum allowed size")
-                }
-                output.write(buffer, 0, read)
-            }
-            if (total == 0) {
+            val total = SafFileHelper.copyWithLimit(stream, output, maxBytes.toLong())
+            if (total == 0L) {
                 throw IllegalArgumentException("Image stream is empty")
             }
             return output.toByteArray()

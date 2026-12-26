@@ -1,6 +1,7 @@
 package team.pharos.notes.ui
 
 import android.content.Intent
+import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -99,10 +100,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -128,6 +134,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -140,7 +148,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import java.util.UUID
+import team.pharos.common.IdempotentActionGuard
 import team.pharos.design.PharosAppAccent
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -161,7 +171,7 @@ import team.pharos.notes.media.VoiceMemoPlayer
 
 private val HairlineWidth = 0.5.dp
 private val TopBarHeight = 60.dp
-private val ToolbarHeight = 46.dp
+private val ToolbarHeight = 48.dp
 private val FooterHeight = 36.dp
 private val IndentStepDp = 22.dp
 private val MaxIndentLevel = 6
@@ -172,6 +182,9 @@ private val BodyEditorialLineHeight = 25.sp
 private val LightWashAlpha = 0.055f
 private val DarkWashAlpha = 0.11f
 private const val MAX_UNDO_HISTORY = 50
+private const val MAX_SAVEABLE_TEXT_CHARS = 120_000
+private const val SAVE_DEBOUNCE_MS = 450L
+private const val PIN_DEBOUNCE_MS = 350L
 private const val ATTACHMENT_VOICE_PREFIX = "attachments/"
 
 private data class NoteTintOption(
@@ -235,21 +248,122 @@ fun NoteEditorScreen(
     onError: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val noteKey = remember(initialNote?.id, initialNote?.uid) {
-        "${initialNote?.id ?: 0L}:${initialNote?.uid.orEmpty()}"
+    val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
+    val explicitId = initialNote?.id?.takeIf { it > 0L } ?: 0L
+    val fallbackDraftUid = rememberSaveable(explicitUid, explicitId) {
+        explicitUid ?: "${UUID.randomUUID()}@pharos.local"
     }
+    val sessionKey = explicitUid ?: fallbackDraftUid
+    val draftUid = sessionKey
+
+    var persistedNoteId by rememberSaveable(sessionKey) {
+        mutableLongStateOf(explicitId)
+    }
+    LaunchedEffect(explicitId) {
+        if (explicitId > 0L && persistedNoteId != explicitId) {
+            persistedNoteId = explicitId
+        }
+    }
+
+    val isLocked = initialNote?.isLocked == true || initialNote?.hasEncryptedPayload == true
+    val isArchived = initialNote?.isArchived == true
+    val currentIsLocked = rememberUpdatedState(isLocked)
+    val currentInitialPlaintext = rememberUpdatedState(initialPlaintext)
+
     val defaultNotebookId = remember(notebooks, initialNote?.notebookId) {
         initialNote?.notebookId?.takeIf { id -> notebooks.any { it.id == id } }
             ?: notebooks.firstOrNull { it.isDefault }?.id
             ?: notebooks.firstOrNull()?.id
             ?: 0L
     }
-    val draftUid = remember(noteKey) {
-        initialNote?.uid?.takeIf { it.isNotBlank() } ?: "${UUID.randomUUID()}@pharos.local"
+
+    val initialNotebookId = initialNote?.notebookId?.takeIf { id -> notebooks.any { it.id == id } }
+        ?: defaultNotebookId
+    val initialTags = if (isLocked) emptyList() else initialNote?.tags.orEmpty()
+
+    val bodyFieldSaver = remember(sessionKey) {
+        Saver<TextFieldValue, List<Any>>(
+            save = { value ->
+                if (currentIsLocked.value) {
+                    // Keep decrypted locked-note text out of Android's saved-state Bundle.
+                    null
+                } else {
+                    val start = value.selection.start.coerceIn(0, value.text.length)
+                    val end = value.selection.end.coerceIn(0, value.text.length)
+                    when {
+                        value.text == currentInitialPlaintext.value -> listOf(true, start, end)
+                        value.text.length <= MAX_SAVEABLE_TEXT_CHARS -> listOf(false, value.text, start, end)
+                        else -> null
+                    }
+                }
+            },
+            restore = { saved ->
+                val matchesInitial = saved.getOrNull(0) as? Boolean ?: return@Saver null
+                if (matchesInitial) {
+                    val fallback = currentInitialPlaintext.value
+                    val start = ((saved.getOrNull(1) as? Int) ?: fallback.length).coerceIn(0, fallback.length)
+                    val end = ((saved.getOrNull(2) as? Int) ?: start).coerceIn(0, fallback.length)
+                    TextFieldValue(text = fallback, selection = TextRange(start, end))
+                } else {
+                    val text = saved.getOrNull(1) as? String ?: return@Saver null
+                    val start = ((saved.getOrNull(2) as? Int) ?: text.length).coerceIn(0, text.length)
+                    val end = ((saved.getOrNull(3) as? Int) ?: start).coerceIn(0, text.length)
+                    TextFieldValue(text = text, selection = TextRange(start, end))
+                }
+            },
+        )
     }
 
-    var title by remember(noteKey) { mutableStateOf(initialNote?.title.orEmpty()) }
-    var bodyField by remember(noteKey) {
+    val tagsSaver = remember(sessionKey) {
+        Saver<List<String>, ArrayList<String>>(
+            save = { value ->
+                if (currentIsLocked.value) null else ArrayList(value)
+            },
+            restore = { saved -> saved.toList() },
+        )
+    }
+
+    val snapshotSaver = remember(sessionKey) {
+        listSaver<SavedEditorSnapshot, Any?>(
+            save = { snapshot ->
+                if (currentIsLocked.value) {
+                    emptyList()
+                } else {
+                    val savedBody: String? = when {
+                        snapshot.body == currentInitialPlaintext.value -> null
+                        snapshot.body.length <= MAX_SAVEABLE_TEXT_CHARS -> snapshot.body
+                        else -> null
+                    }
+                    listOf(
+                        snapshot.title,
+                        savedBody,
+                        snapshot.notebookId,
+                        ArrayList(snapshot.tags),
+                        snapshot.colorArgb,
+                        snapshot.isPinned,
+                    )
+                }
+            },
+            restore = { list ->
+                if (list.size < 6) {
+                    null
+                } else {
+                    @Suppress("UNCHECKED_CAST")
+                    SavedEditorSnapshot(
+                        title = list[0] as? String ?: "",
+                        body = (list[1] as? String) ?: currentInitialPlaintext.value,
+                        notebookId = list[2] as? Long ?: 0L,
+                        tags = (list[3] as? List<String>).orEmpty(),
+                        colorArgb = list[4] as? Int ?: 0,
+                        isPinned = list[5] as? Boolean ?: false,
+                    )
+                }
+            },
+        )
+    }
+
+    var title by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.title.orEmpty()) }
+    var bodyField by rememberSaveable(sessionKey, stateSaver = bodyFieldSaver) {
         mutableStateOf(
             TextFieldValue(
                 text = initialPlaintext,
@@ -257,52 +371,98 @@ fun NoteEditorScreen(
             )
         )
     }
-    var selectedNotebookId by remember(noteKey, defaultNotebookId) {
-        mutableStateOf(
-            initialNote?.notebookId?.takeIf { id -> notebooks.any { it.id == id } }
-                ?: defaultNotebookId
-        )
+    var selectedNotebookId by rememberSaveable(sessionKey) {
+        mutableLongStateOf(initialNotebookId)
     }
-    var tags by remember(noteKey) { mutableStateOf(initialNote?.tags.orEmpty()) }
-    var colorArgb by remember(noteKey) { mutableIntStateOf(initialNote?.colorArgb ?: 0) }
-    var isPinned by remember(noteKey) { mutableStateOf(initialNote?.isPinned ?: false) }
-    var isPreviewMode by rememberSaveable(noteKey) { mutableStateOf(false) }
+    var tags by rememberSaveable(sessionKey, stateSaver = tagsSaver) { mutableStateOf(initialTags) }
+    var colorArgb by rememberSaveable(sessionKey) { mutableIntStateOf(initialNote?.colorArgb ?: 0) }
+    var isPinned by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.isPinned ?: false) }
+    var isPreviewMode by rememberSaveable(sessionKey) { mutableStateOf(false) }
 
-    var savedSnapshot by remember(noteKey) {
+    var savedSnapshot by rememberSaveable(sessionKey, stateSaver = snapshotSaver) {
         mutableStateOf(
             SavedEditorSnapshot(
                 title = initialNote?.title.orEmpty(),
                 body = initialPlaintext,
-                notebookId = initialNote?.notebookId?.takeIf { id -> notebooks.any { it.id == id } }
-                    ?: defaultNotebookId,
-                tags = initialNote?.tags.orEmpty(),
+                notebookId = initialNotebookId,
+                tags = initialTags,
                 colorArgb = initialNote?.colorArgb ?: 0,
                 isPinned = initialNote?.isPinned ?: false,
             )
         )
     }
 
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showTrashDialog by remember { mutableStateOf(false) }
-    var showNotebookDialog by remember { mutableStateOf(false) }
-    var showColorDialog by remember { mutableStateOf(false) }
-    var showAddTagDialog by remember { mutableStateOf(false) }
-    var showLinkDialog by remember { mutableStateOf(false) }
-    var showTableSheet by remember { mutableStateOf(false) }
-    var showSketchSheet by remember { mutableStateOf(false) }
-    var showVoiceSheet by remember { mutableStateOf(false) }
-    var showRevisionsSheet by remember { mutableStateOf(false) }
-    var pendingDeleteAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
-    var lockDialogMode by remember { mutableStateOf<LockDialogMode?>(null) }
+    LaunchedEffect(defaultNotebookId, notebooks) {
+        if (selectedNotebookId <= 0L && defaultNotebookId > 0L) {
+            selectedNotebookId = defaultNotebookId
+            if (savedSnapshot.notebookId <= 0L) {
+                savedSnapshot = savedSnapshot.copy(notebookId = defaultNotebookId)
+            }
+        } else if (
+            selectedNotebookId > 0L &&
+            notebooks.isNotEmpty() &&
+            notebooks.none { it.id == selectedNotebookId }
+        ) {
+            selectedNotebookId = defaultNotebookId
+        }
+    }
 
-    var undoStack by remember(noteKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
-    var redoStack by remember(noteKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+    // Keep local pin state synchronized with the authoritative DB row when observed in allNotes.
+    val authoritativeNote = remember(allNotes, persistedNoteId) {
+        if (persistedNoteId > 0L) allNotes.firstOrNull { it.id == persistedNoteId } else null
+    }
+    LaunchedEffect(authoritativeNote?.id, authoritativeNote?.isPinned) {
+        val dbPinned = authoritativeNote?.isPinned ?: return@LaunchedEffect
+        if (isPinned != dbPinned) {
+            isPinned = dbPinned
+        }
+        if (savedSnapshot.isPinned != dbPinned) {
+            savedSnapshot = savedSnapshot.copy(isPinned = dbPinned)
+        }
+    }
+
+    // Ensure sensitive decrypted tags are never surfaced while a note is locked.
+    LaunchedEffect(isLocked) {
+        if (isLocked && tags.isNotEmpty()) {
+            tags = emptyList()
+            savedSnapshot = savedSnapshot.copy(tags = emptyList())
+        }
+    }
+
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showTrashDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showNotebookDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showColorDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showAddTagDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showLinkDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showTableSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showSketchSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showVoiceSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showRevisionsSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var pendingDeleteAttachmentId by rememberSaveable(sessionKey) { mutableStateOf<Long?>(null) }
+    var lockDialogModeName by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
+    val lockDialogMode = lockDialogModeName?.let { name ->
+        LockDialogMode.entries.firstOrNull { it.name == name }
+    }
+    val pendingDeleteAttachment = remember(attachments, pendingDeleteAttachmentId) {
+        val targetId = pendingDeleteAttachmentId ?: return@remember null
+        attachments.firstOrNull { it.id == targetId }
+    }
+
+    var undoStack by remember(sessionKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+    var redoStack by remember(sessionKey) { mutableStateOf<List<TextFieldValue>>(emptyList()) }
+
+    val saveActionGuard = remember(sessionKey) { IdempotentActionGuard() }
+    val pinActionGuard = remember(sessionKey) { IdempotentActionGuard() }
+    var lastManualSaveElapsedMs by remember(sessionKey) { mutableLongStateOf(0L) }
+    var lastPinToggleElapsedMs by remember(sessionKey) { mutableLongStateOf(0L) }
 
     val context = LocalContext.current
+    val haptics = rememberPharosHaptics()
     val voicePlayer = remember { VoiceMemoPlayer() }
-    var playingAttachmentId by remember(noteKey) { mutableStateOf<Long?>(null) }
+    var playingAttachmentId by remember(sessionKey) { mutableStateOf<Long?>(null) }
 
-    DisposableEffect(noteKey) {
+    DisposableEffect(sessionKey) {
         onDispose {
             playingAttachmentId = null
             voicePlayer.release()
@@ -314,61 +474,119 @@ fun NoteEditorScreen(
     val shareAttachmentTitle = stringResource(R.string.notes_editor_attachment_share)
 
     val bodyText = bodyField.text
-    val isDirty = remember(title, bodyText, selectedNotebookId, tags, colorArgb, isPinned, savedSnapshot) {
+    val visibleTags = if (isLocked) emptyList() else tags
+    val isDirty = remember(title, bodyText, selectedNotebookId, visibleTags, colorArgb, isPinned, savedSnapshot) {
         title != savedSnapshot.title ||
             bodyText != savedSnapshot.body ||
             selectedNotebookId != savedSnapshot.notebookId ||
-            tags != savedSnapshot.tags ||
+            visibleTags != savedSnapshot.tags ||
             colorArgb != savedSnapshot.colorArgb ||
             isPinned != savedSnapshot.isPinned
     }
     val hasNoteContent = title.isNotBlank() || bodyText.isNotBlank()
-    val hasExistingNote = initialNote != null && initialNote.id > 0L
-    val isLocked = initialNote?.isLocked == true
-    val isArchived = initialNote?.isArchived == true
+    val hasExistingNote = persistedNoteId > 0L
 
     fun buildCurrentNote(
         pinnedOverride: Boolean = isPinned,
         archivedOverride: Boolean = isArchived,
+        trashedOverride: Boolean = initialNote?.isTrashed ?: false,
+        trashedAtMillisOverride: Long? = initialNote?.trashedAtMillis,
     ): NoteItem {
         val now = System.currentTimeMillis()
         val resolvedNotebookId = if (selectedNotebookId > 0L) selectedNotebookId else defaultNotebookId
         return NoteItem(
-            id = initialNote?.id ?: 0L,
+            id = persistedNoteId,
             uid = draftUid,
             notebookId = resolvedNotebookId,
             title = title.trim(),
             contentMarkdown = if (isLocked) "" else bodyText,
-            tags = tags,
+            tags = if (isLocked) emptyList() else tags,
             colorArgb = colorArgb,
             isPinned = pinnedOverride,
             isArchived = archivedOverride,
-            isTrashed = initialNote?.isTrashed ?: false,
+            isTrashed = trashedOverride,
             isLocked = isLocked,
             hasEncryptedPayload = initialNote?.hasEncryptedPayload ?: false,
             createdAtMillis = initialNote?.createdAtMillis?.takeIf { it > 0L } ?: now,
             updatedAtMillis = now,
-            trashedAtMillis = initialNote?.trashedAtMillis,
+            trashedAtMillis = trashedAtMillisOverride,
         )
     }
 
-    fun persistNote(createRevision: Boolean) {
-        val snapshotNote = buildCurrentNote()
+    fun persistNote(
+        createRevision: Boolean,
+        archivedOverride: Boolean = isArchived,
+        trashedOverride: Boolean = initialNote?.isTrashed ?: false,
+        trashedAtMillisOverride: Long? = initialNote?.trashedAtMillis,
+    ): Boolean {
+        // Never write plaintext for a locked note without an existing persisted row bound to an active session.
+        if (isLocked && !hasExistingNote) return false
+        val snapshotNote = buildCurrentNote(
+            archivedOverride = archivedOverride,
+            trashedOverride = trashedOverride,
+            trashedAtMillisOverride = trashedAtMillisOverride,
+        )
         onSave(snapshotNote, bodyText, createRevision)
         savedSnapshot = SavedEditorSnapshot(
             title = title,
             body = bodyText,
             notebookId = selectedNotebookId,
-            tags = tags,
+            tags = if (isLocked) emptyList() else tags,
             colorArgb = colorArgb,
             isPinned = isPinned,
         )
+        return true
+    }
+
+    fun saveDirtyBeforeLeave(
+        createRevision: Boolean = false,
+        archivedOverride: Boolean = isArchived,
+        trashedOverride: Boolean = initialNote?.isTrashed ?: false,
+        trashedAtMillisOverride: Long? = initialNote?.trashedAtMillis,
+    ) {
+        if (isDirty && hasNoteContent && (!isLocked || hasExistingNote)) {
+            persistNote(
+                createRevision = createRevision,
+                archivedOverride = archivedOverride,
+                trashedOverride = trashedOverride,
+                trashedAtMillisOverride = trashedAtMillisOverride,
+            )
+        }
+    }
+
+    fun handleManualSave() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastManualSaveElapsedMs < SAVE_DEBOUNCE_MS) return
+        saveActionGuard.runOrSkip {
+            lastManualSaveElapsedMs = now
+            val saved = persistNote(createRevision = true)
+            if (saved) {
+                haptics.confirm()
+            } else {
+                haptics.warning()
+            }
+        }
+    }
+
+    fun handleTogglePin() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPinToggleElapsedMs < PIN_DEBOUNCE_MS) return
+        pinActionGuard.runOrSkip {
+            lastPinToggleElapsedMs = now
+            haptics.tick()
+            val previousPinned = isPinned
+            val nextPinned = !previousPinned
+            isPinned = nextPinned
+            if (hasExistingNote) {
+                // Pass un-flipped state: NotesViewModel.togglePin flips the authoritative DB value.
+                onTogglePin(buildCurrentNote(pinnedOverride = previousPinned))
+                savedSnapshot = savedSnapshot.copy(isPinned = nextPinned)
+            }
+        }
     }
 
     fun handleBack() {
-        if (isDirty && hasNoteContent) {
-            persistNote(createRevision = false)
-        }
+        saveDirtyBeforeLeave(createRevision = false)
         onDismiss()
     }
 
@@ -407,6 +625,7 @@ fun NoteEditorScreen(
 
     fun performUndo() {
         val previous = undoStack.lastOrNull() ?: return
+        haptics.tick()
         undoStack = undoStack.dropLast(1)
         redoStack = (redoStack + bodyField).takeLast(MAX_UNDO_HISTORY)
         bodyField = previous
@@ -414,6 +633,7 @@ fun NoteEditorScreen(
 
     fun performRedo() {
         val next = redoStack.lastOrNull() ?: return
+        haptics.tick()
         redoStack = redoStack.dropLast(1)
         undoStack = (undoStack + bodyField).takeLast(MAX_UNDO_HISTORY)
         bodyField = next
@@ -423,6 +643,7 @@ fun NoteEditorScreen(
         if (hasExistingNote) {
             action()
         } else {
+            haptics.warning()
             onError(saveFirstHint)
         }
     }
@@ -494,6 +715,7 @@ fun NoteEditorScreen(
         val normalizedPath = attachment.relativePath.trim().removePrefix(ATTACHMENT_VOICE_PREFIX)
         if (attachment.kind == AttachmentKind.VOICE) {
             if (playingAttachmentId == attachment.id) {
+                haptics.tick()
                 voicePlayer.stop()
                 playingAttachmentId = null
             } else {
@@ -504,8 +726,10 @@ fun NoteEditorScreen(
                     }
                 }
                 if (started) {
+                    haptics.tick()
                     playingAttachmentId = attachment.id
                 } else {
+                    haptics.warning()
                     playingAttachmentId = null
                     onError(attachmentOpenError)
                 }
@@ -540,8 +764,9 @@ fun NoteEditorScreen(
 
     fun handleLinkToolbarClick() {
         val hasSelection = !bodyField.selection.collapsed
+        val excludedId = if (hasExistingNote) persistedNoteId else -1L
         val linkCandidates = allNotes.filter { note ->
-            !note.isTrashed && note.title.isNotBlank() && note.id != (initialNote?.id ?: -1L)
+            !note.isTrashed && note.title.isNotBlank() && note.id != excludedId
         }
         if (hasSelection || linkCandidates.isEmpty()) {
             applyWrap("[[", "]]")
@@ -568,25 +793,24 @@ fun NoteEditorScreen(
                 isLocked = isLocked,
                 isArchived = isArchived,
                 hasExistingNote = hasExistingNote,
-                canSave = hasNoteContent || isDirty,
+                canSave = (hasNoteContent || isDirty) && (!isLocked || hasExistingNote),
                 showOverflowMenu = showOverflowMenu,
                 onBack = ::handleBack,
-                onToggleMode = { preview -> isPreviewMode = preview },
-                onSave = { persistNote(createRevision = true) },
-                onTogglePin = {
-                    val nextPinned = !isPinned
-                    isPinned = nextPinned
-                    if (hasExistingNote) {
-                        onTogglePin(buildCurrentNote(pinnedOverride = nextPinned))
-                        savedSnapshot = savedSnapshot.copy(isPinned = nextPinned)
+                onToggleMode = { preview ->
+                    if (isPreviewMode != preview) {
+                        haptics.tick()
+                        isPreviewMode = preview
                     }
                 },
+                onSave = ::handleManualSave,
+                onTogglePin = ::handleTogglePin,
                 onLockClick = {
                     if (hasExistingNote) {
-                        lockDialogMode = if (isLocked) {
-                            LockDialogMode.UNLOCK_REMOVE
+                        haptics.tick()
+                        lockDialogModeName = if (isLocked) {
+                            LockDialogMode.UNLOCK_REMOVE.name
                         } else {
-                            LockDialogMode.LOCK
+                            LockDialogMode.LOCK.name
                         }
                     }
                 },
@@ -598,28 +822,31 @@ fun NoteEditorScreen(
                 onBacklinksClick = {
                     showOverflowMenu = false
                     requireSavedNoteOrHint {
-                        if (isDirty && hasNoteContent) {
-                            persistNote(createRevision = false)
-                        }
+                        saveDirtyBeforeLeave(createRevision = false)
                         onOpenBacklinks()
                     }
                 },
                 onExportClick = { format ->
                     showOverflowMenu = false
-                    if (isDirty && hasNoteContent) {
-                        persistNote(createRevision = false)
-                    }
+                    saveDirtyBeforeLeave(createRevision = false)
                     onExportNote(format)
                 },
                 onArchiveClick = {
                     showOverflowMenu = false
                     if (hasExistingNote) {
-                        onArchive(buildCurrentNote(archivedOverride = !isArchived))
+                        haptics.tick()
+                        saveDirtyBeforeLeave(
+                            createRevision = false,
+                            archivedOverride = !isArchived,
+                        )
+                        // Pass un-flipped state so caller performs the matching archive/unarchive action.
+                        onArchive(buildCurrentNote(archivedOverride = isArchived))
                     }
                 },
                 onTrashClick = {
                     showOverflowMenu = false
                     if (hasExistingNote) {
+                        haptics.warning()
                         showTrashDialog = true
                     }
                 },
@@ -642,7 +869,8 @@ fun NoteEditorScreen(
                 EditorTitleField(
                     value = title,
                     onValueChange = { title = it },
-                    readOnly = isPreviewMode
+                    readOnly = isPreviewMode,
+                    isLocked = isLocked,
                 )
 
                 Spacer(modifier = Modifier.height(PharosSpacing.xs))
@@ -652,12 +880,16 @@ fun NoteEditorScreen(
                         ?: stringResource(R.string.notes_editor_notebook_fallback),
                     notebookColorArgb = selectedNotebook?.colorArgb ?: 0,
                     colorArgb = colorArgb,
-                    tags = tags,
+                    tags = visibleTags,
+                    isLocked = isLocked,
                     onNotebookClick = { if (notebooks.isNotEmpty()) showNotebookDialog = true },
                     onColorClick = { showColorDialog = true },
-                    onAddTagClick = { showAddTagDialog = true },
+                    onAddTagClick = { if (!isLocked) showAddTagDialog = true },
                     onRemoveTag = { tagToRemove ->
-                        tags = tags.filterNot { it == tagToRemove }
+                        if (!isLocked) {
+                            haptics.tick()
+                            tags = tags.filterNot { it == tagToRemove }
+                        }
                     }
                 )
 
@@ -668,7 +900,8 @@ fun NoteEditorScreen(
                         playingAttachmentId = playingAttachmentId,
                         onAttachmentClick = ::handleAttachmentClick,
                         onRequestDelete = { attachment ->
-                            pendingDeleteAttachment = attachment
+                            haptics.warning()
+                            pendingDeleteAttachmentId = attachment.id
                         },
                     )
                 }
@@ -681,6 +914,7 @@ fun NoteEditorScreen(
                         onToggleChecklist = { lineIndex ->
                             val updated = MarkdownBlockParser.toggleChecklistAtLine(bodyText, lineIndex)
                             if (updated != bodyText) {
+                                haptics.tick()
                                 updateBodyField(
                                     TextFieldValue(
                                         text = updated,
@@ -689,7 +923,11 @@ fun NoteEditorScreen(
                                 )
                             }
                         },
-                        onWikilinkClick = onNavigateToWikilink,
+                        onWikilinkClick = { targetTitle ->
+                            haptics.tick()
+                            saveDirtyBeforeLeave(createRevision = false)
+                            onNavigateToWikilink(targetTitle)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = PharosSpacing.xxl)
@@ -698,6 +936,7 @@ fun NoteEditorScreen(
                     EditorBodyField(
                         value = bodyField,
                         onValueChange = { updateBodyField(it) },
+                        isLocked = isLocked,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 360.dp)
@@ -713,10 +952,10 @@ fun NoteEditorScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     EditorAutocompleteBar(
-                        trigger = autocompleteTrigger,
+                        trigger = if (isLocked) null else autocompleteTrigger,
                         allNotes = allNotes,
                         allTags = allTags,
-                        currentNoteId = initialNote?.id ?: -1L,
+                        currentNoteId = if (hasExistingNote) persistedNoteId else -1L,
                         onSelectSuggestion = { suggestion ->
                             val trigger = autocompleteTrigger ?: return@EditorAutocompleteBar
                             val (updatedText, newCursor) = EditorAutocompleteDetector.applySuggestion(
@@ -743,22 +982,22 @@ fun NoteEditorScreen(
                         canRedo = redoStack.isNotEmpty(),
                         onUndo = ::performUndo,
                         onRedo = ::performRedo,
-                        onHeading1 = { applyLinePrefix("# ") },
-                        onHeading2 = { applyLinePrefix("## ") },
-                        onHeading3 = { applyLinePrefix("### ") },
-                        onBold = { applyWrap("**", "**") },
-                        onItalic = { applyWrap("*", "*") },
-                        onStrike = { applyWrap("~~", "~~") },
-                        onInlineCode = { applyWrap("`", "`") },
-                        onCodeBlock = { applyWrap("```\n", "\n```") },
-                        onChecklist = { applyLinePrefix("- [ ] ") },
-                        onBullet = { applyLinePrefix("- ") },
-                        onNumbered = { applyLinePrefix("1. ") },
-                        onQuote = { applyLinePrefix("> ") },
-                        onCallout = { applyLinePrefix("> [!NOTE] ") },
-                        onDivider = ::applyDivider,
-                        onLink = ::handleLinkToolbarClick,
-                        onTable = { showTableSheet = true },
+                        onHeading1 = { haptics.tick(); applyLinePrefix("# ") },
+                        onHeading2 = { haptics.tick(); applyLinePrefix("## ") },
+                        onHeading3 = { haptics.tick(); applyLinePrefix("### ") },
+                        onBold = { haptics.tick(); applyWrap("**", "**") },
+                        onItalic = { haptics.tick(); applyWrap("*", "*") },
+                        onStrike = { haptics.tick(); applyWrap("~~", "~~") },
+                        onInlineCode = { haptics.tick(); applyWrap("`", "`") },
+                        onCodeBlock = { haptics.tick(); applyWrap("```\n", "\n```") },
+                        onChecklist = { haptics.tick(); applyLinePrefix("- [ ] ") },
+                        onBullet = { haptics.tick(); applyLinePrefix("- ") },
+                        onNumbered = { haptics.tick(); applyLinePrefix("1. ") },
+                        onQuote = { haptics.tick(); applyLinePrefix("> ") },
+                        onCallout = { haptics.tick(); applyLinePrefix("> [!NOTE] ") },
+                        onDivider = { haptics.tick(); applyDivider() },
+                        onLink = { haptics.tick(); handleLinkToolbarClick() },
+                        onTable = { haptics.tick(); showTableSheet = true },
                         onPhoto = { requireSavedNoteOrHint(onPickPhoto) },
                         onSketch = { requireSavedNoteOrHint { showSketchSheet = true } },
                         onVoice = { requireSavedNoteOrHint { showVoiceSheet = true } },
@@ -789,6 +1028,7 @@ fun NoteEditorScreen(
             notebooks = notebooks,
             selectedId = selectedNotebookId,
             onSelect = { notebookId ->
+                haptics.tick()
                 selectedNotebookId = notebookId
                 showNotebookDialog = false
             },
@@ -800,6 +1040,7 @@ fun NoteEditorScreen(
         NoteColorPickerDialog(
             selectedColorArgb = colorArgb,
             onSelect = { nextColor ->
+                haptics.tick()
                 colorArgb = nextColor
                 showColorDialog = false
             },
@@ -807,11 +1048,12 @@ fun NoteEditorScreen(
         )
     }
 
-    if (showAddTagDialog) {
+    if (showAddTagDialog && !isLocked) {
         AddTagDialog(
             onAdd = { raw ->
                 val normalized = raw.trim().removePrefix("#").trim().lowercase(Locale.ROOT)
                 if (normalized.isNotEmpty() && normalized !in tags) {
+                    haptics.tick()
                     tags = tags + normalized
                 }
                 showAddTagDialog = false
@@ -821,9 +1063,10 @@ fun NoteEditorScreen(
     }
 
     if (showLinkDialog) {
-        val candidates = remember(allNotes, initialNote?.id) {
+        val excludedId = if (hasExistingNote) persistedNoteId else -1L
+        val candidates = remember(allNotes, excludedId) {
             allNotes.filter { note ->
-                !note.isTrashed && note.title.isNotBlank() && note.id != (initialNote?.id ?: -1L)
+                !note.isTrashed && note.title.isNotBlank() && note.id != excludedId
             }.sortedByDescending { it.updatedAtMillis }
         }
         WikilinkPickerDialog(
@@ -836,6 +1079,7 @@ fun NoteEditorScreen(
                     prefix = "[[$targetTitle]]",
                     suffix = ""
                 )
+                haptics.tick()
                 updateBodyField(
                     TextFieldValue(
                         text = updated,
@@ -845,6 +1089,7 @@ fun NoteEditorScreen(
                 showLinkDialog = false
             },
             onInsertEmpty = {
+                haptics.tick()
                 applyWrap("[[", "]]")
                 showLinkDialog = false
             },
@@ -852,7 +1097,7 @@ fun NoteEditorScreen(
         )
     }
 
-    if (showTrashDialog && initialNote != null) {
+    if (showTrashDialog && hasExistingNote) {
         AlertDialog(
             onDismissRequest = { showTrashDialog = false },
             title = { Text(text = stringResource(R.string.notes_editor_trash_confirm_title)) },
@@ -860,7 +1105,14 @@ fun NoteEditorScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.warning()
                         showTrashDialog = false
+                        val now = System.currentTimeMillis()
+                        saveDirtyBeforeLeave(
+                            createRevision = false,
+                            trashedOverride = true,
+                            trashedAtMillisOverride = now,
+                        )
                         onTrash(buildCurrentNote())
                     }
                 ) {
@@ -879,18 +1131,19 @@ fun NoteEditorScreen(
     }
 
     val activeLockMode = lockDialogMode
-    if (activeLockMode != null && initialNote != null && initialNote.id > 0L) {
+    if (activeLockMode != null && hasExistingNote) {
         NotePassphraseDialog(
             mode = activeLockMode,
             onConfirm = { passphraseChars ->
-                lockDialogMode = null
+                haptics.confirm()
+                lockDialogModeName = null
                 if (activeLockMode == LockDialogMode.LOCK) {
-                    onLockNote(initialNote.id, passphraseChars)
+                    onLockNote(persistedNoteId, passphraseChars)
                 } else {
-                    onUnlockRemoveLock(initialNote.id, passphraseChars)
+                    onUnlockRemoveLock(persistedNoteId, passphraseChars)
                 }
             },
-            onDismiss = { lockDialogMode = null }
+            onDismiss = { lockDialogModeName = null }
         )
     }
 
@@ -902,6 +1155,7 @@ fun NoteEditorScreen(
         ) {
             MarkdownTableEditorSheetContent(
                 onInsertTable = { markdown ->
+                    haptics.tick()
                     insertBlockMarkdown(markdown)
                     showTableSheet = false
                 },
@@ -910,7 +1164,7 @@ fun NoteEditorScreen(
         }
     }
 
-    if (showSketchSheet && initialNote != null && initialNote.id > 0L) {
+    if (showSketchSheet && hasExistingNote) {
         ModalBottomSheet(
             onDismissRequest = { showSketchSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -918,6 +1172,7 @@ fun NoteEditorScreen(
         ) {
             SketchCanvasSheetContent(
                 onSaveSketch = { relativePath, sizeBytes ->
+                    haptics.confirm()
                     onSaveSketch(relativePath, sizeBytes)
                     showSketchSheet = false
                 },
@@ -927,7 +1182,7 @@ fun NoteEditorScreen(
         }
     }
 
-    if (showVoiceSheet && initialNote != null && initialNote.id > 0L) {
+    if (showVoiceSheet && hasExistingNote) {
         ModalBottomSheet(
             onDismissRequest = { showVoiceSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -937,6 +1192,7 @@ fun NoteEditorScreen(
                 hasAudioPermission = hasAudioPermission,
                 onRequestAudioPermission = onRequestAudioPermission,
                 onSaveMemo = { relativePath, sizeBytes, durationMillis ->
+                    haptics.confirm()
                     onSaveVoiceMemo(relativePath, sizeBytes, durationMillis)
                     showVoiceSheet = false
                 },
@@ -945,7 +1201,7 @@ fun NoteEditorScreen(
         }
     }
 
-    if (showRevisionsSheet && initialNote != null && initialNote.id > 0L) {
+    if (showRevisionsSheet && hasExistingNote) {
         ModalBottomSheet(
             onDismissRequest = { showRevisionsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -955,6 +1211,7 @@ fun NoteEditorScreen(
                 revisions = revisions,
                 currentWordCount = wordCount,
                 onRestoreRevision = { revision ->
+                    haptics.confirm()
                     persistNote(createRevision = true)
                     title = revision.title
                     updateBodyField(
@@ -972,17 +1229,18 @@ fun NoteEditorScreen(
 
     pendingDeleteAttachment?.let { target ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteAttachment = null },
+            onDismissRequest = { pendingDeleteAttachmentId = null },
             title = { Text(text = stringResource(R.string.notes_editor_attachment_delete_title)) },
             text = { Text(text = stringResource(R.string.notes_editor_attachment_delete_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.warning()
                         if (playingAttachmentId == target.id) {
                             voicePlayer.stop()
                             playingAttachmentId = null
                         }
-                        pendingDeleteAttachment = null
+                        pendingDeleteAttachmentId = null
                         onDeleteAttachment(target)
                     }
                 ) {
@@ -993,7 +1251,7 @@ fun NoteEditorScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteAttachment = null }) {
+                TextButton(onClick = { pendingDeleteAttachmentId = null }) {
                     Text(text = stringResource(R.string.notes_editor_cancel))
                 }
             }
@@ -1279,19 +1537,26 @@ private fun ModePillSegment(
 ) {
     Box(
         modifier = Modifier
-            .size(width = 36.dp, height = 30.dp)
+            .defaultMinSize(minWidth = 40.dp, minHeight = PharosSpacing.minTouchTarget)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
-            .background(if (selected) PharosTheme.colors.accentSoft else Color.Transparent)
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics { contentDescription = contentDesc },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(width = 36.dp, height = 30.dp)
+                .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                .background(if (selected) PharosTheme.colors.accentSoft else Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -1299,7 +1564,8 @@ private fun ModePillSegment(
 private fun EditorTitleField(
     value: String,
     onValueChange: (String) -> Unit,
-    readOnly: Boolean
+    readOnly: Boolean,
+    isLocked: Boolean = false,
 ) {
     val placeholder = stringResource(R.string.notes_editor_title_placeholder)
     val style = MaterialTheme.typography.headlineSmall.copy(
@@ -1308,12 +1574,24 @@ private fun EditorTitleField(
         lineHeight = 30.sp,
         letterSpacing = (-0.3).sp
     )
+    val keyboardOptions = remember(isLocked) {
+        if (isLocked) {
+            KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+            )
+        } else {
+            KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+        }
+    }
 
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         readOnly = readOnly,
         textStyle = style,
+        keyboardOptions = keyboardOptions,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         singleLine = false,
         maxLines = 4,
@@ -1339,6 +1617,7 @@ private fun EditorMetadataStrip(
     notebookColorArgb: Int,
     colorArgb: Int,
     tags: List<String>,
+    isLocked: Boolean = false,
     onNotebookClick: () -> Unit,
     onColorClick: () -> Unit,
     onAddTagClick: () -> Unit,
@@ -1352,80 +1631,89 @@ private fun EditorMetadataStrip(
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         // Notebook selector chip
-        Surface(
-            shape = RoundedCornerShape(PharosCornerRadius.chip),
-            color = PharosTheme.colors.surfaceSubtle,
-            border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        Box(
             modifier = Modifier
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                .clickable(role = Role.Button, onClick = onNotebookClick)
+                .clickable(role = Role.Button, onClick = onNotebookClick),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Surface(
+                shape = RoundedCornerShape(PharosCornerRadius.chip),
+                color = PharosTheme.colors.surfaceSubtle,
+                border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (notebookColorArgb != 0) Color(notebookColorArgb)
-                            else MaterialTheme.colorScheme.primary
-                        )
-                )
-                Text(
-                    text = notebookName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
-        // Color dot picker trigger
-        val colorDesc = stringResource(R.string.notes_editor_color_label)
-        Surface(
-            shape = CircleShape,
-            color = PharosTheme.colors.surfaceSubtle,
-            border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onColorClick)
-                .semantics { contentDescription = colorDesc }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (colorArgb != 0) {
+                        .heightIn(min = 32.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
-                            .background(Color(colorArgb))
+                            .background(
+                                if (notebookColorArgb != 0) Color(notebookColorArgb)
+                                else MaterialTheme.colorScheme.primary
+                            )
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape)
+                    Text(
+                        text = notebookName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
         }
 
-        // Editable tags
-        tags.forEach { tag ->
-            val removeDesc = stringResource(R.string.notes_editor_remove_tag, tag)
+        // Color dot picker trigger
+        val colorDesc = stringResource(R.string.notes_editor_color_label)
+        Box(
+            modifier = Modifier
+                .size(PharosSpacing.minTouchTarget)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onColorClick)
+                .semantics { contentDescription = colorDesc },
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = PharosTheme.colors.surfaceSubtle,
+                border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (colorArgb != 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(colorArgb))
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), CircleShape)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isLocked) {
+            // Honest privacy indicator: tags are not stored or shown in plaintext on locked notes.
             Surface(
                 shape = RoundedCornerShape(PharosCornerRadius.chip),
                 color = PharosTheme.colors.accentSoft.copy(alpha = 0.72f),
@@ -1433,63 +1721,98 @@ private fun EditorMetadataStrip(
                 Row(
                     modifier = Modifier
                         .heightIn(min = 32.dp)
-                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = PharosTheme.colors.accentInk,
+                        modifier = Modifier.size(14.dp)
+                    )
                     Text(
-                        text = "#$tag",
+                        text = stringResource(R.string.notes_list_encrypted_label),
                         style = MaterialTheme.typography.labelMedium,
                         color = PharosTheme.colors.accentInk,
                         maxLines = 1
                     )
-                    Box(
+                }
+            }
+        } else {
+            // Editable tags
+            tags.forEach { tag ->
+                val removeDesc = stringResource(R.string.notes_editor_remove_tag, tag)
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = PharosTheme.colors.accentSoft.copy(alpha = 0.72f),
+                ) {
+                    Row(
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = { onRemoveTag(tag) })
-                            .semantics { contentDescription = removeDesc },
-                        contentAlignment = Alignment.Center
+                            .heightIn(min = 32.dp)
+                            .padding(start = 10.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = null,
-                            tint = PharosTheme.colors.accentInk.copy(alpha = 0.8f),
-                            modifier = Modifier.size(14.dp)
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PharosTheme.colors.accentInk,
+                            maxLines = 1
                         )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 36.dp, minHeight = PharosSpacing.minTouchTarget)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = { onRemoveTag(tag) })
+                                .semantics { contentDescription = removeDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = PharosTheme.colors.accentInk.copy(alpha = 0.8f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Add tag trigger
-        Surface(
-            shape = RoundedCornerShape(PharosCornerRadius.chip),
-            color = Color.Transparent,
-            border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
-            modifier = Modifier
-                .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                .clickable(role = Role.Button, onClick = onAddTagClick)
-        ) {
-            Row(
+            // Add tag trigger
+            Box(
                 modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                    .clickable(role = Role.Button, onClick = onAddTagClick),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = stringResource(R.string.notes_editor_add_tag),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = Color.Transparent,
+                    border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.notes_editor_add_tag),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
@@ -1499,6 +1822,7 @@ private fun EditorMetadataStrip(
 private fun EditorBodyField(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
+    isLocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val placeholder = stringResource(R.string.notes_editor_body_placeholder)
@@ -1506,11 +1830,23 @@ private fun EditorBodyField(
         color = MaterialTheme.colorScheme.onSurface,
         lineHeight = BodyEditorialLineHeight
     )
+    val keyboardOptions = remember(isLocked) {
+        if (isLocked) {
+            KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+            )
+        } else {
+            KeyboardOptions.Default
+        }
+    }
 
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         textStyle = style,
+        keyboardOptions = keyboardOptions,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         modifier = modifier,
         decorationBox = { innerTextField ->
@@ -1615,7 +1951,7 @@ private fun EditorAttachmentStrip(
                     }
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .defaultMinSize(minWidth = 40.dp, minHeight = PharosSpacing.minTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = { onRequestDelete(attachment) })
                             .semantics { contentDescription = deleteDesc },
@@ -1715,7 +2051,7 @@ private fun ToolbarTextAction(
 ) {
     Box(
         modifier = Modifier
-            .size(width = 38.dp, height = 38.dp)
+            .defaultMinSize(minWidth = PharosSpacing.minTouchTarget, minHeight = PharosSpacing.minTouchTarget)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = contentDesc },
@@ -1738,7 +2074,7 @@ private fun ToolbarIconAction(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(PharosSpacing.minTouchTarget)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = contentDesc },
@@ -2030,9 +2366,10 @@ private fun ChecklistBlockView(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = indent.dp)
+            .heightIn(min = PharosSpacing.minTouchTarget)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
             .clickable(role = Role.Checkbox, onClick = onToggle)
-            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .padding(vertical = 10.dp, horizontal = 2.dp)
             .semantics { stateDescription = stateLabel },
         verticalAlignment = Alignment.Top
     ) {
@@ -2610,6 +2947,7 @@ private fun NotebookPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
                             .clickable(role = Role.RadioButton, onClick = { onSelect(notebook.id) })
                             .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.sm),
@@ -2672,6 +3010,7 @@ private fun NoteColorPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
                             .clickable(role = Role.RadioButton, onClick = { onSelect(option.colorArgb) })
                             .padding(horizontal = PharosSpacing.xs, vertical = 10.dp),
@@ -2728,7 +3067,7 @@ private fun AddTagDialog(
     onAdd: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.notes_editor_add_tag_title)) },
@@ -2775,7 +3114,7 @@ private fun WikilinkPickerDialog(
     onInsertEmpty: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(notes, query) {
         val needle = query.trim().lowercase(Locale.ROOT)
         if (needle.isEmpty()) notes else notes.filter { it.title.lowercase(Locale.ROOT).contains(needle) }
@@ -2814,6 +3153,7 @@ private fun WikilinkPickerDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = PharosSpacing.minTouchTarget)
                                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                                     .clickable(role = Role.Button, onClick = { onSelectTitle(note.title) })
                                     .padding(horizontal = PharosSpacing.xs, vertical = 10.dp),
@@ -2863,6 +3203,13 @@ private fun NotePassphraseDialog(
     var confirmPassphrase by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            passphrase = ""
+            confirmPassphrase = ""
+        }
+    }
+
     val minLen = LockedNoteCrypto.MIN_PASSPHRASE_LENGTH
     val tooShort = passphrase.isNotEmpty() && passphrase.length < minLen
     val mismatch = isLocking && confirmPassphrase.isNotEmpty() && passphrase != confirmPassphrase
@@ -2872,6 +3219,14 @@ private fun NotePassphraseDialog(
         passphrase = ""
         confirmPassphrase = ""
         onDismiss()
+    }
+
+    fun submitIfValid() {
+        if (!canSubmit) return
+        val chars = passphrase.toCharArray()
+        passphrase = ""
+        confirmPassphrase = ""
+        onConfirm(chars)
     }
 
     AlertDialog(
@@ -2914,12 +3269,23 @@ private fun NotePassphraseDialog(
                     singleLine = true,
                     label = { Text(text = stringResource(R.string.notes_editor_passphrase_label)) },
                     visualTransformation = visual,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = if (isLocking) ImeAction.Next else ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (!isLocking) submitIfValid() }
+                    ),
                     isError = tooShort,
                     supportingText = if (tooShort) {
                         { Text(text = stringResource(R.string.notes_editor_passphrase_too_short, minLen)) }
                     } else null,
                     trailingIcon = {
-                        IconButton(onClick = { showSecret = !showSecret }) {
+                        IconButton(
+                            onClick = { showSecret = !showSecret },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget),
+                        ) {
                             Icon(
                                 imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = toggleDesc
@@ -2936,6 +3302,14 @@ private fun NotePassphraseDialog(
                         singleLine = true,
                         label = { Text(text = stringResource(R.string.notes_editor_passphrase_confirm_label)) },
                         visualTransformation = visual,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitIfValid() }
+                        ),
                         isError = mismatch,
                         supportingText = if (mismatch) {
                             { Text(text = stringResource(R.string.notes_editor_passphrase_mismatch)) }
@@ -2948,12 +3322,7 @@ private fun NotePassphraseDialog(
         confirmButton = {
             TextButton(
                 enabled = canSubmit,
-                onClick = {
-                    val chars = passphrase.toCharArray()
-                    passphrase = ""
-                    confirmPassphrase = ""
-                    onConfirm(chars)
-                }
+                onClick = ::submitIfValid
             ) {
                 Text(
                     text = stringResource(

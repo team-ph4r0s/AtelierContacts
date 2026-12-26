@@ -7,6 +7,7 @@ import org.junit.Test
 import team.pharos.notes.core.CalloutKind
 import team.pharos.notes.core.MarkdownBlock
 import team.pharos.notes.core.MarkdownBlockParser
+import team.pharos.notes.core.TableAlignment
 
 class MarkdownBlockParserTest {
 
@@ -19,23 +20,29 @@ class MarkdownBlockParserTest {
     }
 
     @Test
-    fun parseBlocksParsesHeadingsH1ToH3AndLeavesH4AsParagraph() {
+    fun parseBlocksParsesHeadingsH1ToH6AndLeavesTagAsParagraph() {
         val markdown = listOf(
             "# Title One",
             "## Section Two",
             "### Subsection Three",
-            "#### Four Is Paragraph",
+            "#### Four Is Heading",
+            "##### Five Is Heading",
+            "###### Six Is Heading",
+            "####### Seven Is Paragraph",
             "#tag stays paragraph"
         ).joinToString("\n")
 
         val blocks = MarkdownBlockParser.parseBlocks(markdown)
-        assertEquals(4, blocks.size)
+        assertEquals(7, blocks.size)
         assertEquals(MarkdownBlock.Heading(level = 1, text = "Title One", lineIndex = 0), blocks[0])
         assertEquals(MarkdownBlock.Heading(level = 2, text = "Section Two", lineIndex = 1), blocks[1])
         assertEquals(MarkdownBlock.Heading(level = 3, text = "Subsection Three", lineIndex = 2), blocks[2])
+        assertEquals(MarkdownBlock.Heading(level = 4, text = "Four Is Heading", lineIndex = 3), blocks[3])
+        assertEquals(MarkdownBlock.Heading(level = 5, text = "Five Is Heading", lineIndex = 4), blocks[4])
+        assertEquals(MarkdownBlock.Heading(level = 6, text = "Six Is Heading", lineIndex = 5), blocks[5])
         assertEquals(
-            MarkdownBlock.Paragraph(text = "#### Four Is Paragraph\n#tag stays paragraph", lineIndex = 3),
-            blocks[3]
+            MarkdownBlock.Paragraph(text = "####### Seven Is Paragraph\n#tag stays paragraph", lineIndex = 6),
+            blocks[6]
         )
     }
 
@@ -257,7 +264,8 @@ class MarkdownBlockParserTest {
                         listOf("Ada", "Dev", "A | B"),
                         listOf("Grace", "Lead", "Ships")
                     ),
-                    lineIndex = 1
+                    lineIndex = 1,
+                    alignments = listOf(TableAlignment.LEFT, TableAlignment.CENTER, TableAlignment.RIGHT)
                 )
             ),
             blocks

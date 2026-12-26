@@ -83,6 +83,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,10 +109,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.util.UUID
+import java.io.IOException
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.SupportLinks
+import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
@@ -123,10 +128,12 @@ import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.notes.BuildConfig
 import team.pharos.notes.R
@@ -160,6 +167,156 @@ private enum class NotesPassphraseDialogMode {
     SYNC,
 }
 
+private enum class CleartextExportKind(val label: String) {
+    ZIP(".zip"),
+    MARKDOWN(".md"),
+    PLAIN_TEXT(".txt"),
+    HTML(".html"),
+    PDF(".pdf"),
+}
+
+private fun NoteExportFormat.toCleartextExportKind(): CleartextExportKind = when (this) {
+    NoteExportFormat.MARKDOWN -> CleartextExportKind.MARKDOWN
+    NoteExportFormat.PLAIN_TEXT -> CleartextExportKind.PLAIN_TEXT
+    NoteExportFormat.HTML -> CleartextExportKind.HTML
+    NoteExportFormat.PDF -> CleartextExportKind.PDF
+}
+
+private fun navLocalized(ru: String, en: String): String =
+    if (Locale.getDefault().language == "ru") ru else en
+
+private fun cloudSignInUnavailableMessage(isOfflineFlavor: Boolean): String = if (isOfflineFlavor) {
+    navLocalized(
+        ru = "Облачная синхронизация отключена в офлайн-версии. Выберите локальную папку или сохраните резервную копию .phvault.",
+        en = "Cloud sync is turned off in the Offline edition. Choose a local folder or save a .phvault backup.",
+    )
+} else {
+    navLocalized(
+        ru = "Вход в этот облачный сервис пока недоступен. Выберите локальную папку или сохраните резервную копию .phvault.",
+        en = "Sign-in for this cloud service is not available yet. Choose a local folder or save a .phvault backup.",
+    )
+}
+
+private fun formatZipExportSummary(
+    exportedCount: Int,
+    skippedLockedCount: Int,
+    cappedSkippedCount: Int,
+): String {
+    if (exportedCount == 0 && skippedLockedCount > 0) {
+        return navLocalized(
+            ru = "Нет открытых заметок для ZIP (защищённых: $skippedLockedCount). Используйте копию .phvault.",
+            en = "No unlocked notes to export to ZIP ($skippedLockedCount locked). Use a .phvault backup.",
+        )
+    }
+    return if (Locale.getDefault().language == "ru") {
+        buildString {
+            append("Экспортировано заметок в ZIP: ").append(exportedCount)
+            if (skippedLockedCount > 0) {
+                append(", пропущено защищённых: ").append(skippedLockedCount)
+            }
+            if (cappedSkippedCount > 0) {
+                append(", сверх лимита архива: ").append(cappedSkippedCount)
+            }
+        }
+    } else {
+        buildString {
+            append("Exported ").append(exportedCount).append(" notes to ZIP")
+            if (skippedLockedCount > 0) {
+                append(", skipped ").append(skippedLockedCount).append(" locked")
+            }
+            if (cappedSkippedCount > 0) {
+                append(", ").append(cappedSkippedCount).append(" over archive limit")
+            }
+        }
+    }
+}
+
+private fun formatVaultExportSummary(
+    exportedNotesCount: Int,
+    lockedNotesCount: Int,
+    notebooksCount: Int,
+): String = if (Locale.getDefault().language == "ru") {
+    buildString {
+        append("Зашифрованная копия сохранена: заметок ").append(exportedNotesCount)
+        if (notebooksCount > 0) {
+            append(", блокнотов ").append(notebooksCount)
+        }
+        if (lockedNotesCount > 0) {
+            append(" (защищённых: ").append(lockedNotesCount).append(')')
+        }
+    }
+} else {
+    buildString {
+        append("Encrypted backup saved: ").append(exportedNotesCount).append(" notes")
+        if (notebooksCount > 0) {
+            append(", ").append(notebooksCount).append(" notebooks")
+        }
+        if (lockedNotesCount > 0) {
+            append(" (").append(lockedNotesCount).append(" locked)")
+        }
+    }
+}
+
+private val LEGACY_VAULT_SAVED_RU = Regex("""Резервная копия сохранена \(объектов: (\d+)\)""")
+private val LEGACY_VAULT_SAVED_EN = Regex("""Encrypted backup saved \((\d+) items\)""")
+private val LEGACY_VAULT_RESTORED_RU = Regex("""Восстановлено объектов: (\d+)""")
+private val LEGACY_VAULT_RESTORED_EN = Regex("""Restored (\d+) items""")
+private val LEGACY_SYNC_CONFLICTS_RU = Regex("""Синхронизация завершена \(объектов: (\d+), конфликтов: (\d+)\)""")
+private val LEGACY_SYNC_CONFLICTS_EN = Regex("""Sync completed \((\d+) items, (\d+) conflicts\)""")
+private val LEGACY_SYNC_OK_RU = Regex("""Синхронизация завершена \(объектов: (\d+)\)""")
+private val LEGACY_SYNC_OK_EN = Regex("""Sync completed \((\d+) items\)""")
+private val LEGACY_JARGON_TERM_REGEX = Regex(
+    """\b(SAF|OAuth|E2EE|PBKDF2|AES-256-GCM|WebDAV)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun humanizeNotesMessage(raw: String, isOfflineFlavor: Boolean): String {
+    if (raw.contains("в этой сборке", ignoreCase = true) ||
+        raw.contains("in this build", ignoreCase = true)
+    ) {
+        return cloudSignInUnavailableMessage(isOfflineFlavor)
+    }
+    LEGACY_VAULT_SAVED_RU.matchEntire(raw)?.let { m ->
+        return "Зашифрованная копия сохранена (записей: ${m.groupValues[1]})"
+    }
+    LEGACY_VAULT_SAVED_EN.matchEntire(raw)?.let { m ->
+        return "Encrypted backup saved (${m.groupValues[1]} entries)"
+    }
+    LEGACY_VAULT_RESTORED_RU.matchEntire(raw)?.let { m ->
+        return "Восстановлено записей: ${m.groupValues[1]}"
+    }
+    LEGACY_VAULT_RESTORED_EN.matchEntire(raw)?.let { m ->
+        return "Restored ${m.groupValues[1]} entries"
+    }
+    LEGACY_SYNC_CONFLICTS_RU.matchEntire(raw)?.let { m ->
+        return "Синхронизация завершена (записей: ${m.groupValues[1]}, конфликтов: ${m.groupValues[2]})"
+    }
+    LEGACY_SYNC_CONFLICTS_EN.matchEntire(raw)?.let { m ->
+        return "Sync completed (${m.groupValues[1]} entries, ${m.groupValues[2]} conflicts)"
+    }
+    LEGACY_SYNC_OK_RU.matchEntire(raw)?.let { m ->
+        return "Синхронизация завершена (записей: ${m.groupValues[1]})"
+    }
+    LEGACY_SYNC_OK_EN.matchEntire(raw)?.let { m ->
+        return "Sync completed (${m.groupValues[1]} entries)"
+    }
+    return raw
+        .replace("снимка синхронизации", "копии синхронизации", ignoreCase = true)
+        .replace("снимок синхронизации", "копию синхронизации", ignoreCase = true)
+        .replace("снимок", "копия", ignoreCase = true)
+        .replace("sync snapshot", "sync copy", ignoreCase = true)
+        .replace(LEGACY_JARGON_TERM_REGEX) { match ->
+            when (match.value.uppercase(Locale.ROOT)) {
+                "SAF" -> navLocalized("локальная папка", "local folder")
+                "OAUTH" -> navLocalized("вход в облако", "cloud sign-in")
+                "WEBDAV" -> navLocalized("сервер синхронизации", "sync server")
+                "E2EE", "AES-256-GCM" -> navLocalized("шифрование", "encryption")
+                "PBKDF2" -> navLocalized("пароль", "passphrase")
+                else -> match.value
+            }
+        }
+}
+
 private data class NotebookColorOption(
     val colorArgb: Int,
     val labelRes: Int,
@@ -176,7 +333,6 @@ private val NotebookColorOptions = listOf(
     NotebookColorOption(0xFF4D6B53.toInt(), R.string.notes_notebooks_color_sage),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PharosNotesApp(
     viewModel: NotesViewModel,
@@ -186,9 +342,67 @@ fun PharosNotesApp(
     onDynamicColorChange: (Boolean) -> Unit,
     hapticsEnabled: Boolean,
     onHapticsEnabledChange: (Boolean) -> Unit,
-    haptics: PharosHaptics,
+    haptics: PharosHaptics = rememberPharosHaptics(enabled = hapticsEnabled),
     pendingDeepLink: PharosDeepLink? = null,
     onDeepLinkConsumed: () -> Unit = {},
+) {
+    val legacyEvent = remember(pendingDeepLink) {
+        pendingDeepLink?.let { DeepLinkEvent.next(it) }
+    }
+    PharosNotesAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = legacyEvent,
+        onDeepLinkConsumed = { onDeepLinkConsumed() },
+    )
+}
+
+@Composable
+fun PharosNotesApp(
+    viewModel: NotesViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics = rememberPharosHaptics(enabled = hapticsEnabled),
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>?,
+    onDeepLinkConsumed: (Long) -> Unit = {},
+) {
+    PharosNotesAppImpl(
+        viewModel = viewModel,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        dynamicColor = dynamicColor,
+        onDynamicColorChange = onDynamicColorChange,
+        hapticsEnabled = hapticsEnabled,
+        onHapticsEnabledChange = onHapticsEnabledChange,
+        haptics = haptics,
+        deepLinkEvent = deepLinkEvent,
+        onDeepLinkConsumed = onDeepLinkConsumed,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PharosNotesAppImpl(
+    viewModel: NotesViewModel,
+    themeMode: PharosThemeMode,
+    onThemeModeChange: (PharosThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    hapticsEnabled: Boolean,
+    onHapticsEnabledChange: (Boolean) -> Unit,
+    haptics: PharosHaptics,
+    deepLinkEvent: DeepLinkEvent<PharosDeepLink>? = null,
+    onDeepLinkConsumed: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -200,7 +414,8 @@ fun PharosNotesApp(
     val displayedNotes = remember(uiState) { computeDisplayedNotes(uiState) }
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
 
-    var showEditor by remember { mutableStateOf(false) }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    var editingNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var editorPlaintext by remember { mutableStateOf("") }
     var latestEditorNote by remember { mutableStateOf<NoteItem?>(null) }
@@ -208,22 +423,57 @@ fun PharosNotesApp(
 
     var showTemplatesSheet by rememberSaveable { mutableStateOf(false) }
     var showGraph by rememberSaveable { mutableStateOf(false) }
-    var graphFocusNote by remember { mutableStateOf<NoteItem?>(null) }
+    var graphFocusNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
 
+    var pendingCleartextExportKindName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportNote by remember { mutableStateOf<NoteItem?>(null) }
     var pendingExportPlaintext by remember { mutableStateOf("") }
-    var pendingVaultUri by remember { mutableStateOf<Uri?>(null) }
-    var passphraseDialogMode by remember { mutableStateOf<NotesPassphraseDialogMode?>(null) }
-    var syncAfterPassphrase by remember { mutableStateOf(false) }
+    var pendingVaultUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var passphraseDialogModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    var syncAfterPassphrase by rememberSaveable { mutableStateOf(false) }
     var syncPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var lastHandledDeepLinkId by rememberSaveable { mutableStateOf(-1L) }
+
+    val activeEditingNote = editingNote ?: if (showEditor) {
+        uiState.activeDraft?.takeIf { !it.isLocked && !it.hasEncryptedPayload }
+            ?: editingNoteId?.let { targetId ->
+                uiState.allNonTrashedNotes.firstOrNull {
+                    it.id == targetId && !it.isLocked && !it.hasEncryptedPayload
+                }
+            }
+    } else {
+        null
+    }
+    val activeEditorPlaintext = if (editingNote != null) {
+        editorPlaintext
+    } else {
+        activeEditingNote?.contentMarkdown.orEmpty()
+    }
+    val graphFocusNote = graphFocusNoteId?.let { targetId ->
+        uiState.allNonTrashedNotes.firstOrNull { it.id == targetId }
+    }
+    val passphraseDialogMode = passphraseDialogModeName?.let { name ->
+        NotesPassphraseDialogMode.entries.firstOrNull { it.name == name }
+    }
+    val pendingVaultUri = pendingVaultUriString?.let { raw ->
+        runCatching { Uri.parse(raw) }.getOrNull()
+    }
+    val pendingCleartextExportKind = pendingCleartextExportKindName?.let { name ->
+        CleartextExportKind.entries.firstOrNull { it.name == name }
+    }
+
+    val latestAllNotes by rememberUpdatedState(uiState.allNonTrashedNotes)
+    val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
 
     DisposableEffect(Unit) {
         onDispose {
-            syncPassphrase?.fill('\u0000')
+            syncPassphrase?.let(LockedNoteCrypto::wipeChars)
             syncPassphrase = null
+            pendingExportNote = null
+            pendingExportPlaintext = ""
         }
     }
 
@@ -253,10 +503,14 @@ fun PharosNotesApp(
     ) { granted ->
         hasAudioPermission = granted
     }
+    val currentEditingNoteId = uiState.persistedNoteId.takeIf {
+        it > 0L && uiState.editorSessionKey == activeEditingNote?.uid
+    } ?: activeEditingNote?.id ?: 0L
+    val latestEditingNoteId by rememberUpdatedState(currentEditingNoteId)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        val noteId = editingNote?.id ?: 0L
+        val noteId = latestEditingNoteId
         if (uri != null && noteId > 0L) {
             viewModel.attachPhotoFromUri(noteId, uri)
         }
@@ -264,8 +518,43 @@ fun PharosNotesApp(
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
-        if (uri != null) {
-            viewModel.exportAllNotesZipToUri(uri)
+        if (uri == null) return@rememberLauncherForActivityResult
+        val snapshot = latestAllNotes
+        val totalUnlocked = snapshot.count { !it.isLocked && !it.hasEncryptedPayload }
+        val skippedLocked = snapshot.size - totalUnlocked
+        val exportedCount = totalUnlocked.coerceAtMost(NoteExportEngine.MAX_ZIP_NOTES)
+        val cappedSkipped = (totalUnlocked - exportedCount).coerceAtLeast(0)
+        val appContext = context.applicationContext ?: context
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    val zipBytes = NoteExportEngine.exportZipBytes(snapshot)
+                    val resolver = appContext.contentResolver
+                    val stream = try {
+                        resolver.openOutputStream(uri, "wt")
+                    } catch (_: IllegalArgumentException) {
+                        resolver.openOutputStream(uri, "w")
+                    } catch (_: UnsupportedOperationException) {
+                        resolver.openOutputStream(uri, "w")
+                    } ?: throw IOException("Unable to open destination file")
+                    stream.use { output ->
+                        output.write(zipBytes)
+                        output.flush()
+                    }
+                }
+            }
+            result.onSuccess {
+                snackbarHostState.showSnackbar(
+                    formatZipExportSummary(exportedCount, skippedLocked, cappedSkipped)
+                )
+            }.onFailure {
+                snackbarHostState.showSnackbar(
+                    navLocalized(
+                        ru = "Не удалось экспортировать заметки в ZIP",
+                        en = "Failed to export notes to ZIP",
+                    )
+                )
+            }
         }
     }
     val exportNoteMdLauncher = rememberLauncherForActivityResult(
@@ -316,16 +605,16 @@ fun PharosNotesApp(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
         if (uri != null) {
-            pendingVaultUri = uri
-            passphraseDialogMode = NotesPassphraseDialogMode.EXPORT_VAULT
+            pendingVaultUriString = uri.toString()
+            passphraseDialogModeName = NotesPassphraseDialogMode.EXPORT_VAULT.name
         }
     }
     val importVaultLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            pendingVaultUri = uri
-            passphraseDialogMode = NotesPassphraseDialogMode.IMPORT_VAULT
+            pendingVaultUriString = uri.toString()
+            passphraseDialogModeName = NotesPassphraseDialogMode.IMPORT_VAULT.name
         }
     }
     val safFolderLauncher = rememberLauncherForActivityResult(
@@ -336,7 +625,6 @@ fun PharosNotesApp(
         }
     }
 
-    val currentEditingNoteId = editingNote?.id ?: 0L
     val editorRevisionsFlow = remember(currentEditingNoteId) {
         if (currentEditingNoteId > 0L) {
             viewModel.observeRevisions(currentEditingNoteId)
@@ -354,19 +642,46 @@ fun PharosNotesApp(
     val editorRevisions by editorRevisionsFlow.collectAsStateWithLifecycle(emptyList())
     val editorAttachments by editorAttachmentsFlow.collectAsStateWithLifecycle(emptyList())
 
-    var pendingUnlockNote by remember { mutableStateOf<NoteItem?>(null) }
-    var unlockErrorRes by remember { mutableStateOf<Int?>(null) }
+    var pendingUnlockNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var unlockErrorRes by rememberSaveable { mutableStateOf<Int?>(null) }
     var isUnlocking by remember { mutableStateOf(false) }
 
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
 
-    var showNotebookDialog by remember { mutableStateOf(false) }
-    var editingNotebook by remember { mutableStateOf<Notebook?>(null) }
-    var pendingDeleteNotebook by remember { mutableStateOf<Notebook?>(null) }
+    var showNotebookDialog by rememberSaveable { mutableStateOf(false) }
+    var editingNotebookId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingDeleteNotebookId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val pendingUnlockNote = pendingUnlockNoteId?.let { targetId ->
+        uiState.allNonTrashedNotes.firstOrNull { it.id == targetId }
+            ?: uiState.lockedNotes.firstOrNull { it.id == targetId }
+    }
+    val editingNotebook = editingNotebookId?.let { targetId ->
+        uiState.notebooks.firstOrNull { it.id == targetId }
+    }
+    val pendingDeleteNotebook = pendingDeleteNotebookId?.let { targetId ->
+        uiState.notebooks.firstOrNull { it.id == targetId }
+    }
+
+    LaunchedEffect(showEditor, editingNote, activeEditingNote, editingNoteId, uiState.isLoading) {
+        if (showEditor && editingNote == null && activeEditingNote == null && !uiState.isLoading) {
+            val targetId = editingNoteId
+            val lockedMatch = targetId?.let { id ->
+                uiState.allNonTrashedNotes.firstOrNull { it.id == id && (it.isLocked || it.hasEncryptedPayload) }
+                    ?: uiState.lockedNotes.firstOrNull { it.id == id }
+            }
+            showEditor = false
+            editingNoteId = null
+            if (lockedMatch != null) {
+                unlockErrorRes = null
+                pendingUnlockNoteId = lockedMatch.id
+            }
+        }
+    }
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {
-        val message = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
+        val rawMessage = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(humanizeNotesMessage(rawMessage, isOfflineFlavor))
         viewModel.clearSnackbar()
     }
 
@@ -407,45 +722,60 @@ fun PharosNotesApp(
         )
     }
 
-    val closeEditor: () -> Unit = {
-        val currentId = editingNote?.id ?: 0L
-        if (currentId > 0L) {
-            viewModel.clearUnlockedSession(currentId)
-        }
-        showEditor = false
-        editingNote = null
-        editorPlaintext = ""
-        latestEditorNote = null
-        latestEditorPlaintext = ""
-    }
-
-    val openNewNoteEditor: () -> Unit = {
-        val currentId = editingNote?.id ?: 0L
-        if (currentId > 0L) {
-            viewModel.clearUnlockedSession(currentId)
-        }
-        editingNote = null
-        editorPlaintext = ""
-        latestEditorNote = null
-        latestEditorPlaintext = ""
-        showEditor = true
-    }
-
-    val openNoteForEditing: (NoteItem) -> Unit = { note ->
-        if (note.isLocked || note.hasEncryptedPayload) {
-            unlockErrorRes = null
-            pendingUnlockNote = note
-        } else {
-            val currentId = editingNote?.id ?: 0L
-            if (currentId > 0L && currentId != note.id) {
-                viewModel.clearUnlockedSession(currentId)
+    val flushCurrentEditorIfSafe: () -> Unit = {
+        if (showEditor) {
+            val current = latestEditorNote ?: activeEditingNote
+            val plaintext = latestEditorPlaintext
+            if (current != null && !current.isLocked && !current.hasEncryptedPayload) {
+                val hasContent = current.title.isNotBlank() || plaintext.isNotBlank()
+                val baselineNote = editingNote
+                val contentChanged = plaintext != current.contentMarkdown ||
+                    (baselineNote != null && current.id == baselineNote.id && (
+                        current.title != baselineNote.title ||
+                            plaintext != editorPlaintext ||
+                            current.tags != baselineNote.tags ||
+                            current.notebookId != baselineNote.notebookId ||
+                            current.colorArgb != baselineNote.colorArgb ||
+                            current.isPinned != baselineNote.isPinned
+                        ))
+                if (hasContent && contentChanged) {
+                    viewModel.saveNote(current, plaintext, createRevision = false)
+                }
             }
-            editingNote = note
-            editorPlaintext = note.contentMarkdown
-            latestEditorNote = note
-            latestEditorPlaintext = note.contentMarkdown
-            showEditor = true
         }
+    }
+
+    val closeEditor: () -> Unit = {
+        viewModel.closeEditorSession(currentEditingNoteId)
+        showEditor = false
+        editingNoteId = null
+        editingNote = null
+        editorPlaintext = ""
+        latestEditorNote = null
+        latestEditorPlaintext = ""
+    }
+
+    val clearAllOverlays: () -> Unit = {
+        showAuditLog = false
+        showCloudSync = false
+        showGraph = false
+        graphFocusNoteId = null
+        showTemplatesSheet = false
+        showAboutSheet = false
+        showVaultBackupDialog = false
+        showNotebookDialog = false
+        editingNotebookId = null
+        pendingDeleteNotebookId = null
+        pendingCleartextExportKindName = null
+        pendingExportNote = null
+        pendingExportPlaintext = ""
+        pendingVaultUriString = null
+        passphraseDialogModeName = null
+        syncAfterPassphrase = false
+        pendingUnlockNoteId = null
+        unlockErrorRes = null
+        isUnlocking = false
+        closeEditor()
     }
 
     val topBarTitle = when (uiState.activeTab) {
@@ -465,26 +795,67 @@ fun PharosNotesApp(
             ?: 0L
     }
 
-    LaunchedEffect(pendingDeepLink, uiState.isLoading, uiState.allNonTrashedNotes, defaultNotebookId) {
-        val link = pendingDeepLink ?: return@LaunchedEffect
+    val openNewNoteEditor: (String, String, List<String>) -> Unit = { title, body, tags ->
+        flushCurrentEditorIfSafe()
+        val draftUid = viewModel.openNewNoteDraft(
+            notebookId = defaultNotebookId,
+            title = title,
+            contentMarkdown = body,
+            tags = tags,
+        )
+        val draft = NoteItem(
+            id = 0L,
+            uid = draftUid,
+            notebookId = defaultNotebookId,
+            title = title,
+            contentMarkdown = body,
+            tags = tags,
+        )
+        editingNoteId = null
+        editingNote = draft
+        editorPlaintext = body
+        latestEditorNote = draft
+        latestEditorPlaintext = body
+        showEditor = true
+    }
+
+    val openNoteForEditing: (NoteItem) -> Unit = { note ->
+        flushCurrentEditorIfSafe()
+        if (note.isLocked || note.hasEncryptedPayload) {
+            closeEditor()
+            unlockErrorRes = null
+            pendingUnlockNoteId = note.id
+        } else {
+            viewModel.openEditorSession(note)
+            editingNoteId = note.id.takeIf { it > 0L }
+            editingNote = note
+            editorPlaintext = note.contentMarkdown
+            latestEditorNote = note
+            latestEditorPlaintext = note.contentMarkdown
+            showEditor = true
+        }
+    }
+
+    LaunchedEffect(deepLinkEvent?.id, uiState.isLoading) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        if (event.id == lastHandledDeepLinkId) return@LaunchedEffect
         if (uiState.isLoading) return@LaunchedEffect
-        when (link) {
+        lastHandledDeepLinkId = event.id
+        when (val link = event.link) {
             is PharosDeepLink.OpenNote -> {
-                showAuditLog = false
-                showCloudSync = false
-                showGraph = false
-                showTemplatesSheet = false
-                showAboutSheet = false
+                flushCurrentEditorIfSafe()
+                clearAllOverlays()
                 viewModel.selectFilterMode(NoteFilterMode.ALL)
                 viewModel.selectTab(PharosNotesTab.NOTES)
                 val targetUid = link.noteUid?.trim()?.takeIf { it.isNotEmpty() }
                 val targetTitle = link.title?.trim()?.takeIf { it.isNotEmpty() }
+                val allNotes = latestAllNotes
                 val match = (if (targetUid != null) {
-                    uiState.allNonTrashedNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
+                    allNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
                 } else {
                     null
                 }) ?: if (targetTitle != null) {
-                    uiState.allNonTrashedNotes.firstOrNull {
+                    allNotes.firstOrNull {
                         !it.isTrashed && it.title.trim().equals(targetTitle, ignoreCase = true)
                     }
                 } else {
@@ -496,34 +867,20 @@ fun PharosNotesApp(
             }
 
             is PharosDeepLink.CreateNote -> {
-                showAuditLog = false
-                showCloudSync = false
-                showGraph = false
-                showTemplatesSheet = false
-                showAboutSheet = false
+                flushCurrentEditorIfSafe()
+                clearAllOverlays()
                 viewModel.selectFilterMode(NoteFilterMode.ALL)
                 viewModel.selectTab(PharosNotesTab.NOTES)
-                val currentId = editingNote?.id ?: 0L
-                if (currentId > 0L) {
-                    viewModel.clearUnlockedSession(currentId)
-                }
-                val draft = NoteItem(
-                    id = 0L,
-                    uid = "${UUID.randomUUID()}@pharos.local",
-                    notebookId = defaultNotebookId,
-                    title = link.title.orEmpty(),
-                    contentMarkdown = link.body.orEmpty(),
+                openNewNoteEditor(
+                    link.title.orEmpty(),
+                    link.body.orEmpty(),
+                    emptyList(),
                 )
-                editingNote = draft
-                editorPlaintext = draft.contentMarkdown
-                latestEditorNote = draft
-                latestEditorPlaintext = draft.contentMarkdown
-                showEditor = true
             }
 
             else -> Unit
         }
-        onDeepLinkConsumed()
+        latestOnDeepLinkConsumed(event.id)
     }
 
     when {
@@ -552,15 +909,21 @@ fun PharosNotesApp(
                     onBack = { showCloudSync = false },
                     onConnectGoogleDrive = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        }
                     },
                     onConnectYandexDisk = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        }
                     },
                     onOpenWebDavSetup = {
                         haptics.tick()
-                        viewModel.showOAuthNotConfiguredMessage()
+                        scope.launch {
+                            snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        }
                     },
                     onPickSafFolder = {
                         haptics.tick()
@@ -568,7 +931,7 @@ fun PharosNotesApp(
                     },
                     onDisconnect = {
                         haptics.warning()
-                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase?.let(LockedNoteCrypto::wipeChars)
                         syncPassphrase = null
                         viewModel.disconnectSync()
                     },
@@ -580,7 +943,7 @@ fun PharosNotesApp(
                             val currentPassphrase = syncPassphrase
                             if (currentPassphrase == null || currentPassphrase.isEmpty()) {
                                 syncAfterPassphrase = true
-                                passphraseDialogMode = NotesPassphraseDialogMode.SYNC
+                                passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
                             } else {
                                 viewModel.syncNowWithSaf(currentPassphrase.copyOf())
                             }
@@ -589,7 +952,7 @@ fun PharosNotesApp(
                     onSetupPassphrase = {
                         haptics.tick()
                         syncAfterPassphrase = false
-                        passphraseDialogMode = NotesPassphraseDialogMode.SYNC
+                        passphraseDialogModeName = NotesPassphraseDialogMode.SYNC.name
                     },
                     onToggleWifiOnly = viewModel::toggleWifiOnly,
                     onToggleChargingOnly = viewModel::toggleChargingOnly,
@@ -638,7 +1001,7 @@ fun PharosNotesApp(
                                     IconButton(
                                         onClick = {
                                             haptics.tick()
-                                            graphFocusNote = null
+                                            graphFocusNoteId = null
                                             showGraph = true
                                         },
                                         modifier = Modifier.size(PharosSpacing.minTouchTarget),
@@ -658,7 +1021,7 @@ fun PharosNotesApp(
                             FloatingActionButton(
                                 onClick = {
                                     haptics.tick()
-                                    openNewNoteEditor()
+                                    openNewNoteEditor("", "", emptyList())
                                 },
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -670,7 +1033,11 @@ fun PharosNotesApp(
                             }
                         }
                     },
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    snackbarHost = {
+                        if (!showEditor && !showGraph) {
+                            SnackbarHost(hostState = snackbarHostState)
+                        }
+                    },
                     navItems = navItems,
                     selectedNavId = uiState.activeTab.name,
                     onNavSelect = { id ->
@@ -722,7 +1089,7 @@ fun PharosNotesApp(
                                     onToggleSelection = viewModel::toggleSelection,
                                     onClearSelection = viewModel::clearSelection,
                                     onBulkTrash = viewModel::bulkTrashSelected,
-                                    onCreateNote = openNewNoteEditor,
+                                    onCreateNote = { openNewNoteEditor("", "", emptyList()) },
                                     useMasonryGrid = useMasonryGrid,
                                     onToggleMasonryGrid = { viewModel.setUseMasonryGrid(!useMasonryGrid) },
                                 )
@@ -743,17 +1110,17 @@ fun PharosNotesApp(
                                     },
                                     onCreateNotebook = {
                                         haptics.tick()
-                                        editingNotebook = null
+                                        editingNotebookId = null
                                         showNotebookDialog = true
                                     },
                                     onEditNotebook = { notebook ->
                                         haptics.tick()
-                                        editingNotebook = notebook
+                                        editingNotebookId = notebook.id
                                         showNotebookDialog = true
                                     },
                                     onRequestDeleteNotebook = { notebook ->
                                         haptics.warning()
-                                        pendingDeleteNotebook = notebook
+                                        pendingDeleteNotebookId = notebook.id
                                     },
                                 )
                             }
@@ -780,12 +1147,12 @@ fun PharosNotesApp(
                                     onHapticsEnabledChange = onHapticsEnabledChange,
                                     onOpenGraph = {
                                         haptics.tick()
-                                        graphFocusNote = null
+                                        graphFocusNoteId = null
                                         showGraph = true
                                     },
                                     onExportAllZip = {
                                         haptics.tick()
-                                        exportZipLauncher.launch(DEFAULT_ZIP_FILENAME)
+                                        pendingCleartextExportKindName = CleartextExportKind.ZIP.name
                                     },
                                     onEmptyTrash = {
                                         haptics.warning()
@@ -820,8 +1187,8 @@ fun PharosNotesApp(
 
                 if (showEditor) {
                     NoteEditorScreen(
-                        initialNote = editingNote,
-                        initialPlaintext = editorPlaintext,
+                        initialNote = activeEditingNote,
+                        initialPlaintext = activeEditorPlaintext,
                         unlockedPassphrase = null,
                         notebooks = uiState.notebooks,
                         allNotes = uiState.allNonTrashedNotes,
@@ -837,7 +1204,7 @@ fun PharosNotesApp(
                         onUnlockRemoveLock = { noteId, passphrase ->
                             viewModel.removeLock(noteId, passphrase) { result ->
                                 result.onSuccess { decryptedPlaintext ->
-                                    val unlocked = editingNote?.copy(
+                                    val unlocked = activeEditingNote?.copy(
                                         isLocked = false,
                                         hasEncryptedPayload = false,
                                         contentMarkdown = decryptedPlaintext,
@@ -870,30 +1237,9 @@ fun PharosNotesApp(
                                     candidate.title.trim().equals(normalizedTarget, ignoreCase = true)
                             }
                             if (existing != null) {
-                                if (existing.isLocked || existing.hasEncryptedPayload) {
-                                    closeEditor()
-                                    unlockErrorRes = null
-                                    pendingUnlockNote = existing
-                                } else {
-                                    openNoteForEditing(existing)
-                                }
+                                openNoteForEditing(existing)
                             } else {
-                                val currentId = editingNote?.id ?: 0L
-                                if (currentId > 0L) {
-                                    viewModel.clearUnlockedSession(currentId)
-                                }
-                                val draft = NoteItem(
-                                    id = 0L,
-                                    uid = "${UUID.randomUUID()}@pharos.local",
-                                    notebookId = defaultNotebookId,
-                                    title = normalizedTarget,
-                                    contentMarkdown = "",
-                                )
-                                editingNote = draft
-                                editorPlaintext = ""
-                                latestEditorNote = draft
-                                latestEditorPlaintext = ""
-                                showEditor = true
+                                openNewNoteEditor(normalizedTarget, "", emptyList())
                             }
                         },
                         onDismiss = closeEditor,
@@ -910,34 +1256,28 @@ fun PharosNotesApp(
                             )
                         },
                         onSaveSketch = { relativePath, sizeBytes ->
-                            val noteId = editingNote?.id ?: 0L
+                            val noteId = currentEditingNoteId
                             if (noteId > 0L) {
                                 viewModel.addSketchAttachment(noteId, relativePath, sizeBytes)
                             }
                         },
                         onSaveVoiceMemo = { relativePath, sizeBytes, durationMillis ->
-                            val noteId = editingNote?.id ?: 0L
+                            val noteId = currentEditingNoteId
                             if (noteId > 0L) {
                                 viewModel.addVoiceMemoAttachment(noteId, relativePath, sizeBytes, durationMillis)
                             }
                         },
                         onDeleteAttachment = viewModel::deleteAttachment,
                         onExportNote = { format ->
-                            val targetNote = latestEditorNote ?: editingNote
+                            val targetNote = latestEditorNote ?: activeEditingNote
                             if (targetNote != null) {
-                                val stem = NoteExportEngine.sanitizeFileName(targetNote.title)
                                 pendingExportNote = targetNote
                                 pendingExportPlaintext = latestEditorPlaintext
-                                when (format) {
-                                    NoteExportFormat.MARKDOWN -> exportNoteMdLauncher.launch("$stem.md")
-                                    NoteExportFormat.PLAIN_TEXT -> exportNoteTxtLauncher.launch("$stem.txt")
-                                    NoteExportFormat.HTML -> exportNoteHtmlLauncher.launch("$stem.html")
-                                    NoteExportFormat.PDF -> exportNotePdfLauncher.launch("$stem.pdf")
-                                }
+                                pendingCleartextExportKindName = format.toCleartextExportKind().name
                             }
                         },
                         onOpenBacklinks = {
-                            graphFocusNote = latestEditorNote ?: editingNote
+                            graphFocusNoteId = (latestEditorNote ?: activeEditingNote)?.id?.takeIf { it > 0L }
                             showGraph = true
                         },
                         onError = { message ->
@@ -949,19 +1289,19 @@ fun PharosNotesApp(
                 if (showGraph) {
                     BackHandler {
                         showGraph = false
-                        graphFocusNote = null
+                        graphFocusNoteId = null
                     }
                     BacklinksAndGraphScreen(
                         notes = uiState.allNonTrashedNotes,
                         focusNote = graphFocusNote,
                         onOpenNote = { note ->
                             showGraph = false
-                            graphFocusNote = null
+                            graphFocusNoteId = null
                             openNoteForEditing(note)
                         },
                         onClose = {
                             showGraph = false
-                            graphFocusNote = null
+                            graphFocusNoteId = null
                         },
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.background)
@@ -971,6 +1311,15 @@ fun PharosNotesApp(
                                     .union(WindowInsets.displayCutout)
                                     .only(WindowInsetsSides.Horizontal)
                             ),
+                    )
+                }
+
+                if (showEditor || showGraph) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding(),
                     )
                 }
             }
@@ -997,11 +1346,9 @@ fun PharosNotesApp(
                     val result = viewModel.unlockNoteContent(lockedNote.id, passphraseChars)
                     isUnlocking = false
                     result.onSuccess { decrypted ->
-                        val prevId = editingNote?.id ?: 0L
-                        if (prevId > 0L && prevId != lockedNote.id) {
-                            viewModel.clearUnlockedSession(prevId)
-                        }
-                        pendingUnlockNote = null
+                        viewModel.openEditorSession(lockedNote)
+                        pendingUnlockNoteId = null
+                        editingNoteId = lockedNote.id.takeIf { it > 0L }
                         editingNote = lockedNote
                         editorPlaintext = decrypted
                         latestEditorNote = lockedNote
@@ -1018,7 +1365,7 @@ fun PharosNotesApp(
             },
             onDismiss = {
                 if (!isUnlocking) {
-                    pendingUnlockNote = null
+                    pendingUnlockNoteId = null
                     unlockErrorRes = null
                 }
             },
@@ -1036,18 +1383,18 @@ fun PharosNotesApp(
                     viewModel.updateNotebook(target.id, name, colorArgb)
                 }
                 showNotebookDialog = false
-                editingNotebook = null
+                editingNotebookId = null
             },
             onDismiss = {
                 showNotebookDialog = false
-                editingNotebook = null
+                editingNotebookId = null
             },
         )
     }
 
     pendingDeleteNotebook?.let { notebook ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteNotebook = null },
+            onDismissRequest = { pendingDeleteNotebookId = null },
             title = { Text(text = stringResource(R.string.notes_notebooks_delete_confirm_title)) },
             text = {
                 Text(text = stringResource(R.string.notes_notebooks_delete_confirm_body, notebook.name))
@@ -1056,7 +1403,7 @@ fun PharosNotesApp(
                 TextButton(
                     onClick = {
                         viewModel.deleteNotebook(notebook.id)
-                        pendingDeleteNotebook = null
+                        pendingDeleteNotebookId = null
                     }
                 ) {
                     Text(
@@ -1066,8 +1413,58 @@ fun PharosNotesApp(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteNotebook = null }) {
+                TextButton(onClick = { pendingDeleteNotebookId = null }) {
                     Text(text = stringResource(R.string.notes_notebooks_cancel))
+                }
+            },
+        )
+    }
+
+    pendingCleartextExportKind?.let { kind ->
+        val isZip = kind == CleartextExportKind.ZIP
+        val lockedNotesInExport = if (isZip) {
+            uiState.allNonTrashedNotes.count { it.isLocked || it.hasEncryptedPayload }
+        } else {
+            0
+        }
+        val targetNote = pendingExportNote
+        val isLockedSingleNote = !isZip &&
+            (targetNote?.isLocked == true || targetNote?.hasEncryptedPayload == true)
+        CleartextExportConfirmDialog(
+            kind = kind,
+            lockedNotesSkippedCount = lockedNotesInExport,
+            isLockedSingleNote = isLockedSingleNote,
+            onConfirm = {
+                pendingCleartextExportKindName = null
+                if (isZip) {
+                    exportZipLauncher.launch(DEFAULT_ZIP_FILENAME)
+                } else if (targetNote != null) {
+                    val stem = NoteExportEngine.sanitizeFileName(targetNote.title)
+                    when (kind) {
+                        CleartextExportKind.MARKDOWN -> exportNoteMdLauncher.launch("$stem.md")
+                        CleartextExportKind.PLAIN_TEXT -> exportNoteTxtLauncher.launch("$stem.txt")
+                        CleartextExportKind.HTML -> exportNoteHtmlLauncher.launch("$stem.html")
+                        CleartextExportKind.PDF -> exportNotePdfLauncher.launch("$stem.pdf")
+                        CleartextExportKind.ZIP -> Unit
+                    }
+                } else {
+                    pendingExportNote = null
+                    pendingExportPlaintext = ""
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            navLocalized(
+                                ru = "Откройте заметку снова, чтобы выполнить экспорт",
+                                en = "Reopen the note to export it",
+                            )
+                        )
+                    }
+                }
+            },
+            onDismiss = {
+                pendingCleartextExportKindName = null
+                if (!isZip) {
+                    pendingExportNote = null
+                    pendingExportPlaintext = ""
                 }
             },
         )
@@ -1082,23 +1479,7 @@ fun PharosNotesApp(
             NoteTemplatesSheetContent(
                 onSelectTemplate = { title, body, tags ->
                     showTemplatesSheet = false
-                    val currentId = editingNote?.id ?: 0L
-                    if (currentId > 0L) {
-                        viewModel.clearUnlockedSession(currentId)
-                    }
-                    val draft = NoteItem(
-                        id = 0L,
-                        uid = "${UUID.randomUUID()}@pharos.local",
-                        notebookId = defaultNotebookId,
-                        title = title,
-                        contentMarkdown = body,
-                        tags = tags,
-                    )
-                    editingNote = draft
-                    editorPlaintext = body
-                    latestEditorNote = draft
-                    latestEditorPlaintext = body
-                    showEditor = true
+                    openNewNoteEditor(title, body, tags)
                 },
                 onDismiss = { showTemplatesSheet = false },
             )
@@ -1126,20 +1507,66 @@ fun PharosNotesApp(
         NotesVaultPassphraseDialog(
             mode = activePassphraseMode,
             onDismiss = {
-                passphraseDialogMode = null
-                pendingVaultUri = null
+                passphraseDialogModeName = null
+                pendingVaultUriString = null
                 syncAfterPassphrase = false
             },
             onConfirm = { chars ->
                 val targetUri = pendingVaultUri
                 val shouldSyncNow = syncAfterPassphrase
-                passphraseDialogMode = null
-                pendingVaultUri = null
+                passphraseDialogModeName = null
+                pendingVaultUriString = null
                 syncAfterPassphrase = false
                 when (activePassphraseMode) {
                     NotesPassphraseDialogMode.EXPORT_VAULT -> {
                         if (targetUri != null) {
-                            viewModel.exportVaultToUri(targetUri, chars)
+                            val minLen = NotesSyncController.MIN_PASSPHRASE_LENGTH
+                            if (chars.size < minLen) {
+                                LockedNoteCrypto.wipeChars(chars)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        navLocalized(
+                                            ru = "Парольная фраза должна содержать не менее $minLen символов",
+                                            en = "Passphrase must be at least $minLen characters",
+                                        )
+                                    )
+                                }
+                            } else {
+                                val notebooksCount = uiState.notebooks.size
+                                val lockedCount = uiState.allNonTrashedNotes.count {
+                                    it.isLocked || it.hasEncryptedPayload
+                                } + uiState.trashedNotes.count {
+                                    it.isLocked || it.hasEncryptedPayload
+                                }
+                                val passphraseCopy = chars.copyOf()
+                                LockedNoteCrypto.wipeChars(chars)
+                                scope.launch {
+                                    try {
+                                        val result = runCatchingCancellable {
+                                            viewModel.syncController.exportToSaf(targetUri, passphraseCopy)
+                                        }.getOrElse { error -> Result.failure(error) }
+                                        result.onSuccess { totalCount ->
+                                            val exportedNotes = (totalCount - notebooksCount).coerceAtLeast(0)
+                                            snackbarHostState.showSnackbar(
+                                                formatVaultExportSummary(
+                                                    exportedNotesCount = exportedNotes,
+                                                    lockedNotesCount = lockedCount,
+                                                    notebooksCount = notebooksCount,
+                                                )
+                                            )
+                                        }.onFailure {
+                                            snackbarHostState.showSnackbar(
+                                                navLocalized(
+                                                    ru = "Не удалось сохранить резервную копию",
+                                                    en = "Failed to save encrypted backup",
+                                                )
+                                            )
+                                        }
+                                    } finally {
+                                        LockedNoteCrypto.wipeChars(passphraseCopy)
+                                    }
+                                }
+                            }
                         } else {
                             LockedNoteCrypto.wipeChars(chars)
                         }
@@ -1152,7 +1579,7 @@ fun PharosNotesApp(
                         }
                     }
                     NotesPassphraseDialogMode.SYNC -> {
-                        syncPassphrase?.fill('\u0000')
+                        syncPassphrase?.let(LockedNoteCrypto::wipeChars)
                         syncPassphrase = chars.copyOf()
                         LockedNoteCrypto.wipeChars(chars)
                         viewModel.refreshSyncState(passphraseConfigured = true)
@@ -1376,8 +1803,8 @@ private fun NotebookEditorDialog(
     onSave: (name: String, colorArgb: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
-    var selectedColor by remember(existing?.id) {
+    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var selectedColor by rememberSaveable(existing?.id) {
         mutableIntStateOf(existing?.colorArgb ?: DEFAULT_NOTEBOOK_COLOR_ARGB)
     }
     val canSave = name.trim().isNotEmpty()
@@ -1483,6 +1910,12 @@ private fun UnlockNoteDialog(
     var passphrase by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            passphrase = ""
+        }
+    }
+
     val submitNow: () -> Unit = {
         val chars = passphrase.toCharArray()
         passphrase = ""
@@ -1577,6 +2010,66 @@ private fun UnlockNoteDialog(
 }
 
 @Composable
+private fun CleartextExportConfirmDialog(
+    kind: CleartextExportKind,
+    lockedNotesSkippedCount: Int,
+    isLockedSingleNote: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bodyText = when {
+        kind == CleartextExportKind.ZIP && lockedNotesSkippedCount > 0 -> navLocalized(
+            ru = "ZIP-архив сохраняется на диск без пароля и шифрования — любой, у кого есть доступ к файлу, сможет прочитать заметки.\n\nЗащищённые заметки ($lockedNotesSkippedCount) не войдут в ZIP. Чтобы сохранить все заметки под паролем, используйте резервную копию .phvault.",
+            en = "The ZIP archive is saved without a password or encryption — anyone with access to the file can read these notes.\n\nLocked notes ($lockedNotesSkippedCount) will be skipped in the ZIP. To include every note under a password, use a .phvault backup.",
+        )
+        kind == CleartextExportKind.ZIP -> navLocalized(
+            ru = "ZIP-архив сохраняется на диск без пароля и шифрования — любой, у кого есть доступ к файлу, сможет прочитать заметки. Для защищённого хранения используйте резервную копию .phvault.",
+            en = "The ZIP archive is saved without a password or encryption — anyone with access to the file can read these notes. For password-protected storage, use a .phvault backup.",
+        )
+        isLockedSingleNote -> navLocalized(
+            ru = "Файл ${kind.label} сохраняется на диск без пароля и шифрования — любой, у кого есть доступ к файлу, сможет его прочитать.\n\nЭта заметка защищена паролем, но в экспортированном файле она будет открытой.",
+            en = "The ${kind.label} file is saved without a password or encryption — anyone with access to the file can read it.\n\nThis note is locked, but the exported file will be readable without a password.",
+        )
+        else -> navLocalized(
+            ru = "Файл ${kind.label} сохраняется на диск без пароля и шифрования — любой, у кого есть доступ к файлу, сможет его прочитать.",
+            en = "The ${kind.label} file is saved without a password or encryption — anyone with access to the file can read it.",
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = navLocalized(
+                    ru = "Экспортировать без шифрования?",
+                    en = "Export without encryption?",
+                ),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Text(
+                text = bodyText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(text = navLocalized(ru = "Экспортировать", en = "Export"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.notes_list_cancel))
+            }
+        },
+    )
+}
+
+@Composable
 private fun NotesVaultBackupActionDialog(
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -1649,6 +2142,13 @@ private fun NotesVaultPassphraseDialog(
     var confirmPassphrase by remember(mode) { mutableStateOf("") }
     var visible by remember(mode) { mutableStateOf(false) }
 
+    DisposableEffect(mode) {
+        onDispose {
+            passphrase = ""
+            confirmPassphrase = ""
+        }
+    }
+
     val requiresConfirm = mode == NotesPassphraseDialogMode.EXPORT_VAULT
     val requiresMinLength = mode != NotesPassphraseDialogMode.IMPORT_VAULT
     val isTooShort = requiresMinLength && passphrase.isNotEmpty() && passphrase.length < minLength
@@ -1667,7 +2167,10 @@ private fun NotesVaultPassphraseDialog(
     val bodyText = when (mode) {
         NotesPassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.notes_passphrase_export_body, minLength)
         NotesPassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.notes_passphrase_import_body)
-        NotesPassphraseDialogMode.SYNC -> stringResource(R.string.notes_passphrase_sync_body, minLength)
+        NotesPassphraseDialogMode.SYNC -> navLocalized(
+            ru = "Хранится только в памяти для шифрования резервной копии синхронизации (минимум $minLength символов).",
+            en = "Kept in memory only to encrypt your sync copy (at least $minLength characters).",
+        )
     }
     val confirmRes = when (mode) {
         NotesPassphraseDialogMode.EXPORT_VAULT -> R.string.notes_passphrase_export_confirm
