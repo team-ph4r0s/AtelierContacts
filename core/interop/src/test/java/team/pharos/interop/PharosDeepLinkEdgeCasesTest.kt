@@ -769,4 +769,64 @@ class PharosDeepLinkEdgeCasesTest {
             PharosSuiteBackupCodec.decryptSuiteVault(tamperedTag, passphrase)
         }
     }
+
+    @Test
+    fun suiteBackupCodecRejectsC1ControlCharsAndUnicodeEdgeWhitespace() {
+        val c1Values = listOf("1.0\u00850", "1.0\u009B[31m")
+        for (bad in c1Values) {
+            assertIllegalArgument("encode suiteVersion C1 control") {
+                PharosSuiteBackupCodec.encodePlain(PharosSuiteBackup(100L, bad, emptyList()))
+            }
+            assertIllegalArgument("decode suiteVersion C1 control") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawContainer(suiteVersionBytes = bad.toByteArray(Charsets.UTF_8))
+                )
+            }
+            assertIllegalArgument("encode appId C1 control") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(moduleUtf8(bad, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode appId C1 control") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawContainer(
+                        rawModules = listOf(RawModuleEntry(appIdBytes = bad.toByteArray(Charsets.UTF_8)))
+                    )
+                )
+            }
+        }
+
+        val unicodeWhitespaceIds = listOf("\u00A0notes", "notes\u2003", "\u3000notes", "notes\u00A0")
+        for (badId in unicodeWhitespaceIds) {
+            assertIllegalArgument("encode Unicode-untrimmed appId") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(moduleUtf8(badId, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode Unicode-untrimmed appId") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawContainer(
+                        rawModules = listOf(RawModuleEntry(appIdBytes = badId.toByteArray(Charsets.UTF_8)))
+                    )
+                )
+            }
+        }
+    }
+
+    @Test
+    fun suiteBackupCodecRoundTripsUnknownFutureModulesAndGrowsWipeableBuffer() {
+        val largePayload = ByteArray(16 * 1024) { index -> (index * 31 and 0xFF).toByte() }
+        val backup = PharosSuiteBackup(
+            createdAtEpochMillis = 1_798_243_200_000L,
+            suiteVersion = "3.0.0",
+            modules = listOf(
+                module("wallet", 1, largePayload),
+                moduleUtf8("tasks-v2", 2, "future-module-payload")
+            )
+        )
+        val passphrase = "future-module-passphrase".toCharArray()
+        val vault = PharosSuiteBackupCodec.encryptSuiteVault(backup, passphrase)
+        val decrypted = PharosSuiteBackupCodec.decryptSuiteVault(vault, passphrase)
+        assertEquals(backup.modules.sortedBy { it.appId }, decrypted.modules)
+    }
 }

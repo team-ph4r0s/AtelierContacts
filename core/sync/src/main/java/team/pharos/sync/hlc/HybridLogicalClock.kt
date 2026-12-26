@@ -92,8 +92,13 @@ data class HlcTimestamp(
 
 class HybridLogicalClock(
     nodeId: String,
-    private val nowMillis: () -> Long = System::currentTimeMillis
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val maxFutureSkewMillis: Long = DEFAULT_MAX_FUTURE_SKEW_MILLIS
 ) {
+    init {
+        require(maxFutureSkewMillis >= 0L) { "maxFutureSkewMillis must be non-negative" }
+    }
+
     private val sanitizedNodeId: String = HlcTimestamp.sanitizeNodeId(nodeId)
     private val lock = Any()
 
@@ -113,6 +118,11 @@ class HybridLogicalClock(
 
     fun receive(remote: HlcTimestamp): HlcTimestamp = synchronized(lock) {
         val wall = currentWallMillis()
+        if (remote.physicalMillis > wall && (remote.physicalMillis - wall) > maxFutureSkewMillis) {
+            throw IllegalArgumentException(
+                "Remote HLC timestamp exceeds maximum allowed future clock skew"
+            )
+        }
         val prevPhysical = lastPhysical
         val remotePhysical = remote.physicalMillis
         val maxPhysical = maxOf(prevPhysical, remotePhysical, wall)
@@ -152,6 +162,16 @@ class HybridLogicalClock(
         HlcTimestamp(lastPhysical, lastCounter, sanitizedNodeId)
     }
 
+    internal fun fork(): HybridLogicalClock {
+        val copy = HybridLogicalClock(
+            nodeId = sanitizedNodeId,
+            nowMillis = nowMillis,
+            maxFutureSkewMillis = maxFutureSkewMillis
+        )
+        copy.seed(current())
+        return copy
+    }
+
     private fun currentWallMillis(): Long =
         nowMillis().coerceIn(0L, HlcTimestamp.MAX_PHYSICAL_MILLIS)
 
@@ -165,6 +185,10 @@ class HybridLogicalClock(
             lastPhysical += 1L
             lastCounter = 0
         }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_FUTURE_SKEW_MILLIS: Long = 24L * 60L * 60L * 1_000L
     }
 }
 
@@ -186,7 +210,7 @@ class SharedPrefsHlcStore(context: Context) : HlcStore {
     override fun save(appId: String, timestamp: HlcTimestamp) {
         require(appId.isNotBlank()) { "appId must not be blank" }
         val key = keyFor(appId)
-        synchronized(this) {
+        synchronized(SAVE_LOCK) {
             val existing = preferences.getString(key, null)?.let(HlcTimestamp::parse)
             val shouldWrite = existing == null ||
                 timestamp.physicalMillis > existing.physicalMillis ||
@@ -204,5 +228,6 @@ class SharedPrefsHlcStore(context: Context) : HlcStore {
     companion object {
         private const val PREFS_NAME = "pharos_sync_hlc"
         private const val KEY_PREFIX = "hlc_"
+        private val SAVE_LOCK = Any()
     }
 }

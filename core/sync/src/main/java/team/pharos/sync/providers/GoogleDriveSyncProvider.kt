@@ -227,7 +227,7 @@ class GoogleDriveSyncProvider(
         if (token.isNullOrBlank()) {
             throw GoogleDriveUnauthorizedException("Google Drive access token is unavailable")
         }
-        if ('\r' in token || '\n' in token) {
+        if (token.any { it.code < 0x20 || it.code == 0x7F }) {
             throw GoogleDriveUnauthorizedException("Google Drive access token is invalid")
         }
         return token

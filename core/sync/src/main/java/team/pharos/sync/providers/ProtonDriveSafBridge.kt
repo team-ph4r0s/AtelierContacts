@@ -71,6 +71,7 @@ class ProtonDriveSafBridge(
                 return@withContext false
             }
 
+            val isNewDocument = existing == null
             val targetUri = existing?.uri ?: run {
                 val parentDocUri = buildRootDocumentUri()
                 DocumentsContract.createDocument(
@@ -81,12 +82,24 @@ class ProtonDriveSafBridge(
                 ) ?: return@withContext false
             }
 
-            writeBytesSafely(
-                resolver = resolver,
-                targetUri = targetUri,
-                bytes = encryptedBytes,
-                isOverwrite = existing != null
-            )
+            val writeSucceeded = try {
+                writeBytesSafely(
+                    resolver = resolver,
+                    targetUri = targetUri,
+                    bytes = encryptedBytes,
+                    isOverwrite = !isNewDocument
+                )
+            } catch (e: Exception) {
+                if (isNewDocument) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, targetUri) }
+                }
+                throw e
+            }
+
+            if (!writeSucceeded && isNewDocument) {
+                runCatching { DocumentsContract.deleteDocument(resolver, targetUri) }
+            }
+            writeSucceeded
         }
 
     suspend fun listVaultFiles(): List<SafDocumentEntry> = withContext(ioDispatcher) {

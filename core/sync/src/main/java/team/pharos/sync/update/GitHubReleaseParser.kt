@@ -85,7 +85,7 @@ object GitHubReleaseParser {
         if (!rawUrl.startsWith(expectedPrefix)) return false
 
         val lower = rawUrl.lowercase()
-        if ("%2f" in lower || "%5c" in lower || "%00" in lower) return false
+        if ("%2f" in lower || "%5c" in lower || "%00" in lower || "%2e" in lower) return false
 
         val uri = try {
             URI(rawUrl)
@@ -97,6 +97,7 @@ object GitHubReleaseParser {
         if (uri.host != "github.com") return false
         if (uri.rawUserInfo != null) return false
         if (uri.port != -1) return false
+        if (uri.rawQuery != null || uri.rawFragment != null) return false
 
         val rawPath = uri.rawPath ?: return false
         val expectedPathPrefix = "/$GITHUB_REPO_OWNER/$repoName/releases/"

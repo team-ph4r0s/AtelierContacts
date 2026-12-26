@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import team.pharos.crypto.DecryptionAuthException
+import team.pharos.crypto.KeystoreKeyInvalidatedException
 import team.pharos.crypto.KeystoreKeyManager
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -101,6 +102,8 @@ class KeystoreOAuthTokenStore(
             val json = keyManager.decryptStringFromBase64(encrypted, associatedData = providerKey)
             OAuthJsonCodec.decodeTokens(json)
         } catch (_: DecryptionAuthException) {
+            null
+        } catch (_: KeystoreKeyInvalidatedException) {
             null
         } catch (_: IllegalArgumentException) {
             null

@@ -183,7 +183,7 @@ class PkceOAuthTest {
             auditLogger = auditLogger,
             consentProvider = { true },
             transport = { request ->
-                capturedRequest = request
+                capturedRequest = request.copy(body = request.body?.copyOf())
                 HttpResponse(
                     statusCode = 200,
                     headers = mapOf("Content-Type" to listOf("application/json")),
@@ -250,7 +250,7 @@ class PkceOAuthTest {
             allowlist = HostAllowlist(),
             consentProvider = { true },
             transport = { request ->
-                requests.add(request)
+                requests.add(request.copy(body = request.body?.copyOf()))
                 nextResponse
             }
         )

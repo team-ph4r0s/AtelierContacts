@@ -25,7 +25,7 @@ data class VaultEnvelope(
 
     companion object {
         fun decode(bytes: ByteArray): VaultEnvelope {
-            require(bytes.size > CryptoVaultEngine.HEADER_BYTES) { "Vault is truncated" }
+            require(bytes.size >= CryptoVaultEngine.HEADER_BYTES + CryptoVaultEngine.TAG_BYTES) { "Vault is truncated" }
             require(CryptoVaultEngine.isAtel01(bytes)) { "Unsupported vault format" }
             require(bytes[6] == CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) { "Unsupported KDF" }
             val iterations = ByteBuffer.wrap(bytes, 7, 4).int

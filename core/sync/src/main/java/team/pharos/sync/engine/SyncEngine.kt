@@ -77,7 +77,8 @@ class SyncEngine(
         }
 
         try {
-            hlcStore?.load(appId)?.let { clock.seed(it) }
+            val stagedClock = clock.fork()
+            hlcStore?.load(appId)?.let { stagedClock.seed(it) }
 
             val remoteEncrypted = remoteStorage.downloadLatest(remoteKey)
             var bytesTransferred = remoteEncrypted?.size?.toLong() ?: 0L
@@ -105,7 +106,13 @@ class SyncEngine(
                     ) to localEntities
                 }
 
-                HlcTimestamp.parse(remoteSnapshot.hlcTimestamp)?.let { clock.receive(it) }
+                HlcTimestamp.parse(remoteSnapshot.hlcTimestamp)?.let { remoteHlc ->
+                    try {
+                        stagedClock.receive(remoteHlc)
+                    } catch (_: IllegalArgumentException) {
+                        throw CorruptSnapshotException()
+                    }
+                }
 
                 val outcome = merger.mergeSnapshots(
                     local = localEntities,
@@ -134,7 +141,8 @@ class SyncEngine(
                 val encryptedSnapshot = encodeAndEncrypt(
                     entities = mergedEntities,
                     passphrase = passphrase,
-                    serializer = serializer
+                    serializer = serializer,
+                    targetClock = stagedClock
                 )
                 val uploaded = remoteStorage.upload(remoteKey, encryptedSnapshot.bytes)
                 if (!uploaded) {
@@ -148,7 +156,9 @@ class SyncEngine(
                 computedSha256 = encryptedSnapshot.sha256
             }
 
-            hlcStore?.save(appId, clock.current())
+            val committedHlc = stagedClock.current()
+            clock.seed(committedHlc)
+            hlcStore?.save(appId, committedHlc)
 
             val result = SyncResult.Success(
                 pushed = pushedCount,
@@ -240,9 +250,10 @@ class SyncEngine(
     private fun encodeAndEncrypt(
         entities: List<SyncEntity>,
         passphrase: CharArray,
-        serializer: (SyncSnapshot) -> ByteArray
+        serializer: (SyncSnapshot) -> ByteArray,
+        targetClock: HybridLogicalClock
     ): EncryptedSnapshot {
-        val nextHlc = clock.tick().toString()
+        val nextHlc = targetClock.tick().toString()
         val unsignedSnapshot = SyncSnapshot(
             appId = appId,
             schemaVersion = SyncSnapshot.CURRENT_SCHEMA_VERSION,

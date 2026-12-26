@@ -246,8 +246,10 @@ class PharosOAuthManager(
         formParams: Map<String, String>,
         fallbackRefreshToken: String?
     ): Result<OAuthTokens> {
+        var encodedBody: ByteArray? = null
         return try {
-            val encodedBody = encodeFormParameters(formParams).toByteArray(StandardCharsets.UTF_8)
+            requireHttpsEndpoint(config.tokenEndpoint, "token")
+            encodedBody = encodeFormParameters(formParams).toByteArray(StandardCharsets.UTF_8)
             val request = HttpRequest(
                 method = "POST",
                 url = config.tokenEndpoint,
@@ -264,6 +266,8 @@ class PharosOAuthManager(
             throw cancelled
         } catch (error: Exception) {
             Result.failure(error)
+        } finally {
+            encodedBody?.fill(0)
         }
     }
 

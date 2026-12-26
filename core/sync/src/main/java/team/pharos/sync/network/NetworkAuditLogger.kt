@@ -71,6 +71,8 @@ private val SENSITIVE_PARAM_NAMES = listOf(
     "refresh_token",
     "id_token",
     "code",
+    "code_verifier",
+    "state",
     "token",
     "sig",
     "signature",
@@ -78,7 +80,13 @@ private val SENSITIVE_PARAM_NAMES = listOf(
     "auth",
     "authorization",
     "password",
-    "secret"
+    "passwd",
+    "secret",
+    "client_secret",
+    "api_key",
+    "apikey",
+    "session",
+    "cookie"
 )
 
 private fun extractFallbackPath(url: String): String {
@@ -138,8 +146,9 @@ class NetworkAuditLogger(
 
     fun record(entry: NetworkAuditEntry) {
         val sanitizedEntry = entry.copy(
-            sanitizedPath = sanitizeUrlPath(entry.sanitizedPath),
-            errorNote = entry.errorNote?.take(MAX_ERROR_NOTE_LENGTH)
+            host = PersistentNetworkAudit.sanitizeHostForAudit(entry.host),
+            sanitizedPath = PersistentNetworkAudit.sanitizePathForAudit(entry.sanitizedPath),
+            errorNote = PersistentNetworkAudit.sanitizeErrorNote(entry.errorNote?.take(MAX_ERROR_NOTE_LENGTH))
         )
         synchronized(lock) {
             while (buffer.size >= maxEntries) {

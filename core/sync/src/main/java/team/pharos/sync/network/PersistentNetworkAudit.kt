@@ -34,14 +34,18 @@ object PersistentNetworkAudit {
         "://",
         "bearer",
         "basic",
-        "oauth"
+        "oauth",
+        "cookie",
+        "password",
+        "passwd",
+        "client_secret"
     )
     private val WEBDAV_FILES_USER_REGEX =
-        Regex("(?i)(/remote\\.php/dav/files/)([^/]+)")
+        Regex("(?i)((?:/remote\\.php)?/dav/files/)([^/]+)")
     private val WEBDAV_SCOPED_USER_REGEX =
-        Regex("(?i)(/remote\\.php/dav/(?:addressbooks|calendars|principals)/users/)([^/]+)")
+        Regex("(?i)((?:/remote\\.php)?/dav/(?:addressbooks|calendars|principals)/users/)([^/]+)")
     private val SENSITIVE_PATH_KEY_VALUE_REGEX =
-        Regex("(?i)(?:^|[^a-z0-9])(access_token|refresh_token|id_token|token|code|sig|signature|key|auth|authorization|password|passwd|secret|api_key|apikey|session|cookie)=")
+        Regex("(?i)(?:^|[^a-z0-9])(access_token|refresh_token|id_token|token|code|code_verifier|state|sig|signature|key|auth|authorization|password|passwd|secret|client_secret|api_key|apikey|session|sessionid|sid|csrf|cookie)(?:=|%3d)")
     private val AUTH_SCHEME_REGEX =
         Regex("(?i)\\b(bearer|basic|oauth)(\\s|%20)+\\S+")
 
@@ -150,7 +154,7 @@ object PersistentNetworkAudit {
                 when {
                     segment.isEmpty() -> segment
                     segment == REDACTED_PLACEHOLDER -> segment
-                    ':' in segment && '@' in segment -> REDACTED_PLACEHOLDER
+                    '@' in segment || "%40" in segment.lowercase(Locale.ROOT) -> REDACTED_PLACEHOLDER
                     "://" in segment -> REDACTED_PLACEHOLDER
                     SENSITIVE_PATH_KEY_VALUE_REGEX.containsMatchIn(segment) -> REDACTED_PLACEHOLDER
                     AUTH_SCHEME_REGEX.containsMatchIn(segment) -> REDACTED_PLACEHOLDER
@@ -191,10 +195,22 @@ object PersistentNetworkAudit {
         }
     }
 
+    internal fun sanitizeHostForAudit(rawHost: String): String {
+        val trimmed = rawHost.trim()
+        if (trimmed.isEmpty()) return "invalid-host"
+        val hasUnsafeDelim = '@' in trimmed || '?' in trimmed || '#' in trimmed ||
+            '/' in trimmed || '\\' in trimmed || trimmed.any { it <= ' ' }
+        return if (hasUnsafeDelim) {
+            extractSafeHost("https://$trimmed")
+        } else {
+            trimmed.lowercase(Locale.ROOT)
+        }
+    }
+
     private fun NetworkAuditEntry.toAuditLogEntity(): NetworkAuditLogEntity = NetworkAuditLogEntity(
         timestampMillis = timestampMillis,
         method = method,
-        host = host,
+        host = sanitizeHostForAudit(host),
         sanitizedPath = sanitizePathForAudit(sanitizedPath),
         requestBytes = requestBytes,
         responseBytes = responseBytes,

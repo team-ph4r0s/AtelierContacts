@@ -72,13 +72,47 @@ object PharosSuiteBackupCodec {
     private const val MODULE_FIXED_BYTES = 2 + 4 + 4 + SHA256_BYTES
     private const val UNSIGNED_SHORT_MAX = 0xFFFF
     private const val MAX_DECRYPTED_SUITE_BYTES = MAX_TOTAL_PAYLOAD_BYTES.toLong() + 1024L * 1024L
+    // Theoretical worst-case PHAR02 overhead for MAX_DECRYPTED_SUITE_BYTES at MIN_CHUNK_SIZE (1024B)
+    // is ceil(65 MiB / 1024) * 20B + 80B ~= 1.27 MiB; allow 2 MiB headroom.
+    private const val MAX_SUITE_VAULT_BYTES = MAX_DECRYPTED_SUITE_BYTES + 2L * 1024L * 1024L
 
     private class WipeableByteArrayOutputStream : ByteArrayOutputStream() {
+        override fun write(b: Int) {
+            ensureZeroedCapacity(count.toLong() + 1L)
+            buf[count] = b.toByte()
+            count += 1
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (off < 0 || off > b.size || len < 0 || len > b.size - off) {
+                throw IndexOutOfBoundsException()
+            }
+            if (len == 0) return
+            ensureZeroedCapacity(count.toLong() + len.toLong())
+            System.arraycopy(b, off, buf, count, len)
+            count += len
+        }
+
+        private fun ensureZeroedCapacity(minCapacity: Long) {
+            require(minCapacity <= Int.MAX_VALUE.toLong()) { "Buffer exceeds supported size" }
+            val target = minCapacity.toInt()
+            if (target <= buf.size) return
+            val doubled = buf.size.toLong() * 2L
+            val newSize = maxOf(doubled, minCapacity).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val next = ByteArray(newSize)
+            System.arraycopy(buf, 0, next, 0, count)
+            buf.fill(0)
+            buf = next
+        }
+
         fun wipe() {
             buf.fill(0)
             reset()
+            buf = EMPTY_BYTES
         }
     }
+
+    private val EMPTY_BYTES = ByteArray(0)
 
     private val MAGIC_BYTES = MAGIC_TEXT.toByteArray(Charsets.US_ASCII)
     private val HEX_DIGITS = "0123456789abcdef".toCharArray()
@@ -167,6 +201,9 @@ object PharosSuiteBackupCodec {
     }
 
     fun decodePlain(bytes: ByteArray): PharosSuiteBackup {
+        require(bytes.size.toLong() <= MAX_DECRYPTED_SUITE_BYTES) {
+            "Suite backup exceeds max supported size ($MAX_DECRYPTED_SUITE_BYTES bytes)"
+        }
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
 
         requireRemaining(buffer, MAGIC_BYTES.size, "magic")
@@ -298,6 +335,9 @@ object PharosSuiteBackupCodec {
             if (!CryptoVaultEngine.isPhar02(vaultBytes)) {
                 throw DecryptionAuthException("Unsupported suite vault format")
             }
+            if (vaultBytes.size.toLong() > MAX_SUITE_VAULT_BYTES) {
+                throw DecryptionAuthException("Suite vault exceeds size limit")
+            }
             PharosVaultStream.decryptStream(
                 input = ByteArrayInputStream(vaultBytes),
                 output = output,
@@ -305,6 +345,7 @@ object PharosSuiteBackupCodec {
                 maxPlaintextBytes = MAX_DECRYPTED_SUITE_BYTES
             )
             plainBytes = output.toByteArray()
+            output.wipe()
             decodePlain(plainBytes)
         } finally {
             passphraseCopy.fill('\u0000')
@@ -314,7 +355,7 @@ object PharosSuiteBackupCodec {
     }
 
     private fun requireNoControlChars(value: String, field: String) {
-        require(value.none { it in '\u0000'..'\u001F' || it == '\u007F' }) {
+        require(value.none { it.isISOControl() }) {
             "$field must not contain control characters"
         }
     }
@@ -322,7 +363,11 @@ object PharosSuiteBackupCodec {
     private fun validateAppId(appId: String) {
         require(appId.isNotBlank()) { "Module appId must not be blank" }
         requireNoControlChars(appId, "appId")
-        require(appId == appId.trim()) {
+        require(
+            appId == appId.trim() &&
+                !appId.first().isWhitespace() &&
+                !appId.last().isWhitespace()
+        ) {
             "Module appId must not have leading or trailing whitespace"
         }
     }
