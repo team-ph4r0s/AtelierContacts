@@ -1,0 +1,390 @@
+name: __APP_NAME__ Android CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  detect-runner:
+    name: Detect self-hosted runner
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 5
+    outputs:
+      use_self_hosted: ${{ steps.check.outputs.use_self_hosted }}
+    steps:
+      - name: Check oneplus8pro runner availability
+        id: check
+        env:
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          use_self_hosted="false"
+
+          check_runners_endpoint() {
+            local url="$1"
+            local response http_code body
+
+            if ! response="$(curl -sS --max-time 10 \
+              -w $'\n%{http_code}' \
+              -H "Authorization: Bearer ${RUNNER_STATUS_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${url}")"; then
+              echo "Runner status request failed for ${url}"
+              return 1
+            fi
+
+            http_code="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+
+            if [[ "${http_code}" != "200" ]]; then
+              echo "Runner status endpoint ${url} returned HTTP ${http_code}"
+              return 1
+            fi
+
+            if printf '%s' "${body}" | jq -e \
+              '[.runners[]? | select(.status == "online" and any(.labels[]?; .name == "oneplus8pro"))] | length > 0' \
+              >/dev/null 2>&1; then
+              return 0
+            fi
+
+            return 1
+          }
+
+          if [[ -z "${RUNNER_STATUS_TOKEN}" ]]; then
+            echo "RUNNER_STATUS_TOKEN is not configured; using ubuntu-latest failover."
+          else
+            if check_runners_endpoint "https://api.github.com/orgs/team-ph4r0s/actions/runners"; then
+              echo "Found online org runner with label 'oneplus8pro'."
+              use_self_hosted="true"
+            elif check_runners_endpoint "https://api.github.com/repos/team-ph4r0s/__REPO_NAME__/actions/runners"; then
+              echo "Found online repo runner with label 'oneplus8pro'."
+              use_self_hosted="true"
+            else
+              echo "No online 'oneplus8pro' runner detected; using ubuntu-latest failover."
+            fi
+          fi
+
+          echo "use_self_hosted=${use_self_hosted}" >> "${GITHUB_OUTPUT}"
+
+  ci-self-hosted:
+    name: CI (self-hosted oneplus8pro)
+    needs: detect-runner
+    # Security invariant: pull_request events never run on self-hosted hardware.
+    if: github.event_name != 'pull_request' && needs.detect-runner.outputs.use_self_hosted == 'true'
+    runs-on: [self-hosted, windows, x64, oneplus8pro]
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - name: Set up JDK 17 and Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Run unit tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\gradlew.bat :__MODULE_NAME__:testStandardDebugUnitTest :__MODULE_NAME__:testOfflineDebugUnitTest --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run lint
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\gradlew.bat :__MODULE_NAME__:lintStandardDebug --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble release APKs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\gradlew.bat :__MODULE_NAME__:assembleOfflineRelease :__MODULE_NAME__:assembleStandardRelease --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify offline APK has no network permissions
+        shell: powershell
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $apkDir = Join-Path (Get-Location).ProviderPath '__MODULE_NAME__\build\outputs\apk\offline\release'
+          $apks = @(Get-ChildItem -Path $apkDir -Filter '*.apk' -File -ErrorAction SilentlyContinue)
+          if ($apks.Count -eq 0) {
+            Write-Error "Offline release APK not found under $apkDir"
+            exit 1
+          }
+          $offlineApk = $apks[0].FullName
+          Write-Host "Checking offline APK: $offlineApk"
+
+          $roots = New-Object System.Collections.Generic.List[string]
+          if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
+            $roots.Add((Join-Path $env:ANDROID_HOME 'build-tools'))
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:ANDROID_SDK_ROOT)) {
+            $roots.Add((Join-Path $env:ANDROID_SDK_ROOT 'build-tools'))
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $roots.Add((Join-Path $env:LOCALAPPDATA 'Android\Sdk\build-tools'))
+          }
+
+          $candidates = New-Object System.Collections.Generic.List[object]
+          foreach ($root in $roots) {
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+            $dirs = Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue
+            foreach ($d in $dirs) {
+              $exe = Join-Path $d.FullName 'aapt2.exe'
+              if (Test-Path -LiteralPath $exe -PathType Leaf) {
+                $ver = New-Object System.Version(0, 0, 0, 0)
+                $clean = ($d.Name -replace '[^0-9.].*$', '')
+                [void][System.Version]::TryParse($clean, [ref]$ver)
+                $candidates.Add([PSCustomObject]@{ Version = $ver; Path = $exe })
+              }
+            }
+          }
+
+          if ($candidates.Count -eq 0) {
+            Write-Host 'aapt2.exe not found on self-hosted runner; skipping offline permission dump.'
+            exit 0
+          }
+
+          $aapt2 = ($candidates | Sort-Object -Property Version, Path -Descending | Select-Object -First 1).Path
+          Write-Host "Using aapt2: $aapt2"
+          $output = & $aapt2 dump permissions $offlineApk 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "aapt2 dump permissions failed (exit $LASTEXITCODE): $output"
+            exit $LASTEXITCODE
+          }
+
+          $forbidden = @(
+            'android.permission.INTERNET',
+            'android.permission.ACCESS_NETWORK_STATE'
+          )
+          $violations = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $output) {
+            $text = [string]$line
+            foreach ($perm in $forbidden) {
+              $pattern = "(?i)(^|['""\s=:])$([regex]::Escape($perm))(['""\s]|$)"
+              if ($text -match $pattern) {
+                $violations.Add("$perm ($text)")
+              }
+            }
+          }
+
+          if ($violations.Count -gt 0) {
+            Write-Error ("Forbidden network permissions found in offline APK:`n" + ($violations -join "`n"))
+            exit 1
+          }
+
+          Write-Host 'PASS: offline release APK contains zero INTERNET / ACCESS_NETWORK_STATE permissions.'
+
+      - name: Optional live ADB smoke check
+        shell: powershell
+        continue-on-error: true
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Continue'
+
+          $adbCmd = $null
+          $onPath = Get-Command adb -ErrorAction SilentlyContinue
+          if ($null -ne $onPath) {
+            $adbCmd = $onPath.Source
+          } else {
+            $sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Android\Sdk' } else { $null }))
+            foreach ($sdk in $sdkCandidates) {
+              if ([string]::IsNullOrWhiteSpace($sdk)) { continue }
+              $candidate = Join-Path $sdk 'platform-tools\adb.exe'
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $adbCmd = $candidate
+                break
+              }
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($adbCmd)) {
+            Write-Host 'adb not found; skipping optional live device smoke check.'
+            exit 0
+          }
+
+          $deviceLines = & $adbCmd devices 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "adb devices returned exit $LASTEXITCODE; skipping optional smoke check."
+            exit 0
+          }
+
+          $serial = $null
+          foreach ($line in $deviceLines) {
+            $text = ([string]$line).Trim()
+            if ($text -match '^(\S+)\s+device$') {
+              $serial = $Matches[1]
+              break
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($serial)) {
+            Write-Host 'No authorized ADB device attached; skipping optional live smoke check.'
+            exit 0
+          }
+
+          $apkDir = Join-Path (Get-Location).ProviderPath '__MODULE_NAME__\build\outputs\apk\offline\release'
+          $signedApks = @(Get-ChildItem -Path $apkDir -Filter '*-release.apk' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '-unsigned\.apk$' })
+          if ($signedApks.Count -eq 0) {
+            Write-Host 'No signed offline release APK available for ADB install; skipping optional smoke check.'
+            exit 0
+          }
+
+          $apkPath = $signedApks[0].FullName
+          Write-Host "Running non-blocking ADB smoke check on device '$serial' with '__PACKAGE_ID__'..."
+
+          & $adbCmd -s $serial install -r $apkPath
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "adb install -r failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+
+          & $adbCmd -s $serial logcat -c
+          & $adbCmd -s $serial shell monkey -p '__PACKAGE_ID__' -c android.intent.category.LAUNCHER 1
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Launch via monkey failed (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+
+          Start-Sleep -Seconds 5
+
+          $logcatOutput = & $adbCmd -s $serial logcat -d -s AndroidRuntime:E 2>&1
+          $fatalMatches = @($logcatOutput | Where-Object { ([string]$_) -match 'FATAL EXCEPTION' })
+          & $adbCmd -s $serial shell am force-stop '__PACKAGE_ID__' | Out-Null
+
+          if ($fatalMatches.Count -gt 0) {
+            Write-Warning ("FATAL EXCEPTION detected in logcat for '__PACKAGE_ID__':`n" + (($fatalMatches | ForEach-Object { [string]$_ }) -join "`n"))
+            exit 1
+          }
+
+          Write-Host "PASS: no FATAL EXCEPTION observed for '__PACKAGE_ID__' on device '$serial'."
+
+  ci-github-failover:
+    name: CI (GitHub-hosted failover)
+    needs: [detect-runner, ci-self-hosted]
+    if: >-
+      always() && (
+        github.event_name == 'pull_request' ||
+        needs.detect-runner.outputs.use_self_hosted != 'true' ||
+        needs.ci-self-hosted.result == 'failure' ||
+        needs.ci-self-hosted.result == 'cancelled'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests, lint, and assemble release APKs
+        run: |
+          ./gradlew \
+            :__MODULE_NAME__:testStandardDebugUnitTest \
+            :__MODULE_NAME__:testOfflineDebugUnitTest \
+            :__MODULE_NAME__:lintStandardDebug \
+            :__MODULE_NAME__:assembleOfflineRelease \
+            :__MODULE_NAME__:assembleStandardRelease \
+            --no-daemon
+
+      - name: Verify offline APK has no network permissions
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "${SDK_ROOT}" ]]; then
+            echo "::error::ANDROID_HOME / ANDROID_SDK_ROOT is not set."
+            exit 1
+          fi
+
+          AAPT2="$(find "${SDK_ROOT}/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "${AAPT2}" ]]; then
+            echo "::error::aapt2 not found under ${SDK_ROOT}/build-tools."
+            exit 1
+          fi
+
+          OFFLINE_APK="$(find "__MODULE_NAME__/build/outputs/apk/offline/release" -maxdepth 1 -type f -name '*.apk' | sort | head -n 1)"
+          if [[ -z "${OFFLINE_APK}" ]]; then
+            echo "::error::Offline release APK not found under __MODULE_NAME__/build/outputs/apk/offline/release."
+            exit 1
+          fi
+
+          echo "Using aapt2: ${AAPT2}"
+          echo "Checking offline APK: ${OFFLINE_APK}"
+          PERMS="$("${AAPT2}" dump permissions "${OFFLINE_APK}")"
+          printf '%s\n' "${PERMS}"
+
+          if printf '%s\n' "${PERMS}" | grep -Eqi "(^|['\"[:space:]=:])android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)(['\"[:space:]]|$)"; then
+            echo "::error::Forbidden network permission detected in offline release APK."
+            exit 1
+          fi
+
+          echo "PASS: offline release APK contains zero INTERNET / ACCESS_NETWORK_STATE permissions."
+
+      - name: Upload release APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: __APP_NAME__-release-apks
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            __MODULE_NAME__/build/outputs/apk/offline/release/*.apk
+            __MODULE_NAME__/build/outputs/apk/standard/release/*.apk
+
+  ci-gate:
+    name: CI Gate
+    needs: [ci-self-hosted, ci-github-failover]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require at least one passing CI job
+        env:
+          SELF_HOSTED_RESULT: ${{ needs.ci-self-hosted.result }}
+          FAILOVER_RESULT: ${{ needs.ci-github-failover.result }}
+        run: |
+          set -euo pipefail
+          echo "ci-self-hosted result: ${SELF_HOSTED_RESULT}"
+          echo "ci-github-failover result: ${FAILOVER_RESULT}"
+
+          if [[ "${SELF_HOSTED_RESULT}" == "success" || "${FAILOVER_RESULT}" == "success" ]]; then
+            echo "CI gate passed."
+            exit 0
+          fi
+
+          echo "::error::Neither ci-self-hosted nor ci-github-failover succeeded."
+          exit 1

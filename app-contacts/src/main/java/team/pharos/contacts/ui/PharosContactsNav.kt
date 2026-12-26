@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ import team.pharos.design.chrome.PharosNavItem
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAboutSupportContent
+import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -112,11 +114,20 @@ import team.pharos.sync.ui.SyncSetupUiState
 import team.pharos.sync.ui.SyncStrings
 import team.pharos.sync.ui.WebDavDialog
 import team.pharos.sync.ui.WebDavTestState
+import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseUpdateChecker
+import team.pharos.sync.update.UpdateCheckOutcome
+import team.pharos.sync.update.UpdatePreferences
 
 private const val PERMISSION_PREFS_NAME = "pharos_contacts_permissions"
 private const val KEY_CONTACTS_PERMISSION_REQUESTED = "contacts_permission_requested"
 private const val VAULT_ACTION_EXPORT = "EXPORT"
 private const val VAULT_ACTION_IMPORT = "IMPORT"
+private const val PHAROS_CONTACTS_REPO_NAME = "PharosContacts"
+private const val PHAROS_CONTACTS_RELEASES_URL =
+    "https://github.com/team-ph4r0s/PharosContacts/releases"
+private const val ALLOWED_RELEASE_HOST = "github.com"
+private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosContacts/"
 
 private val CONTACTS_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -143,6 +154,8 @@ fun PharosContactsApp(
     onDeepLinkConsumed: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
+    val isOfflineFlavor = BuildConfig.FLAVOR == "offline"
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -160,10 +173,27 @@ fun PharosContactsApp(
     val isSimLoading by viewModel.isSimLoading.collectAsStateWithLifecycle()
     val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
 
-    val permissionPrefs = remember(context) {
-        (context.applicationContext ?: context)
-            .getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
+    val permissionPrefs = remember(appContext) {
+        appContext.getSharedPreferences(PERMISSION_PREFS_NAME, Context.MODE_PRIVATE)
     }
+    val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
+    val updateChecker = remember(appContext, isOfflineFlavor) {
+        GitHubReleaseUpdateChecker(
+            repoName = PHAROS_CONTACTS_REPO_NAME,
+            currentVersion = BuildConfig.VERSION_NAME,
+            isOfflineEdition = isOfflineFlavor,
+            auditLogger = team.pharos.sync.network.PersistentNetworkAudit.getOrCreate(appContext)
+        )
+    }
+    var updateIntervalDays by remember(updatePreferences) {
+        mutableIntStateOf(updatePreferences.getIntervalDays())
+    }
+    var updateLastCheckedMillis by remember(updatePreferences) {
+        mutableLongStateOf(updatePreferences.getLastCheckEpochMs())
+    }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
     var hasRequestedPermission by rememberSaveable {
         mutableStateOf(permissionPrefs.getBoolean(KEY_CONTACTS_PERMISSION_REQUESTED, false))
     }
@@ -266,6 +296,7 @@ fun PharosContactsApp(
         pendingVaultExportPassphrase = null
         pendingVaultImportPassphrase?.fill('\u0000')
         pendingVaultImportPassphrase = null
+        pendingUpdateRelease = null
         detailContactId = null
         editingContactId = null
         editingContact = null
@@ -486,8 +517,86 @@ fun PharosContactsApp(
         showHelpGuide = false
     }
 
+    val copiedMsg = stringResource(R.string.copied_to_clipboard)
+    val updateUpToDateMsg = navLocalized(
+        "Установлена актуальная версия",
+        "You're up to date"
+    )
+    val updateOfflineDisabledMsg = navLocalized(
+        "Проверка обновлений отключена в офлайн-версии",
+        "Update checks are disabled in the offline edition"
+    )
+    val updateCheckFailedMsg = navLocalized(
+        "Не удалось проверить обновления. Попробуйте позже.",
+        "Could not check for updates. Please try again later."
+    )
+    val updateSkippedMsg = navLocalized(
+        "Проверка обновлений пропущена по расписанию",
+        "Update check skipped by schedule"
+    )
+    val updateInvalidUrlMsg = navLocalized(
+        "Недопустимая ссылка на релиз",
+        "Invalid release link"
+    )
+    val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
+        updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
+        when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                val release = outcome.release
+                val versionLabel = release.versionName.ifBlank { release.tagName }
+                updateStatusMessage = navLocalized(
+                    "Доступно обновление: $versionLabel",
+                    "Update available: $versionLabel"
+                )
+                val isDismissed = release.tagName == updatePreferences.getDismissedTag()
+                if (force || !isDismissed) {
+                    pendingUpdateRelease = release
+                }
+            }
+
+            is UpdateCheckOutcome.UpToDate -> {
+                updateStatusMessage = updateUpToDateMsg
+                if (force) {
+                    showNotice(updateUpToDateMsg)
+                }
+            }
+
+            is UpdateCheckOutcome.SkippedInterval -> {
+                if (force) {
+                    updateStatusMessage = updateSkippedMsg
+                }
+            }
+
+            is UpdateCheckOutcome.DisabledInOfflineEdition -> {
+                updateStatusMessage = updateOfflineDisabledMsg
+            }
+
+            is UpdateCheckOutcome.Failure -> {
+                updateStatusMessage = updateCheckFailedMsg
+                if (force) {
+                    showNotice(updateCheckFailedMsg)
+                }
+            }
+        }
+    }
+    val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+
     LaunchedEffect(Unit) {
         refreshPermissionStatus(latestHasRequested)
+    }
+
+    LaunchedEffect(Unit) {
+        if (!isOfflineFlavor) {
+            isCheckingUpdate = true
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    updateChecker.checkIfScheduled(updatePreferences)
+                }
+                latestHandleUpdateOutcome(outcome, false)
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
     }
 
     LaunchedEffect(deepLinkEvent?.id) {
@@ -569,7 +678,6 @@ fun PharosContactsApp(
     }
 
     val undoLabel = stringResource(R.string.action_undo)
-    val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val shortcutRequestedMsg = stringResource(R.string.contact_shortcut_requested)
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
     val writePermissionRequiredMsg = stringResource(R.string.permission_denied_retry_desc)
@@ -614,7 +722,6 @@ fun PharosContactsApp(
     )
 
     val appName = stringResource(R.string.app_name)
-    val isOfflineFlavor = BuildConfig.FLAVOR == "offline"
     val editionLabel = stringResource(
         if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
     )
@@ -804,6 +911,46 @@ fun PharosContactsApp(
                             onOpenTransferHub = { showTransferHub = true },
                             onOpenAuditLog = { showAuditLog = true },
                             onOpenHelpGuide = { showHelpGuide = true },
+                            isOfflineEdition = isOfflineFlavor,
+                            updateIntervalDays = updateIntervalDays,
+                            updateLastCheckedMillis = updateLastCheckedMillis,
+                            isCheckingUpdate = isCheckingUpdate,
+                            updateStatusMessage = updateStatusMessage,
+                            onUpdateIntervalChange = { days ->
+                                updatePreferences.setIntervalDays(days)
+                                updateIntervalDays = updatePreferences.getIntervalDays()
+                            },
+                            onCheckUpdateNow = {
+                                if (isOfflineFlavor) {
+                                    updateStatusMessage = updateOfflineDisabledMsg
+                                } else if (!isCheckingUpdate) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        try {
+                                            val outcome = withContext(Dispatchers.IO) {
+                                                val result = updateChecker.checkForUpdate()
+                                                if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                    updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                }
+                                                result
+                                            }
+                                            latestHandleUpdateOutcome(outcome, true)
+                                        } finally {
+                                            isCheckingUpdate = false
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenReleasesPage = {
+                                if (!openExternalUrl(context, PHAROS_CONTACTS_RELEASES_URL)) {
+                                    ContactActionsHelper.copyToClipboard(
+                                        context,
+                                        PHAROS_CONTACTS_RELEASES_URL,
+                                        PHAROS_CONTACTS_RELEASES_URL
+                                    )
+                                    showNotice(copiedMsg)
+                                }
+                            },
                             onOpenSupportUrl = {
                                 if (!openExternalUrl(context, SupportLinks.DONATION_URL)) {
                                     ContactActionsHelper.copyToClipboard(
@@ -1278,6 +1425,34 @@ fun PharosContactsApp(
                 }
             )
         }
+    }
+
+    val activeUpdateRelease = pendingUpdateRelease
+    if (activeUpdateRelease != null) {
+        PharosUpdateChangelogDialog(
+            currentVersion = BuildConfig.VERSION_NAME,
+            releaseTitle = activeUpdateRelease.title.ifBlank { activeUpdateRelease.tagName },
+            releaseVersion = activeUpdateRelease.versionName.ifBlank { activeUpdateRelease.tagName },
+            publishedAt = activeUpdateRelease.publishedAtIso,
+            changelogText = activeUpdateRelease.sanitizedChangelog,
+            onOpenRelease = {
+                val safeUrl = validateGitHubReleaseUrl(activeUpdateRelease.htmlUrl)
+                pendingUpdateRelease = null
+                if (safeUrl == null) {
+                    showNotice(updateInvalidUrlMsg)
+                } else if (!openExternalUrl(context, safeUrl)) {
+                    ContactActionsHelper.copyToClipboard(context, safeUrl, safeUrl)
+                    showNotice(copiedMsg)
+                }
+            },
+            onSkipVersion = {
+                updatePreferences.setDismissedTag(activeUpdateRelease.tagName)
+                pendingUpdateRelease = null
+            },
+            onDismiss = {
+                pendingUpdateRelease = null
+            }
+        )
     }
 }
 
@@ -1771,6 +1946,30 @@ private fun openAppSettings(context: Context) {
         }
         context.startActivity(intent)
     }
+}
+
+private fun validateGitHubReleaseUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    val uri = Uri.parse(trimmed)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    val path = uri.path ?: return null
+    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
+    if (scheme != "https") return null
+    if (host != ALLOWED_RELEASE_HOST) return null
+    if (uri.userInfo != null) return null
+    if (uri.port != -1 && uri.port != 443) return null
+    if (!path.startsWith(ALLOWED_RELEASE_PATH_PREFIX, ignoreCase = true)) return null
+    if (encodedPath.contains("..") ||
+        encodedPath.contains("%2e") ||
+        encodedPath.contains("%2f") ||
+        encodedPath.contains("%5c")
+    ) {
+        return null
+    }
+    return trimmed
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

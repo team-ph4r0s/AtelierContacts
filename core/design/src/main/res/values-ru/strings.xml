@@ -16,4 +16,25 @@
     <string name="pharos_help_guide_label">Справка и руководство</string>
     <string name="pharos_passphrase_label">Парольная фраза</string>
     <string name="pharos_irreversible_delete_warning">Отменить это действие нельзя.</string>
+
+    <string name="pharos_updates_section">Обновления</string>
+    <string name="pharos_updates_auto_check">Проверка обновлений</string>
+    <string name="pharos_updates_interval_off">Отключена</string>
+    <string name="pharos_updates_interval_7">Раз в 7 дней</string>
+    <string name="pharos_updates_interval_14">Раз в 14 дней</string>
+    <string name="pharos_updates_interval_21">Раз в 21 дней</string>
+    <string name="pharos_updates_interval_30">Раз в 30 дней</string>
+    <string name="pharos_updates_check_now">Проверить сейчас</string>
+    <string name="pharos_updates_checking">Проверка…</string>
+    <string name="pharos_updates_offline_desc">Отключена в офлайн-версии (без доступа в сеть).</string>
+    <string name="pharos_updates_privacy_note">Запрашивается только открытый список релизов GitHub без ID устройства, cookie и личных данных.</string>
+    <string name="pharos_updates_open_releases">Релизы на GitHub</string>
+    <string name="pharos_updates_dialog_title">Доступно обновление</string>
+    <string name="pharos_updates_dialog_current_latest">Установлено: %1$s · Новая: %2$s</string>
+    <string name="pharos_updates_dialog_open">Открыть релиз</string>
+    <string name="pharos_updates_dialog_skip">Пропустить версию</string>
+    <string name="pharos_updates_dialog_close">Закрыть</string>
+    <string name="pharos_updates_up_to_date">У вас последняя версия (%1$s).</string>
+    <string name="pharos_updates_last_checked_never">Ещё не проверялось</string>
+    <string name="pharos_updates_error_generic">Не удалось проверить обновления.</string>
 </resources>

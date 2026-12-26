@@ -16,4 +16,25 @@
     <string name="pharos_help_guide_label">Help &amp; guide</string>
     <string name="pharos_passphrase_label">Passphrase</string>
     <string name="pharos_irreversible_delete_warning">This cannot be undone.</string>
+
+    <string name="pharos_updates_section">Updates</string>
+    <string name="pharos_updates_auto_check">Check for updates</string>
+    <string name="pharos_updates_interval_off">Off</string>
+    <string name="pharos_updates_interval_7">Every 7 days</string>
+    <string name="pharos_updates_interval_14">Every 14 days</string>
+    <string name="pharos_updates_interval_21">Every 21 days</string>
+    <string name="pharos_updates_interval_30">Every 30 days</string>
+    <string name="pharos_updates_check_now">Check now</string>
+    <string name="pharos_updates_checking">Checking…</string>
+    <string name="pharos_updates_offline_desc">Disabled in the offline edition (zero network access).</string>
+    <string name="pharos_updates_privacy_note">Requests only the public GitHub release feed without device IDs, cookies, or personal data.</string>
+    <string name="pharos_updates_open_releases">GitHub Releases</string>
+    <string name="pharos_updates_dialog_title">Update available</string>
+    <string name="pharos_updates_dialog_current_latest">Installed: %1$s · Latest: %2$s</string>
+    <string name="pharos_updates_dialog_open">Open release</string>
+    <string name="pharos_updates_dialog_skip">Skip version</string>
+    <string name="pharos_updates_dialog_close">Close</string>
+    <string name="pharos_updates_up_to_date">You are using the latest version (%1$s).</string>
+    <string name="pharos_updates_last_checked_never">Not checked yet</string>
+    <string name="pharos_updates_error_generic">Could not check for updates right now.</string>
 </resources>

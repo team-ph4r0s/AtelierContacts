@@ -48,6 +48,7 @@ import team.pharos.contacts.R
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
@@ -89,7 +90,15 @@ fun ContactsSettingsScreen(
     onSupportBannerDismissForever: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenTransferHub: () -> Unit = {},
-    onOpenHelpGuide: () -> Unit = {}
+    onOpenHelpGuide: () -> Unit = {},
+    isOfflineEdition: Boolean = false,
+    updateIntervalDays: Int = 7,
+    updateLastCheckedMillis: Long = 0L,
+    isCheckingUpdate: Boolean = false,
+    updateStatusMessage: String? = null,
+    onUpdateIntervalChange: (Int) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
 
@@ -141,6 +150,17 @@ fun ContactsSettingsScreen(
                 haptics.tick()
                 onOpenAuditLog()
             }
+        )
+
+        PharosUpdatesSettingsSection(
+            isOfflineEdition = isOfflineEdition,
+            intervalDays = updateIntervalDays,
+            lastCheckedMillis = updateLastCheckedMillis,
+            isChecking = isCheckingUpdate,
+            statusMessage = updateStatusMessage,
+            onIntervalChange = onUpdateIntervalChange,
+            onCheckNow = onCheckUpdateNow,
+            onOpenReleasesPage = onOpenReleasesPage
         )
 
         ProjectAndSupportSection(
