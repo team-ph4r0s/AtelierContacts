@@ -287,10 +287,7 @@ fun NewMessageScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
                 .consumeWindowInsets(
-                    WindowInsets(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding()
-                    )
+                    WindowInsets(top = innerPadding.calculateTopPadding())
                 )
                 .navigationBarsPadding()
                 .imePadding()
@@ -615,7 +612,7 @@ private fun ContactSuggestionsCard(
                             text = suggestion.displayName.ifBlank { suggestion.phoneNumber },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(

@@ -827,14 +827,14 @@ private fun CapabilitiesSection(
             subtitle = when {
                 tier2Ready -> stringResource(R.string.rec_diag_tier2_authorized)
                 tier2InstalledNoBridge -> if (isRu) {
-                    "Установлен, но служба ещё не запущена. Обычная запись без root работает."
+                    "Служба не запущена. Запись без root работает."
                 } else {
-                    "Installed, but its service is not running yet. Standard non-root recording still works."
+                    "Service not running. Non-root recording works."
                 }
                 else -> if (isRu) {
-                    "Не установлен (необязательный помощник). Обычная запись без root работает."
+                    "Необязательный помощник. Запись без root работает."
                 } else {
-                    "Not installed (optional helper). Standard non-root recording still works."
+                    "Optional helper. Non-root recording works."
                 }
             },
             statusLabel = when {
