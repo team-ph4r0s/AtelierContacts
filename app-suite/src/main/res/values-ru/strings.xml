@@ -82,7 +82,7 @@
     <string name="suite_app_files_title">PharosFiles</string>
     <string name="suite_app_files_summary">Файловый менеджер с предпросмотром, архивами и проверкой контрольных сумм.</string>
     <string name="suite_app_arca_title">Arca</string>
-    <string name="suite_app_arca_summary">Изолированный офлайн-просмотрщик вложений и документов без разрешений.</string>
+    <string name="suite_app_arca_summary">Изолированный офлайн-просмотрщик вложений и документов.</string>
     <string name="suite_app_suite_title">PharosSuite</string>
     <string name="suite_app_suite_summary">Каталог и проверенный установщик для семейства приложений Pharos.</string>
 

@@ -605,34 +605,45 @@ private fun ArcaStatusSettingsRow(
     val needsAction = arcaStatus !is ArcaInstallStatus.InstalledOfficial
     val isUntrusted = arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature
 
-    PharosListRow(
-        title = stringResource(R.string.notes_arca_settings_status_title),
-        subtitle = subtitle,
-        meta = meta,
-        trailing = if (needsAction) {
-            {
-                TextButton(onClick = onInstallClick) {
-                    Text(
-                        text = stringResource(
-                            if (isUntrusted) {
-                                R.string.notes_arca_settings_reinstall_action
-                            } else {
-                                R.string.notes_arca_settings_install_action
-                            }
-                        ),
-                        color = if (isUntrusted) {
-                            PharosTheme.colors.danger
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
-                    )
-                }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        PharosListRow(
+            title = stringResource(R.string.notes_arca_settings_status_title),
+            subtitle = subtitle,
+            singleLineTitle = false,
+            trailing = {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isUntrusted) {
+                        PharosTheme.colors.danger
+                    } else if (needsAction) {
+                        PharosTheme.colors.warning
+                    } else {
+                        PharosTheme.colors.success
+                    },
+                    maxLines = 1
+                )
             }
-        } else {
-            null
-        },
-        onClick = if (needsAction) onInstallClick else null
-    )
+        )
+        if (needsAction) {
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+            PharosListRow(
+                title = stringResource(
+                    if (isUntrusted) {
+                        R.string.notes_arca_settings_reinstall_action
+                    } else {
+                        R.string.notes_arca_settings_install_action
+                    }
+                ),
+                titleColor = if (isUntrusted) {
+                    PharosTheme.colors.danger
+                } else {
+                    PharosTheme.colors.accentInk
+                },
+                onClick = onInstallClick
+            )
+        }
+    }
 }
 
 @Composable
