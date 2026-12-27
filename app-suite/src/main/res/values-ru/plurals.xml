@@ -1,0 +1,38 @@
+<resources>
+    <plurals name="suite_updates_available">
+        <item quantity="one">Доступно %d обновление</item>
+        <item quantity="few">Доступно %d обновления</item>
+        <item quantity="many">Доступно %d обновлений</item>
+        <item quantity="other">Доступно %d обновления</item>
+    </plurals>
+    <plurals name="suite_apps_installed">
+        <item quantity="one">Установлено %d приложение</item>
+        <item quantity="few">Установлено %d приложения</item>
+        <item quantity="many">Установлено %d приложений</item>
+        <item quantity="other">Установлено %d приложения</item>
+    </plurals>
+    <plurals name="suite_apps_count">
+        <item quantity="one">%d приложение</item>
+        <item quantity="few">%d приложения</item>
+        <item quantity="many">%d приложений</item>
+        <item quantity="other">%d приложения</item>
+    </plurals>
+    <plurals name="suite_hours_interval">
+        <item quantity="one">Каждый %d час</item>
+        <item quantity="few">Каждые %d часа</item>
+        <item quantity="many">Каждые %d часов</item>
+        <item quantity="other">Каждые %d часа</item>
+    </plurals>
+    <plurals name="suite_days_interval">
+        <item quantity="one">Каждый %d день</item>
+        <item quantity="few">Каждые %d дня</item>
+        <item quantity="many">Каждые %d дней</item>
+        <item quantity="other">Каждые %d дня</item>
+    </plurals>
+    <plurals name="suite_audit_entries">
+        <item quantity="one">%d запрос</item>
+        <item quantity="few">%d запроса</item>
+        <item quantity="many">%d запросов</item>
+        <item quantity="other">%d запроса</item>
+    </plurals>
+</resources>

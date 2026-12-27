@@ -30,9 +30,17 @@
 
 ## Русская версия
 
-**Pharos Suite** v2.0.0 — набор из семи Android-приложений с общими библиотеками `:core:design`, `:core:common`, `:core:crypto`, `:core:sync` и `:core:interop`. Во всех модулях отсутствуют телеметрия, реклама, аналитика, crash-репортеры, Firebase и Google Play Services.
+**Pharos Suite** v2.1.0 — набор из **13 Gradle-модулей** (`5` общих библиотек `:core:design`, `:core:common`, `:core:crypto`, `:core:sync`, `:core:interop` и **8 приложений / 15 APK**: 7 основных приложений в сборках `standard` и `offline`, плюс опциональный хаб и верифицируемый установщик обновлений **`PharosSuite`** в сборке `standard`). Во всех модулях отсутствуют телеметрия, реклама, аналитика, crash-репортеры, Firebase и Google Play Services.
 
 Пакет разрабатывают **3 разработчика** — [`@Johnny-Wickky`](https://github.com/Johnny-Wickky), [`@bezpaniki-arch`](https://github.com/bezpaniki-arch) и [`@ghostoftheeleven`](https://github.com/ghostoftheeleven) — в рамках **Pharos Team** (две организации на GitHub: [`@team-ph4r0s`](https://github.com/team-ph4r0s) и [`@ph4r0s-team`](https://github.com/ph4r0s-team)).
+
+### Хаб и центр обновлений: PharosSuite
+
+#### <img src="docs/assets/icons/suite.png" width="26" height="26" alt="PharosSuite"> PharosSuite (`:app-suite` · `#0F4C81` · только `standard`)
+
+| Иконка | Возможности и загрузка |
+| :---: | :--- |
+| <img src="docs/assets/icons/suite.png" width="96" height="96" alt="PharosSuite"> | Опциональный единый хаб и центр обновлений для всех приложений пакета из официальных релизов GitHub. Определяет установленные редакции (`standard` / `offline`), показывает историю изменений и загружает APK только по HTTPS с allowlist-хостов GitHub.<br><br>**Даже `offline`-версии приложений (без разрешения `INTERNET`) можно обновлять через `PharosSuite`**: перед передачей в системный установщик Android проверяются контрольная сумма SHA-256 из `SHA256SUMS.txt`, закреплённый отпечаток сертификата подписи (один подписант), отсутствие даунгрейда и отсутствие `INTERNET` в манифесте `offline`-APK. Само `offline`-приложение никогда не получает сетевых разрешений.<br><br>Прямая загрузка APK из GitHub Releases каждого отдельного приложения остаётся полностью доступной — установка `PharosSuite` необязательна.<br><br><a href="https://github.com/team-ph4r0s/PharosSuite/releases/latest/download/app-suite-standard-release.apk"><img src="https://img.shields.io/badge/PharosSuite_APK-0F4C81?style=flat-square" alt="PharosSuite APK"></a> <a href="https://github.com/team-ph4r0s/PharosSuite/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> |
 
 ### Приложения пакета
 
@@ -100,10 +108,11 @@
 
 ### Проверка обновлений и межмодульная интеграция
 
-- **Проверка релизов без PII** (только `standard`): обращается исключительно к публичному API релизов GitHub без идентификаторов устройства и аккаунта. Интервал настраивается: каждые `7`, `14`, `21` или `30` дней, только вручную или полностью выключено. В `offline` отключена на уровне сборки.
-- **Межмодульная интеграция** (`:core:interop`): deep links между приложениями (`PharosDeepLink` / `PharosInteropRouter`) и единый формат резервной копии пакета `PHSTE1`, упаковываемый в зашифрованный контейнер `PHAR02`.
+- **Проверка релизов без PII** (только `standard`): обращается исключительно к публичному API релизов GitHub без идентификаторов устройства и аккаунта. Интервал настраивается: каждые `7`, `14`, `21` или `30` дней, только вручную или полностью выключено. В `offline` отключена на уровне сборки, но обновления по-прежнему можно получать через опциональный **`PharosSuite`**.
+- **Верифицируемое обновление через `PharosSuite`** (`standard`): скачивает `SHA256SUMS.txt` и APK с allowlist-хостов GitHub, сверяет SHA-256, сертификат подписи и отсутствие `INTERNET` для `offline`-сборок перед запуском `PackageInstaller.Session`. Прямые загрузки со страниц GitHub Releases каждого приложения сохраняются.
+- **Межмодульная интеграция** (`:core:interop`): deep links между приложениями (`PharosDeepLink` / `PharosInteropRouter`), реестр `PharosSuiteApps` (включая хаб `pharos-suite://`) и единый формат резервной копии пакета `PHSTE1`, упаковываемый в зашифрованный контейнер `PHAR02`.
 
-### Сборка (7 приложений, 14 APK)
+### Сборка (13 Gradle-модулей / 8 приложений / 15 APK)
 
 Требования: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`), Gradle Wrapper.
 
@@ -114,7 +123,7 @@
 ./gradlew lintDebug
 ```
 
-Проверенные размеры подписанных релизных R8 APK v2.0.0: **`offline` (7 APK) — `16.56 MB`**, **`standard` (7 APK) — `18.35 MB`** (контрольные суммы публикуются в `SHA256SUMS.txt` каждого релиза). Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Проверенные размеры подписанных релизных R8 APK v2.0.0 для 7 основных приложений: **`offline` (7 APK) — `16.56 MB`**, **`standard` (7 APK) — `18.35 MB`**. Итоговые размеры всех 15 APK v2.1.0 (включая `app-suite-standard-release.apk`) и их контрольные суммы публикуются в `SHA256SUMS.txt` релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
 
@@ -136,9 +145,17 @@
 
 ## English version
 
-**Pharos Suite** v2.0.0 is a suite of seven Android apps built on shared `:core:design`, `:core:common`, `:core:crypto`, `:core:sync`, and `:core:interop` libraries. Every module ships with zero telemetry, zero ads, zero analytics, zero crash-reporting SDKs, no Firebase, and no Google Play Services.
+**Pharos Suite** v2.1.0 consists of **13 Gradle modules** (`5` shared libraries: `:core:design`, `:core:common`, `:core:crypto`, `:core:sync`, `:core:interop`, plus **8 apps / 15 APKs**: 7 standalone apps in both `standard` and `offline` editions, and the optional **`PharosSuite`** hub and verified updater app in `standard` only). Every module ships with zero telemetry, zero ads, zero analytics, zero crash-reporting SDKs, no Firebase, and no Google Play Services.
 
 The suite is built by **3 developers** — [`@Johnny-Wickky`](https://github.com/Johnny-Wickky), [`@bezpaniki-arch`](https://github.com/bezpaniki-arch), and [`@ghostoftheeleven`](https://github.com/ghostoftheeleven) — under **Pharos Team** (two GitHub organization accounts: [`@team-ph4r0s`](https://github.com/team-ph4r0s) and [`@ph4r0s-team`](https://github.com/ph4r0s-team)).
+
+### Hub & Verified Updater: PharosSuite
+
+#### <img src="docs/assets/icons/suite.png" width="26" height="26" alt="PharosSuite"> PharosSuite (`:app-suite` · `#0F4C81` · `standard` only)
+
+| Icon | Capabilities & Downloads |
+| :---: | :--- |
+| <img src="docs/assets/icons/suite.png" width="96" height="96" alt="PharosSuite"> | Optional unified GitHub hub and verified updater for every app in the suite. Detects installed editions (`standard` / `offline`), displays recent release changelogs, and downloads APKs over HTTPS strictly from allowlisted GitHub hosts.<br><br>**Even `offline` editions (without `INTERNET`) can still be updated through `PharosSuite`**: before handing an APK to the Android installer, `PharosSuite` verifies the SHA-256 checksum from `SHA256SUMS.txt`, the pinned single-signer release certificate, non-downgrade `versionCode`, and that `offline` APKs do not declare `INTERNET`. Installed `offline` apps never gain network permissions.<br><br>Standalone downloads directly from each app's GitHub Releases always remain available and fully supported — `PharosSuite` is optional.<br><br><a href="https://github.com/team-ph4r0s/PharosSuite/releases/latest/download/app-suite-standard-release.apk"><img src="https://img.shields.io/badge/PharosSuite_APK-0F4C81?style=flat-square" alt="PharosSuite APK"></a> <a href="https://github.com/team-ph4r0s/PharosSuite/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> |
 
 ### Applications
 
@@ -206,10 +223,11 @@ Payloads are encrypted on-device before upload using the streaming `PHAR02` (`AE
 
 ### Update checks & cross-app interop
 
-- **Zero-PII update checker** (`standard` only): queries the public GitHub Releases API without device or account identifiers. Configurable interval: every `7`, `14`, `21`, or `30` days, manual only, or disabled. Disabled at build time in `offline`.
-- **Cross-app interop** (`:core:interop`): suite deep links (`PharosDeepLink` / `PharosInteropRouter`) and the unified `PHSTE1` suite backup format wrapped inside a `PHAR02` encrypted vault.
+- **Zero-PII update checker** (`standard` only): queries the public GitHub Releases API without device or account identifiers. Configurable interval: every `7`, `14`, `21`, or `30` days, manual only, or disabled. Disabled at build time in `offline`, while updates can still be installed through the optional **`PharosSuite`** app.
+- **Verified updates via `PharosSuite`** (`standard`): downloads `SHA256SUMS.txt` and APKs from allowlisted GitHub hosts and enforces SHA-256 checksum, pinned signing certificate, and no-`INTERNET` checks for `offline` editions before starting `PackageInstaller.Session`. Standalone downloads from each app's GitHub Releases always remain available.
+- **Cross-app interop** (`:core:interop`): suite deep links (`PharosDeepLink` / `PharosInteropRouter`), the `PharosSuiteApps` registry (including `pharos-suite://`), and the unified `PHSTE1` suite backup format wrapped inside a `PHAR02` encrypted vault.
 
-### Building (7 apps, 14 APKs)
+### Building (13 Gradle modules / 8 apps / 15 APKs)
 
 Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`), Gradle Wrapper.
 
@@ -220,7 +238,7 @@ Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`
 ./gradlew lintDebug
 ```
 
-Verified v2.0.0 signed R8 APK totals: **`offline` (7 APKs) — `16.56 MB`**, **`standard` (7 APKs) — `18.35 MB`** (full checksums are published in each release's `SHA256SUMS.txt`). Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Verified v2.0.0 signed R8 APK totals for the 7 core apps: **`offline` (7 APKs) — `16.56 MB`**, **`standard` (7 APKs) — `18.35 MB`**. Final v2.1.0 totals across all 15 APKs (including `app-suite-standard-release.apk`) and full checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Documentation
 

@@ -85,6 +85,18 @@ enum class PharosAppAccent(
         onLightContainer = Color(0xFF1E293B),
         darkContainer = Color(0xFF162836),
         onDarkContainer = Color(0xFFCBEFFE)
+    ),
+    BEACON(
+        displayName = "Beacon",
+        primary = Color(0xFF0F4C81),
+        secondary = Color(0xFF0F4C81),
+        darkPrimary = Color(0xFF60A5FA),
+        onPrimary = Color(0xFFFFFFFF),
+        onDarkPrimary = Color(0xFF0F1419),
+        lightContainer = Color(0xFFE3EEF9),
+        onLightContainer = Color(0xFF0A355C),
+        darkContainer = Color(0xFF102842),
+        onDarkContainer = Color(0xFFD6E9FF)
     )
 }
 

@@ -1,0 +1,254 @@
+<resources>
+    <string name="app_name">PharosSuite</string>
+    <string name="edition_offline">Offline</string>
+    <string name="edition_standard">Standard</string>
+
+    <!-- Navigation -->
+    <string name="suite_tab_catalog">Catalog</string>
+    <string name="suite_tab_updates">Updates</string>
+    <string name="suite_tab_settings">Settings</string>
+    <string name="suite_tab_help">Help</string>
+
+    <!-- Shared actions -->
+    <string name="suite_action_allow">Allow</string>
+    <string name="suite_action_back">Back</string>
+    <string name="suite_action_cancel">Cancel</string>
+    <string name="suite_action_check_updates">Check for updates</string>
+    <string name="suite_action_clear">Clear</string>
+    <string name="suite_action_close">Close</string>
+    <string name="suite_action_copy">Copy</string>
+    <string name="suite_action_dismiss">Dismiss</string>
+    <string name="suite_action_done">Done</string>
+    <string name="suite_action_install">Install</string>
+    <string name="suite_action_later">Not now</string>
+    <string name="suite_action_more">More options</string>
+    <string name="suite_action_open">Open</string>
+    <string name="suite_action_open_settings">Open settings</string>
+    <string name="suite_action_reinstall">Reinstall</string>
+    <string name="suite_action_retry">Try again</string>
+    <string name="suite_action_save">Save</string>
+    <string name="suite_action_show_all">Show all</string>
+    <string name="suite_action_uninstall">Uninstall</string>
+    <string name="suite_action_update">Update</string>
+    <string name="suite_action_update_all">Update all</string>
+    <string name="suite_action_verify_install">Verify and install</string>
+    <string name="suite_action_view_details">Details</string>
+    <string name="suite_snackbar_copied">Copied</string>
+    <string name="suite_snackbar_cache_cleared">Download cache cleared</string>
+    <string name="suite_snackbar_audit_cleared">Network log cleared</string>
+
+    <!-- Catalog -->
+    <string name="suite_catalog_title">PharosSuite</string>
+    <string name="suite_catalog_subtitle">Private apps for daily essentials</string>
+    <string name="suite_catalog_summary_up_to_date">All installed apps are up to date</string>
+    <string name="suite_catalog_summary_none_installed">Choose an app below to install</string>
+    <string name="suite_catalog_last_checked_never">Not checked yet</string>
+    <string name="suite_catalog_last_checked_just_now">Checked just now</string>
+    <string name="suite_catalog_last_checked_at">Checked %1$s</string>
+    <string name="suite_catalog_checking">Checking for updates…</string>
+    <string name="suite_catalog_filter_all">All</string>
+    <string name="suite_catalog_filter_installed">Installed</string>
+    <string name="suite_catalog_filter_available">Not installed</string>
+    <string name="suite_catalog_filter_updates">Updates</string>
+    <string name="suite_catalog_empty_filter_title">No apps match this filter</string>
+    <string name="suite_catalog_empty_filter_body">Try switching filters to view the full catalog.</string>
+    <string name="suite_catalog_load_error_title">Could not reach update feed</string>
+    <string name="suite_catalog_load_error_body">Showing your installed apps and last saved release details. Try again when connected.</string>
+    <string name="suite_offline_callout_title">Offline apps still stay updated</string>
+    <string name="suite_offline_callout_body">Offline editions have no internet permission of their own. PharosSuite downloads, checks the SHA-256 hash and signing key, and hands the update to Android.</string>
+
+    <!-- Status labels -->
+    <string name="suite_status_up_to_date">Up to date</string>
+    <string name="suite_status_update_available">Update available</string>
+    <string name="suite_status_not_installed">Not installed</string>
+    <string name="suite_status_installed">Installed</string>
+    <string name="suite_status_edition_mismatch">Different edition</string>
+    <string name="suite_status_new">New</string>
+
+    <!-- Apps catalog metadata -->
+    <string name="suite_app_contacts_title">PharosContacts</string>
+    <string name="suite_app_contacts_summary">Local address book with groups, vCard import, and duplicate merge.</string>
+    <string name="suite_app_dialer_title">PharosDialer</string>
+    <string name="suite_app_dialer_summary">Quiet phone dialer with call log, speed dial, and spam blocking.</string>
+    <string name="suite_app_messages_title">PharosMessages</string>
+    <string name="suite_app_messages_summary">Private SMS and MMS inbox with local search and blocked senders.</string>
+    <string name="suite_app_calendar_title">PharosCalendar</string>
+    <string name="suite_app_calendar_summary">Offline agenda, reminders, and .ics calendar import and export.</string>
+    <string name="suite_app_notes_title">PharosNotes</string>
+    <string name="suite_app_notes_summary">Plain markdown notes, checklists, tags, and encrypted local vaults.</string>
+    <string name="suite_app_clock_title">PharosClock</string>
+    <string name="suite_app_clock_summary">Alarms, timers, stopwatch, and world clock with gradual volume.</string>
+    <string name="suite_app_files_title">PharosFiles</string>
+    <string name="suite_app_files_summary">Device file manager with safe previews, archives, and checksums.</string>
+    <string name="suite_app_suite_title">PharosSuite</string>
+    <string name="suite_app_suite_summary">Catalog and verified installer for the Pharos app family.</string>
+
+    <!-- App Detail -->
+    <string name="suite_detail_edition_title">Edition</string>
+    <string name="suite_detail_edition_offline_title">Offline edition</string>
+    <string name="suite_detail_edition_offline_body">Zero internet permission. All data stays on this device unless you export it.</string>
+    <string name="suite_detail_edition_standard_title">Standard edition</string>
+    <string name="suite_detail_edition_standard_body">Adds optional internet access for encrypted cloud sync and manual backup.</string>
+    <string name="suite_detail_edition_offline_update_note">Offline builds receive verified updates through PharosSuite without gaining network access.</string>
+    <string name="suite_detail_edition_switch_note">Switching editions keeps your local data when both builds share the same signing key.</string>
+    <string name="suite_detail_installed_version">Installed</string>
+    <string name="suite_detail_latest_version">Latest</string>
+    <string name="suite_detail_version_value">Version %1$s</string>
+    <string name="suite_detail_version_code">Version %1$s (%2$d)</string>
+    <string name="suite_detail_size">Download size</string>
+    <string name="suite_detail_package">Package name</string>
+    <string name="suite_detail_sha256">APK SHA-256</string>
+    <string name="suite_detail_signer">Signing certificate</string>
+    <string name="suite_detail_permissions">Network access</string>
+    <string name="suite_detail_permissions_offline">None (no internet permission)</string>
+    <string name="suite_detail_permissions_standard">Internet for optional sync</string>
+    <string name="suite_detail_verification_title">Verification checks</string>
+    <string name="suite_detail_verification_sha256">SHA-256 digest checked before install</string>
+    <string name="suite_detail_verification_signature">Signing certificate pinned to Pharos release key</string>
+    <string name="suite_detail_verification_host">Downloaded only over HTTPS from allowed hosts</string>
+    <string name="suite_detail_release_notes">Release notes</string>
+    <string name="suite_detail_no_release_notes">No release notes were published for this version.</string>
+    <string name="suite_detail_copy_sha256">Copy SHA-256</string>
+    <string name="suite_detail_copy_package">Copy package name</string>
+    <string name="suite_detail_app_info">System app info</string>
+
+    <!-- Install pipeline stages -->
+    <string name="suite_stage_idle">Ready</string>
+    <string name="suite_stage_queued">Queued</string>
+    <string name="suite_stage_downloading">Downloading…</string>
+    <string name="suite_stage_downloading_percent">Downloading (%1$d%%)</string>
+    <string name="suite_stage_downloading_bytes">Downloading %1$s of %2$s</string>
+    <string name="suite_stage_verifying_sha256">Verifying SHA-256…</string>
+    <string name="suite_stage_verifying_signature">Verifying signature…</string>
+    <string name="suite_stage_preparing">Preparing install…</string>
+    <string name="suite_stage_awaiting_confirmation">Confirm install in Android dialog</string>
+    <string name="suite_stage_installing">Installing…</string>
+    <string name="suite_stage_installed">Installed</string>
+    <string name="suite_stage_cancelled">Install cancelled</string>
+
+    <!-- Install & verification errors -->
+    <string name="suite_error_offline_title">No internet connection</string>
+    <string name="suite_error_offline_body">Connect to a network and try again. Installed apps continue working offline.</string>
+    <string name="suite_error_host_blocked_title">Download host blocked</string>
+    <string name="suite_error_host_blocked_body">The URL did not match the allowed release hosts and was rejected.</string>
+    <string name="suite_error_network_title">Download interrupted</string>
+    <string name="suite_error_network_body">The connection dropped before the file finished downloading. Try again.</string>
+    <string name="suite_error_manifest_title">Invalid release catalog</string>
+    <string name="suite_error_manifest_body">Release details could not be read safely. Nothing was changed.</string>
+    <string name="suite_error_sha256_title">SHA-256 check failed</string>
+    <string name="suite_error_sha256_body">The downloaded file did not match the published checksum and was deleted.</string>
+    <string name="suite_error_signature_title">Signature mismatch</string>
+    <string name="suite_error_signature_body">The signing certificate did not match the pinned Pharos key. The file was deleted and not installed.</string>
+    <string name="suite_error_package_mismatch_title">Package mismatch</string>
+    <string name="suite_error_package_mismatch_body">The APK package name or version did not match the selected app and was rejected.</string>
+    <string name="suite_error_storage_title">Not enough storage</string>
+    <string name="suite_error_storage_body">Free up space on this device or clear the download cache, then try again.</string>
+    <string name="suite_error_permission_title">Install permission required</string>
+    <string name="suite_error_permission_body">Allow PharosSuite to install apps so Android can apply verified updates.</string>
+    <string name="suite_error_user_cancelled">Installation was cancelled before finishing.</string>
+    <string name="suite_error_installer_failed">Install failed: %1$s</string>
+    <string name="suite_error_incompatible">This package is not compatible with this device.</string>
+    <string name="suite_error_unknown">Something went wrong during verification or installation.</string>
+
+    <!-- Updates & Changelog -->
+    <string name="suite_updates_title">Updates</string>
+    <string name="suite_updates_subtitle">Verified releases and change history</string>
+    <string name="suite_updates_available_section">Available updates</string>
+    <string name="suite_updates_up_to_date_section">Up to date</string>
+    <string name="suite_updates_changelog_section">Changelog</string>
+    <string name="suite_updates_self_title">PharosSuite update available</string>
+    <string name="suite_updates_self_body">Install version %1$s first for the latest verification and catalog updates.</string>
+    <string name="suite_updates_empty_title">Everything is up to date</string>
+    <string name="suite_updates_empty_body">Your installed Pharos apps match the latest published releases.</string>
+    <string name="suite_updates_release_label">Release %1$s</string>
+    <string name="suite_updates_published_at">Published %1$s</string>
+    <string name="suite_updates_whats_changed">What changed</string>
+    <string name="suite_updates_no_changelog">No changelog entries yet. Check for updates to refresh release history.</string>
+    <string name="suite_updates_filter_installed_only">Installed apps only</string>
+
+    <!-- Settings -->
+    <string name="suite_settings_title">Settings</string>
+    <string name="suite_settings_section_appearance">Appearance</string>
+    <string name="suite_settings_theme">Theme</string>
+    <string name="suite_settings_theme_system">System default</string>
+    <string name="suite_settings_theme_light">Light</string>
+    <string name="suite_settings_theme_dark">Dark</string>
+
+    <string name="suite_settings_section_updates">Editions and updates</string>
+    <string name="suite_settings_default_edition">Default edition</string>
+    <string name="suite_settings_default_edition_hint">Used when installing new apps from the catalog.</string>
+    <string name="suite_settings_update_interval">Update check interval</string>
+    <string name="suite_settings_interval_manual">Manual only</string>
+    <string name="suite_settings_interval_12h">Every 12 hours</string>
+    <string name="suite_settings_interval_daily">Daily</string>
+    <string name="suite_settings_interval_weekly">Weekly</string>
+    <string name="suite_settings_wifi_only">Check on Wi-Fi only</string>
+    <string name="suite_settings_wifi_only_hint">Avoid mobile data for background release checks.</string>
+    <string name="suite_settings_notifications">Update notifications</string>
+    <string name="suite_settings_notifications_hint">Notify when verified updates are ready to review.</string>
+
+    <string name="suite_settings_section_security">Verification and network</string>
+    <string name="suite_settings_privacy_shield_title">Privacy shield</string>
+    <string name="suite_settings_privacy_shield_body">No analytics, telemetry, or crash uploads. Connections are limited to HTTPS requests against allowed release hosts.</string>
+    <string name="suite_settings_pinned_cert">Pinned certificate SHA-256</string>
+    <string name="suite_settings_pinned_cert_hint">Every APK signature must match this fingerprint before Android receives it.</string>
+    <string name="suite_settings_allowed_hosts">Allowed hosts</string>
+    <string name="suite_settings_allowed_hosts_hint">Redirects to any other domain are blocked automatically.</string>
+    <string name="suite_settings_audit_log">Network audit log</string>
+    <string name="suite_settings_audit_log_empty">No network requests recorded yet.</string>
+    <string name="suite_settings_audit_clear">Clear log</string>
+    <string name="suite_settings_audit_status_ok">Allowed · %1$d</string>
+    <string name="suite_settings_audit_status_blocked">Blocked</string>
+    <string name="suite_settings_audit_bytes">%1$s · %2$s</string>
+
+    <string name="suite_settings_section_storage">Storage</string>
+    <string name="suite_settings_cache_title">Download cache</string>
+    <string name="suite_settings_cache_size">Cache size: %1$s</string>
+    <string name="suite_settings_cache_empty">No cached installer files</string>
+    <string name="suite_settings_cache_clear">Clear cache</string>
+
+    <string name="suite_settings_section_about">About</string>
+    <string name="suite_settings_version">Version</string>
+    <string name="suite_settings_package">Package</string>
+    <string name="suite_settings_source">Source repository</string>
+    <string name="suite_settings_license">License</string>
+    <string name="suite_settings_license_value">Open source</string>
+
+    <!-- Help & Guide -->
+    <string name="suite_help_title">Help and guide</string>
+    <string name="suite_help_intro">Short answers about editions, verification, and updating offline apps.</string>
+    <string name="suite_help_q_editions">Why are there Offline and Standard editions?</string>
+    <string name="suite_help_a_editions">Offline builds omit the internet permission completely so data stays strictly on your device. Standard builds add optional network access for encrypted cloud sync while keeping the same local interface.</string>
+    <string name="suite_help_q_offline_updates">How do Offline apps get updated?</string>
+    <string name="suite_help_a_offline_updates">Only PharosSuite connects to the release feed. It downloads the APK, checks the SHA-256 hash and signing key, and lets Android install the update while the target app stays offline.</string>
+    <string name="suite_help_q_verification">How are downloads verified?</string>
+    <string name="suite_help_a_verification">Each release must come over HTTPS from an allowed host. PharosSuite checks the published SHA-256 digest and verifies the APK signing certificate against the pinned Pharos key before starting installation.</string>
+    <string name="suite_help_q_unknown_apps">Why does Android ask to allow unknown apps?</string>
+    <string name="suite_help_a_unknown_apps">Apps installed outside a store require Android\'s per-app install permission. Granting it to PharosSuite only lets you trigger installs you review and confirm.</string>
+    <string name="suite_help_q_data_safety">Will updating erase my local data?</string>
+    <string name="suite_help_a_data_safety">No. Updates signed with the same Pharos key replace the app code in place and keep your local databases and settings intact.</string>
+    <string name="suite_help_q_network">What network requests does PharosSuite make?</string>
+    <string name="suite_help_a_network">Only requests to fetch release metadata and APK files from the allowed hosts listed in Settings. You can inspect every request in the local network audit log.</string>
+    <string name="suite_help_q_troubleshoot">What if an update fails with a signature mismatch?</string>
+    <string name="suite_help_a_troubleshoot">That usually means the existing app was signed with a different key, such as a debug build. Export your data first before replacing an app with a different signature.</string>
+
+    <!-- Install permission sheet -->
+    <string name="suite_perm_sheet_title">Allow app installs</string>
+    <string name="suite_perm_sheet_body">Android needs permission for PharosSuite to hand verified APKs to the system installer.</string>
+    <string name="suite_perm_sheet_point_choice">Only installs apps you choose to install or update</string>
+    <string name="suite_perm_sheet_point_verify">Checks SHA-256 digest and signing key first</string>
+    <string name="suite_perm_sheet_point_revoke">You can turn this off anytime in Android settings</string>
+
+    <!-- Notifications -->
+    <string name="suite_notif_channel_updates_name">Updates</string>
+    <string name="suite_notif_channel_updates_desc">Alerts when verified updates are ready for installed Pharos apps.</string>
+    <string name="suite_notif_channel_progress_name">Install progress</string>
+    <string name="suite_notif_channel_progress_desc">Status updates while downloading and verifying app packages.</string>
+    <string name="suite_notif_update_single_title">%1$s update available</string>
+    <string name="suite_notif_update_single_body">Version %1$s is ready to review and verify in PharosSuite.</string>
+    <string name="suite_notif_update_multi_title">Pharos app updates available</string>
+    <string name="suite_notif_update_multi_body">Open PharosSuite to review verified updates for your apps.</string>
+    <string name="suite_notif_self_update_title">PharosSuite %1$s is available</string>
+    <string name="suite_notif_self_update_body">Review and verify the updater release in PharosSuite.</string>
+    <string name="suite_notif_action_review">Review updates</string>
+</resources>

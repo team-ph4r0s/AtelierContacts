@@ -2,7 +2,7 @@
 
 ## Overview
 
-The **Pharos Suite** monorepo (`rootProject.name = 'PharosSuite'`, v2.0.0, [github.com/team-ph4r0s/PharosSuite](https://github.com/team-ph4r0s/PharosSuite)) comprises **12 Gradle modules**: five shared `:core:*` libraries and seven standalone Android applications built with Kotlin, Jetpack Compose, Material 3, and Room. The suite ships with zero telemetry, zero ads, no Firebase, and no Google Play Services.
+The **Pharos Suite** monorepo (`rootProject.name = 'PharosSuite'`, v2.1.0, [github.com/team-ph4r0s/PharosSuite](https://github.com/team-ph4r0s/PharosSuite)) comprises **13 Gradle modules**: five shared `:core:*` libraries and eight Android applications (seven standalone dual-edition apps plus the optional `PharosSuite` hub/updater app in `standard` only) built with Kotlin, Jetpack Compose, Material 3, and Room. The suite ships with zero telemetry, zero ads, no Firebase, and no Google Play Services.
 
 It is maintained by Pharos Team (`@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`; GitHub org accounts `@team-ph4r0s` and `@ph4r0s-team`).
 
@@ -17,12 +17,13 @@ PharosSuite/
 │   ├── :core:design     Material 3 themes, app accents, typography, spacing, shapes,
 │   │                    haptics, adaptive navigation, 120Hz motion & overlay hosts,
 │   │                    privacy shield, app-lock gate, update/help/about UI
-│   ├── :core:interop    suite registry (7 apps), pharos:// & pharos-*:// deep-link
+│   ├── :core:interop    suite registry (7 apps + hub), pharos:// & pharos-*:// deep-link
 │   │                    parser/router, PHSTE1 binary suite backup codec (PHAR02-wrapped)
 │   └── :core:sync       opt-in E2EE sync engine, WorkManager worker, HLC merge & conflicts,
 │                        HostAllowlist + PharosHttpClient, NetworkAuditLogger,
 │                        OAuth 2.0 PKCE (Custom Tabs), GDrive / Yandex / WebDAV / Proton SAF,
-│                        opt-in zero-PII GitHub Releases update checker
+│                        opt-in zero-PII GitHub Releases update checker & release-list parser
+├── app-suite/           PharosSuite (optional GitHub hub & verified updater, standard only)
 ├── app-contacts/        PharosContacts (address book, cleanup, duplicates, birthdays, vCard)
 ├── app-dialer/          PharosDialer (T9 search, call log, SIM routing, 3-tier call recording)
 ├── app-messages/        PharosMessages (default SMS/MMS client, threads, OTP/spam tools)
@@ -43,14 +44,15 @@ PharosSuite/
 | --- | --- | --- | --- |
 | `:core:common` | `team.pharos.common` | — | Shared domain models, phone/name normalization, RU/EN transliteration, `T9Matcher`, `DuplicateDetector`, `ContactHealthAnalyzer`, `SafFileHelper`, `DateTimeFormatters`, `SupportLinks`, `PharosStrictMode` |
 | `:core:crypto` | `team.pharos.crypto` | — | `PharosVaultStream` (`PHAR02`), `CryptoVaultEngine` (legacy `ATEL01` read compat), `KeystoreKeyManager`, `BiometricVaultHelper`, `VaultFileManager` |
-| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent`, WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosSupportBanner`, `PharosUpdateComponents` |
-| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps`, `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
-| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit`, `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker`, `UpdatePreferences`, shared setup/conflict/audit UI |
+| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent` (incl. `BEACON`), WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosSupportBanner`, `PharosUpdateComponents` |
+| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps` (`SUITE` / `hub` / `allWithHub` + 7 apps), `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
+| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit`, `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker` (`checkForUpdate`, `fetchRecentReleases`), `GitHubReleaseParser` (`parseReleaseList`), `UpdatePreferences`, shared setup/conflict/audit UI |
 
 ### Applications
 
 | Module | Application ID | Accent (`PharosAppAccent`) | Light / Dark primary | Deep links |
 | --- | --- | --- | --- | --- |
+| `:app-suite` | `team.pharos.suite` | `BEACON` | `#0F4C81` / `#60A5FA` | `pharos-suite://...` (`standard` only) |
 | `:app-contacts` | `team.pharos.contacts` | `COBALT` | `#1D5BD6` / `#5A93FF` | `pharos://contacts/...`, `pharos-contacts://...` |
 | `:app-dialer` | `team.pharos.dialer` | `EMERALD` | `#0B7550` / `#34D399` | `tel:`, `pharos://dialer/...`, `pharos-dialer://...` |
 | `:app-messages` | `team.pharos.messages` | `COBALT` | `#1D5BD6` / `#5A93FF` | `sms:`, `smsto:`, `mms:`, `mmsto:`, `pharos://messages/...`, `pharos-messages://...` |
@@ -61,7 +63,7 @@ PharosSuite/
 
 ## UI motion, navigation, and responsiveness
 
-All seven apps share the `:core:design` motion and navigation primitives tuned for high-refresh displays:
+All eight apps share the `:core:design` motion and navigation primitives tuned for high-refresh displays:
 
 - **Tab switching with preserved state (`PharosTabContainer`)**: wraps `AnimatedContent` with a GPU-composited fade and subtle vertical slide (`TAB_FADE_IN_MS = 140`, `TAB_FADE_OUT_MS = 90`, `TAB_SLIDE_DIVISOR = 48`) and `rememberSaveableStateHolder()` keyed by tab enum name so per-tab scroll positions and saveable state survive tab changes.
 - **GPU-composited overlays (`PharosOverlayHost` and `PharosStateOverlayHost`)**: render sheets, editors, and detail views inside `graphicsLayer` with a horizontal slide + fade (`OVERLAY_ENTER_MS = 200`, `OVERLAY_EXIT_MS = 150`). `PharosStateOverlayHost` retains the exiting non-null item at full bounds during dismissal to avoid blank frames and accepts a `contentKey` so in-place updates do not replay transitions.
@@ -160,21 +162,39 @@ Per module (sorted by appId):
 - **Offline isolation**: when `isOfflineEdition` is `true`, `checkForUpdate()` and `checkIfScheduled()` return `UpdateCheckOutcome.DisabledInOfflineEdition` without opening a socket.
 - **Transport safety**: HTTPS only to `api.github.com` with `followRedirects = false`, static headers (`User-Agent: PharosUpdater/1.0`, `Accept: application/vnd.github+json`), `CONNECT_TIMEOUT_MS = 10_000`, `READ_TIMEOUT_MS = 15_000`, and bounded response reads (`GitHubReleaseParser.MAX_RELEASE_JSON_BYTES`). No device identifiers, tokens, or telemetry are sent.
 - **Auditing**: every check attempt is recorded via `NetworkAuditLogger` under provider type `UPDATE_CHECK`.
+- **Release history (`fetchRecentReleases`)**: fetches up to `20` recent published stable releases via `GitHubReleaseParser.parseReleaseList` (`MAX_RELEASE_LIST_JSON_BYTES = 512 KiB`, `MAX_ASSET_BYTES = 64 MiB`) and returns `ReleaseListOutcome` (`Success` / `Failure` / `DisabledInOfflineEdition`).
+
+## `PharosSuite` verified download & install pipeline (`:app-suite`)
+
+`:app-suite` (`standard` flavor only) acts as an optional companion hub and verified updater for all 7 standalone apps (in both `standard` and `offline` editions) and for itself:
+
+1. **Metadata fetch & local cache (`SuiteUpdateRepository` / `SuiteBackgroundUpdateWorker`)**: calls `GitHubReleaseUpdateChecker` (`api.github.com`) with bounded concurrency (`MAX_CONCURRENT_REQUESTS = 3`), caches sanitized public release metadata in `release_cache.json` (capped at `512 KiB`), and schedules periodic checks via WorkManager (`WORK_NAME = "pharos_suite_update_check"`).
+2. **Allowlisted download (`SuiteDownloadClient`)**: performs unauthenticated HTTPS `GET` requests with `instanceFollowRedirects = false`, `useCaches = false`, and manual redirect validation up to `MAX_REDIRECT_HOPS = 3`.
+   - Initial hop is restricted strictly to `https://github.com/team-ph4r0s/<repo>/releases/download/<tag>/<file>` (no query, fragment, userinfo, custom port, or traversal segments).
+   - Redirect hops are restricted to `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
+   - Response sizes are capped at `MAX_CHECKSUMS_BYTES = 64 KiB` and `MAX_APK_BYTES = 64 MiB`.
+   - Files stream into canonicalized `pharos_downloads/<name>.part` with path-containment checks and cleanup on error/cancel.
+   - Every hop is logged to `NetworkAuditLogger` under provider type `SUITE_UPDATER`.
+3. **Checksum parsing (`Sha256SumsParser`)**: strictly decodes UTF-8 (`CodingErrorAction.REPORT`), caps input at `MAX_SUMS_BYTES = 64 KiB`, accepts only `<64-hex>  <safe-filename>` lines, rejects duplicates and traversal names, and compares digests in constant time via `MessageDigest.isEqual`.
+4. **Archive & policy verification (`ApkIntegrityVerifier`)**: streams the downloaded APK to compute SHA-256 and matches it in constant time against `SHA256SUMS.txt`; inspects archive metadata via `PackageManager.getPackageArchiveInfo` (`GET_SIGNING_CERTIFICATES` on API 28+ / `GET_SIGNATURES` on API 26–27 plus `GET_PERMISSIONS`); enforces exact `packageName`, single signer matching pinned `OFFICIAL_CERT_SHA256` (rejecting multi-signer APKs), non-downgrade `versionCode`, and explicit rejection of `android.permission.INTERNET` for `AppEdition.OFFLINE` (`OFFLINE_HAS_INTERNET`).
+5. **Session-based installation (`SuitePackageInstaller` / `SuiteInstallResultReceiver`)**: streams the verified APK into `PackageInstaller.Session` (`MODE_FULL_INSTALL`, `fsync`), generates a 128-bit (`16`-byte) `SecureRandom` hex nonce bound to the `sessionId`, and commits with a `PendingIntent` targeting the non-exported `SuiteInstallResultReceiver`. The receiver validates the nonce in constant time, verifies confirmation intents (`component` or `CONFIRM_INSTALL` / `CONFIRM_PERMISSIONS` with `package`/`session` schemes only), emits typed `InstallResultStatus` events, and deletes the temporary APK on completion, cancellation, or failure.
 
 ## Distribution flavors & isolation
 
-Every `:app-*` module defines `flavorDimensions += 'distribution'` with two flavors:
+The 7 standalone `:app-*` modules each define `flavorDimensions += 'distribution'` with two flavors (`offline` and `standard`). `:app-suite` defines the `standard` flavor only:
 
 | Flavor | Manifest network permissions | Target use |
 | --- | --- | --- |
-| `offline` | None (`INTERNET` and `ACCESS_NETWORK_STATE` absent) | Air-gapped devices, F-Droid, strictly local operation |
-| `standard` | `INTERNET`, `ACCESS_NETWORK_STATE` (from `src/standard/AndroidManifest.xml`) | Opt-in E2EE cloud sync, remote file servers, and optional update checks |
+| `offline` (7 core apps) | None (`INTERNET` and `ACCESS_NETWORK_STATE` absent) | Air-gapped devices, F-Droid, strictly local operation (can still update via `PharosSuite` without gaining `INTERNET`) |
+| `standard` (7 core apps) | `INTERNET`, `ACCESS_NETWORK_STATE` (from `src/standard/AndroidManifest.xml`) | Opt-in E2EE cloud sync, remote file servers, and optional update checks |
+| `standard` (`:app-suite`) | `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES`, `POST_NOTIFICATIONS` (from `app-suite/src/standard/AndroidManifest.xml`) | Optional GitHub hub, checksum/signature verification, and `PackageInstaller.Session` updates |
 
 Isolation guarantees:
 
 - **Core library manifests**: zero `:core:*` manifests declare any Android permissions.
-- **Base app manifests**: zero `app-*/src/main/AndroidManifest.xml` files declare `INTERNET`, `ACCESS_NETWORK_STATE`, or `USE_EXACT_ALARM` (enforced by `scripts/audit_i18n_and_manifests.ps1`).
-- **Standard-only networking**: only `app-*/src/standard/AndroidManifest.xml` adds `INTERNET` and `ACCESS_NETWORK_STATE`.
+- **Base app manifests**: zero `app-*/src/main/AndroidManifest.xml` files (including `app-suite/src/main/AndroidManifest.xml`) declare `INTERNET`, `ACCESS_NETWORK_STATE`, or `USE_EXACT_ALARM` (enforced by `scripts/audit_i18n_and_manifests.ps1`).
+- **Standard-only networking**: only `app-*/src/standard/AndroidManifest.xml` declares network permissions (`app-suite/src/standard/AndroidManifest.xml` also adds `REQUEST_INSTALL_PACKAGES` and `POST_NOTIFICATIONS`).
+- **Cleartext disabled in `:app-suite`**: `app-suite/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="false"` and references `network_security_config.xml` trusting system CAs only.
 - **Android backup disabled**: all app modules set `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`.
 - **`:app-files` protocol dependency isolation**: SFTP/SMB/FTP/WebDAV libraries are scoped strictly to `standardImplementation` in `app-files/build.gradle`:
   - `com.github.mwiede:jsch:2.28.10`
@@ -199,14 +219,20 @@ flowchart LR
     ALLOW --> AUDIT["NetworkAuditLogger"]
     ALLOW --> CLOUD["User Cloud (GDrive / Yandex / WebDAV / Proton SAF)"]
     ALLOW --> GH["api.github.com (opt-in releases only)"]
+    SUITE["PharosSuite (:app-suite, standard only)"] --> DOWNLOAD["SuiteDownloadClient (GitHub allowlist)"]
+    DOWNLOAD --> AUDIT
+    DOWNLOAD --> SUMS["Sha256SumsParser (constant-time)"]
+    SUMS --> VERIFY["ApkIntegrityVerifier (pinned cert + no-INTERNET check)"]
+    VERIFY --> INSTALL["SuitePackageInstaller (PackageInstaller.Session + 128-bit nonce)"]
+    INSTALL --> RECEIVER["SuiteInstallResultReceiver (non-exported)"]
 ```
 
 ## Build, release configuration & signing
 
 - Toolchain: JDK 17, AGP `8.12.3`, Kotlin `2.2.21`, KSP `2.2.21-2.0.5`, Compose UI/Foundation `1.9.4`, Material 3 `1.4.0-beta01`, Room `2.8.1`, WorkManager `2.10.1`, Coroutines `1.10.2`, `compileSdk 36`, `targetSdk 36`, `minSdk 26`.
-- All 7 app modules configure `minifyEnabled true` and `shrinkResources true` for `release` builds with `proguard-android-optimize.txt`, per-module `proguard-rules.pro` (plus `proguard-rules-standard.pro` in `:app-files` for `standard` remote protocol clients), and `:core:sync/consumer-rules.pro` (WorkManager and `SyncDatabase` keeps).
+- All 8 app modules configure `minifyEnabled true` and `shrinkResources true` for `release` builds (15 APKs total: 8 `standard` + 7 `offline`) with `proguard-android-optimize.txt`, per-module `proguard-rules.pro` (plus `proguard-rules-standard.pro` in `:app-files` for `standard` remote protocol clients), and `:core:sync/consumer-rules.pro` (WorkManager and `SyncDatabase` keeps).
 - Release signing reads `SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, and `SIGNING_KEY_PASSWORD` from environment variables only; keystores stay outside version control.
-- Public OAuth Client IDs are injected at build time into `BuildConfig.PHAROS_GDRIVE_CLIENT_ID` and `BuildConfig.PHAROS_YANDEX_CLIENT_ID` for all 7 apps (see [OAUTH_SETUP.md](OAUTH_SETUP.md)).
+- Public OAuth Client IDs are injected at build time into `BuildConfig.PHAROS_GDRIVE_CLIENT_ID` and `BuildConfig.PHAROS_YANDEX_CLIENT_ID` for the 7 core apps (see [OAUTH_SETUP.md](OAUTH_SETUP.md)).
 
 ## Cross-cutting invariants
 

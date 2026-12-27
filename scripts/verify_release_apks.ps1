@@ -1,20 +1,21 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Verifies all 14 Pharos release APKs, audits offline APK permissions and
+    Verifies all 15 Pharos release APKs, audits offline APK permissions and
     library isolation, checks versionCode/versionName and dependenciesInfo,
     optionally verifies APK signatures, and writes dist/SHA256SUMS.txt.
 
 .DESCRIPTION
-    Locates all 14 release APKs across
+    Locates all 15 release APKs across
     app-{contacts,dialer,messages,calendar,notes,clock,files} for both standard
-    and offline flavors (matching *-release.apk or *-release-unsigned.apk).
+    and offline flavors (14 APKs) plus app-suite for standard flavor only
+    (1 hub APK), matching *-release.apk or *-release-unsigned.apk.
     Fails if any app/flavor APK is missing, duplicated, or if the total count
-    is not 14.
+    is not 15.
 
     Finds the latest aapt2.exe in Android SDK build-tools and verifies:
-      1. All 14 APKs have expected versionCode (default: 2) and versionName
-         (default: 2.0.0) via 'aapt2 dump badging'.
+      1. All 15 APKs have expected versionCode (default: 3) and versionName
+         (default: 2.1.0) via 'aapt2 dump badging'.
       2. All 7 offline APKs have zero occurrences of forbidden permissions via
          'aapt2 dump permissions':
            - android.permission.INTERNET
@@ -24,14 +25,14 @@
       3. The app-files offline APK contains zero entries or DEX references for
          jsch, smbj, bcprov, org.bouncycastle, com.jcraft.jsch, or
          com.hierynomus.smbj.
-      4. All 14 APKs have dependenciesInfo disabled (no APK Signing Block ID
+      4. All 15 APKs have dependenciesInfo disabled (no APK Signing Block ID
          0x504B4453 and no embedded dependencies.pb metadata entry).
       5. When -VerifySignature or -ExpectedCertSha256 is specified, runs
-         'apksigner.bat verify --print-certs' against all 14 APKs and verifies
+         'apksigner.bat verify --print-certs' against all 15 APKs and verifies
          the signer certificate SHA-256 digest when supplied.
 
     Prints a summary table (filename, flavor, version, size in MB, SHA-256) and
-    total suite sizes for offline and standard flavors. When all checks pass,
+    total suite sizes for offline, standard, and hub APKs. When all checks pass,
     writes sorted "<lowercase-sha256>  <filename>" lines (UTF-8 without BOM,
     LF line endings) to <OutDir>\SHA256SUMS.txt.
 
@@ -46,10 +47,10 @@
     Optional output directory for SHA256SUMS.txt. Defaults to <RepoRoot>\dist.
 
 .PARAMETER ExpectedVersionCode
-    Expected Android versionCode for all release APKs (default: 2).
+    Expected Android versionCode for all release APKs (default: 3).
 
 .PARAMETER ExpectedVersionName
-    Expected Android versionName for all release APKs (default: '2.0.0').
+    Expected Android versionName for all release APKs (default: '2.1.0').
 
 .PARAMETER VerifySignature
     When set, verifies every release APK signature with apksigner.bat.
@@ -63,8 +64,8 @@
 param(
     [string]$RepoRoot = '',
     [string]$OutDir = '',
-    [int]$ExpectedVersionCode = 2,
-    [string]$ExpectedVersionName = '2.0.0',
+    [int]$ExpectedVersionCode = 3,
+    [string]$ExpectedVersionName = '2.1.0',
     [switch]$VerifySignature,
     [string]$ExpectedCertSha256 = ''
 )
@@ -89,7 +90,17 @@ $Flavors = @(
     'offline'
 )
 
+$SuiteOnlyApps = @(
+    @{
+        Module  = 'app-suite'
+        Flavors = @('standard')
+    }
+)
+
 $ExpectedApkCount = $Apps.Count * $Flavors.Count
+foreach ($suiteApp in $SuiteOnlyApps) {
+    $ExpectedApkCount += $suiteApp.Flavors.Count
+}
 
 $ForbiddenOfflinePermissions = @(
     'android.permission.INTERNET',
@@ -242,48 +253,66 @@ function Get-ReleaseApks {
     $missing = New-Object System.Collections.Generic.List[string]
     $duplicates = New-Object System.Collections.Generic.List[string]
 
+    $targets = New-Object System.Collections.Generic.List[object]
     foreach ($app in $Apps) {
         foreach ($flavor in $Flavors) {
-            $releaseDir = Join-Path $RootPath (Join-Path $app "build\outputs\apk\$flavor\release")
-            if (-not (Test-Path -LiteralPath $releaseDir -PathType Container)) {
-                $missing.Add("$app ($flavor): directory not found -> $releaseDir")
-                continue
-            }
-
-            $apks = @(
-                Get-ChildItem -LiteralPath $releaseDir -File -ErrorAction Stop |
-                    Where-Object { $_.Name -like '*-release.apk' -or $_.Name -like '*-release-unsigned.apk' } |
-                    Sort-Object -Property Name
-            )
-
-            if ($apks.Count -eq 0) {
-                $missing.Add("$app ($flavor): no *-release.apk or *-release-unsigned.apk in $releaseDir")
-                continue
-            }
-
-            if ($apks.Count -gt 1) {
-                $names = ($apks | ForEach-Object { $_.Name }) -join ', '
-                $duplicates.Add("$app ($flavor): expected 1 APK but found $($apks.Count) [$names]")
-                continue
-            }
-
-            $apkFile = $apks[0]
-            $hashHex = (Get-FileHash -LiteralPath $apkFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $sizeMb = ($apkFile.Length / 1MB).ToString('F2', $InvariantCulture)
-
-            $found.Add([PSCustomObject]@{
-                App         = $app
-                Flavor      = $flavor
-                FileName    = $apkFile.Name
-                FullPath    = $apkFile.FullName
-                SizeBytes   = [int64]$apkFile.Length
-                SizeMB      = $sizeMb
-                SHA256      = $hashHex
-                PackageName = ''
-                VersionCode = ''
-                VersionName = ''
+            $targets.Add([PSCustomObject]@{
+                App    = $app
+                Flavor = $flavor
             })
         }
+    }
+    foreach ($suiteApp in $SuiteOnlyApps) {
+        foreach ($flavor in $suiteApp.Flavors) {
+            $targets.Add([PSCustomObject]@{
+                App    = $suiteApp.Module
+                Flavor = $flavor
+            })
+        }
+    }
+
+    foreach ($target in $targets) {
+        $app = $target.App
+        $flavor = $target.Flavor
+        $releaseDir = Join-Path $RootPath (Join-Path $app "build\outputs\apk\$flavor\release")
+        if (-not (Test-Path -LiteralPath $releaseDir -PathType Container)) {
+            $missing.Add("$app ($flavor): directory not found -> $releaseDir")
+            continue
+        }
+
+        $apks = @(
+            Get-ChildItem -LiteralPath $releaseDir -File -ErrorAction Stop |
+                Where-Object { $_.Name -like '*-release.apk' -or $_.Name -like '*-release-unsigned.apk' } |
+                Sort-Object -Property Name
+        )
+
+        if ($apks.Count -eq 0) {
+            $missing.Add("$app ($flavor): no *-release.apk or *-release-unsigned.apk in $releaseDir")
+            continue
+        }
+
+        if ($apks.Count -gt 1) {
+            $names = ($apks | ForEach-Object { $_.Name }) -join ', '
+            $duplicates.Add("$app ($flavor): expected 1 APK but found $($apks.Count) [$names]")
+            continue
+        }
+
+        $apkFile = $apks[0]
+        $hashHex = (Get-FileHash -LiteralPath $apkFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sizeMb = ($apkFile.Length / 1MB).ToString('F2', $InvariantCulture)
+
+        $found.Add([PSCustomObject]@{
+            App         = $app
+            Flavor      = $flavor
+            FileName    = $apkFile.Name
+            FullPath    = $apkFile.FullName
+            SizeBytes   = [int64]$apkFile.Length
+            SizeMB      = $sizeMb
+            SHA256      = $hashHex
+            PackageName = ''
+            VersionCode = ''
+            VersionName = ''
+        })
     }
 
     if ($missing.Count -gt 0 -or $duplicates.Count -gt 0 -or $found.Count -ne $ExpectedApkCount) {
@@ -815,20 +844,27 @@ function Invoke-Main {
     Write-Host "Found $($apkRecords.Count) release APKs under ${resolvedRepoRoot}:"
     $displayRows | Format-Table -AutoSize | Out-String | Write-Host
 
+    $hubModules = @($SuiteOnlyApps | ForEach-Object { $_.Module })
     $offlineApks = @($apkRecords | Where-Object { $_.Flavor -eq 'offline' } | Sort-Object -Property FileName)
-    $standardApks = @($apkRecords | Where-Object { $_.Flavor -eq 'standard' } | Sort-Object -Property FileName)
+    $standardApks = @($apkRecords | Where-Object { $_.Flavor -eq 'standard' -and ($hubModules -notcontains $_.App) } | Sort-Object -Property FileName)
+    $hubApks = @($apkRecords | Where-Object { $hubModules -contains $_.App } | Sort-Object -Property FileName)
 
     $offlineTotalBytes = [int64]0
     foreach ($apk in $offlineApks) { $offlineTotalBytes += $apk.SizeBytes }
     $standardTotalBytes = [int64]0
     foreach ($apk in $standardApks) { $standardTotalBytes += $apk.SizeBytes }
+    $hubTotalBytes = [int64]0
+    foreach ($apk in $hubApks) { $hubTotalBytes += $apk.SizeBytes }
 
     $offlineTotalMb = ($offlineTotalBytes / 1MB).ToString('F2', $InvariantCulture)
     $standardTotalMb = ($standardTotalBytes / 1MB).ToString('F2', $InvariantCulture)
+    $hubTotalMb = ($hubTotalBytes / 1MB).ToString('F2', $InvariantCulture)
 
+    $hubLabel = if ($hubApks.Count -eq 1) { "1 APK: $($hubApks[0].FileName)" } else { "$($hubApks.Count) APKs" }
     Write-Host 'Total suite sizes:'
     Write-Host "  offline  ($($offlineApks.Count) APKs): $offlineTotalMb MB"
     Write-Host "  standard ($($standardApks.Count) APKs): $standardTotalMb MB"
+    Write-Host "  hub      ($hubLabel): $hubTotalMb MB"
 
     $permViolations = @(Test-OfflineApkPermissions -Aapt2Path $aapt2.Path -OfflineApks $offlineApks)
     $libViolations = @(Test-FilesOfflineNoNetworkLibs -OfflineApks $offlineApks)

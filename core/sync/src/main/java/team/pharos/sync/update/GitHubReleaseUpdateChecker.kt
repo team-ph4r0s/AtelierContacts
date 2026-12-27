@@ -94,6 +94,48 @@ class GitHubReleaseUpdateChecker(
             return UpdateCheckOutcome.DisabledInOfflineEdition
         }
 
+        val sanitizedPath = "/repos/${GitHubReleaseParser.GITHUB_REPO_OWNER}/$repoName/releases/latest"
+        return when (
+            val result = executeAllowlistedGet(
+                sanitizedPath = sanitizedPath,
+                expectedQuery = null,
+                maxResponseBytes = MAX_RESPONSE_BYTES
+            )
+        ) {
+            is FetchResult.Failed -> UpdateCheckOutcome.Failure(result.reason)
+            is FetchResult.Success -> handleResponse(result.response)
+        }
+    }
+
+    /**
+     * Fetches up to [limit] (clamped to 1..20) recent published stable releases
+     * for the configured repository.
+     */
+    fun fetchRecentReleases(limit: Int = DEFAULT_RELEASE_LIST_LIMIT): ReleaseListOutcome {
+        if (isOfflineEdition) {
+            return ReleaseListOutcome.DisabledInOfflineEdition
+        }
+
+        val clampedLimit = limit.coerceIn(MIN_RELEASE_LIST_LIMIT, MAX_RELEASE_LIST_LIMIT)
+        val sanitizedPath = "/repos/${GitHubReleaseParser.GITHUB_REPO_OWNER}/$repoName/releases"
+        val expectedQuery = "per_page=$clampedLimit"
+        return when (
+            val result = executeAllowlistedGet(
+                sanitizedPath = sanitizedPath,
+                expectedQuery = expectedQuery,
+                maxResponseBytes = MAX_RELEASE_LIST_BYTES
+            )
+        ) {
+            is FetchResult.Failed -> ReleaseListOutcome.Failure(result.reason)
+            is FetchResult.Success -> handleReleaseListResponse(result.response, clampedLimit)
+        }
+    }
+
+    private fun executeAllowlistedGet(
+        sanitizedPath: String,
+        expectedQuery: String?,
+        maxResponseBytes: Int
+    ): FetchResult {
         val startMillis = clockMillis()
         if (!REPO_NAME_REGEX.matches(repoName)) {
             recordAudit(
@@ -106,12 +148,15 @@ class GitHubReleaseUpdateChecker(
                 blocked = true,
                 errorNote = "Invalid repository name"
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.BLOCKED_URL)
+            return FetchResult.Failed(UpdateFailureReason.BLOCKED_URL)
         }
 
-        val sanitizedPath = "/repos/${GitHubReleaseParser.GITHUB_REPO_OWNER}/$repoName/releases/latest"
-        val url = "https://$ALLOWED_HOST$sanitizedPath"
-        if (!isAllowedApiUrl(url, sanitizedPath)) {
+        val url = if (expectedQuery == null) {
+            "https://$ALLOWED_HOST$sanitizedPath"
+        } else {
+            "https://$ALLOWED_HOST$sanitizedPath?$expectedQuery"
+        }
+        if (!isAllowedApiUrl(url, sanitizedPath, expectedQuery)) {
             recordAudit(
                 timestampMillis = startMillis,
                 host = ALLOWED_HOST,
@@ -122,7 +167,7 @@ class GitHubReleaseUpdateChecker(
                 blocked = true,
                 errorNote = "URL failed allowlist"
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.BLOCKED_URL)
+            return FetchResult.Failed(UpdateFailureReason.BLOCKED_URL)
         }
 
         val request = UpdateHttpRequest(
@@ -135,8 +180,8 @@ class GitHubReleaseUpdateChecker(
         )
 
         val response = try {
-            transport?.invoke(request) ?: executeWithUrlConnection(request)
-        } catch (e: ResponseTooLargeException) {
+            transport?.invoke(request) ?: executeWithUrlConnection(request, maxResponseBytes)
+        } catch (_: ResponseTooLargeException) {
             recordAudit(
                 timestampMillis = startMillis,
                 host = ALLOWED_HOST,
@@ -147,7 +192,7 @@ class GitHubReleaseUpdateChecker(
                 blocked = false,
                 errorNote = "Response too large"
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+            return FetchResult.Failed(UpdateFailureReason.INVALID_RESPONSE)
         } catch (e: SecurityException) {
             recordAudit(
                 timestampMillis = startMillis,
@@ -159,7 +204,7 @@ class GitHubReleaseUpdateChecker(
                 blocked = true,
                 errorNote = e::class.java.simpleName
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.BLOCKED_URL)
+            return FetchResult.Failed(UpdateFailureReason.BLOCKED_URL)
         } catch (e: IOException) {
             recordAudit(
                 timestampMillis = startMillis,
@@ -171,11 +216,11 @@ class GitHubReleaseUpdateChecker(
                 blocked = false,
                 errorNote = e::class.java.simpleName
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.NETWORK_ERROR)
+            return FetchResult.Failed(UpdateFailureReason.NETWORK_ERROR)
         }
 
         val durationMs = (clockMillis() - startMillis).coerceAtLeast(0L)
-        if (response.body.size > MAX_RESPONSE_BYTES) {
+        if (response.body.size > maxResponseBytes) {
             recordAudit(
                 timestampMillis = startMillis,
                 host = ALLOWED_HOST,
@@ -186,7 +231,7 @@ class GitHubReleaseUpdateChecker(
                 blocked = false,
                 errorNote = "Response too large"
             )
-            return UpdateCheckOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+            return FetchResult.Failed(UpdateFailureReason.INVALID_RESPONSE)
         }
 
         recordAudit(
@@ -200,7 +245,7 @@ class GitHubReleaseUpdateChecker(
             errorNote = classifyStatusNote(response.statusCode)
         )
 
-        return handleResponse(response)
+        return FetchResult.Success(response)
     }
 
     private fun handleResponse(response: UpdateHttpResponse): UpdateCheckOutcome {
@@ -210,6 +255,19 @@ class GitHubReleaseUpdateChecker(
             404 -> UpdateCheckOutcome.Failure(UpdateFailureReason.NO_RELEASE)
             403, 429 -> UpdateCheckOutcome.Failure(UpdateFailureReason.RATE_LIMITED)
             else -> UpdateCheckOutcome.Failure(UpdateFailureReason.NETWORK_ERROR)
+        }
+    }
+
+    private fun handleReleaseListResponse(
+        response: UpdateHttpResponse,
+        maxReleases: Int
+    ): ReleaseListOutcome {
+        return when (response.statusCode) {
+            in 200..299 -> GitHubReleaseParser.parseReleaseList(response.body, repoName, maxReleases)
+            in 300..399 -> ReleaseListOutcome.Failure(UpdateFailureReason.BLOCKED_URL)
+            404 -> ReleaseListOutcome.Failure(UpdateFailureReason.NO_RELEASE)
+            403, 429 -> ReleaseListOutcome.Failure(UpdateFailureReason.RATE_LIMITED)
+            else -> ReleaseListOutcome.Failure(UpdateFailureReason.NETWORK_ERROR)
         }
     }
 
@@ -238,7 +296,10 @@ class GitHubReleaseUpdateChecker(
         }
     }
 
-    private fun executeWithUrlConnection(request: UpdateHttpRequest): UpdateHttpResponse {
+    private fun executeWithUrlConnection(
+        request: UpdateHttpRequest,
+        maxResponseBytes: Int
+    ): UpdateHttpResponse {
         val url = URL(request.url)
         if (!url.protocol.equals("https", ignoreCase = true) || !url.host.equals(ALLOWED_HOST, ignoreCase = false)) {
             throw SecurityException("Blocked non-allowlisted update host")
@@ -263,7 +324,7 @@ class GitHubReleaseUpdateChecker(
 
             val statusCode = connection.responseCode
             val contentLength = connection.contentLengthLong
-            if (contentLength > MAX_RESPONSE_BYTES) {
+            if (contentLength > maxResponseBytes) {
                 throw ResponseTooLargeException("Content-Length exceeded limit")
             }
 
@@ -272,14 +333,14 @@ class GitHubReleaseUpdateChecker(
             } else {
                 connection.errorStream
             }
-            val body = stream?.use(::readBoundedBytes) ?: ByteArray(0)
+            val body = stream?.use { readBoundedBytes(it, maxResponseBytes) } ?: ByteArray(0)
             return UpdateHttpResponse(statusCode = statusCode, body = body)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun readBoundedBytes(stream: InputStream): ByteArray {
+    private fun readBoundedBytes(stream: InputStream, maxResponseBytes: Int): ByteArray {
         val output = ByteArrayOutputStream()
         val chunk = ByteArray(READ_BUFFER_BYTES)
         var total = 0
@@ -287,15 +348,19 @@ class GitHubReleaseUpdateChecker(
             val read = stream.read(chunk)
             if (read < 0) break
             total += read
-            if (total > MAX_RESPONSE_BYTES) {
-                throw ResponseTooLargeException("Response body exceeded $MAX_RESPONSE_BYTES bytes")
+            if (total > maxResponseBytes) {
+                throw ResponseTooLargeException("Response body exceeded $maxResponseBytes bytes")
             }
             output.write(chunk, 0, read)
         }
         return output.toByteArray()
     }
 
-    private fun isAllowedApiUrl(url: String, expectedPath: String): Boolean {
+    private fun isAllowedApiUrl(
+        url: String,
+        expectedPath: String,
+        expectedQuery: String? = null
+    ): Boolean {
         val uri = try {
             URI(url)
         } catch (_: URISyntaxException) {
@@ -306,7 +371,7 @@ class GitHubReleaseUpdateChecker(
             uri.rawUserInfo == null &&
             uri.port == -1 &&
             uri.rawPath == expectedPath &&
-            uri.rawQuery == null &&
+            uri.rawQuery == expectedQuery &&
             uri.rawFragment == null
     }
 
@@ -358,6 +423,11 @@ class GitHubReleaseUpdateChecker(
         }
     }
 
+    private sealed interface FetchResult {
+        data class Success(val response: UpdateHttpResponse) : FetchResult
+        data class Failed(val reason: UpdateFailureReason) : FetchResult
+    }
+
     private class ResponseTooLargeException(message: String) : IOException(message)
 
     companion object {
@@ -366,7 +436,11 @@ class GitHubReleaseUpdateChecker(
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 15_000
         const val MAX_RESPONSE_BYTES = GitHubReleaseParser.MAX_RELEASE_JSON_BYTES
+        const val MAX_RELEASE_LIST_BYTES = GitHubReleaseParser.MAX_RELEASE_LIST_JSON_BYTES
 
+        private const val DEFAULT_RELEASE_LIST_LIMIT = 10
+        private const val MIN_RELEASE_LIST_LIMIT = 1
+        private const val MAX_RELEASE_LIST_LIMIT = 20
         private const val READ_BUFFER_BYTES = 8 * 1024
         private val REPO_NAME_REGEX = Regex("^Pharos[A-Za-z]+$")
 

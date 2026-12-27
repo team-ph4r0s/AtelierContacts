@@ -1,0 +1,25 @@
+# R8 / ProGuard rules for PharosSuite (team.pharos.suite)
+
+# Preserve readable stack traces and Kotlin/annotation metadata.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# ViewModel / AndroidViewModel constructors invoked reflectively by ViewModelProvider.
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    public <init>();
+    public <init>(android.app.Application);
+}
+
+# Manifest-declared PackageInstaller status receiver.
+-keep public class team.pharos.suite.installer.SuiteInstallResultReceiver {
+    public <init>();
+}
+
+# WorkManager background update worker.
+-keep public class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep public class team.pharos.suite.**.SuiteBackgroundUpdateWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}

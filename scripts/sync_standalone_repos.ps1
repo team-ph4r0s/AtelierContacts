@@ -713,6 +713,7 @@ function New-ReadmeContent {
     $actionsUrl = "$repoUrl/actions"
     $standardApkUrl = "$releasesUrl/latest/download/app-$($Repo.ShortName)-standard-release.apk"
     $offlineApkUrl = "$releasesUrl/latest/download/app-$($Repo.ShortName)-offline-release.apk"
+    $suiteApkUrl = "$OriginalRepoUrl/releases/latest/download/app-suite-standard-release.apk"
 
     $ciBadge = "https://img.shields.io/github/actions/workflow/status/$OrgName/$($Repo.Name)/android.yml?branch=main&style=for-the-badge&label=CI"
     $releaseBadge = "https://img.shields.io/github/v/release/$OrgName/$($Repo.Name)?style=for-the-badge&label=RELEASE"
@@ -798,6 +799,8 @@ $ruFeatures
 - Облачная E2EE-синхронизация в ``standard`` выключена по умолчанию: Google Drive (``appDataFolder``, OAuth 2.0 PKCE), Яндекс Диск (``app:/`` или WebDAV), Nextcloud/WebDAV (обязательный TLS). Локальный экспорт/импорт ``.phvault`` и Proton Drive через Android SAF bridge доступны в обеих редакциях.
 - Проверка обновлений в ``standard`` обращается только к публичному GitHub Releases API (HTTPS ``GET``) без телеметрии, cookies и идентификаторов устройства. Интервал по умолчанию — **7 дней** (настраивается **7–30 дней**, ручная проверка или полное отключение). В ``offline`` сетевые запросы полностью отсутствуют.
 
+> **Единый хаб и обновления (опционально):** установить и обновлять приложение можно вместе с остальным пакетом через **[PharosSuite]($OriginalRepoUrl)** ([скачать APK]($suiteApkUrl)) — **даже редакция ``offline`` (без разрешения ``INTERNET``) может обновляться через ``PharosSuite``** с проверкой SHA-256 и сертификата подписи. Прямая загрузка APK из этого репозитория по-прежнему полностью поддерживается.
+
 ### Сборка и тестирование
 
 Требования: JDK 17+, Android SDK (``compileSdk 36``, ``targetSdk 36``, ``minSdk 26``), Gradle Wrapper.
@@ -869,6 +872,8 @@ See [docs/EDITIONS.md](docs/EDITIONS.md) for the full comparison.
 
 - Opt-in E2EE cloud sync in ``standard`` is off by default: Google Drive (``appDataFolder``, OAuth 2.0 PKCE), Yandex Disk (``app:/`` or WebDAV), and Nextcloud/WebDAV (TLS required). Local ``.phvault`` export/import and Proton Drive via the Android SAF bridge work in both editions.
 - The ``standard`` update checker sends a minimal HTTPS ``GET`` to the public GitHub Releases API with zero telemetry, cookies, or device identifiers. Interval defaults to **7 days** (configurable **7–30 days**, manual check, or completely off). Completely absent in ``offline``.
+
+> **Optional unified hub & verified updates:** you can install and update this app alongside the rest of the suite through **[PharosSuite]($OriginalRepoUrl)** ([download APK]($suiteApkUrl)) — **even the ``offline`` edition (zero ``INTERNET`` permission) can be updated through ``PharosSuite``** with SHA-256 and signing-certificate verification. Direct standalone downloads from this repository remain fully supported.
 
 ### Build and Test
 

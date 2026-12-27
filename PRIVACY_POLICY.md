@@ -1,6 +1,6 @@
 # Политика конфиденциальности / Privacy Policy
 
-**Pharos Suite v2.0.0** (`PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`)  
+**Pharos Suite v2.1.0** (`PharosSuite`, `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`)  
 Команда разработки / Maintainers: `@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven` (организации `@team-ph4r0s`, `@ph4r0s-team`)  
 Репозиторий / Repository: https://github.com/team-ph4r0s/PharosSuite
 
@@ -10,7 +10,7 @@
 
 ### 1. Общие принципы
 
-Приложения Pharos Suite строятся по принципу локальной обработки и минимизации данных. В обеих редакциях (`offline` и `standard`) во всех семи приложениях:
+Приложения Pharos Suite строятся по принципу локальной обработки и минимизации данных. В обеих редакциях (`offline` и `standard`) во всех восьми приложениях (включая `PharosSuite`):
 
 - нет телеметрии, аналитики, трекеров и рекламных идентификаторов;
 - нет рекламы и SDK отчётов о сбоях;
@@ -48,16 +48,29 @@
 - **Nextcloud / WebDAV** — сервер по URL пользователя по HTTPS/TLS (пресеты ownCloud, Koofr, Hetzner Storage Box и произвольный HTTPS WebDAV).
 - **Proton Drive** — локальный мост Android Storage Access Framework (SAF) через официальное приложение Proton Drive; прямые сетевые запросы к API Proton не выполняются.
 
-### 5. Проверка обновлений (только `standard`)
+### 5. Проверка обновлений и хаб `PharosSuite` (только `standard`)
 
-В редакции `standard` доступна добровольная проверка новых версий через публичный API GitHub Releases (`api.github.com`, HTTPS без редиректов). Интервал по умолчанию составляет **7 дней**, его можно увеличить до **30 дней**, переключить на ручной режим или полностью отключить. Запрос отправляется без авторизации, без идентификаторов устройства, без cookie и без любых персональных данных (PII). В редакции `offline` проверка обновлений отсутствует.
+В редакции `standard` каждого из 7 основных приложений доступна добровольная проверка новых версий через публичный API GitHub Releases (`api.github.com`, HTTPS без редиректов). Интервал по умолчанию составляет **7 дней**, его можно увеличить до **30 дней**, переключить на ручной режим или полностью отключить. Запрос отправляется без авторизации, без идентификаторов устройства, без cookie и без любых персональных данных (PII). В редакции `offline` встроенная проверка обновлений отсутствует.
+
+Опциональное приложение-хаб **`PharosSuite`** (поставляется только в редакции `standard`) позволяет проверять и устанавливать обновления для всех 7 приложений, **включая `offline`-редакции**, не наделяя `offline`-приложения разрешением `INTERNET`.
+
+- **Разрешения `PharosSuite`:** базовый манифест `app-suite/src/main/AndroidManifest.xml` не содержит ни одного разрешения. В `app-suite/src/standard/AndroidManifest.xml` объявлены только `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES` и `POST_NOTIFICATIONS`.
+- **Список разрешённых хостов GitHub (HTTPS, `usesCleartextTraffic="false"`):**
+  - `api.github.com` — метаданные релизов и список последних версий;
+  - `github.com` — только начальный путь `/team-ph4r0s/<repo>/releases/download/<tag>/<file>` без query-параметров, фрагментов и userinfo;
+  - `objects.githubusercontent.com` — CDN-редирект GitHub для загрузки релизных файлов;
+  - `release-assets.githubusercontent.com` — CDN-редирект GitHub для загрузки релизных файлов.
+- **Отсутствие PII и cookie:** запросы выполняются без авторизации, токенов, cookie, идентификаторов устройства и пользовательских данных. Используется статический `User-Agent` (`PharosUpdater/1.0` для проверок API, `PharosSuite/2.1` для загрузки файлов).
+- **Локальный `NetworkAuditLogger`:** каждая попытка запроса к API (`UPDATE_CHECK`) и загрузки `SHA256SUMS.txt` / APK (`SUITE_UPDATER`) записывается локально (время, метод `GET`, хост, очищенный путь без query-параметров и фрагментов, размер ответа, HTTP-статус, длительность, признак блокировки и краткая пометка об ошибке). Заголовки `Authorization`, cookie, токены и содержимое файлов в журнал не попадают.
+- **Локальный кэш и временные файлы:** метаданные публичных релизов кэшируются локально в `release_cache.json` (лимит `512 KiB`). Загруженные APK проходят проверку SHA-256 и закреплённого сертификата подписи (плюс проверку отсутствия `INTERNET` для `offline`-сборок) и удаляются из временного каталога `pharos_downloads` после завершения, отмены или ошибки установки.
 
 ### 6. Разрешения по приложениям (`src/main/AndroidManifest.xml`)
 
-Таблица отражает базовый манифест (редакция `offline`). Редакция `standard` добавляет только `INTERNET` и `ACCESS_NETWORK_STATE`. В базовых манифестах всех семи приложений отсутствуют `INTERNET`, `ACCESS_NETWORK_STATE`, `USE_EXACT_ALARM` и `MANAGE_EXTERNAL_STORAGE`.
+Таблица отражает базовый манифест (редакция `offline`). Редакция `standard` для 7 основных приложений добавляет только `INTERNET` и `ACCESS_NETWORK_STATE`. В базовых манифестах всех восьми приложений отсутствуют `INTERNET`, `ACCESS_NETWORK_STATE`, `USE_EXACT_ALARM` и `MANAGE_EXTERNAL_STORAGE`.
 
 | Приложение | Разрешения Android | Назначение |
 | --- | --- | --- |
+| **PharosSuite** *(только `standard`)* | Базовый манифест: нет. `standard`: `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES`, `POST_NOTIFICATIONS` | Опциональный хаб и центр обновлений: запросы к allowlist-хостам GitHub, проверка состояния сети, передача проверенных APK в `PackageInstaller.Session`, опциональные уведомления об обновлениях. |
 | **PharosContacts** | `READ_CONTACTS`, `WRITE_CONTACTS`, `READ_CALENDAR`, `WRITE_CALENDAR`, `VIBRATE` | Локальное управление контактами, отображение и добавление связанных дат (например, дней рождения) в календарь, тактильный отклик. |
 | **PharosDialer** | `READ_CONTACTS`, `CALL_PHONE`, `READ_CALL_LOG`, `WRITE_CALL_LOG`, `MANAGE_OWN_CALLS`, `READ_PHONE_STATE`, `READ_PHONE_NUMBERS`, `ANSWER_PHONE_CALLS`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_PHONE_CALL`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `USE_FULL_SCREEN_INTENT`, `VIBRATE` | Роль звонилки по умолчанию: вызовы, журнал, определение имён контактов, фильтрация звонков, маршрутизация звука и Bluetooth, экран вызова, уведомления, опциональная локальная запись разговоров. |
 | **PharosMessages** | `SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, `RECEIVE_MMS`, `READ_CONTACTS`, `READ_PHONE_STATE`, `POST_NOTIFICATIONS`, `VIBRATE` | Роль SMS/MMS-клиента по умолчанию: приём и отправка сообщений, локальное хранение, отображение имён контактов, уведомления со скрытием текста на экране блокировки, вибрация. |
@@ -72,7 +85,7 @@
 
 ### 8. Запрет системных резервных копий, удаление и экспорт
 
-- Во всех семи приложениях установлены `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"` и `android:fullBackupContent="@xml/backup_rules"`. Домены `root`, `database`, `sharedpref`, `file` и `external` исключены из облачного бэкапа и переноса между устройствами.
+- Во всех восьми приложениях установлены `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"` и `android:fullBackupContent="@xml/backup_rules"`. Домены `root`, `database`, `sharedpref`, `file` и `external` исключены из облачного бэкапа и переноса между устройствами.
 - Удаление приложения удаляет его локальную базу данных, настройки и сохранённые учётные данные синхронизации (если использовалась редакция `standard`).
 - Файлы, экспортированные пользователем через Android SAF (резервные копии `.phvault`, файлы vCard, `.ics` и т. п.), остаются под контролем пользователя и не удаляются автоматически при удалении приложения.
 
@@ -82,7 +95,7 @@
 
 ### 1. Core principles
 
-Pharos Suite applications follow data minimization and local-first processing. In both editions (`offline` and `standard`) across all seven apps:
+Pharos Suite applications follow data minimization and local-first processing. In both editions (`offline` and `standard`) across all eight apps (including `PharosSuite`):
 
 - zero telemetry, zero analytics, zero trackers, and zero advertising IDs;
 - zero ads and zero crash-reporting SDKs;
@@ -120,16 +133,29 @@ Before upload, data is encrypted on the device into the streaming **`PHAR02`** c
 - **Nextcloud / WebDAV** — user-supplied server URL over HTTPS/TLS (includes presets for ownCloud, Koofr, Hetzner Storage Box, and custom HTTPS WebDAV).
 - **Proton Drive** — local Android Storage Access Framework (SAF) bridge through the official Proton Drive app; no direct API calls to Proton servers are performed.
 
-### 5. Update checker (`standard` only)
+### 5. Update checker & `PharosSuite` hub (`standard` only)
 
-The `standard` edition includes an opt-in check against the public GitHub Releases API (`api.github.com` over HTTPS with redirects disabled). The default interval is **7 days**, configurable up to **30 days**, manual-only, or disabled. Requests carry no authentication, no device identifiers, no cookies, and no PII. Update checking does not run in the `offline` edition.
+The `standard` edition of each of the 7 core apps includes an opt-in check against the public GitHub Releases API (`api.github.com` over HTTPS with redirects disabled). The default interval is **7 days**, configurable up to **30 days**, manual-only, or disabled. Requests carry no authentication, no device identifiers, no cookies, and no PII. Built-in update checking does not run in the `offline` edition.
+
+The optional **`PharosSuite`** companion app (`standard` only) checks for and installs verified updates for all 7 core apps, **including `offline` editions**, without ever granting `INTERNET` to an `offline` app.
+
+- **`PharosSuite` permissions:** `app-suite/src/main/AndroidManifest.xml` declares zero permissions. `app-suite/src/standard/AndroidManifest.xml` declares only `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES`, and `POST_NOTIFICATIONS`.
+- **GitHub host allowlist (HTTPS only, `usesCleartextTraffic="false"`):**
+  - `api.github.com` — public release metadata and recent release list;
+  - `github.com` — initial release asset path only (`/team-ph4r0s/<repo>/releases/download/<tag>/<file>` with no query, fragment, or userinfo);
+  - `objects.githubusercontent.com` — GitHub release asset CDN redirect host;
+  - `release-assets.githubusercontent.com` — GitHub release asset CDN redirect host.
+- **Zero cookies, zero PII:** requests send no authentication headers, tokens, cookies, device identifiers, or personal data. Only static `User-Agent` headers are used (`PharosUpdater/1.0` for API checks, `PharosSuite/2.1` for asset downloads).
+- **Local `NetworkAuditLogger`:** every API check (`UPDATE_CHECK`) and checksum/APK download hop (`SUITE_UPDATER`) is logged locally (timestamp, `GET` method, host, sanitized path without query parameters or fragments, response byte count, HTTP status code, duration, blocked flag, and brief error note). `Authorization` headers, cookies, tokens, and payloads are never logged.
+- **Local cache & temporary files:** sanitized public release metadata is cached in `release_cache.json` (`512 KiB` cap). Downloaded APKs undergo SHA-256 and pinned signing certificate verification (plus an explicit check that `offline` APKs do not declare `INTERNET`) and are deleted from `pharos_downloads` upon install completion, cancellation, or error.
 
 ### 6. Per-app permissions (`src/main/AndroidManifest.xml`)
 
-The table below lists base manifest permissions (the `offline` edition). The `standard` edition adds only `INTERNET` and `ACCESS_NETWORK_STATE`. Base manifests across all seven apps declare zero `INTERNET`, `ACCESS_NETWORK_STATE`, `USE_EXACT_ALARM`, and `MANAGE_EXTERNAL_STORAGE`.
+The table below lists base manifest permissions (the `offline` edition). The `standard` edition of the 7 core apps adds only `INTERNET` and `ACCESS_NETWORK_STATE`. Base manifests across all eight apps declare zero `INTERNET`, `ACCESS_NETWORK_STATE`, `USE_EXACT_ALARM`, and `MANAGE_EXTERNAL_STORAGE`.
 
 | App | Android permissions | Purpose |
 | --- | --- | --- |
+| **PharosSuite** *(`standard` only)* | Base manifest: none. `standard`: `INTERNET`, `ACCESS_NETWORK_STATE`, `REQUEST_INSTALL_PACKAGES`, `POST_NOTIFICATIONS` | Optional hub and verified updater: HTTPS requests to allowlisted GitHub hosts, network state checks, handing verified APKs to `PackageInstaller.Session`, and optional update notifications. |
 | **PharosContacts** | `READ_CONTACTS`, `WRITE_CONTACTS`, `READ_CALENDAR`, `WRITE_CALENDAR`, `VIBRATE` | Local contact management, reading/writing related calendar dates (such as birthdays), and haptic feedback. |
 | **PharosDialer** | `READ_CONTACTS`, `CALL_PHONE`, `READ_CALL_LOG`, `WRITE_CALL_LOG`, `MANAGE_OWN_CALLS`, `READ_PHONE_STATE`, `READ_PHONE_NUMBERS`, `ANSWER_PHONE_CALLS`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_PHONE_CALL`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `USE_FULL_SCREEN_INTENT`, `VIBRATE` | Default dialer role: placing/answering calls, call history, caller name lookup, call screening, audio/Bluetooth routing, call UI, notifications, and optional local call recording. |
 | **PharosMessages** | `SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, `RECEIVE_MMS`, `READ_CONTACTS`, `READ_PHONE_STATE`, `POST_NOTIFICATIONS`, `VIBRATE` | Default SMS/MMS role: receiving/sending messages, local storage, contact name lookup, lock-screen-redacted notifications, and haptics. |
@@ -144,6 +170,6 @@ The sole external support link is `https://app.lava.top/pharosteam`. It opens in
 
 ### 8. Backup exclusions, uninstallation & export ownership
 
-- All seven apps declare `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`. The `root`, `database`, `sharedpref`, `file`, and `external` domains are excluded from both system `cloud-backup` and `device-transfer`.
+- All eight apps declare `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`. The `root`, `database`, `sharedpref`, `file`, and `external` domains are excluded from both system `cloud-backup` and `device-transfer`.
 - Uninstalling an app deletes its private database, preferences, and any stored sync credentials (`standard` edition).
 - Files exported through Android SAF (such as `.phvault` backups, vCard files, and `.ics` exports) remain under your control and are not deleted when an app is uninstalled.

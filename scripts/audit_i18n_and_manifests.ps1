@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     Suite-wide i18n EN/RU parity, format specifier, resource reference,
-    manifest permission, and leftover brand/AI word audit for all 12 modules.
+    manifest permission, and leftover brand/AI word audit for all 13 modules.
 
 .DESCRIPTION
     Audits EN (values) vs RU (values-ru) strings.xml and plurals.xml,
@@ -35,6 +35,7 @@ $Modules = @(
     'app-notes',
     'app-clock',
     'app-files',
+    'app-suite',
     'core/common',
     'core/design',
     'core/crypto',
@@ -355,7 +356,7 @@ function Get-RelativePath {
 }
 
 # ---------------------------------------------------------------------------
-# Phase 1: Parse all resources across all 12 modules
+# Phase 1: Parse all resources across all 13 modules
 # ---------------------------------------------------------------------------
 
 $ModuleData = @{}

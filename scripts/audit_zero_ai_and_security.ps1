@@ -94,7 +94,8 @@ $ExpectedAppModules = @(
     'app-calendar',
     'app-notes',
     'app-clock',
-    'app-files'
+    'app-files',
+    'app-suite'
 )
 
 $MainManifestRegex = [regex]::new('(^|/)src/main/AndroidManifest\.xml$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)

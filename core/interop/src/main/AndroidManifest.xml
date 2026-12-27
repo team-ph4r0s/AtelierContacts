@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
+        <package android:name="team.pharos.suite" />
         <package android:name="team.pharos.contacts" />
         <package android:name="team.pharos.dialer" />
         <package android:name="team.pharos.messages" />

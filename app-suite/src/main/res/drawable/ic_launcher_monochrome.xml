@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer beacon ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Lighthouse tower -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,68 L50.5,48 L57.5,48 L60,68 Z"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- Base -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43,68 L65,68"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Lantern room & cap -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M49.5,48 L49.5,42 L58.5,42 L58.5,48 M48,42 Q54,35 60,42 Z"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Light beam -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.35"
+        android:pathData="M58.5,44 L84,34 L84,54 L58.5,46 Z" />
+</vector>

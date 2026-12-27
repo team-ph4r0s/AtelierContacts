@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 rootProject.name = 'PharosSuite'
 
 include ':core:design', ':core:common', ':core:crypto', ':core:sync', ':core:interop'
-include ':app-contacts', ':app-dialer', ':app-calendar', ':app-notes', ':app-clock', ':app-files', ':app-messages'
+include ':app-contacts', ':app-dialer', ':app-calendar', ':app-notes', ':app-clock', ':app-files', ':app-messages', ':app-suite'

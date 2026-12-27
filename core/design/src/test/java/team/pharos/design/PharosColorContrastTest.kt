@@ -22,9 +22,9 @@ class PharosColorContrastTest {
     }
 
     @Test
-    fun allSixAccentsAreCovered() {
+    fun allSevenAccentsAreCovered() {
         assertEquals(
-            setOf("COBALT", "EMERALD", "TEAL", "AMBER", "INDIGO", "SLATE"),
+            setOf("COBALT", "EMERALD", "TEAL", "AMBER", "INDIGO", "SLATE", "BEACON"),
             PharosAppAccent.entries.map { it.name }.toSet()
         )
     }

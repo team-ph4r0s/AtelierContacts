@@ -3,6 +3,32 @@
 All notable changes to the **Pharos Suite** ([`team-ph4r0s/PharosSuite`](https://github.com/team-ph4r0s/PharosSuite)) are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - Unreleased
+
+In-progress minor release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **13 Gradle modules** (5 shared `:core:*` libraries + 8 Android applications, **15 APKs**: 8 `standard` + 7 `offline`; final signed R8 APK sizes pending release verification). See [docs/EDITIONS.md](docs/EDITIONS.md) for the updated edition and verification model.
+
+### Added
+
+- **Optional hub & verified updater app — PharosSuite** (`:app-suite`, `team.pharos.suite`, `BEACON` accent `#0F4C81`, `standard` only, `versionCode 3`, `versionName 2.1.0`): unified catalog, installed-edition inspector, changelog browser, and verified GitHub Releases installer for all 7 core apps and itself. Allows updating both `standard` and `offline` apps without granting `INTERNET` to `offline` editions. Standalone APK downloads from each app's GitHub Releases remain fully supported.
+- **Verified download & install pipeline (`:app-suite`)**:
+  - `SuiteDownloadClient`: HTTPS-only `GET` with `instanceFollowRedirects = false`, manual hop validation (`MAX_REDIRECT_HOPS = 3`), initial hop restricted to `/team-ph4r0s/<repo>/releases/download/<tag>/<file>` on `github.com`, redirects restricted to `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`, bounded sizes (`64 KiB` checksums / `64 MiB` APK), canonicalized temp storage, and `SUITE_UPDATER` entries in `NetworkAuditLogger`.
+  - `Sha256SumsParser`: strict UTF-8 decoding (`CodingErrorAction.REPORT`), `64 KiB` cap, strict `<64-hex>  <safe-filename>` grammar, duplicate rejection, and constant-time comparison (`MessageDigest.isEqual`).
+  - `ApkIntegrityVerifier`: constant-time SHA-256 verification against `SHA256SUMS.txt`, single-signer pinned certificate check (`OFFICIAL_CERT_SHA256`), exact `packageName` match, non-downgrade `versionCode` check, and explicit `OFFLINE_HAS_INTERNET` rejection for `offline` APKs.
+  - `SuitePackageInstaller` & non-exported `SuiteInstallResultReceiver`: streams verified APKs into `PackageInstaller.Session` (`MODE_FULL_INSTALL`, `fsync`), binds each session to a 128-bit `SecureRandom` nonce validated in constant time, verifies confirmation intents (`component` or `CONFIRM_INSTALL` / `CONFIRM_PERMISSIONS` with `package`/`session` schemes), and deletes temp APKs on completion, cancellation, or error.
+- **Release metadata cache & background worker (`:app-suite`)**: `SuiteUpdateRepository` (`release_cache.json`, `512 KiB` cap, max 3 concurrent requests) and `SuiteBackgroundUpdateWorker` (`pharos_suite_update_check`).
+- **`:core:interop` hub registration**: added `PharosSuiteApps.SUITE`, `PharosSuiteApps.hub`, and `PharosSuiteApps.allWithHub` (`pharos-suite` scheme).
+- **`:core:design` accent**: added `PharosAppAccent.BEACON` (`#0F4C81` light / `#60A5FA` dark).
+- **`:core:sync` release-list API**: added `GitHubReleaseUpdateChecker.fetchRecentReleases(limit)`, `GitHubReleaseParser.parseReleaseList(...)`, `ReleaseListOutcome`, `GitHubReleaseAsset`, `MAX_RELEASE_LIST_JSON_BYTES` (`512 KiB`), and `MAX_ASSET_BYTES` (`64 MiB`).
+
+### Changed
+
+- **Monorepo module layout & documentation**: updated `README.md`, `docs/EDITIONS.md`, `docs/ARCHITECTURE.md`, and `PRIVACY_POLICY.md` for 13 Gradle modules / 8 apps / 15 APKs and the `PharosSuite` hub/updater workflow.
+
+### Security
+
+- **`:app-suite` manifest & transport isolation**: zero permissions in `app-suite/src/main/AndroidManifest.xml`, `usesCleartextTraffic="false"` with system-CA-only `network_security_config.xml`, and `INTERNET` / `ACCESS_NETWORK_STATE` / `REQUEST_INSTALL_PACKAGES` / `POST_NOTIFICATIONS` isolated strictly to `app-suite/src/standard/AndroidManifest.xml`.
+- **Fail-closed APK verification**: rejects hash mismatches, multi-signer APKs, unpinned certificates, version downgrades, and any `offline` APK declaring `android.permission.INTERNET` before opening an install session.
+
 ## [2.0.0] - 2026-12-26
 
 Major release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **12 Gradle modules** (7 standalone Android apps + 5 shared core libraries, `versionCode 2`, `versionName 2.0.0`, `minSdk 26`, `targetSdk 36`, 14 signed R8 release APKs: 7 `standard` + 7 `offline`). See [docs/EDITIONS.md](docs/EDITIONS.md) for the full `standard` vs `offline` comparison.

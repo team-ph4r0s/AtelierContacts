@@ -1,0 +1,601 @@
+package team.pharos.suite
+
+import java.security.MessageDigest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import team.pharos.suite.catalog.AppEdition
+import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256
+import team.pharos.suite.installer.SuiteInstallResultReceiver
+import team.pharos.suite.security.ApkIntegrityVerifier
+import team.pharos.suite.security.Sha256SumsParser
+import team.pharos.suite.security.SuiteDownloadClient
+import team.pharos.suite.security.VerificationFailureReason
+
+class SuiteSecurityTest {
+
+    private val digestA = "a".repeat(64)
+    private val digestB = "0123456789abcdef".repeat(4)
+    private val digestUpper = "ABCDEF0123456789".repeat(4)
+
+    @Test
+    fun parseValidAndCrlfAndBlankLines() {
+        val raw = "\r\n$digestA  app-notes-offline-release.apk\r\n\n$digestUpper  app-notes-standard-release.apk\r\n"
+        val parsed = Sha256SumsParser.parse(raw)
+        assertEquals(2, parsed.size)
+        assertEquals(digestA, parsed["app-notes-offline-release.apk"])
+        assertEquals(digestUpper.lowercase(), parsed["app-notes-standard-release.apk"])
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsDuplicateFilename() {
+        val raw = "$digestA  app-notes-offline-release.apk\n$digestB  app-notes-offline-release.apk\n"
+        Sha256SumsParser.parse(raw)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsShortDigest() {
+        Sha256SumsParser.parse("${"a".repeat(63)}  app-notes-offline-release.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsSingleSpaceSeparator() {
+        Sha256SumsParser.parse("$digestA app-notes-offline-release.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsPathTraversalWithSlash() {
+        Sha256SumsParser.parse("$digestA  ../app-notes-offline-release.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsDoubleDotFilename() {
+        Sha256SumsParser.parse("$digestA  app..notes.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsNonHexDigest() {
+        Sha256SumsParser.parse("${"g".repeat(64)}  app-notes-offline-release.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsOversizedText() {
+        val line = "$digestA  app-notes-offline-release.apk\n"
+        val oversized = line.repeat((Sha256SumsParser.MAX_SUMS_BYTES / line.length) + 2)
+        Sha256SumsParser.parse(oversized)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseBytesRejectsOversizedBytes() {
+        Sha256SumsParser.parseBytes(ByteArray(Sha256SumsParser.MAX_SUMS_BYTES + 1) { ' '.code.toByte() })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseBytesRejectsInvalidUtf8() {
+        Sha256SumsParser.parseBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0xFD.toByte()))
+    }
+
+    @Test
+    fun matchesConstantTimeValidAndInvalid() {
+        val payload = "pharos-suite".toByteArray(Charsets.UTF_8)
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload)
+        val hex = digest.joinToString("") { "%02x".format(it) }
+
+        assertTrue(Sha256SumsParser.matchesConstantTime(hex, digest))
+        assertTrue(Sha256SumsParser.matchesConstantTime(hex.uppercase(), digest))
+
+        val tampered = digest.copyOf()
+        tampered[0] = (tampered[0].toInt() xor 0x01).toByte()
+        assertFalse(Sha256SumsParser.matchesConstantTime(hex, tampered))
+        assertFalse(Sha256SumsParser.matchesConstantTime("not-hex", digest))
+        assertFalse(Sha256SumsParser.matchesConstantTime(hex, ByteArray(16)))
+    }
+
+    @Test
+    fun downloadUrlAcceptsValidInitialAndCdnRedirectUrls() {
+        val initial = "https://github.com/team-ph4r0s/PharosNotes/releases/download/v2.1.0/app-notes-offline-release.apk"
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = initial,
+                isInitialHop = true,
+                expectedRepo = "PharosNotes",
+                expectedFileName = "app-notes-offline-release.apk",
+            )
+        )
+
+        val cdnObjects = "https://objects.githubusercontent.com/github-production-release-asset-2e65be/12345/67890?X-Amz-Signature=abc123&X-Amz-Expires=300"
+        assertTrue(SuiteDownloadClient.isAllowedDownloadUrl(cdnObjects, isInitialHop = false))
+
+        val cdnReleaseAssets = "https://release-assets.githubusercontent.com/github-production-release-asset/12345?sig=xyz"
+        assertTrue(SuiteDownloadClient.isAllowedDownloadUrl(cdnReleaseAssets, isInitialHop = false))
+    }
+
+    @Test
+    fun downloadUrlRejectsHostileUrls() {
+        val repo = "PharosNotes"
+        val file = "app-notes-offline-release.apk"
+
+        val hostileInitial = listOf(
+            "http://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://evil.example.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://github.com.evil.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://github.com/other-org/$repo/releases/download/v2.1.0/$file",
+            "https://github.com/team-ph4r0s/OtherRepo/releases/download/v2.1.0/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/other.apk",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file?redirect=https://evil.example",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file#frag",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%2f$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%5c$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%00/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%2e/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/../download/v2.1.0/$file",
+            "https://user:pass@github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://github.com:8443/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/a/b/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0\\$file",
+        )
+        for (url in hostileInitial) {
+            assertFalse(
+                "Expected rejection for initial URL: $url",
+                SuiteDownloadClient.isAllowedDownloadUrl(url, isInitialHop = true, expectedRepo = repo, expectedFileName = file),
+            )
+        }
+
+        val hostileRedirects = listOf(
+            "http://objects.githubusercontent.com/asset/123",
+            "https://evil.githubusercontent.com/asset/123",
+            "https://objects.githubusercontent.com:443/asset/123",
+            "https://user@objects.githubusercontent.com/asset/123",
+            "https://objects.githubusercontent.com/asset/../secret",
+            "https://objects.githubusercontent.com/asset/123#frag",
+            "https://objects.githubusercontent.com/asset\n/123",
+        )
+        for (url in hostileRedirects) {
+            assertFalse(
+                "Expected rejection for redirect URL: $url",
+                SuiteDownloadClient.isAllowedDownloadUrl(url, isInitialHop = false),
+            )
+        }
+    }
+
+    @Test
+    fun archivePolicyAcceptsValidOfflineAndStandardAndSameVersionSwitch() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf("android.permission.POST_NOTIFICATIONS"),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.STANDARD,
+                requestedPermissions = arrayOf("android.permission.INTERNET"),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 5L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+    }
+
+    @Test
+    fun archivePolicyRejectsAllViolations() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+        val wrongDigest = officialDigest.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+
+        assertEquals(
+            VerificationFailureReason.OFFLINE_HAS_INTERNET,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf("android.permission.INTERNET"),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.PACKAGE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "com.evil.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = emptyList(),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.MULTI_SIGNER_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest, wrongDigest),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(wrongDigest),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 3L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.STANDARD,
+                requestedPermissions = arrayOf("android.permission.INTERNET"),
+                archiveVersionCode = 3L,
+                installedVersionCode = 4L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+    }
+
+    @Test
+    fun receiverNonceValidationRejectsSpoofedAndMissing() {
+        val expected = "0123456789abcdef0123456789abcdef"
+        assertTrue(SuiteInstallResultReceiver.isValidNonce(expected, expected))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(expected, "fedcba98765432100123456789abcdef"))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(expected, expected.uppercase()))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(expected, "short"))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(expected, null))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(expected, ""))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(null, expected))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce("", ""))
+    }
+
+    @Test
+    fun downloadUrlExtraEdgeCases() {
+        val repo = "PharosNotes"
+        val file = "app-notes-offline-release.apk"
+
+        // RFC 3986 hostnames are case-insensitive; canonical uppercase matches after Locale.ROOT lowercasing
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://GITHUB.COM/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+                isInitialHop = true,
+                expectedRepo = repo,
+                expectedFileName = file,
+            )
+        )
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://OBJECTS.GITHUBUSERCONTENT.COM/github-production-release-asset/12345",
+                isInitialHop = false,
+            )
+        )
+
+        val extraHostileInitial = listOf(
+            // Uppercase spoofing and Turkish dotted-I case-folding trap
+            "https://GITHUB.COM.EVIL.COM/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://G\u0130THUB.COM/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://EVIL-GITHUB.COM/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            // Trailing dot host
+            "https://github.com./team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            // Explicit default HTTPS port :443 rejected
+            "https://github.com:443/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            "https://github.com:/team-ph4r0s/$repo/releases/download/v2.1.0/$file",
+            // Backslash in path
+            "https://github.com/team-ph4r0s/$repo/releases\\download/v2.1.0/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%5C$file",
+            // Null byte in tag or filename
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file%00.txt",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0%00/v2.1.0/$file",
+            // Encoded double-dot traversal (lower and upper hex)
+            "https://github.com/team-ph4r0s/$repo/releases/download/%2e%2e/$file",
+            "https://github.com/team-ph4r0s/$repo/releases/download/%2E%2E/$file",
+            // Double slash in path
+            "https://github.com/team-ph4r0s/$repo/releases/download//v2.1.0/$file",
+            // Filename mismatch variants on initial hop
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/app-notes-standard-release.apk",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/$file.sig",
+            "https://github.com/team-ph4r0s/$repo/releases/download/v2.1.0/APP-NOTES-OFFLINE-RELEASE.APK",
+        )
+        for (url in extraHostileInitial) {
+            assertFalse(
+                "Expected rejection for initial URL: $url",
+                SuiteDownloadClient.isAllowedDownloadUrl(url, isInitialHop = true, expectedRepo = repo, expectedFileName = file),
+            )
+        }
+
+        val extraHostileRedirects = listOf(
+            "https://raw.githubusercontent.com/team-ph4r0s/$repo/main/README.md",
+            "https://evil.objects.githubusercontent.com/asset/123",
+            "https://objects.githubusercontent.com./asset/123",
+            "https://release-assets.githubusercontent.com./asset/123",
+            "https://release-assets.githubusercontent.com:443/asset/123",
+            "https://OBJECTS.GITHUBUSERCONTENT.COM.EVIL.COM/asset/123",
+            "https://objects.githubusercontent.com/asset\\123",
+            "https://objects.githubusercontent.com/asset%00/123",
+            "https://objects.githubusercontent.com/asset/%2e%2e/secret",
+            "https://objects.githubusercontent.com/asset/%2E%2E/secret",
+            "https://objects.githubusercontent.com//asset/123",
+        )
+        for (url in extraHostileRedirects) {
+            assertFalse(
+                "Expected rejection for redirect URL: $url",
+                SuiteDownloadClient.isAllowedDownloadUrl(url, isInitialHop = false),
+            )
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseBytesRejectsTruncatedUtf8Sequence() {
+        val prefix = "$digestA  app-notes-offline-release.apk\n".toByteArray(Charsets.UTF_8)
+        Sha256SumsParser.parseBytes(prefix + byteArrayOf(0xC3.toByte()))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseBytesRejectsDuplicateFilenameWithDifferentHash() {
+        val raw = "$digestA  app-notes-offline-release.apk\n$digestB  app-notes-offline-release.apk\n"
+        Sha256SumsParser.parseBytes(raw.toByteArray(Charsets.UTF_8))
+    }
+
+    @Test
+    fun parseBytesNormalizesUppercaseHexToLowercase() {
+        val raw = "$digestUpper  app-notes-standard-release.apk\r\n"
+        val parsed = Sha256SumsParser.parseBytes(raw.toByteArray(Charsets.UTF_8))
+        assertEquals(1, parsed.size)
+        assertEquals(digestUpper.lowercase(), parsed["app-notes-standard-release.apk"])
+    }
+
+    @Test
+    fun parseBytesAcceptsExact64KiBLimit() {
+        val entryLine = "$digestA  app-notes-offline-release.apk\n".toByteArray(Charsets.UTF_8)
+        val paddingLength = Sha256SumsParser.MAX_SUMS_BYTES - entryLine.size
+        assertTrue(paddingLength > 0)
+        val exactLimitBytes = entryLine + ByteArray(paddingLength) { '\n'.code.toByte() }
+        assertEquals(Sha256SumsParser.MAX_SUMS_BYTES, exactLimitBytes.size)
+
+        val parsed = Sha256SumsParser.parseBytes(exactLimitBytes)
+        assertEquals(mapOf("app-notes-offline-release.apk" to digestA), parsed)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseBytesRejects64KiBPlusOneByte() {
+        val entryLine = "$digestA  app-notes-offline-release.apk\n".toByteArray(Charsets.UTF_8)
+        val paddingLength = Sha256SumsParser.MAX_SUMS_BYTES - entryLine.size + 1
+        val overLimitBytes = entryLine + ByteArray(paddingLength) { '\n'.code.toByte() }
+        assertEquals(Sha256SumsParser.MAX_SUMS_BYTES + 1, overLimitBytes.size)
+
+        Sha256SumsParser.parseBytes(overLimitBytes)
+    }
+
+    @Test
+    fun archivePolicyAllowsEditionSwitchAtEqualVersionAndStandardWithInternet() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.STANDARD,
+                requestedPermissions = arrayOf(
+                    "android.permission.POST_NOTIFICATIONS",
+                    "android.permission.INTERNET",
+                ),
+                archiveVersionCode = 5L,
+                installedVersionCode = 5L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf("android.permission.POST_NOTIFICATIONS"),
+                archiveVersionCode = 5L,
+                installedVersionCode = 5L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+    }
+
+    @Test
+    fun archivePolicyRejectsDowngradeOnSwitchMultiPermsOfflineAndSignerEdgeCases() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+        val wrongDigest = officialDigest.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+
+        // Downgrade v3 -> v2 rejected even on edition switch (both editions)
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.STANDARD,
+                requestedPermissions = arrayOf("android.permission.INTERNET"),
+                archiveVersionCode = 2L,
+                installedVersionCode = 3L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 2L,
+                installedVersionCode = 3L,
+                isEditionSwitch = true,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        // Offline APK declaring INTERNET alongside other permissions rejected
+        assertEquals(
+            VerificationFailureReason.OFFLINE_HAS_INTERNET,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf(
+                    "android.permission.POST_NOTIFICATIONS",
+                    "android.permission.INTERNET",
+                    "android.permission.RECORD_AUDIO",
+                ),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+
+        // Wrong signer digest length rejected (31 bytes and 33 bytes)
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest.copyOf(31)),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest + byteArrayOf(0x00)),
+            )
+        )
+
+        // Two signers rejected even when first (or both) match the official certificate
+        assertEquals(
+            VerificationFailureReason.MULTI_SIGNER_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest, wrongDigest),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.MULTI_SIGNER_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest, officialDigest.copyOf()),
+            )
+        )
+    }
+
+    @Test
+    fun receiverRejectsNullConfirmIntentAndValidatesNonceBoundaries() {
+        val validNonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        assertTrue(SuiteInstallResultReceiver.isValidNonce(validNonce, validNonce))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(validNonce, "0".repeat(validNonce.length)))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce(validNonce, ""))
+        assertFalse(SuiteInstallResultReceiver.isValidNonce("", validNonce))
+        assertFalse(SuiteInstallResultReceiver.isSafeConfirmIntent(null))
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            out[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+}

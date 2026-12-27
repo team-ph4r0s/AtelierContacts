@@ -13,6 +13,13 @@ data class PharosSuiteApp(
 }
 
 object PharosSuiteApps {
+    val SUITE = PharosSuiteApp(
+        id = "suite",
+        displayName = "Pharos Suite",
+        packageId = "team.pharos.suite",
+        deepLinkScheme = "pharos-suite"
+    )
+
     val CONTACTS = PharosSuiteApp(
         id = "contacts",
         displayName = "Pharos Contacts",
@@ -62,6 +69,8 @@ object PharosSuiteApps {
         deepLinkScheme = "pharos-messages"
     )
 
+    val hub: PharosSuiteApp = SUITE
+
     val all: List<PharosSuiteApp> = listOf(
         CONTACTS,
         DIALER,
@@ -71,6 +80,8 @@ object PharosSuiteApps {
         FILES,
         MESSAGES
     )
+
+    val allWithHub: List<PharosSuiteApp> = listOf(SUITE) + all
 
     fun byId(id: String): PharosSuiteApp? = all.firstOrNull { it.id == id }
 

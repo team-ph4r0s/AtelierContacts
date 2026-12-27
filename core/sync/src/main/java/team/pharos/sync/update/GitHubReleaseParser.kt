@@ -22,6 +22,8 @@ sealed interface ReleaseParseResult {
 object GitHubReleaseParser {
 
     const val MAX_RELEASE_JSON_BYTES = 256 * 1024
+    const val MAX_RELEASE_LIST_JSON_BYTES = 512 * 1024
+    const val MAX_ASSET_BYTES = 64L * 1024L * 1024L
     const val MAX_CHANGELOG_CHARS = 8_000
     const val GITHUB_REPO_OWNER = "team-ph4r0s"
 
@@ -30,8 +32,13 @@ object GitHubReleaseParser {
     private const val MAX_TITLE_LENGTH = 200
     private const val MAX_URL_LENGTH = 512
     private const val MAX_TIMESTAMP_LENGTH = 64
+    private const val MAX_CONTENT_TYPE_LENGTH = 128
+    private const val DEFAULT_MAX_RELEASES = 10
+    private const val MIN_RELEASES_LIMIT = 1
+    private const val MAX_RELEASES_LIMIT = 20
 
     private val REPO_NAME_REGEX = Regex("^Pharos[A-Za-z]+$")
+    private val ASSET_FILE_NAME_REGEX = Regex("^(app-[a-z]+-(standard|offline)-release\\.apk|SHA256SUMS\\.txt)$")
 
     private val DANGEROUS_HTML_BLOCK_REGEX = Regex(
         pattern = "<(script|style|iframe|object|embed|svg)\\b[^>]*>[\\s\\S]*?</\\1\\s*>",
@@ -70,6 +77,109 @@ object GitHubReleaseParser {
      */
     fun parse(rawJson: String, repoName: String): ReleaseParseResult {
         return parse(rawJson.toByteArray(StandardCharsets.UTF_8), repoName)
+    }
+
+    /**
+     * Parses a UTF-8 JSON byte array from the GitHub `/releases` list endpoint,
+     * skipping drafts, prereleases, and entries failing validation.
+     */
+    fun parseReleaseList(
+        rawBytes: ByteArray,
+        repoName: String,
+        maxReleases: Int = DEFAULT_MAX_RELEASES
+    ): ReleaseListOutcome {
+        if (!REPO_NAME_REGEX.matches(repoName)) {
+            return ReleaseListOutcome.Failure(UpdateFailureReason.BLOCKED_URL)
+        }
+        if (rawBytes.isEmpty() || rawBytes.size > MAX_RELEASE_LIST_JSON_BYTES) {
+            return ReleaseListOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+        }
+        val text = String(rawBytes, StandardCharsets.UTF_8)
+        val root = try {
+            parseJsonRoot(text)
+        } catch (_: JsonParseException) {
+            return ReleaseListOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+        }
+        val array = root as? List<*>
+            ?: return ReleaseListOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+
+        val limit = maxReleases.coerceIn(MIN_RELEASES_LIMIT, MAX_RELEASES_LIMIT)
+        val releases = ArrayList<GitHubReleaseInfo>(minOf(array.size, limit))
+        for (element in array) {
+            val obj = element as? Map<*, *>
+                ?: return ReleaseListOutcome.Failure(UpdateFailureReason.INVALID_RESPONSE)
+            val parsed = parseReleaseObject(obj, repoName)
+            if (parsed is ReleaseParseResult.Success) {
+                releases.add(parsed.release)
+                if (releases.size >= limit) break
+            }
+        }
+        return ReleaseListOutcome.Success(releases)
+    }
+
+    /**
+     * Parses a JSON string from the GitHub `/releases` list endpoint.
+     */
+    fun parseReleaseList(
+        rawJson: String,
+        repoName: String,
+        maxReleases: Int = DEFAULT_MAX_RELEASES
+    ): ReleaseListOutcome {
+        return parseReleaseList(rawJson.toByteArray(StandardCharsets.UTF_8), repoName, maxReleases)
+    }
+
+    /**
+     * Validates that a release tag is a strict semantic version with no path-injection characters.
+     */
+    fun isValidReleaseTag(tag: String): Boolean {
+        if (tag.isEmpty() || tag.length > MAX_TAG_LENGTH) return false
+        if (tag.any { it.code <= 0x20 || it.code == 0x7F }) return false
+        if (stripControlAndBidiChars(tag) != tag) return false
+        if ('/' in tag || '\\' in tag || '?' in tag || '#' in tag || ".." in tag) return false
+        return SemVerComparator.parseSemVer(tag) != null
+    }
+
+    /**
+     * Validates that an asset `browser_download_url` exactly targets the expected
+     * GitHub release download path over HTTPS with no query, fragment, userinfo,
+     * port override, or path traversal segments.
+     */
+    fun isValidAssetDownloadUrl(
+        rawUrl: String,
+        repoName: String,
+        expectedTag: String,
+        expectedFileName: String
+    ): Boolean {
+        if (!REPO_NAME_REGEX.matches(repoName)) return false
+        if (!isValidReleaseTag(expectedTag)) return false
+        if (!ASSET_FILE_NAME_REGEX.matches(expectedFileName)) return false
+        if (rawUrl.isBlank() || rawUrl.length > MAX_URL_LENGTH) return false
+        if (rawUrl.any { it.code <= 0x20 || it.code == 0x7F || it == '\\' }) return false
+
+        val lower = rawUrl.lowercase()
+        if ("%2f" in lower || "%5c" in lower || "%00" in lower || "%2e" in lower) return false
+
+        val expectedPath = "/$GITHUB_REPO_OWNER/$repoName/releases/download/$expectedTag/$expectedFileName"
+        val expectedUrl = "https://github.com$expectedPath"
+        if (rawUrl != expectedUrl) return false
+
+        val uri = try {
+            URI(rawUrl)
+        } catch (_: URISyntaxException) {
+            return false
+        }
+
+        if (uri.scheme != "https") return false
+        if (uri.host != "github.com") return false
+        if (uri.rawUserInfo != null) return false
+        if (uri.port != -1) return false
+        if (uri.rawQuery != null || uri.rawFragment != null) return false
+
+        val rawPath = uri.rawPath ?: return false
+        if (rawPath != expectedPath) return false
+        if (rawPath.split('/').any { it == ".." || it == "." }) return false
+
+        return true
     }
 
     /**
@@ -135,15 +245,19 @@ object GitHubReleaseParser {
         return truncateSafely(cleaned, MAX_CHANGELOG_CHARS)
     }
 
+    private fun parseJsonRoot(text: String): Any? {
+        val reader = JsonReader(text)
+        val parsed = reader.readValue(depth = 0)
+        reader.skipWhitespace()
+        if (!reader.isAtEnd()) {
+            throw JsonParseException("Unexpected trailing content")
+        }
+        return parsed
+    }
+
     private fun parseValidatedText(text: String, repoName: String): ReleaseParseResult {
         val root = try {
-            val reader = JsonReader(text)
-            val parsed = reader.readValue(depth = 0)
-            reader.skipWhitespace()
-            if (!reader.isAtEnd()) {
-                return ReleaseParseResult.InvalidResponse("Unexpected trailing content")
-            }
-            parsed
+            parseJsonRoot(text)
         } catch (e: JsonParseException) {
             return ReleaseParseResult.InvalidResponse(e.message ?: "Malformed JSON")
         }
@@ -151,6 +265,10 @@ object GitHubReleaseParser {
         val obj = root as? Map<*, *>
             ?: return ReleaseParseResult.InvalidResponse("Expected root JSON object")
 
+        return parseReleaseObject(obj, repoName)
+    }
+
+    private fun parseReleaseObject(obj: Map<*, *>, repoName: String): ReleaseParseResult {
         val draft = readOptionalBoolean(obj, "draft")
             ?: return ReleaseParseResult.InvalidResponse("Invalid 'draft' field")
         if (draft) return ReleaseParseResult.NoEligibleRelease
@@ -164,7 +282,7 @@ object GitHubReleaseParser {
             ?.takeIf { it.isNotEmpty() && it.length <= MAX_TAG_LENGTH }
             ?: return ReleaseParseResult.InvalidResponse("Missing or invalid 'tag_name'")
 
-        if (SemVerComparator.parseSemVer(tagName) == null) {
+        if (!isValidReleaseTag(tagName)) {
             return ReleaseParseResult.InvalidResponse("Release tag is not a valid semantic version")
         }
 
@@ -188,6 +306,7 @@ object GitHubReleaseParser {
 
         val body = readOptionalString(obj, "body").orEmpty()
         val versionName = SemVerComparator.stripLeadingV(tagName)
+        val assets = parseAssets(obj, repoName, tagName)
 
         return ReleaseParseResult.Success(
             GitHubReleaseInfo(
@@ -196,9 +315,49 @@ object GitHubReleaseParser {
                 title = title,
                 htmlUrl = htmlUrl,
                 publishedAtIso = publishedAtIso,
-                sanitizedChangelog = sanitizeChangelog(body)
+                sanitizedChangelog = sanitizeChangelog(body),
+                assets = assets
             )
         )
+    }
+
+    private fun parseAssets(
+        obj: Map<*, *>,
+        repoName: String,
+        tagName: String
+    ): List<GitHubReleaseAsset> {
+        val rawAssets = obj["assets"] as? List<*> ?: return emptyList()
+        val validAssets = ArrayList<GitHubReleaseAsset>(rawAssets.size)
+        for (entry in rawAssets) {
+            val assetObj = entry as? Map<*, *> ?: continue
+            val name = readRequiredString(assetObj, "name") ?: continue
+            if (!ASSET_FILE_NAME_REGEX.matches(name)) continue
+            val sizeBytes = readExactLong(assetObj, "size") ?: continue
+            if (sizeBytes !in 1L..MAX_ASSET_BYTES) continue
+            val downloadUrl = readRequiredString(assetObj, "browser_download_url") ?: continue
+            if (!isValidAssetDownloadUrl(downloadUrl, repoName, tagName, name)) continue
+            val contentType = readOptionalString(assetObj, "content_type")
+                ?.let { stripControlAndBidiChars(it).trim() }
+                ?.let { truncateSafely(it, MAX_CONTENT_TYPE_LENGTH) }
+                .orEmpty()
+            validAssets.add(
+                GitHubReleaseAsset(
+                    name = name,
+                    sizeBytes = sizeBytes,
+                    downloadUrl = downloadUrl,
+                    contentType = contentType
+                )
+            )
+        }
+        return validAssets
+    }
+
+    private fun readExactLong(obj: Map<*, *>, key: String): Long? {
+        return when (val value = obj[key]) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> null
+        }
     }
 
     private fun readOptionalBoolean(obj: Map<*, *>, key: String): Boolean? {

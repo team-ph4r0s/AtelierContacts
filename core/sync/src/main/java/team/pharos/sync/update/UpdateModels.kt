@@ -22,6 +22,16 @@ enum class UpdateCheckInterval(val days: Int) {
 }
 
 /**
+ * Validated metadata for a downloadable release asset (APK or checksum file).
+ */
+data class GitHubReleaseAsset(
+    val name: String,
+    val sizeBytes: Long,
+    val downloadUrl: String,
+    val contentType: String = ""
+)
+
+/**
  * Validated and sanitized metadata for a published GitHub release.
  */
 data class GitHubReleaseInfo(
@@ -30,7 +40,8 @@ data class GitHubReleaseInfo(
     val title: String,
     val htmlUrl: String,
     val publishedAtIso: String,
-    val sanitizedChangelog: String
+    val sanitizedChangelog: String,
+    val assets: List<GitHubReleaseAsset> = emptyList()
 )
 
 /**
@@ -54,4 +65,13 @@ sealed interface UpdateCheckOutcome {
     data object SkippedInterval : UpdateCheckOutcome
     data object DisabledInOfflineEdition : UpdateCheckOutcome
     data class Failure(val reason: UpdateFailureReason) : UpdateCheckOutcome
+}
+
+/**
+ * Outcome of fetching a bounded list of recent published GitHub releases.
+ */
+sealed interface ReleaseListOutcome {
+    data class Success(val releases: List<GitHubReleaseInfo>) : ReleaseListOutcome
+    data object DisabledInOfflineEdition : ReleaseListOutcome
+    data class Failure(val reason: UpdateFailureReason) : ReleaseListOutcome
 }
