@@ -3,23 +3,33 @@ package team.pharos.crypto
 import android.content.ContentResolver
 import android.net.Uri
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 
 class VaultFileManager(
     private val resolver: ContentResolver,
-    private val maxMemoryVaultBytes: Int = MAX_MEMORY_VAULT_BYTES
+    private val maxMemoryVaultBytes: Int = MAX_MEMORY_VAULT_BYTES,
+    private val stagingDir: File? = null
 ) {
     init {
         require(maxMemoryVaultBytes > 0) { "maxMemoryVaultBytes must be positive" }
     }
 
+    /**
+     * Encrypts [payload] before opening [uri] in truncate mode (`"wt"`), so encryption
+     * failures never clobber an existing destination and shorter overwrites leave no stale
+     * trailing ciphertext bytes. Wipes [password] in `finally`.
+     */
     fun writeEncrypted(uri: Uri, payload: ByteArray, password: CharArray): Boolean {
         return try {
-            resolver.openOutputStream(uri)?.use { output ->
-                output.write(CryptoVaultEngine.encrypt(payload, password))
-            } ?: error("Cannot open vault destination")
+            val encrypted = CryptoVaultEngine.encrypt(payload, password)
+            openTruncatedOutputStream(uri).use { output ->
+                output.write(encrypted)
+                output.flush()
+            }
             true
         } catch (_: Exception) {
             false
@@ -39,19 +49,70 @@ class VaultFileManager(
         }
     }
 
-    fun writeEncryptedStream(uri: Uri, input: InputStream, password: CharArray): Boolean {
+    /**
+     * Encrypts [input] into a temporary file inside an app-private directory before opening [uri]
+     * in truncate mode (`"wt"`), preventing partial ciphertext from replacing an existing vault
+     * when encryption fails. Deletes the staging file and wipes [password] in `finally`.
+     *
+     * Callers must supply an app-private directory (for example `context.cacheDir` or a dedicated
+     * subdirectory) via the [stagingDir] constructor parameter or [targetStagingDir]. Ambient
+     * `java.io.tmpdir` is intentionally never used.
+     */
+    fun writeEncryptedStream(
+        uri: Uri,
+        input: InputStream,
+        password: CharArray,
+        targetStagingDir: File? = stagingDir
+    ): Boolean {
+        val dir = targetStagingDir ?: run {
+            password.fill('\u0000')
+            throw IllegalStateException(
+                "App-private stagingDir is required for writeEncryptedStream"
+            )
+        }
+        var tempFile: File? = null
         return try {
-            resolver.openOutputStream(uri)?.use { output ->
-                PharosVaultStream.encryptStream(input, output, password)
-            } ?: error("Cannot open vault destination")
+            if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
+                return false
+            }
+            if (!dir.isDirectory) {
+                return false
+            }
+            val staged = Files.createTempFile(dir.toPath(), "pharos_vault_", ".tmp").toFile()
+            tempFile = staged
+            staged.outputStream().buffered(READ_BUFFER_BYTES).use { stagedOut ->
+                PharosVaultStream.encryptStream(input, stagedOut, password)
+            }
+            openTruncatedOutputStream(uri).use { output ->
+                staged.inputStream().buffered(READ_BUFFER_BYTES).use { stagedIn ->
+                    stagedIn.copyTo(output, READ_BUFFER_BYTES)
+                }
+                output.flush()
+            }
             true
         } catch (_: Exception) {
             false
         } finally {
             password.fill('\u0000')
+            tempFile?.let { file ->
+                try {
+                    if (file.exists()) {
+                        file.delete()
+                    }
+                } catch (_: SecurityException) {
+                    // Best-effort cleanup of staging file.
+                }
+            }
         }
     }
 
+    /**
+     * Decrypts a vault stream from [uri] into [output].
+     *
+     * Because chunks are authenticated incrementally as they are read, callers must pass a
+     * temporary sink and discard it if [DecryptionAuthException] is thrown or `false` is
+     * returned. Uses [PharosVaultStream.decryptStream] with no plaintext size cap by default.
+     */
     fun readEncryptedStream(uri: Uri, output: OutputStream, password: CharArray): Boolean {
         return try {
             val input = resolver.openInputStream(uri) ?: return false
@@ -68,6 +129,19 @@ class VaultFileManager(
         } finally {
             password.fill('\u0000')
         }
+    }
+
+    private fun openTruncatedOutputStream(uri: Uri): OutputStream {
+        val truncated = try {
+            resolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+        return truncated
+            ?: resolver.openOutputStream(uri, "w")
+            ?: throw IOException("Cannot open vault destination")
     }
 
     private fun readBoundedBytes(input: InputStream, limitBytes: Int): ByteArray {

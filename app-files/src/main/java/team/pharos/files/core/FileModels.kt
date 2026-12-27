@@ -1,5 +1,7 @@
 package team.pharos.files.core
 
+import team.pharos.crypto.VaultCipherSuite
+
 enum class FileSortBy {
     NAME,
     SIZE,
@@ -26,7 +28,8 @@ data class FileEntry(
     val lastModifiedMillis: Long,
     val mimeType: String,
     val childCount: Int = 0,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    val cipherSuite: VaultCipherSuite? = null
 )
 
 data class FileTab(
@@ -50,7 +53,8 @@ data class ArchiveEntryInfo(
 
 data class VaultInspectionResult(
     val entries: List<ArchiveEntryInfo>,
-    val ownerAppIds: List<String> = emptyList()
+    val ownerAppIds: List<String> = emptyList(),
+    val cipherSuite: VaultCipherSuite? = null
 )
 
 data class ChecksumResult(

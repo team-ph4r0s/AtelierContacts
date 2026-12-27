@@ -383,6 +383,7 @@ class WebDavRemoteClient(
             errorNote = e.auditCode
             return RemoteOpResult.Failure(e.errorCode, e.safeMessage)
         } catch (e: RemoteSizeLimitExceededException) {
+            blocked = true
             errorNote = "QUOTA_EXCEEDED"
             return RemoteOpResult.Failure(
                 RemoteErrorCode.SIZE_LIMIT_EXCEEDED,
@@ -500,8 +501,11 @@ class WebDavRemoteClient(
                             }
                         }
                         if (!decision.sameOrigin) {
+                            currentBody = null
+                            currentContentType = null
                             currentHeaders = currentHeaders.filterKeys {
-                                it.lowercase(Locale.ROOT) !in SENSITIVE_REDIRECT_HEADERS
+                                val lower = it.lowercase(Locale.ROOT)
+                                lower !in SENSITIVE_REDIRECT_HEADERS && lower != "content-type"
                             }
                         }
                         hops++
@@ -884,11 +888,81 @@ class WebDavRemoteClient(
                 )
             }
             val sameOrigin = isSameOrigin(currentUri, targetUri)
+            if (!sameOrigin && isBlockedCrossOriginRedirectHost(targetUri.host)) {
+                return RedirectDecision.Blocked(
+                    errorCode = RemoteErrorCode.CONNECTION_FAILED,
+                    auditCode = "REDIRECT_BLOCKED",
+                    reason = "Cross-origin redirect to local or link-local address is blocked"
+                )
+            }
             return RedirectDecision.Follow(
                 targetUri = targetUri,
                 includeAuthorization = hasAuthorizationHeader && sameOrigin,
                 sameOrigin = sameOrigin
             )
+        }
+
+        private fun isBlockedCrossOriginRedirectHost(rawHost: String): Boolean {
+            val host = rawHost.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+            if (host == "localhost" || host == "0.0.0.0" || host == "::" || host == "::1") {
+                return true
+            }
+            if (isBlockedIpv4Literal(host)) {
+                return true
+            }
+            if (':' in host) {
+                val normalized = host.substringBefore('%')
+                if (normalized == "0:0:0:0:0:0:0:1" || normalized == "0:0:0:0:0:0:0:0") return true
+                if (normalized.startsWith("fe8") ||
+                    normalized.startsWith("fe9") ||
+                    normalized.startsWith("fea") ||
+                    normalized.startsWith("feb") ||
+                    normalized.startsWith("fc") ||
+                    normalized.startsWith("fd")
+                ) {
+                    return true
+                }
+                val mappedIpv4 = extractIpv4MappedAddress(normalized)
+                if (mappedIpv4 != null && isBlockedIpv4Literal(mappedIpv4)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedIpv4Literal(host: String): Boolean {
+            val octets = host.split('.')
+            if (octets.size != 4 || !octets.all { part -> part.isNotEmpty() && part.all { it in '0'..'9' } }) {
+                return false
+            }
+            val first = octets[0].toIntOrNull() ?: return false
+            val second = octets[1].toIntOrNull() ?: return false
+            return first == 127 ||
+                first == 10 ||
+                first == 0 ||
+                (first == 169 && second == 254) ||
+                (first == 172 && second in 16..31) ||
+                (first == 192 && second == 168)
+        }
+
+        private fun extractIpv4MappedAddress(normalizedIpv6: String): String? {
+            val lower = normalizedIpv6.lowercase(Locale.ROOT)
+            val prefixDotted = listOf("::ffff:", "0:0:0:0:0:ffff:", "0000:0000:0000:0000:0000:ffff:")
+            for (prefix in prefixDotted) {
+                if (lower.startsWith(prefix)) {
+                    val tail = lower.removePrefix(prefix)
+                    if ('.' in tail) return tail
+                    val hexParts = tail.split(':')
+                    if (hexParts.size == 2) {
+                        val hi = hexParts[0].toIntOrNull(16) ?: return null
+                        val lo = hexParts[1].toIntOrNull(16) ?: return null
+                        if (hi in 0..0xFFFF && lo in 0..0xFFFF) {
+                            return "${(hi ushr 8) and 0xFF}.${hi and 0xFF}.${(lo ushr 8) and 0xFF}.${lo and 0xFF}"
+                        }
+                    }
+                }
+            }
+            return null
         }
 
         internal fun buildAuthorizationHeader(
@@ -1245,6 +1319,13 @@ class WebDavRemoteClient(
                     errorCode = RemoteErrorCode.PLAINTEXT_BLOCKED,
                     auditCode = "PLAINTEXT_BLOCKED",
                     safeMessage = "Cleartext WebDAV URL is blocked"
+                )
+            }
+            if (uri.rawUserInfo != null) {
+                throw RedirectBlockedException(
+                    errorCode = RemoteErrorCode.CONNECTION_FAILED,
+                    auditCode = "INVALID_HOST",
+                    safeMessage = "WebDAV URL must not contain userinfo"
                 )
             }
             if (uri.host.isNullOrBlank()) {

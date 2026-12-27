@@ -2,6 +2,7 @@ package team.pharos.contacts.data
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
@@ -9,6 +10,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.provider.ContactsContract
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -18,6 +21,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import team.pharos.common.ContactRecord
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SafFileHelper
@@ -27,7 +35,9 @@ import team.pharos.interop.PharosInteropRouter
 
 object ContactActionsHelper {
     const val SHARE_CACHE_DIR = "shared"
-    const val SHARED_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
+    const val SHARED_CACHE_MAX_AGE_MS = 5L * 60L * 1000L
+
+    private val sharedCacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private const val MAX_FILE_NAME_LENGTH = 48
     private const val MAX_QR_VCARD_BYTES = 400
@@ -92,7 +102,14 @@ object ContactActionsHelper {
         runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 ?: return@runCatching
-            clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+            val clip = ClipData.newPlainText(label, text).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    description.extras = PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+                }
+            }
+            clipboard.setPrimaryClip(clip)
         }
     }
 
@@ -258,6 +275,12 @@ object ContactActionsHelper {
             } finally {
                 if (!shared) {
                     runCatching { file.delete() }
+                } else {
+                    scheduleSharedCacheCleanup(
+                        context = context,
+                        maxAgeMs = SHARED_CACHE_MAX_AGE_MS,
+                        delayMs = SHARED_CACHE_MAX_AGE_MS
+                    )
                 }
             }
         }.getOrDefault(false)
@@ -286,6 +309,12 @@ object ContactActionsHelper {
             } finally {
                 if (!shared) {
                     runCatching { file.delete() }
+                } else {
+                    scheduleSharedCacheCleanup(
+                        context = context,
+                        maxAgeMs = SHARED_CACHE_MAX_AGE_MS,
+                        delayMs = SHARED_CACHE_MAX_AGE_MS
+                    )
                 }
             }
         }.getOrDefault(false)
@@ -296,6 +325,21 @@ object ContactActionsHelper {
             val dir = File(context.cacheDir, SHARE_CACHE_DIR)
             SafFileHelper.cleanupSharedCache(cacheDir = dir, maxAgeMs = maxAgeMs)
         }.getOrDefault(0)
+    }
+
+    fun scheduleSharedCacheCleanup(
+        context: Context,
+        maxAgeMs: Long = SHARED_CACHE_MAX_AGE_MS,
+        delayMs: Long = 0L
+    ) {
+        val appContext = context.applicationContext ?: context
+        val clampedDelayMs = delayMs.coerceAtLeast(0L)
+        sharedCacheCleanupScope.launch {
+            if (clampedDelayMs > 0L) {
+                delay(clampedDelayMs)
+            }
+            cleanupSharedCache(appContext, maxAgeMs)
+        }
     }
 
     fun pinContactShortcut(context: Context, contact: ContactRecord): Boolean {

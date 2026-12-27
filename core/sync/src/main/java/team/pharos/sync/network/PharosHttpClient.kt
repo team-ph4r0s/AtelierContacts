@@ -15,7 +15,8 @@ data class HttpRequest(
     val headers: Map<String, String> = emptyMap(),
     val body: ByteArray? = null,
     val contentType: String? = null,
-    val providerType: String = "SYNC"
+    val providerType: String = "SYNC",
+    val followRedirects: Boolean = true
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -25,6 +26,7 @@ data class HttpRequest(
             headers == other.headers &&
             contentType == other.contentType &&
             providerType == other.providerType &&
+            followRedirects == other.followRedirects &&
             (body?.contentEquals(other.body) ?: (other.body == null))
     }
 
@@ -35,6 +37,7 @@ data class HttpRequest(
         result = 31 * result + (body?.contentHashCode() ?: 0)
         result = 31 * result + (contentType?.hashCode() ?: 0)
         result = 31 * result + providerType.hashCode()
+        result = 31 * result + followRedirects.hashCode()
         return result
     }
 
@@ -167,6 +170,7 @@ class PharosHttpClient(
                 )
             )
 
+            if (!currentRequest.followRedirects) return response
             val location = extractRedirectLocation(response) ?: return response
             if (redirectCount >= MAX_REDIRECTS) {
                 throw IOException("Exceeded maximum redirect hops ($MAX_REDIRECTS)")
@@ -320,6 +324,13 @@ class PharosHttpClient(
                 body = null,
                 contentType = null
             )
+        } else if (crossOrigin) {
+            previous.copy(
+                url = targetUri.toString(),
+                headers = filteredHeaders.filterKeys { !it.equals("Content-Type", ignoreCase = true) },
+                body = null,
+                contentType = null
+            )
         } else {
             previous.copy(
                 url = targetUri.toString(),
@@ -344,10 +355,10 @@ class PharosHttpClient(
     }
 
     private fun validateHeaderPair(name: String, value: String) {
-        require(name.isNotBlank() && '\r' !in name && '\n' !in name) {
+        require(name.isNotBlank() && '\r' !in name && '\n' !in name && '\u0000' !in name) {
             "Invalid HTTP header name"
         }
-        require('\r' !in value && '\n' !in value) {
+        require('\r' !in value && '\n' !in value && '\u0000' !in value) {
             "Invalid HTTP header value"
         }
     }
@@ -374,6 +385,7 @@ class PharosHttpClient(
         private val SENSITIVE_REDIRECT_HEADERS = setOf(
             "authorization",
             "cookie",
+            "destination",
             "proxy-authorization"
         )
 

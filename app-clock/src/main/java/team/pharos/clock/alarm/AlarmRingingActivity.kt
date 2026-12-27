@@ -92,6 +92,7 @@ import team.pharos.clock.core.MathChallenge
 import team.pharos.clock.core.generateMathChallenge
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -153,6 +154,7 @@ class AlarmRingingActivity : ComponentActivity() {
                 dynamicColor = prefs.dynamicColor,
                 hapticsEnabled = prefs.hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = prefs.screenProtectionEnabled)
                 AlarmRingingScreen(
                     payload = payload,
                     onSnooze = { sendSnoozeAndFinish(payload) },

@@ -13,16 +13,15 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import java.nio.file.LinkOption
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
+import team.pharos.crypto.VaultCipherSuite
 import team.pharos.files.core.ArchiveEngine
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.ArchiveFormat
@@ -80,23 +79,37 @@ class FilesRepository(
 ) {
     private val appContext: Context = context.applicationContext
 
-    val workspaceRoot: File = File(appContext.filesDir, WORKSPACE_DIR_NAME).apply {
-        if (!exists() && !mkdirs()) {
-            throw IOException("Cannot initialize workspace directory")
-        }
-        if (list().isNullOrEmpty()) {
-            STARTER_FOLDERS.forEach { folderName ->
-                File(this, folderName).mkdirs()
-            }
-        }
-    }.canonicalFile
+    @Volatile
+    private var cachedWorkspaceRoot: File? = null
+    private val initLock = Any()
+
+    val workspaceRoot: File
+        get() = ensureWorkspaceInitialized()
 
     val workspaceRootPath: String
         get() = workspaceRoot.canonicalPath
 
+    fun ensureWorkspaceInitialized(): File {
+        cachedWorkspaceRoot?.let { return it }
+        synchronized(initLock) {
+            cachedWorkspaceRoot?.let { return it }
+            val initialized = File(appContext.filesDir, WORKSPACE_DIR_NAME).apply {
+                if (!exists() && !mkdirs()) {
+                    throw IOException("Cannot initialize workspace directory")
+                }
+                if (list().isNullOrEmpty()) {
+                    STARTER_FOLDERS.forEach { folderName ->
+                        File(this, folderName).mkdirs()
+                    }
+                }
+            }.canonicalFile
+            cachedWorkspaceRoot = initialized
+            return initialized
+        }
+    }
+
     fun resolveContained(path: String): File {
-        val candidate = File(path).canonicalFile
-        return ensureContained(candidate)
+        return WorkspaceFileOps.ensureContained(workspaceRoot, File(path))
     }
 
     fun listDirectory(
@@ -112,6 +125,7 @@ class FilesRepository(
         val children = directory.listFiles() ?: emptyArray()
         val entries = children
             .asSequence()
+            .filter { child -> !WorkspaceFileOps.isSymbolicLink(child) }
             .filter { child -> isFileContained(child) }
             .filter { child -> showHidden || !child.name.startsWith('.') }
             .map(::toFileEntry)
@@ -133,6 +147,8 @@ class FilesRepository(
 
         val results = mutableListOf<FileEntry>()
         val stack = ArrayDeque<Pair<File, Int>>()
+        val visitedDirs = HashSet<String>()
+        visitedDirs.add(startDir.canonicalPath)
         stack.addLast(startDir to 0)
 
         while (stack.isNotEmpty() && results.size < maxResults) {
@@ -140,6 +156,7 @@ class FilesRepository(
             if (depth > MAX_SEARCH_DEPTH) continue
             val children = dir.listFiles() ?: continue
             for (child in children) {
+                if (WorkspaceFileOps.isSymbolicLink(child)) continue
                 if (!isFileContained(child)) continue
                 if (!showHidden && child.name.startsWith('.')) continue
                 if (child.name.lowercase(Locale.ROOT).contains(normalized)) {
@@ -147,7 +164,10 @@ class FilesRepository(
                     if (results.size >= maxResults) break
                 }
                 if (child.isDirectory && depth < MAX_SEARCH_DEPTH) {
-                    stack.addLast(child.canonicalFile to (depth + 1))
+                    val canonicalChild = child.canonicalFile
+                    if (visitedDirs.add(canonicalChild.path)) {
+                        stack.addLast(canonicalChild to (depth + 1))
+                    }
                 }
             }
         }
@@ -157,18 +177,25 @@ class FilesRepository(
     fun listVaultFiles(showHidden: Boolean = false): List<FileEntry> {
         val results = mutableListOf<FileEntry>()
         val stack = ArrayDeque<Pair<File, Int>>()
-        stack.addLast(workspaceRoot to 0)
+        val visitedDirs = HashSet<String>()
+        val root = workspaceRoot
+        visitedDirs.add(root.canonicalPath)
+        stack.addLast(root to 0)
 
         while (stack.isNotEmpty() && results.size < DEFAULT_MAX_SEARCH_RESULTS) {
             val (dir, depth) = stack.removeFirst()
             if (depth > MAX_SEARCH_DEPTH) continue
             val children = dir.listFiles() ?: continue
             for (child in children) {
+                if (WorkspaceFileOps.isSymbolicLink(child)) continue
                 if (!isFileContained(child)) continue
                 if (!showHidden && child.name.startsWith('.')) continue
                 if (child.isDirectory) {
                     if (depth < MAX_SEARCH_DEPTH) {
-                        stack.addLast(child.canonicalFile to (depth + 1))
+                        val canonicalChild = child.canonicalFile
+                        if (visitedDirs.add(canonicalChild.path)) {
+                            stack.addLast(canonicalChild to (depth + 1))
+                        }
                     }
                 } else if (child.name.lowercase(Locale.ROOT).endsWith(EXT_PHVAULT)) {
                     results.add(toFileEntry(child))
@@ -208,10 +235,10 @@ class FilesRepository(
         if (target == source) {
             return toFileEntry(source)
         }
-        if (target.exists()) {
+        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw IOException("Destination already exists")
         }
-        if (!tryAtomicMove(source, target) && !source.renameTo(target)) {
+        if (!WorkspaceFileOps.moveNoReplace(source, target)) {
             throw IOException("Unable to rename entry")
         }
         return toFileEntry(target)
@@ -257,7 +284,7 @@ class FilesRepository(
                 throw IOException("Cannot move folder into itself")
             }
             val destination = ensureContained(uniqueDestination(targetDir, source.name))
-            if (!tryAtomicMove(source, destination) && !source.renameTo(destination)) {
+            if (!WorkspaceFileOps.moveNoReplace(source, destination)) {
                 copyEntryAtomically(source, destination)
                 if (!deleteRecursivelyContained(source)) {
                     throw IOException("Moved copy created, but source could not be removed")
@@ -270,12 +297,13 @@ class FilesRepository(
 
     fun deleteEntries(paths: List<String>): Int {
         var deletedCount = 0
+        val root = workspaceRoot
         for (path in paths) {
-            val target = resolveContained(path)
-            if (target == workspaceRoot) {
+            val target = WorkspaceFileOps.resolveNoFollowContained(root, path)
+            if (target == root) {
                 throw SecurityException("Cannot delete workspace root")
             }
-            if (!target.exists()) continue
+            if (!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
             if (deleteRecursivelyContained(target)) {
                 deletedCount++
             }
@@ -311,7 +339,7 @@ class FilesRepository(
             if (!tempFile.exists() || tempFile.length() != copiedBytes) {
                 throw IOException("Imported file write did not complete")
             }
-            if (!tryAtomicMove(tempFile, destination) && !tempFile.renameTo(destination)) {
+            if (!WorkspaceFileOps.moveNoReplace(tempFile, destination)) {
                 throw IOException("Unable to finalize imported file")
             }
             moved = true
@@ -328,7 +356,8 @@ class FilesRepository(
         targetDirPath: String,
         archiveName: String,
         format: ArchiveFormat,
-        passphrase: CharArray? = null
+        passphrase: CharArray? = null,
+        cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM
     ): FileEntry {
         var localSecret: CharArray? = null
         var tempFile: File? = null
@@ -363,13 +392,13 @@ class FilesRepository(
                 ArchiveFormat.PHVAULT -> {
                     val secret = localSecret
                         ?: throw IllegalArgumentException("Passphrase is required for .phvault archives")
-                    ArchiveEngine.createPhVault(sources, staging, secret)
+                    ArchiveEngine.createPhVault(sources, staging, secret, cipherSuite)
                 }
             }
             if (!staging.exists() || !staging.isFile) {
                 throw IOException("Archive creation did not complete")
             }
-            if (!tryAtomicMove(staging, destination) && !staging.renameTo(destination)) {
+            if (!WorkspaceFileOps.moveNoReplace(staging, destination)) {
                 throw IOException("Unable to finalize archive")
             }
             moved = true
@@ -484,12 +513,12 @@ class FilesRepository(
         return normalizeExcerpt(trimmedTail, safeMaxChars)
     }
 
-    fun computeChecksums(path: String): ChecksumResult {
+    fun computeChecksums(path: String, isCancelled: () -> Boolean = { false }): ChecksumResult {
         val file = resolveContained(path)
         if (!file.exists() || !file.isFile) {
             throw IOException("Target is not a readable file")
         }
-        return FileChecksumEngine.computeChecksums(file)
+        return FileChecksumEngine.computeChecksums(file, isCancelled)
     }
 
     fun getShareableUri(path: String): Uri {
@@ -579,6 +608,13 @@ class FilesRepository(
 
     fun removeSafRoot(uriString: String): Boolean = removeSafTree(uriString)
 
+    fun isOpenFilesOnlyInArca(): Boolean =
+        prefs.getBoolean(KEY_OPEN_FILES_ONLY_IN_ARCA, true)
+
+    fun setOpenFilesOnlyInArca(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_OPEN_FILES_ONLY_IN_ARCA, enabled) }
+    }
+
     fun detectArchiveFormat(fileName: String): ArchiveFormat? {
         val lower = fileName.lowercase(Locale.ROOT)
         return when {
@@ -643,26 +679,11 @@ class FilesRepository(
         prefs.edit { putString(KEY_SAF_ROOTS, array.toString()) }
     }
 
-    private fun ensureContained(file: File): File {
-        val canonicalRoot = workspaceRoot.canonicalFile
-        val canonicalTarget = file.canonicalFile
-        val rootPath = canonicalRoot.path
-        val targetPath = canonicalTarget.path
-        val contained = targetPath == rootPath || targetPath.startsWith(rootPath + File.separator)
-        if (!contained) {
-            throw SecurityException("Path escapes workspace root")
-        }
-        return canonicalTarget
-    }
+    private fun ensureContained(file: File): File =
+        WorkspaceFileOps.ensureContained(workspaceRoot, file)
 
-    private fun isFileContained(file: File): Boolean = try {
-        ensureContained(file)
-        true
-    } catch (_: SecurityException) {
-        false
-    } catch (_: IOException) {
-        false
-    }
+    private fun isFileContained(file: File): Boolean =
+        WorkspaceFileOps.isFileContained(workspaceRoot, file)
 
     private fun isSameOrDescendant(candidate: File, ancestor: File): Boolean {
         val candidatePath = candidate.canonicalPath
@@ -701,27 +722,6 @@ class FilesRepository(
         return ensureContained(File(parent, "$TEMP_FILE_PREFIX${UUID.randomUUID()}"))
     }
 
-    private fun tryAtomicMove(source: File, destination: File): Boolean {
-        val destPath = destination.toPath()
-        if (Files.exists(destPath)) {
-            throw IOException("Destination already exists")
-        }
-        return try {
-            Files.move(
-                source.toPath(),
-                destPath,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-            true
-        } catch (_: FileAlreadyExistsException) {
-            throw IOException("Destination already exists")
-        } catch (_: AtomicMoveNotSupportedException) {
-            false
-        } catch (_: UnsupportedOperationException) {
-            false
-        }
-    }
-
     private fun copyEntryAtomically(source: File, destination: File) {
         val safeDestination = ensureContained(destination)
         if (source.isDirectory) {
@@ -732,7 +732,7 @@ class FilesRepository(
                     throw IOException("Unable to create temporary staging directory")
                 }
                 copyDirectoryContents(source, stagingDir)
-                if (!tryAtomicMove(stagingDir, safeDestination) && !stagingDir.renameTo(safeDestination)) {
+                if (!WorkspaceFileOps.moveNoReplace(stagingDir, safeDestination)) {
                     throw IOException("Unable to finalize copied directory")
                 }
                 moved = true
@@ -746,7 +746,7 @@ class FilesRepository(
             var moved = false
             try {
                 copyFileVerified(source, tempFile)
-                if (!tryAtomicMove(tempFile, safeDestination) && !tempFile.renameTo(safeDestination)) {
+                if (!WorkspaceFileOps.moveNoReplace(tempFile, safeDestination)) {
                     throw IOException("Unable to finalize copied file")
                 }
                 moved = true
@@ -759,46 +759,15 @@ class FilesRepository(
     }
 
     private fun copyDirectoryContents(sourceDir: File, stagingDir: File) {
-        val children = sourceDir.listFiles() ?: emptyArray()
-        for (child in children) {
-            if (!isFileContained(child)) continue
-            val childDest = ensureContained(File(stagingDir, child.name))
-            if (child.isDirectory) {
-                if (!childDest.exists() && !childDest.mkdirs()) {
-                    throw IOException("Unable to create destination directory")
-                }
-                copyDirectoryContents(child, childDest)
-            } else {
-                copyFileVerified(child, childDest)
-            }
-        }
+        WorkspaceFileOps.copyDirectoryContents(workspaceRoot, sourceDir, stagingDir)
     }
 
     private fun copyFileVerified(source: File, destination: File) {
-        val copiedBytes = source.inputStream().use { input ->
-            FileOutputStream(destination).use { output ->
-                val written = SafFileHelper.copyWithLimit(input, output, DEFAULT_MAX_IMPORT_BYTES)
-                output.flush()
-                output.fd.sync()
-                written
-            }
-        }
-        if (!destination.exists() || destination.length() != copiedBytes) {
-            throw IOException("File copy verification failed")
-        }
+        WorkspaceFileOps.copyFileVerified(source, destination)
     }
 
     private fun deleteRecursivelyContained(target: File): Boolean {
-        val safeTarget = ensureContained(target)
-        if (safeTarget.isDirectory) {
-            val children = safeTarget.listFiles() ?: emptyArray()
-            for (child in children) {
-                if (isFileContained(child)) {
-                    deleteRecursivelyContained(child)
-                }
-            }
-        }
-        return safeTarget.delete()
+        return WorkspaceFileOps.deleteRecursivelyContained(workspaceRoot, target)
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatchingCancellable {
@@ -849,6 +818,11 @@ class FilesRepository(
         } else {
             0
         }
+        val cipherSuite = if (!isDir && file.name.lowercase(Locale.ROOT).endsWith(EXT_PHVAULT)) {
+            ArchiveEngine.detectVaultCipherSuite(file)
+        } else {
+            null
+        }
         return FileEntry(
             path = file.canonicalPath,
             name = file.name,
@@ -857,7 +831,8 @@ class FilesRepository(
             lastModifiedMillis = file.lastModified(),
             mimeType = if (isDir) MIME_DIRECTORY else guessMimeType(file.name),
             childCount = childrenCount,
-            isHidden = file.name.startsWith('.')
+            isHidden = file.name.startsWith('.'),
+            cipherSuite = cipherSuite
         )
     }
 
@@ -876,6 +851,7 @@ class FilesRepository(
         const val DEFAULT_MAX_SEARCH_RESULTS = 200
         const val DEFAULT_MAX_IMPORT_BYTES = 128L * 1024L * 1024L
         const val DEFAULT_TEXT_EXCERPT_MAX_CHARS = 256
+        const val KEY_OPEN_FILES_ONLY_IN_ARCA = "open_files_only_in_arca"
 
         private const val UTF8_MAX_BYTES_PER_CHAR = 4
 

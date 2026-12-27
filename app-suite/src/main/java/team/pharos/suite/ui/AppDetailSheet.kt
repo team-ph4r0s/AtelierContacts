@@ -89,6 +89,7 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.suite.R
 import team.pharos.suite.catalog.AppEdition
+import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256
 import team.pharos.sync.update.GitHubReleaseInfo
 
 private val AppIconSize = 56.dp
@@ -127,9 +128,10 @@ fun AppDetailSheet(
     onOpenGitHub: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val targetEdition = if (item.entry.supportsOfflineEdition) item.selectedEdition else AppEdition.STANDARD
+    val targetEdition = item.entry.normalizeEdition(item.selectedEdition)
     val selectedAsset = item.assetForEdition(targetEdition)
     val isSwitchingEdition = item.entry.supportsOfflineEdition &&
+        item.entry.supportsStandardEdition &&
         item.installed.isInstalled &&
         item.installed.detectedEdition != null &&
         item.installed.detectedEdition != targetEdition
@@ -174,7 +176,12 @@ fun AppDetailSheet(
                     verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
                 ) {
                     DetailHeaderSection(item = item, isRu = isRu)
-                    if (item.entry.supportsOfflineEdition) {
+                    if (item.entry.isOfflineOnly) {
+                        OfflineOnlyEditionSection(
+                            item = item,
+                            isRu = isRu
+                        )
+                    } else if (item.entry.supportsOfflineEdition) {
                         EditionSelectorSection(
                             item = item,
                             isRu = isRu,
@@ -319,6 +326,81 @@ private fun DetailHeaderSection(item: SuiteAppItemState, isRu: Boolean) {
         Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
             highlights.take(3).forEach { BulletLine(text = it) }
         }
+    }
+}
+
+@Composable
+private fun OfflineOnlyEditionSection(
+    item: SuiteAppItemState,
+    isRu: Boolean
+) {
+    val offlineSize = item.offlineAsset?.sizeBytes?.takeIf { it > 0L }?.let { formatSizeBytes(it, isRu) }
+    val showCustomPinnedCert = item.entry.pinnedCertSha256 != OFFICIAL_CERT_SHA256
+
+    Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+        Text(
+            text = stringResource(R.string.suite_detail_edition_title),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { heading() }
+        )
+
+        DetailCardSurface {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                Text(
+                    text = stringResource(R.string.suite_detail_offline_only_note),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f)
+                )
+                if (offlineSize != null) {
+                    Text(
+                        text = offlineSize,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.suite_detail_offline_only_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (showCustomPinnedCert) {
+                PharosInsetDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                    Text(
+                        text = stringResource(R.string.suite_detail_pinned_cert_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = formatDetailFingerprintLines(item.entry.pinnedCertSha256Formatted),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        OfflineUpdatesCallout()
+    }
+}
+
+private fun formatDetailFingerprintLines(formattedHex: String): String {
+    val parts = formattedHex.split(':')
+    if (parts.size <= 8) return formattedHex
+    return parts.chunked(8).joinToString(separator = "\n") { chunk ->
+        chunk.joinToString(separator = ":")
     }
 }
 
@@ -995,9 +1077,9 @@ private fun installErrorBody(kind: InstallErrorKind, detail: String, isRu: Boole
             "This release does not contain an APK for the selected edition. Refresh the catalog later or open GitHub Releases."
         }
         InstallErrorKind.MISSING_CHECKSUMS -> if (isRu) {
-            "В релизе отсутствует файл SHA256SUMS.txt, поэтому установка остановлена до проверки подлинности."
+            "В релизе отсутствует файл контрольных сумм (SHA256SUMS.txt или .sha256), поэтому установка остановлена до проверки подлинности."
         } else {
-            "SHA256SUMS.txt is missing from this release, so installation was stopped before verification."
+            "The release checksum file (SHA256SUMS.txt or .sha256) is missing, so installation was stopped before verification."
         }
         InstallErrorKind.HASH_MISMATCH -> stringResource(R.string.suite_error_sha256_body)
         InstallErrorKind.SIGNATURE_MISMATCH -> stringResource(R.string.suite_error_signature_body)

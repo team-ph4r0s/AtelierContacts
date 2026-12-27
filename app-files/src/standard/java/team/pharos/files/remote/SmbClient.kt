@@ -70,6 +70,9 @@ class SmbClient(
             val smbPath = normalizeToSmbPath(posixPath)
             withShare { share ->
                 val rawEntries = share.list(smbPath)
+                if (rawEntries.size > MAX_LISTING_ENTRIES) {
+                    throw RemoteSizeLimitExceededException("SMB directory listing exceeded entry limit")
+                }
                 val entries = rawEntries.mapNotNull { info -> toRemoteEntry(posixPath, info) }
                     .sortedWith(
                         compareByDescending<RemoteEntry> { it.isDirectory }
@@ -287,6 +290,12 @@ class SmbClient(
         val validHost = stripIpv6Brackets(validateHost(profile.host))
         val validPort = validatePort(profile.port)
         val validShare = validateSmbShareName(profile.shareName)
+        require(profile.username.none { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F }) {
+            "SMB username must not contain control characters"
+        }
+        require(profile.domain.none { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F }) {
+            "SMB domain must not contain control characters"
+        }
         val config = buildSmbConfig(profile.requireSmbEncryption)
 
         var client: SMBClient? = null
@@ -493,6 +502,7 @@ class SmbClient(
 
     companion object {
         private const val SMB_ROOT_PATH = ""
+        private const val MAX_LISTING_ENTRIES = 10_000
         private const val HTTP_OK = 200
         private const val OP_TEST = "TEST"
         private const val OP_LIST = "LIST"

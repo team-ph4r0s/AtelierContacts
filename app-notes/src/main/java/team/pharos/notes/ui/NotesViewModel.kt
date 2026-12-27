@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +37,8 @@ import team.pharos.common.KeyedActionGuard
 import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
+import team.pharos.interop.ArcaInstallStatus
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.MarkdownBlockParser
@@ -200,7 +201,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     val linkColorState: StateFlow<NoteLinkColorState> = linkColorStore.state
 
-    private val _uiState = MutableStateFlow(NotesUiState())
+    private val _uiState = MutableStateFlow(
+        NotesUiState(
+            voiceRecordingLegalConsentAcknowledged = repository.isVoiceRecordingLegalConsentAcknowledged(),
+            openAttachmentsOnlyInArca = repository.isOpenAttachmentsOnlyInArca(),
+        )
+    )
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
 
     private val _displayedNotes = MutableStateFlow<List<NoteItem>>(emptyList())
@@ -237,6 +243,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionLock = Any()
     private val unlockedSessionPassphrases = HashMap<Long, CharArray>()
+    private val _hasUnlockedLockedNote = MutableStateFlow(false)
+    val hasUnlockedLockedNote: StateFlow<Boolean> = _hasUnlockedLockedNote.asStateFlow()
     private val sessionKeyToPersistedId = HashMap<String, Long>()
     private val inFlightSaveFingerprints = HashMap<String, SaveFingerprint>()
     private val lockEpochs = HashMap<Long, Long>()
@@ -268,6 +276,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private var displayFilterJob: Job? = null
     private var graphJob: Job? = null
     private var backlinksJob: Job? = null
+    private var arcaStatusJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -280,6 +289,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         observeDisplayedNotes()
         observeGraphAndBacklinks()
         refreshSyncState()
+        refreshArcaStatus()
     }
 
     fun setGraphFocusNoteId(noteId: Long?) {
@@ -293,6 +303,46 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         if (_useMasonryGrid.value == enabled) return
         prefs.edit { putBoolean(KEY_USE_MASONRY_GRID, enabled) }
         _useMasonryGrid.value = enabled
+    }
+
+    fun acknowledgeVoiceRecordingLegalConsent() {
+        repository.setVoiceRecordingLegalConsentAcknowledged(true)
+        _uiState.update { current ->
+            if (current.voiceRecordingLegalConsentAcknowledged) {
+                current
+            } else {
+                current.copy(voiceRecordingLegalConsentAcknowledged = true)
+            }
+        }
+    }
+
+    fun setOpenAttachmentsOnlyInArca(enabled: Boolean) {
+        repository.setOpenAttachmentsOnlyInArca(enabled)
+        _uiState.update { current ->
+            if (current.openAttachmentsOnlyInArca == enabled) {
+                current
+            } else {
+                current.copy(openAttachmentsOnlyInArca = enabled)
+            }
+        }
+    }
+
+    fun refreshArcaStatus() {
+        arcaStatusJob?.cancel()
+        arcaStatusJob = viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    ArcaSafeOpener.inspectArca(appContext)
+                }.getOrDefault(ArcaInstallStatus.NotInstalled)
+            }
+            _uiState.update { current ->
+                if (current.arcaStatus == status) {
+                    current
+                } else {
+                    current.copy(arcaStatus = status)
+                }
+            }
+        }
     }
 
     fun setLinkColorMode(mode: NoteLinkColorMode) {
@@ -855,9 +905,21 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearUnlockedSession(noteId: Long) {
         val removed = synchronized(sessionLock) {
-            unlockedSessionPassphrases.remove(noteId)
+            val prev = unlockedSessionPassphrases.remove(noteId)
+            _hasUnlockedLockedNote.value = unlockedSessionPassphrases.isNotEmpty()
+            prev
         }
         removed?.let(LockedNoteCrypto::wipeChars)
+    }
+
+    fun clearAllUnlockedSessions() {
+        val toWipe = synchronized(sessionLock) {
+            val snapshot = unlockedSessionPassphrases.values.toList()
+            unlockedSessionPassphrases.clear()
+            _hasUnlockedLockedNote.value = false
+            snapshot
+        }
+        toWipe.forEach(LockedNoteCrypto::wipeChars)
     }
 
     fun createNotebook(name: String, colorArgb: Int = DEFAULT_NOTEBOOK_COLOR_ARGB) {
@@ -1158,14 +1220,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportAllNotesZipToUri(uri: Uri) {
         val snapshot = _uiState.value.allNonTrashedNotes
-        val exportableCount = snapshot.count { !it.isLocked && !it.hasEncryptedPayload }
-            .coerceAtMost(NoteExportEngine.MAX_ZIP_NOTES)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
-                    val zipBytes = NoteExportEngine.exportZipBytes(snapshot)
-                    writeBytesToUri(uri, zipBytes)
-                    exportableCount
+                    val zipResult = NoteExportEngine.exportZipWithStats(snapshot)
+                    writeBytesToUri(uri, zipResult.bytes)
+                    zipResult.exportedCount
                 }
             }
             result.onSuccess { count ->
@@ -1192,19 +1252,22 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
-                    SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
-                        when (format) {
-                            NoteExportFormat.MARKDOWN ->
+                    when (format) {
+                        NoteExportFormat.MARKDOWN ->
+                            SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
                                 NoteExportEngine.exportMarkdown(exportNote).toByteArray(Charsets.UTF_8)
-                            NoteExportFormat.PLAIN_TEXT ->
+                            }
+                        NoteExportFormat.PLAIN_TEXT ->
+                            SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
                                 NoteExportEngine.exportPlainText(exportNote).toByteArray(Charsets.UTF_8)
-                            NoteExportFormat.HTML ->
+                            }
+                        NoteExportFormat.HTML ->
+                            SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
                                 NoteExportEngine.exportHtml(exportNote).toByteArray(Charsets.UTF_8)
-                            NoteExportFormat.PDF -> {
-                                ByteArrayOutputStream().use { buffer ->
-                                    NotePdfExporter.writeNotePdf(exportNote, buffer).getOrThrow()
-                                    buffer.toByteArray()
-                                }
+                            }
+                        NoteExportFormat.PDF -> {
+                            SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri).use { output ->
+                                NotePdfExporter.writeNotePdf(exportNote, output).getOrThrow()
                             }
                         }
                     }
@@ -1496,6 +1559,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val toWipe = synchronized(sessionLock) {
             val snapshot = unlockedSessionPassphrases.values.toList()
             unlockedSessionPassphrases.clear()
+            _hasUnlockedLockedNote.value = false
             sessionKeyToPersistedId.clear()
             inFlightSaveFingerprints.clear()
             lockEpochs.clear()
@@ -1672,7 +1736,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     _focusedOutgoingLinks.value = emptyList()
                 } else {
                     backlinksJob = viewModelScope.launch(Dispatchers.Default) {
-                        val targetNote = notes.firstOrNull { it.id == targetId }
+                        val targetNote = notes.firstOrNull { it.id == targetId && !it.isLocked }
                         if (targetNote == null) {
                             ensureActive()
                             _focusedBacklinks.value = emptyList()
@@ -1896,7 +1960,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val revisionsResult = runCatchingCancellable {
             repository.observeRevisions(attachment.noteId).first()
         }
-        if (revisionsResult.isFailure) return false
+        if (revisionsResult.isFailure) return true
         val revisions = revisionsResult.getOrNull().orEmpty()
         return revisions.any { revision ->
             revision.contentMarkdown.contains(normalizedPath) ||
@@ -1991,7 +2055,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun storeSessionPassphrase(noteId: Long, passphraseCopy: CharArray) {
         val previous = synchronized(sessionLock) {
-            unlockedSessionPassphrases.put(noteId, passphraseCopy)
+            val prev = unlockedSessionPassphrases.put(noteId, passphraseCopy)
+            _hasUnlockedLockedNote.value = unlockedSessionPassphrases.isNotEmpty()
+            prev
         }
         previous?.let(LockedNoteCrypto::wipeChars)
     }
@@ -2008,7 +2074,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private fun bumpLockEpochAndClearSession(noteId: Long) {
         val removed = synchronized(sessionLock) {
             bumpLockEpochLocked(noteId)
-            unlockedSessionPassphrases.remove(noteId)
+            val prev = unlockedSessionPassphrases.remove(noteId)
+            _hasUnlockedLockedNote.value = unlockedSessionPassphrases.isNotEmpty()
+            prev
         }
         removed?.let(LockedNoteCrypto::wipeChars)
     }

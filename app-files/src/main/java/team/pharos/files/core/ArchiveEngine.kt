@@ -21,6 +21,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
+import team.pharos.crypto.VaultCipherSuite
 import team.pharos.interop.PharosSuiteBackupCodec
 
 object ArchiveEngine {
@@ -31,6 +32,8 @@ object ArchiveEngine {
     private const val IO_BUFFER_BYTES = 8 * 1024
     private const val PIPE_BUFFER_BYTES = 64 * 1024
     private const val MAX_VAULT_STREAM_BYTES = MAX_UNCOMPRESSED_BYTES + 16L * 1024L * 1024L
+    // Worst-case PHAR03 cascade overhead (+52B/chunk) for 80 MiB at MIN_CHUNK_SIZE (1024B) is ~4.06 MiB; allow 8 MiB headroom.
+    private const val MAX_VAULT_FILE_BYTES = MAX_VAULT_STREAM_BYTES + 8L * 1024L * 1024L
     private const val MAX_SUITE_PLAINTEXT_BYTES = 65L * 1024L * 1024L
     private val PHSTE1_MAGIC_BYTES = PharosSuiteBackupCodec.MAGIC_TEXT.toByteArray(Charsets.US_ASCII)
     private const val TAR_BLOCK_SIZE = 512
@@ -108,9 +111,25 @@ object ArchiveEngine {
 
     fun createZip(sources: List<File>, outputZip: File): Int {
         val entries = collectEntries(sources)
-        ensureParentDir(outputZip)
-        return outputZip.outputStream().buffered(IO_BUFFER_BYTES).use { rawOut ->
-            writeZipToStream(entries, rawOut)
+        val targetFile = outputZip.canonicalFile
+        val parentDir = targetFile.parentFile
+            ?: throw IllegalArgumentException("Invalid ZIP output path")
+        ensureDirectory(parentDir)
+        var tempFile: File? = null
+        var succeeded = false
+        try {
+            val activeTempFile = Files.createTempFile(parentDir.toPath(), ".zip_", ".tmp").toFile()
+            tempFile = activeTempFile
+            val count = activeTempFile.outputStream().buffered(IO_BUFFER_BYTES).use { rawOut ->
+                writeZipToStream(entries, rawOut)
+            }
+            moveReplacing(activeTempFile, targetFile)
+            succeeded = true
+            return count
+        } finally {
+            if (!succeeded) {
+                tempFile?.delete()
+            }
         }
     }
 
@@ -136,53 +155,81 @@ object ArchiveEngine {
     }
 
     fun extractZip(zipFile: File, destDir: File): Int {
-        return zipFile.inputStream().buffered(IO_BUFFER_BYTES).use { rawIn ->
-            extractZipStream(rawIn, destDir)
+        val canonicalDest = destDir.canonicalFile
+        var stagingDir: File? = null
+        return try {
+            val entryCount = zipFile.inputStream().buffered(IO_BUFFER_BYTES).use { rawIn ->
+                extractZipStreamStaged(rawIn, canonicalDest) {
+                    stagingDir ?: createStagingDirectory(canonicalDest).also { stagingDir = it }
+                }
+            }
+            val activeStaging = stagingDir
+            if (activeStaging != null) {
+                moveStagingIntoDestination(activeStaging, canonicalDest)
+            }
+            entryCount
+        } finally {
+            stagingDir?.let { deleteRecursivelyQuietly(it) }
         }
     }
 
     fun createTar(sources: List<File>, outputTar: File): Int {
         val entries = collectEntries(sources)
-        ensureParentDir(outputTar)
+        val targetFile = outputTar.canonicalFile
+        val parentDir = targetFile.parentFile
+            ?: throw IllegalArgumentException("Invalid TAR output path")
+        ensureDirectory(parentDir)
         val buffer = ByteArray(IO_BUFFER_BYTES)
         var totalBytes = 0L
+        var tempFile: File? = null
+        var succeeded = false
 
-        outputTar.outputStream().buffered(IO_BUFFER_BYTES).use { output ->
-            for (item in entries) {
-                val entrySize = if (item.isDirectory) 0L else item.file.length()
-                totalBytes = checkCumulativeSize(totalBytes, entrySize)
-                val header = encodeTarHeader(
-                    entryName = item.entryName,
-                    sizeBytes = entrySize,
-                    lastModifiedMillis = item.file.lastModified(),
-                    isDirectory = item.isDirectory
-                )
-                output.write(header)
-                if (!item.isDirectory) {
-                    ensureSafeNotSymlink(item.file)
-                    var writtenForEntry = 0L
-                    item.file.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            writtenForEntry += read
-                            if (writtenForEntry > entrySize) {
-                                throw IllegalStateException("File grew while creating TAR archive")
+        try {
+            val activeTempFile = Files.createTempFile(parentDir.toPath(), ".tar_", ".tmp").toFile()
+            tempFile = activeTempFile
+            activeTempFile.outputStream().buffered(IO_BUFFER_BYTES).use { output ->
+                for (item in entries) {
+                    val entrySize = if (item.isDirectory) 0L else item.file.length()
+                    totalBytes = checkCumulativeSize(totalBytes, entrySize)
+                    val header = encodeTarHeader(
+                        entryName = item.entryName,
+                        sizeBytes = entrySize,
+                        lastModifiedMillis = item.file.lastModified(),
+                        isDirectory = item.isDirectory
+                    )
+                    output.write(header)
+                    if (!item.isDirectory) {
+                        ensureSafeNotSymlink(item.file)
+                        var writtenForEntry = 0L
+                        item.file.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                writtenForEntry += read
+                                if (writtenForEntry > entrySize) {
+                                    throw IllegalStateException("File grew while creating TAR archive")
+                                }
+                                output.write(buffer, 0, read)
                             }
-                            output.write(buffer, 0, read)
                         }
+                        if (writtenForEntry != entrySize) {
+                            throw IllegalStateException("File shrank while creating TAR archive")
+                        }
+                        writeTarPadding(output, entrySize)
                     }
-                    if (writtenForEntry != entrySize) {
-                        throw IllegalStateException("File shrank while creating TAR archive")
-                    }
-                    writeTarPadding(output, entrySize)
                 }
+                val endMarker = ByteArray(TAR_BLOCK_SIZE * 2)
+                output.write(endMarker)
+                output.flush()
             }
-            val endMarker = ByteArray(TAR_BLOCK_SIZE * 2)
-            output.write(endMarker)
-            output.flush()
+            moveReplacing(activeTempFile, targetFile)
+            succeeded = true
+            return entries.size
+        } finally {
+            if (!succeeded) {
+                tempFile?.delete()
+            }
         }
-        return entries.size
     }
 
     fun listTar(tarFile: File): List<ArchiveEntryInfo> {
@@ -196,7 +243,7 @@ object ArchiveEngine {
                 if (results.size >= MAX_ENTRIES) {
                     throw SecurityException("Archive exceeds maximum entry count")
                 }
-                val isDir = header.typeFlag == TAR_TYPE_DIR
+                val isDir = validateTarEntryType(header.typeFlag)
                 if (isDir && header.sizeBytes != 0L) {
                     throw IllegalArgumentException("Invalid TAR directory entry size")
                 }
@@ -224,54 +271,75 @@ object ArchiveEngine {
     fun extractTar(tarFile: File, destDir: File): Int {
         val canonicalDest = destDir.canonicalFile
         val buffer = ByteArray(IO_BUFFER_BYTES)
+        var stagingDir: File? = null
         var entryCount = 0
         var totalBytes = 0L
         var totalArchiveBytes = 0L
 
-        tarFile.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
-            while (true) {
-                totalArchiveBytes = checkTarArchiveBytes(totalArchiveBytes, TAR_BLOCK_SIZE.toLong())
-                val header = readNextTarHeader(input) ?: break
-                entryCount += 1
-                if (entryCount > MAX_ENTRIES) {
-                    throw SecurityException("Archive exceeds maximum entry count")
-                }
-                if (header.typeFlag == TAR_TYPE_SYMLINK || header.typeFlag == TAR_TYPE_HARDLINK) {
-                    throw SecurityException("TAR archive contains forbidden link entry")
-                }
-                val isRegularFile = header.typeFlag == TAR_TYPE_FILE || header.typeFlag == TAR_TYPE_FILE_LEGACY
-                val isDirectory = header.typeFlag == TAR_TYPE_DIR
-                if (!isRegularFile && !isDirectory) {
-                    throw SecurityException("Unsupported TAR entry type: ${header.typeFlag}")
-                }
-                if (isDirectory && header.sizeBytes != 0L) {
-                    throw IllegalArgumentException("Invalid TAR directory entry size")
-                }
+        return try {
+            tarFile.inputStream().buffered(IO_BUFFER_BYTES).use { input ->
+                while (true) {
+                    totalArchiveBytes = checkTarArchiveBytes(totalArchiveBytes, TAR_BLOCK_SIZE.toLong())
+                    val header = readNextTarHeader(input) ?: break
+                    entryCount += 1
+                    if (entryCount > MAX_ENTRIES) {
+                        throw SecurityException("Archive exceeds maximum entry count")
+                    }
+                    val isDirectory = validateTarEntryType(header.typeFlag)
+                    if (isDirectory && header.sizeBytes != 0L) {
+                        throw IllegalArgumentException("Invalid TAR directory entry size")
+                    }
 
-                val target = resolveSafeDestination(canonicalDest, header.name)
-                if (isDirectory) {
+                    resolveSafeDestination(canonicalDest, header.name)
                     ensureNoSymlinkSegments(canonicalDest, header.name)
-                    ensureDirectory(canonicalDest)
-                    ensureDirectory(target)
-                } else {
-                    totalBytes = checkCumulativeSize(totalBytes, header.sizeBytes)
-                    val padding = tarPaddingSize(header.sizeBytes)
-                    totalArchiveBytes = checkTarArchiveBytes(totalArchiveBytes, header.sizeBytes + padding)
-                    ensureNoSymlinkSegments(canonicalDest, header.name)
-                    ensureDirectory(canonicalDest)
-                    extractTarFileEntry(input, target, header.sizeBytes, buffer)
-                    if (padding > 0L) {
-                        skipFully(input, padding)
+                    val activeStaging = stagingDir ?: createStagingDirectory(canonicalDest).also { stagingDir = it }
+                    val stagedTarget = resolveSafeDestination(activeStaging, header.name)
+                    if (isDirectory) {
+                        ensureDirectory(stagedTarget)
+                    } else {
+                        totalBytes = checkCumulativeSize(totalBytes, header.sizeBytes)
+                        val padding = tarPaddingSize(header.sizeBytes)
+                        totalArchiveBytes = checkTarArchiveBytes(totalArchiveBytes, header.sizeBytes + padding)
+                        extractTarFileEntry(input, stagedTarget, header.sizeBytes, buffer)
+                        if (padding > 0L) {
+                            skipFully(input, padding)
+                        }
                     }
                 }
             }
+            val activeStaging = stagingDir
+            if (activeStaging != null) {
+                moveStagingIntoDestination(activeStaging, canonicalDest)
+            }
+            entryCount
+        } finally {
+            stagingDir?.let { deleteRecursivelyQuietly(it) }
         }
-        return entryCount
     }
 
-    fun createPhVault(sources: List<File>, outputVault: File, passphrase: CharArray): Int {
+    private fun validateTarEntryType(typeFlag: Byte): Boolean {
+        if (typeFlag == TAR_TYPE_SYMLINK || typeFlag == TAR_TYPE_HARDLINK) {
+            throw SecurityException("TAR archive contains forbidden link entry")
+        }
+        val isRegularFile = typeFlag == TAR_TYPE_FILE || typeFlag == TAR_TYPE_FILE_LEGACY
+        val isDirectory = typeFlag == TAR_TYPE_DIR
+        if (!isRegularFile && !isDirectory) {
+            throw SecurityException("Unsupported TAR entry type: $typeFlag")
+        }
+        return isDirectory
+    }
+
+    fun createPhVault(
+        sources: List<File>,
+        outputVault: File,
+        passphrase: CharArray,
+        cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM
+    ): Int {
         requireValidPassphrase(passphrase)
         val entries = collectEntries(sources)
+        if (isSymbolicLink(outputVault)) {
+            throw SecurityException("Refusing to overwrite symbolic link")
+        }
         val targetFile = outputVault.canonicalFile
         val parentDir = targetFile.parentFile
             ?: throw IllegalArgumentException("Invalid vault output path")
@@ -313,7 +381,12 @@ object ArchiveEngine {
 
             try {
                 activeTempFile.outputStream().buffered(IO_BUFFER_BYTES).use { vaultOut ->
-                    PharosVaultStream.encryptStream(activePipedIn, vaultOut, passwordCopy)
+                    PharosVaultStream.encryptStream(
+                        input = activePipedIn,
+                        output = vaultOut,
+                        password = passwordCopy,
+                        cipherSuite = cipherSuite
+                    )
                 }
             } catch (error: Throwable) {
                 consumerError = error
@@ -345,12 +418,36 @@ object ArchiveEngine {
         }
     }
 
+    /**
+     * Reads only the vault header to detect the [VaultCipherSuite] without decrypting.
+     * Returns `null` for missing, unreadable, symbolic-link, non-file, or unrecognized inputs.
+     */
+    fun detectVaultCipherSuite(vaultFile: File): VaultCipherSuite? {
+        return try {
+            if (isSymbolicLink(vaultFile) || !vaultFile.isFile || !vaultFile.canRead()) {
+                return null
+            }
+            PharosVaultStream.inspectCipherSuite(vaultFile)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
     fun listPhVault(vaultFile: File, passphrase: CharArray): List<ArchiveEntryInfo> {
         return inspectPhVault(vaultFile, passphrase).entries
     }
 
     fun inspectPhVault(vaultFile: File, passphrase: CharArray): VaultInspectionResult {
         requireValidPassphrase(passphrase)
+        if (isSymbolicLink(vaultFile)) {
+            throw SecurityException("Refusing to read symbolic link")
+        }
+        requireVaultFileWithinLimit(vaultFile)
+        val detectedCipherSuite = detectVaultCipherSuite(vaultFile)
         val passwordCopy = passphrase.copyOf()
         var vaultIn: InputStream? = null
         var pipedIn: PipedInputStream? = null
@@ -358,7 +455,7 @@ object ArchiveEngine {
         var decryptThread: Thread? = null
         val decryptError = AtomicReference<Throwable?>()
         var consumerError: Throwable? = null
-        var results = VaultInspectionResult(entries = emptyList())
+        var results = VaultInspectionResult(entries = emptyList(), cipherSuite = detectedCipherSuite)
 
         try {
             val activeVaultIn = vaultFile.inputStream().buffered(IO_BUFFER_BYTES)
@@ -372,7 +469,7 @@ object ArchiveEngine {
 
             try {
                 val buffered = BufferedInputStream(activePipedIn, IO_BUFFER_BYTES)
-                results = inspectDecryptedVaultStream(buffered)
+                results = inspectDecryptedVaultStream(buffered).copy(cipherSuite = detectedCipherSuite)
             } catch (error: Throwable) {
                 consumerError = error
             } finally {
@@ -381,6 +478,7 @@ object ArchiveEngine {
                     activeDecryptThread.interrupt()
                 }
                 activeDecryptThread.join()
+                passwordCopy.fill('\u0000')
             }
 
             val resolvedError = resolveDecryptPipeError(decryptError.get(), consumerError)
@@ -400,6 +498,10 @@ object ArchiveEngine {
 
     fun extractPhVault(vaultFile: File, destDir: File, passphrase: CharArray): Int {
         requireValidPassphrase(passphrase)
+        if (isSymbolicLink(vaultFile)) {
+            throw SecurityException("Refusing to read symbolic link")
+        }
+        requireVaultFileWithinLimit(vaultFile)
         val passwordCopy = passphrase.copyOf()
         var vaultIn: InputStream? = null
         var pipedIn: PipedInputStream? = null
@@ -422,7 +524,9 @@ object ArchiveEngine {
             decryptThread = activeDecryptThread
 
             try {
-                entryCount = extractZipStreamStaged(activePipedIn, canonicalDest) {
+                val buffered = BufferedInputStream(activePipedIn, IO_BUFFER_BYTES)
+                rejectSuiteBackupStream(buffered)
+                entryCount = extractZipStreamStaged(buffered, canonicalDest) {
                     stagingDir ?: createStagingDirectory(canonicalDest).also { stagingDir = it }
                 }
             } catch (error: Throwable) {
@@ -433,6 +537,7 @@ object ArchiveEngine {
                     activeDecryptThread.interrupt()
                 }
                 activeDecryptThread.join()
+                passwordCopy.fill('\u0000')
             }
 
             val resolvedError = resolveDecryptPipeError(decryptError.get(), consumerError)
@@ -458,6 +563,29 @@ object ArchiveEngine {
     private fun requireValidPassphrase(passphrase: CharArray) {
         require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
             "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
+    }
+
+    private fun requireVaultFileWithinLimit(vaultFile: File) {
+        val length = vaultFile.length()
+        if (length > MAX_VAULT_FILE_BYTES) {
+            throw SecurityException("Vault file exceeds maximum allowed size")
+        }
+    }
+
+    private fun rejectSuiteBackupStream(buffered: BufferedInputStream) {
+        buffered.mark(PHSTE1_MAGIC_BYTES.size + 2)
+        val header = ByteArray(PHSTE1_MAGIC_BYTES.size)
+        try {
+            val read = readExactBytes(buffered, header)
+            buffered.reset()
+            if (read == PHSTE1_MAGIC_BYTES.size && header.contentEquals(PHSTE1_MAGIC_BYTES)) {
+                throw IllegalArgumentException(
+                    "Suite backup vault (PHSTE1) cannot be extracted as a file archive; use suite restore"
+                )
+            }
+        } finally {
+            header.fill(0)
         }
     }
 
@@ -526,20 +654,25 @@ object ArchiveEngine {
     private fun inspectDecryptedVaultStream(buffered: BufferedInputStream): VaultInspectionResult {
         buffered.mark(PHSTE1_MAGIC_BYTES.size + 2)
         val header = ByteArray(PHSTE1_MAGIC_BYTES.size)
-        val read = readExactBytes(buffered, header)
-        buffered.reset()
-        if (read == PHSTE1_MAGIC_BYTES.size && header.contentEquals(PHSTE1_MAGIC_BYTES)) {
-            return inspectSuiteBackupStream(buffered)
+        return try {
+            val read = readExactBytes(buffered, header)
+            buffered.reset()
+            if (read == PHSTE1_MAGIC_BYTES.size && header.contentEquals(PHSTE1_MAGIC_BYTES)) {
+                inspectSuiteBackupStream(buffered)
+            } else {
+                VaultInspectionResult(entries = listZipStream(buffered))
+            }
+        } finally {
+            header.fill(0)
         }
-        return VaultInspectionResult(entries = listZipStream(buffered))
     }
 
     private fun inspectSuiteBackupStream(input: InputStream): VaultInspectionResult {
         val output = WipeableByteArrayOutputStream()
+        val buffer = ByteArray(IO_BUFFER_BYTES)
         var plainBytes = ByteArray(0)
         var backupModules: List<team.pharos.interop.SuiteModuleSnapshot> = emptyList()
         return try {
-            val buffer = ByteArray(IO_BUFFER_BYTES)
             var totalRead = 0L
             while (true) {
                 val read = input.read(buffer)
@@ -566,6 +699,7 @@ object ArchiveEngine {
                 ownerAppIds = backupModules.map { it.appId }
             )
         } finally {
+            buffer.fill(0)
             output.wipe()
             plainBytes.fill(0)
             for (module in backupModules) {
@@ -578,56 +712,33 @@ object ArchiveEngine {
         val results = mutableListOf<ArchiveEntryInfo>()
         val buffer = ByteArray(IO_BUFFER_BYTES)
         var totalBytes = 0L
-        ZipInputStream(input, Charsets.UTF_8).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (results.size >= MAX_ENTRIES) {
-                    throw SecurityException("Archive exceeds maximum entry count")
-                }
-                val sizeBytes = if (entry.isDirectory) {
-                    0L
-                } else {
-                    var counted = 0L
-                    while (true) {
-                        val read = zip.read(buffer)
-                        if (read == -1) break
-                        totalBytes = checkCumulativeSize(totalBytes, read.toLong())
-                        counted += read
+        try {
+            ZipInputStream(input, Charsets.UTF_8).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (results.size >= MAX_ENTRIES) {
+                        throw SecurityException("Archive exceeds maximum entry count")
                     }
-                    counted
+                    val sizeBytes = if (entry.isDirectory) {
+                        0L
+                    } else {
+                        var counted = 0L
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read == -1) break
+                            totalBytes = checkCumulativeSize(totalBytes, read.toLong())
+                            counted += read
+                        }
+                        counted
+                    }
+                    results.add(ArchiveEntryInfo(name = entry.name, sizeBytes = sizeBytes, isDirectory = entry.isDirectory))
+                    zip.closeEntry()
                 }
-                results.add(ArchiveEntryInfo(name = entry.name, sizeBytes = sizeBytes, isDirectory = entry.isDirectory))
-                zip.closeEntry()
             }
+        } finally {
+            buffer.fill(0)
         }
         return results.toList()
-    }
-
-    private fun extractZipStream(input: InputStream, destDir: File): Int {
-        val canonicalDest = destDir.canonicalFile
-        val buffer = ByteArray(IO_BUFFER_BYTES)
-        var entryCount = 0
-        var totalBytes = 0L
-
-        ZipInputStream(input, Charsets.UTF_8).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                entryCount += 1
-                if (entryCount > MAX_ENTRIES) {
-                    throw SecurityException("Archive exceeds maximum entry count")
-                }
-                val target = resolveSafeDestination(canonicalDest, entry.name)
-                ensureNoSymlinkSegments(canonicalDest, entry.name)
-                ensureDirectory(canonicalDest)
-                if (entry.isDirectory) {
-                    ensureDirectory(target)
-                } else {
-                    totalBytes = extractZipFileEntry(zip, target, buffer, totalBytes)
-                }
-                zip.closeEntry()
-            }
-        }
-        return entryCount
     }
 
     private fun extractZipStreamStaged(
@@ -639,24 +750,28 @@ object ArchiveEngine {
         var entryCount = 0
         var totalBytes = 0L
 
-        ZipInputStream(input, Charsets.UTF_8).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                entryCount += 1
-                if (entryCount > MAX_ENTRIES) {
-                    throw SecurityException("Archive exceeds maximum entry count")
+        try {
+            ZipInputStream(input, Charsets.UTF_8).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entryCount += 1
+                    if (entryCount > MAX_ENTRIES) {
+                        throw SecurityException("Archive exceeds maximum entry count")
+                    }
+                    resolveSafeDestination(canonicalDest, entry.name)
+                    ensureNoSymlinkSegments(canonicalDest, entry.name)
+                    val stagingDir = stagingProvider()
+                    val stagedTarget = resolveSafeDestination(stagingDir, entry.name)
+                    if (entry.isDirectory) {
+                        ensureDirectory(stagedTarget)
+                    } else {
+                        totalBytes = extractZipFileEntry(zip, stagedTarget, buffer, totalBytes)
+                    }
+                    zip.closeEntry()
                 }
-                resolveSafeDestination(canonicalDest, entry.name)
-                ensureNoSymlinkSegments(canonicalDest, entry.name)
-                val stagingDir = stagingProvider()
-                val stagedTarget = resolveSafeDestination(stagingDir, entry.name)
-                if (entry.isDirectory) {
-                    ensureDirectory(stagedTarget)
-                } else {
-                    totalBytes = extractZipFileEntry(zip, stagedTarget, buffer, totalBytes)
-                }
-                zip.closeEntry()
             }
+        } finally {
+            buffer.fill(0)
         }
         return entryCount
     }
@@ -1028,6 +1143,10 @@ object ArchiveEngine {
     }
 
     private fun moveStagingIntoDestination(stagingDir: File, canonicalDest: File) {
+        if (canonicalDest.exists() && !canonicalDest.isDirectory) {
+            throw IOException("Extraction destination is not a directory")
+        }
+        verifyNoStagingConflicts(stagingDir, canonicalDest)
         ensureDirectory(canonicalDest)
         val stack = ArrayDeque<Pair<File, File>>()
         stack.addLast(stagingDir to canonicalDest)
@@ -1045,6 +1164,33 @@ object ArchiveEngine {
                 } else {
                     ensureParentDir(target)
                     moveReplacing(child, target)
+                }
+            }
+        }
+    }
+
+    private fun verifyNoStagingConflicts(stagingDir: File, canonicalDest: File) {
+        if (!canonicalDest.exists()) return
+        val stack = ArrayDeque<Pair<File, File>>()
+        stack.addLast(stagingDir to canonicalDest)
+        while (stack.isNotEmpty()) {
+            val (srcDir, dstDir) = stack.removeFirst()
+            val children = srcDir.listFiles() ?: continue
+            for (child in children) {
+                val rawTarget = File(dstDir, child.name)
+                ensureSafeNotSymlink(rawTarget)
+                val target = rawTarget.canonicalFile
+                ensureSafeContainedTarget(canonicalDest, target)
+                if (target.exists()) {
+                    if (child.isDirectory && !target.isDirectory) {
+                        throw IOException("Archive directory conflicts with existing file")
+                    }
+                    if (!child.isDirectory && target.isDirectory) {
+                        throw IOException("Archive file conflicts with existing directory")
+                    }
+                }
+                if (child.isDirectory && target.isDirectory) {
+                    stack.addLast(child to target)
                 }
             }
         }

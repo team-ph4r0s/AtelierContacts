@@ -49,10 +49,11 @@ object InstalledAppInspector {
         val singleSignerBytes = extractSingleActiveSignerBytes(packageInfo)
         val digest = singleSignerBytes?.let(::sha256Bytes)
         val signerHex = digest?.let(::toLowerHex)
-        val isOfficial = digest != null && isOfficialCertDigest(digest)
+        val isOfficial = digest != null && isPinnedCertDigest(digest, entry.pinnedCertSha256)
         val detectedEdition = detectEditionFromPermissions(
             requestedPermissions = packageInfo.requestedPermissions,
             supportsOfflineEdition = entry.supportsOfflineEdition,
+            supportsStandardEdition = entry.supportsStandardEdition,
         )
 
         return InstalledAppStatus(
@@ -93,10 +94,24 @@ object InstalledAppInspector {
     fun isOfficialCertDigest(sha256Bytes: ByteArray): Boolean =
         MessageDigest.isEqual(sha256Bytes, OFFICIAL_CERT_DIGEST_BYTES)
 
+    fun isPinnedCertDigest(sha256Bytes: ByteArray, pinnedCertSha256Hex: String): Boolean {
+        if (pinnedCertSha256Hex.length != OFFICIAL_CERT_SHA256.length) return false
+        val expectedBytes = try {
+            hexToBytes(pinnedCertSha256Hex)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        return MessageDigest.isEqual(sha256Bytes, expectedBytes)
+    }
+
     fun detectEditionFromPermissions(
         requestedPermissions: Array<String>?,
         supportsOfflineEdition: Boolean,
+        supportsStandardEdition: Boolean = true,
     ): AppEdition {
+        if (supportsOfflineEdition && !supportsStandardEdition) {
+            return AppEdition.OFFLINE
+        }
         if (!supportsOfflineEdition) {
             return AppEdition.STANDARD
         }

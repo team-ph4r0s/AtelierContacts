@@ -130,10 +130,17 @@ object BlocklistCodec {
     private fun normalizeAndValidatePattern(
         cleaned: String,
         matchType: BlockMatchType
-    ): String? = when (matchType) {
-        BlockMatchType.EXACT -> normalizeExactPattern(cleaned)
-        BlockMatchType.PREFIX -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = false) }
-        BlockMatchType.MASK -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = true) }
+    ): String? {
+        val normalized = when (matchType) {
+            BlockMatchType.EXACT -> normalizeExactPattern(cleaned)
+            BlockMatchType.PREFIX -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = false) }
+            BlockMatchType.MASK -> cleaned.takeIf { isValidPatternSyntax(it, allowWildcards = true) }
+        } ?: return null
+        // Never allow importing rules that match or wildcard-block emergency numbers.
+        if (BlocklistMatcher.matchesEmergencyNumber(normalized, matchType)) {
+            return null
+        }
+        return normalized
     }
 
     private fun normalizeExactPattern(cleaned: String): String? {

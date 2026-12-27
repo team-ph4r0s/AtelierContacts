@@ -60,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -95,8 +96,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.calendar.BuildConfig
@@ -116,7 +120,8 @@ import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.interop.PharosInteropRouter
 
 private const val SHARED_DIR_NAME = "shared"
-private const val SHARED_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
+private const val SHARED_CACHE_MAX_AGE_MS = 5L * 60L * 1000L
+private val SharedCacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private const val FALLBACK_ICS_BASE_NAME = "event"
 private const val ICS_EXTENSION = ".ics"
 private const val ICS_MIME_TYPE = "text/calendar"
@@ -243,6 +248,13 @@ fun EventDetailSheetContent(
     var lastInteropActionMs by remember { mutableLongStateOf(0L) }
     var lastShareMs by remember { mutableLongStateOf(0L) }
     var lastMapsOpenMs by remember { mutableLongStateOf(0L) }
+
+    val appContextForCleanup = remember(context) { context.applicationContext ?: context }
+    DisposableEffect(appContextForCleanup) {
+        onDispose {
+            scheduleIcsSharedCacheCleanup(appContextForCleanup, delayMs = 0L)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -402,6 +414,11 @@ fun EventDetailSheetContent(
                                     runCatching { file.delete() }
                                 }
                             }
+                        } else {
+                            scheduleIcsSharedCacheCleanup(
+                                appContext = appContext,
+                                delayMs = SHARED_CACHE_MAX_AGE_MS
+                            )
                         }
                     }
                 }
@@ -1264,6 +1281,22 @@ private fun resolveZoneId(rawZoneId: String, fallback: ZoneId): ZoneId {
 
 private fun String.titleCaseFirst(locale: Locale): String = replaceFirstChar { ch ->
     if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+}
+
+private fun scheduleIcsSharedCacheCleanup(
+    appContext: Context,
+    delayMs: Long
+) {
+    val clampedDelayMs = delayMs.coerceAtLeast(0L)
+    SharedCacheCleanupScope.launch {
+        if (clampedDelayMs > 0L) {
+            delay(clampedDelayMs)
+        }
+        runCatching {
+            val sharedDir = File(appContext.cacheDir, SHARED_DIR_NAME)
+            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CACHE_MAX_AGE_MS)
+        }
+    }
 }
 
 private data class PreparedIcsShare(

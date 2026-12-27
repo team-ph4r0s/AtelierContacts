@@ -485,6 +485,120 @@ class NetworkAuditAndConsentTest {
         assertEquals("IOException", fakeDao.inserted.single().errorNote)
     }
 
+    @Test
+    fun crossOriginRedirectStripsBodyContentTypeAndDestinationHeader() {
+        val captured = mutableListOf<HttpRequest>()
+        val allowlist = HostAllowlist().apply {
+            allowCustomWebDavHost("dav-a.example.org")
+            allowCustomWebDavHost("dav-b.example.org")
+        }
+        val client = PharosHttpClient(
+            allowlist = allowlist,
+            auditLogger = NetworkAuditLogger(),
+            consentProvider = { true },
+            transport = { req ->
+                captured.add(req)
+                if (req.url.startsWith("https://dav-a.example.org/")) {
+                    HttpResponse(
+                        statusCode = 307,
+                        headers = mapOf("Location" to listOf("https://dav-b.example.org/target")),
+                        body = ByteArray(0)
+                    )
+                } else {
+                    HttpResponse(200, emptyMap(), ByteArray(0))
+                }
+            }
+        )
+
+        val response = client.execute(
+            HttpRequest(
+                method = "PUT",
+                url = "https://dav-a.example.org/source",
+                headers = mapOf(
+                    "Authorization" to "Basic secret",
+                    "Destination" to "https://dav-a.example.org/moved",
+                    "Content-Type" to "application/octet-stream"
+                ),
+                body = "sensitive-snapshot".toByteArray(),
+                contentType = "application/octet-stream",
+                providerType = "WEBDAV"
+            )
+        )
+        assertEquals(200, response.statusCode)
+        assertEquals(2, captured.size)
+        assertNull(captured[1].body)
+        assertNull(captured[1].contentType)
+        assertNull(captured[1].headers["Authorization"])
+        assertNull(captured[1].headers["Destination"])
+        assertNull(captured[1].headers["Content-Type"])
+
+        val noRedirectClient = PharosHttpClient(
+            allowlist = allowlist,
+            auditLogger = NetworkAuditLogger(),
+            consentProvider = { true },
+            transport = {
+                HttpResponse(
+                    statusCode = 307,
+                    headers = mapOf("Location" to listOf("https://dav-b.example.org/token")),
+                    body = ByteArray(0)
+                )
+            }
+        )
+        val noRedirectResp = noRedirectClient.execute(
+            HttpRequest(
+                method = "POST",
+                url = "https://dav-a.example.org/token",
+                body = "code=secret".toByteArray(),
+                contentType = "application/x-www-form-urlencoded",
+                providerType = "WEBDAV",
+                followRedirects = false
+            )
+        )
+        assertEquals(307, noRedirectResp.statusCode)
+    }
+
+    @Test
+    fun yandexAllowlistRejectsArbitraryYandexNetSubdomains() {
+        val allowlist = HostAllowlist()
+        assertTrue(
+            allowlist.isAllowed(
+                "https://downloader.disk.yandex.ru/rdisk/file",
+                providerType = "YANDEX_DISK"
+            )
+        )
+        assertTrue(
+            allowlist.isAllowed(
+                "https://uploader42g.disk.yandex.net/upload-target/abc",
+                providerType = "YANDEX_DISK"
+            )
+        )
+        assertFalse(
+            allowlist.isAllowed(
+                "https://mail.yandex.net/exfil",
+                providerType = "YANDEX_DISK"
+            )
+        )
+        assertFalse(
+            allowlist.isAllowed(
+                "https://internal.api.yandex.net/secret",
+                providerType = "YANDEX_DISK"
+            )
+        )
+        assertFalse(
+            allowlist.isAllowed(
+                "https://arbitrary.yandex.net/drop",
+                providerType = "YANDEX_DISK"
+            )
+        )
+    }
+
+    @Test
+    fun sanitizeHostForAuditCapsLength() {
+        val longHost = "a".repeat(300) + ".example.org"
+        val sanitized = PersistentNetworkAudit.sanitizeHostForAudit(longHost)
+        assertEquals(128, sanitized.length)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun persistentAuditRethrowsCancellationException() = runTest {

@@ -58,7 +58,10 @@ class AlarmReceiver : BroadcastReceiver() {
         val payload = extractPayload(intent) ?: return
         startRingingServiceOrFallback(context, payload)
 
-        if (payload.isSnooze) return
+        if (payload.isSnooze) {
+            AlarmScheduler.clearPersistedSnooze(context.applicationContext, payload.alarmId)
+            return
+        }
 
         val pendingResult = goAsync()
         val appContext = context.applicationContext
@@ -127,6 +130,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
     private fun handleDismissAction(context: Context, intent: Intent) {
         val alarmId = extractAlarmId(intent) ?: return
+        AlarmScheduler.clearPersistedSnooze(context.applicationContext, alarmId)
         stopRingingServiceSafely(context)
         NotificationManagerCompat.from(context).cancel(AlarmScheduler.notificationIdFor(alarmId))
 
@@ -243,7 +247,7 @@ class AlarmReceiver : BroadcastReceiver() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
-        val notification = NotificationCompat.Builder(context, AlarmScheduler.CHANNEL_ID)
+        val notificationBuilder = NotificationCompat.Builder(context, AlarmScheduler.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(contentText)
@@ -259,12 +263,16 @@ class AlarmReceiver : BroadcastReceiver() {
                 if (isRu) "Отложить" else "Snooze",
                 snoozePendingIntent
             )
-            .addAction(
+        if (AlarmRingingService.normalizeChallengeType(payload.challengeType) ==
+            AlarmRingingService.CHALLENGE_NONE
+        ) {
+            notificationBuilder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 if (isRu) "Отключить" else "Dismiss",
                 dismissPendingIntent
             )
-            .build()
+        }
+        val notification = notificationBuilder.build()
 
         try {
             NotificationManagerCompat.from(context).notify(

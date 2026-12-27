@@ -81,6 +81,7 @@ private val SENSITIVE_PARAM_NAMES = listOf(
     "authorization",
     "password",
     "passwd",
+    "pwd",
     "secret",
     "client_secret",
     "api_key",
@@ -101,15 +102,21 @@ private fun extractFallbackPath(url: String): String {
     return afterAuthority
 }
 
+private val FALLBACK_AUTHORITY_TERMINATORS = charArrayOf('/', '\\', '?', '#', '\r', '\n')
+
 private fun extractFallbackHost(url: String): String? {
     val withoutQueryAndFragment = url.substringBefore('?').substringBefore('#')
     val schemeIndex = withoutQueryAndFragment.indexOf("://")
     if (schemeIndex < 0) return null
     val authorityStart = schemeIndex + 3
-    val authorityEnd = withoutQueryAndFragment.indexOf('/', startIndex = authorityStart)
-        .let { if (it < 0) withoutQueryAndFragment.length else it }
+    val relEnd = withoutQueryAndFragment.indexOfAny(FALLBACK_AUTHORITY_TERMINATORS, startIndex = authorityStart)
+    val authorityEnd = if (relEnd < 0) withoutQueryAndFragment.length else relEnd
     val authority = withoutQueryAndFragment.substring(authorityStart, authorityEnd)
     val hostPort = authority.substringAfterLast('@')
+    if (hostPort.startsWith('[')) {
+        val closeIdx = hostPort.indexOf(']')
+        return if (closeIdx > 1) hostPort.substring(0, closeIdx + 1) else null
+    }
     return hostPort.substringBefore(':').takeIf { it.isNotEmpty() }
 }
 

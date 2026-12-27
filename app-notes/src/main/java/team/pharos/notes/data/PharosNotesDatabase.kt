@@ -196,6 +196,15 @@ interface PharosNotesDao {
     )
     fun observeAllNonTrashedNotes(): Flow<List<NoteEntity>>
 
+    @Query("SELECT * FROM notes WHERE isTrashed = 1 ORDER BY trashedAtMillis DESC, id DESC")
+    suspend fun getTrashedNotes(): List<NoteEntity>
+
+    @Query(
+        "SELECT * FROM notes " +
+            "WHERE isTrashed = 1 AND trashedAtMillis IS NOT NULL AND trashedAtMillis < :cutoffMillis"
+    )
+    suspend fun getExpiredTrashedNotes(cutoffMillis: Long): List<NoteEntity>
+
     @Query("SELECT * FROM notes ORDER BY isPinned DESC, updatedAtMillis DESC, id DESC")
     suspend fun getAllNotes(): List<NoteEntity>
 
@@ -281,6 +290,9 @@ interface PharosNotesDao {
 
     @Query("SELECT * FROM note_attachments WHERE noteId = :noteId ORDER BY createdAtMillis ASC, id ASC")
     suspend fun getAttachments(noteId: Long): List<NoteAttachmentEntity>
+
+    @Query("SELECT * FROM note_attachments WHERE id = :id LIMIT 1")
+    suspend fun getAttachmentById(id: Long): NoteAttachmentEntity?
 
     @Query("SELECT * FROM note_attachments ORDER BY createdAtMillis ASC, id ASC")
     suspend fun getAllAttachments(): List<NoteAttachmentEntity>

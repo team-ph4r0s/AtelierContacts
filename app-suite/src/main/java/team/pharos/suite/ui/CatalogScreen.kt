@@ -670,9 +670,18 @@ private fun CatalogAppRow(
                     text = summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 4 else 2,
+                    maxLines = if (isLargeFontScale) 4 else 3,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (item.entry.isOfflineOnly) {
+                    Text(
+                        text = stringResource(R.string.suite_detail_offline_only_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PharosTheme.colors.accentInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.bodySmall.copy(

@@ -1,5 +1,7 @@
 package team.pharos.files.remote
 
+import java.util.Locale
+
 object RemoteJsonCodec {
     const val MAX_PROFILES = 64
     const val MAX_KEYS = 32
@@ -10,11 +12,22 @@ object RemoteJsonCodec {
 
     private val FORBIDDEN_SECRET_KEYS = setOf(
         "password",
+        "passwd",
+        "pwd",
         "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
         "passphrase",
-        "privateKey",
+        "privatekey",
         "private_key",
-        "secret"
+        "sshprivatekey",
+        "secret",
+        "client_secret",
+        "authorization",
+        "cookie",
+        "api_key",
+        "apikey"
     )
 
     private val PROFILE_KEYS = setOf(
@@ -318,7 +331,7 @@ object RemoteJsonCodec {
 
     private fun checkObjectKeys(obj: Map<String, Any?>, allowed: Set<String>, label: String) {
         for (key in obj.keys) {
-            require(key !in FORBIDDEN_SECRET_KEYS) {
+            require(key.lowercase(Locale.ROOT) !in FORBIDDEN_SECRET_KEYS) {
                 "Forbidden secret field '$key' in $label JSON"
             }
             require(key in allowed) {
@@ -382,7 +395,7 @@ object RemoteJsonCodec {
         return try {
             enumValueOf<T>(raw)
         } catch (_: IllegalArgumentException) {
-            throw IllegalArgumentException("Invalid value '$raw' for $fieldName")
+            throw IllegalArgumentException("Invalid value for $fieldName")
         }
     }
 

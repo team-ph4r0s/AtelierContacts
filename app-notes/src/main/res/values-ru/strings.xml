@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosNotes</string>
+    <string name="launcher_name">PNotes</string>
     <string name="edition_offline">Офлайн-версия</string>
     <string name="edition_standard">Стандартная версия</string>
 
@@ -253,6 +254,32 @@
     <string name="notes_voice_error_start">Не удалось начать запись. Проверьте доступность микрофона.</string>
     <string name="notes_voice_error_stop">Запись слишком короткая или не удалось её сохранить.</string>
     <string name="notes_voice_error_playback">Не удалось воспроизвести запись.</string>
+    <string name="notes_voice_error_missing_file">Файл записи недоступен.</string>
+    <string name="notes_voice_card_title">Голосовая заметка</string>
+    <string name="notes_voice_play_cd">Воспроизвести голосовую заметку</string>
+    <string name="notes_voice_pause_cd">Поставить на паузу</string>
+    <string name="notes_voice_delete_cd">Удалить голосовую заметку</string>
+    <string name="notes_voice_speed_cd">Скорость воспроизведения: %1$s. Нажмите, чтобы изменить.</string>
+    <string name="notes_voice_scrubber_cd">Шкала перемотки голосовой заметки</string>
+    <string name="notes_voice_scrubber_state">%1$s из %2$s</string>
+    <string name="notes_voice_speed_1x">1×</string>
+    <string name="notes_voice_speed_1_5x">1.5×</string>
+    <string name="notes_voice_speed_2x">2×</string>
+    <string name="notes_voice_paused_status">Пауза</string>
+    <string name="notes_voice_pause_recording_cd">Поставить запись на паузу</string>
+    <string name="notes_voice_resume_recording_cd">Продолжить запись</string>
+    <string name="notes_voice_pause_preview">Пауза</string>
+    <string name="notes_voice_resume_preview">Продолжить</string>
+    <string name="notes_voice_stop_preview_cd">Остановить воспроизведение</string>
+    <string name="notes_voice_paused_hint">Пауза — продолжите или остановите</string>
+    <string name="notes_voice_legal_dialog_title">Перед началом записи</string>
+    <string name="notes_voice_legal_dialog_body_laws">Запись разговоров или голосов других людей без их согласия или предварительного уведомления может нарушать закон в вашей стране или регионе.</string>
+    <string name="notes_voice_legal_dialog_body_local">PharosNotes сохраняет записи строго локально внутри заметки. Аудио никуда не отправляется, если вы сами не включите зашифрованную синхронизацию.</string>
+    <string name="notes_voice_legal_dialog_body_risk">Вы используете запись голоса исключительно на свой страх и риск и под личную ответственность.</string>
+    <string name="notes_voice_legal_dialog_confirm">Понятно, продолжить</string>
+    <string name="notes_voice_legal_dialog_cancel">Отмена</string>
+    <string name="notes_voice_settings_title">Памятка о записи голоса</string>
+    <string name="notes_voice_settings_subtitle">Локальное хранение и ответственность за согласие</string>
 
     <!-- Revisions & autocomplete -->
     <string name="notes_revisions_title">История изменений</string>
@@ -403,4 +430,28 @@
     <string name="notes_passphrase_continue">Продолжить</string>
     <string name="notes_passphrase_export_confirm">Экспортировать</string>
     <string name="notes_passphrase_import_confirm">Импортировать</string>
+
+    <!-- Arca attachment viewer -->
+    <string name="notes_arca_dialog_title_missing">Открывайте вложения в Arca</string>
+    <string name="notes_arca_dialog_title_untrusted">Неофициальная подпись Arca</string>
+    <string name="notes_arca_dialog_body_missing">PharosNotes открывает файловые вложения только через Arca — изолированный просмотрщик на Safe Rust и Wasm без разрешений. Arca не установлен на устройстве, поэтому вложение не передано другому приложению.</string>
+    <string name="notes_arca_dialog_body_untrusted">Установленная версия Arca подписана не официальным ключом. PharosNotes не передаёт ей вложения. Переустановите официальную сборку Arca через PharosSuite.</string>
+    <string name="notes_arca_dialog_install_cta">Установить Arca через PharosSuite</string>
+    <string name="notes_arca_dialog_reinstall_cta">Переустановить Arca через PharosSuite</string>
+    <string name="notes_arca_dialog_dismiss">Закрыть</string>
+    <string name="notes_arca_settings_status_title">Просмотрщик вложений Arca</string>
+    <string name="notes_arca_settings_status_installed">Установлен</string>
+    <string name="notes_arca_settings_status_installed_version">Установлен · %1$s</string>
+    <string name="notes_arca_settings_status_not_installed">Не установлен</string>
+    <string name="notes_arca_settings_status_untrusted">Неофициальная подпись</string>
+    <string name="notes_arca_settings_status_desc_installed">Официальная подпись подтверждена. Без разрешений, песочница Safe Rust и Wasm.</string>
+    <string name="notes_arca_settings_status_desc_missing">Изолированный офлайн-просмотрщик файловых вложений без разрешений.</string>
+    <string name="notes_arca_settings_status_desc_untrusted">Ключ подписи не совпадает с официальным. Переустановите из PharosSuite.</string>
+    <string name="notes_arca_settings_install_action">Установить</string>
+    <string name="notes_arca_settings_reinstall_action">Переустановить</string>
+    <string name="notes_arca_settings_only_title">Открывать файловые вложения только через Arca</string>
+    <string name="notes_arca_settings_only_desc">Блокирует передачу системным просмотрщикам, если Arca не установлен или не проверен. Голосовые заметки остаются внутри.</string>
+    <string name="notes_arca_disable_confirm_title">Разрешить другие просмотрщики?</string>
+    <string name="notes_arca_disable_confirm_body">Если выключить этот режим, неаудио-вложения смогут открываться во встроенном предпросмотре или системных приложениях вне песочницы Arca. Режим можно вернуть в любой момент.</string>
+    <string name="notes_arca_disable_confirm_action">Выключить</string>
 </resources>

@@ -26,6 +26,10 @@ object BlocklistMatcher {
     const val MAX_PATTERN_LENGTH = 64
     private const val MAX_INCOMING_LENGTH = 128
 
+    val EMERGENCY_SHORT_CODES: Set<String> = setOf(
+        "112", "911", "101", "102", "103", "104", "999", "000", "110", "119", "118"
+    )
+
     private val HIDDEN_MARKERS = setOf(
         "private",
         "unknown",
@@ -47,6 +51,9 @@ object BlocklistMatcher {
         blockHiddenNumbers: Boolean = false
     ): BlockDecision {
         val trimmed = incomingNumber?.trim().orEmpty()
+        if (isEmergencyNumber(trimmed)) {
+            return BlockDecision(blocked = false, reason = "emergency")
+        }
         if (isHiddenNumber(trimmed)) {
             return BlockDecision(
                 blocked = blockHiddenNumbers,
@@ -86,6 +93,26 @@ object BlocklistMatcher {
         }
 
         return BlockDecision(blocked = false)
+    }
+
+    fun isEmergencyNumber(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > MAX_INCOMING_LENGTH) return false
+        val compact = stripFormatting(trimmed)
+        if (compact.isEmpty() || !compact.all(Char::isDigit)) return false
+        return compact in EMERGENCY_SHORT_CODES
+    }
+
+    fun matchesEmergencyNumber(pattern: String, matchType: BlockMatchType): Boolean {
+        val trimmed = pattern.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_PATTERN_LENGTH) return false
+        return EMERGENCY_SHORT_CODES.any { code ->
+            val candidate = PreparedNumber.from(code)
+            matchesRule(
+                incoming = candidate,
+                rule = BlockRule(id = 0L, pattern = trimmed, matchType = matchType)
+            )
+        }
     }
 
     internal fun isValidPattern(pattern: String): Boolean {

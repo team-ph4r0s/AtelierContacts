@@ -12,7 +12,9 @@ PharosSuite/
 │   ├── :core:common     domain models, normalization, RU/EN transliteration, T9,
 │   │                    duplicate detection, health analysis, SAF helpers, formatters,
 │   │                    support links, StrictMode helper
-│   ├── :core:crypto     PHAR02 streaming AES-256-GCM vault, legacy ATEL01 read compat,
+│   ├── :core:crypto     PHAR02 streaming AES-256-GCM & PHAR03 multi-suite vault
+│   │                    (AES-256-GCM, GOST R 34.12-2015 Kuznyechik CTR+HMAC-SHA256,
+│   │                    Cascade AES+Kuznyechik via HKDF-SHA256), ATEL01 read compat,
 │   │                    PBKDF2-HMAC-SHA256, Keystore wrapper, biometric helper, buffer hygiene
 │   ├── :core:design     Material 3 themes, app accents, typography, spacing, shapes,
 │   │                    haptics, adaptive navigation, 120Hz motion & overlay hosts,
@@ -43,10 +45,10 @@ PharosSuite/
 | Module | Namespace | Depends on | Responsibility |
 | --- | --- | --- | --- |
 | `:core:common` | `team.pharos.common` | — | Shared domain models, phone/name normalization, RU/EN transliteration, `T9Matcher`, `DuplicateDetector`, `ContactHealthAnalyzer`, `SafFileHelper`, `DateTimeFormatters`, `SupportLinks`, `PharosStrictMode` |
-| `:core:crypto` | `team.pharos.crypto` | — | `PharosVaultStream` (`PHAR02`), `CryptoVaultEngine` (legacy `ATEL01` read compat), `KeystoreKeyManager`, `BiometricVaultHelper`, `VaultFileManager` |
+| `:core:crypto` | `team.pharos.crypto` | — | `PharosVaultStream` (`PHAR02` / `PHAR03` / `PHRK01`), `VaultCipherSuite`, `KuznyechikEngine` (GOST R 34.12-2015 / RFC 7801), `CryptoVaultEngine` (legacy `ATEL01` read compat), `KeystoreKeyManager`, `BiometricVaultHelper`, `VaultFileManager` (app-private `stagingDir`) |
 | `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent` (incl. `BEACON`), WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosSupportBanner`, `PharosUpdateComponents` |
-| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps` (`SUITE` / `hub` / `allWithHub` + 7 apps), `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
-| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit`, `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker` (`checkForUpdate`, `fetchRecentReleases`), `GitHubReleaseParser` (`parseReleaseList`), `UpdatePreferences`, shared setup/conflict/audit UI |
+| `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps` (`SUITE` / `hub` / `allWithHub` + 7 apps), `ArcaSafeOpener` (signature-pinned `org.arca.viewer` bridge), `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
+| `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit` (`redactSensitiveUrlAndText`), `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker` (`checkForUpdate`, `fetchRecentReleases`), `GitHubReleaseParser` (`parseReleaseList`), `UpdatePreferences`, shared setup/conflict/audit UI |
 
 ### Applications
 
@@ -108,6 +110,28 @@ Parser validation rejects blank or oversized URIs (`MAX_URI_LENGTH = 512`), over
 - **Backup/sync persistence (`FLAG_HAS_LINK_COLORS = 0x02`)**: inside `NotesSyncCodec` (`PHNOT1`, `app-notes/src/main/java/team/pharos/notes/sync/NotesSyncController.kt`), header flag `0x02` signals that a serialized JSON block of link color preferences is attached to the note snapshot so custom graph colors survive E2EE sync and backup restore.
 - **Precomputed graph geometry (`PreparedGraphGeometry`)**: `BacklinksAndGraphScreen` computes node positions (`computeGraphLayout`), `nodeById` lookup map, edge segments, arrowheads, and measured `TextLayoutResult` labels before entering `Canvas`. The draw pass only iterates over prebuilt immutable geometry lists without allocating layout objects or measuring text per frame.
 
+## Arca viewer integration & MMS attachment isolation
+
+Pharos Suite integrates with the external offline-only viewer **[Arca](https://github.com/team-ph4r0s/arca)** (`org.arca.viewer`, 0 permissions) for isolated viewing of untrusted attachments and documents:
+
+- **`PharosSuite` catalog entry (`SuiteCatalog.ARCA`)**: ships Arca as an offline-only catalog entry with zero permissions, `.apk.sha256` verification, a **separate pinned signing certificate SHA-256** (`3B:3B:81:9D:EA:6A:02:FF:DE:A0:5A:C7:CE:53:DF:9B:2B:DF:00:4D:AC:30:82:C0:48:55:73:83:CF:AF:73:7E`), and 1-tap deep link `pharos-suite://app/arca`.
+- **Arca isolation model**: parses untrusted formats with Safe Rust parsers inside an ephemeral zero-import Wasm sandbox hosted in an Android `isolatedProcess` (Wall 0) with zero permissions and no network access.
+- **Signature-pinned bridge (`:core:interop`, `ArcaSafeOpener`)**: sends explicit `ACTION_SEND` intents strictly for `content://` URIs with non-blank authority (`ClipData` + `FLAG_GRANT_READ_URI_PERMISSION`, never `Intent.createChooser`), validates a single signer matching Arca's pinned SHA-256 in constant time (`MessageDigest.isEqual`), and falls back to `pharos-suite://app/arca` or `https://github.com/team-ph4r0s/arca/releases` when prompting installation.
+- **Arca-only safe opening (ON by default)**:
+  - **`PharosMessages`**: stages all MMS attachments in `cacheDir/mms_handoff/` (`MAX_MMS_HANDOFF_BYTES = 32 MiB`, `DEFAULT_HANDOFF_MAX_AGE_MS = 300_000L` / 5-minute auto-wipe) exposed exclusively through `FileProvider`, with zero untrusted decoding in the main process, plus an explicit `ROLE_SMS` exclusivity notice.
+  - **`PharosFiles`**: defaults to opening documents/attachments in Arca.
+  - **`PharosNotes`**: defaults to opening non-voice file attachments in Arca; voice memos remain inline.
+  - Across all three apps, **Arca must be installed** when Arca-only mode is enabled, and an explicit warning is displayed if an unofficial signature is detected.
+- **Optional fallback in `PharosMessages` (`app-messages/.../sandbox/`)**: disabling Arca-only mode routes attachments over `Messenger` IPC to `GuestAttachmentSandboxService` (`android:isolatedProcess="true"`, `android:exported="false"`, zero network, zero persistent writes), paired with `GuestPayloadAnalyzer` and `GuestAttachmentInspector`:
+  - Enforces a `16 MiB` limit; inspects magic bytes, ZIP/APK/OOXML entry names (`256` max, no extraction), PDF active triggers, HTML/SVG/script markers, filename bidi/zero-width/double-extension spoofing, and MIME/extension mismatches.
+  - Emits sanitized UTF-8 previews (`<= 16 KiB`) only for plain text, re-encodes safe rasters (`PNG`, `JPEG`, `GIF`, `WEBP`) to fresh EXIF-stripped PNG (`<= 768 px`, `<= 512 KiB`), and blocks dangerous or unsupported Office/PDF/ZIP files.
+  - **Honest limitation**: the guest fallback provides basic isolated inspection and platform raster re-encoding; it does not match Arca's Rust/Wasm sandbox, and neither mechanism claims immunity to OS kernel bugs or a compromised device.
+
+## Inline voice memos & recording consent (`PharosNotes`, `PharosDialer`)
+
+- **`PharosNotes` inline voice memos**: `VoiceMemoPlayerCard` and `VoiceMemoSheet` render a **48-bar** interactive waveform scrubber (`DEFAULT_WAVEFORM_BAR_COUNT = 48`) supporting tap and drag seek, **`1× / 1.5× / 2×`** playback speeds (`VoiceMemoPlayer.SUPPORTED_PLAYBACK_SPEEDS`), and bounded live amplitude capture during recording (`AmplitudeCaptureBuffer`). Audio playback and attachment access are blocked on locked notes.
+- **Unbypassable legal consent gates**: both `PharosNotes` (before voice recording) and `PharosDialer` (`RecordingLegalWarningCard` / `RecordingLegalWarningDialog`, gating atomic auto-record rules toggling, manual recording, and the 10-second diagnostic probe in `RecordingDiagnosticScreen`) require explicit acknowledgement that recording without consent/notice may be illegal depending on local laws and proceeds strictly at the user's own risk and responsibility.
+
 ## Encrypted container formats
 
 ### `PHAR02` streaming vault (`:core:crypto`)
@@ -128,6 +152,22 @@ Chunks:
 - Per-chunk nonce: `baseNonce XOR bigEndian(chunkIndex)` (bytes 4..11).
 - Per-chunk AAD: `headerBytes(60B) || chunkIndex(8B BE) || isFinal(1B)`.
 - Sensitive `CharArray` passphrases, keys, and plaintext buffers are wiped in `finally` blocks.
+
+### `PHAR03` multi-suite streaming vault (`:core:crypto`)
+
+Supported by `PharosVaultStream` and `PharosFiles` `.phvault` archive creation alongside `PHAR02` (`v2.0.0` compatible):
+
+```text
+Header (61B, big-endian):
+  MAGIC("PHAR03", 6B) | VERSION(0x03, 1B) | KDF_ID(0x01, 1B) | CIPHER_SUITE_ID(1B) |
+  ITERATIONS(4B) | CHUNK_SIZE(4B) | SALT(32B) | BASE_NONCE(12B)
+```
+
+- `VaultCipherSuite`:
+  - `0x01` `AES_256_GCM`: streaming `AES/GCM/NoPadding` (128-bit tag).
+  - `0x02` `KUZNYECHIK_256`: pure-Kotlin **GOST R 34.12-2015 «Кузнечик» (Kuznyechik)** (`KuznyechikEngine`, verified against **RFC 7801 Section 5**) in CTR mode with Encrypt-then-MAC `HMAC-SHA256` (`32`-byte tag).
+  - `0x03` `CASCADE_AES_KUZNYECHIK`: inner Kuznyechik-CTR + HMAC-SHA256 wrapped inside outer `AES-256-GCM`, with independent **HKDF-SHA256** keys per layer and role; inner HMAC is checked before inner CTR decryption.
+- `PharosVaultStream.inspectCipherSuite` detects the cipher suite from the first 61 bytes without decrypting.
 
 ### Legacy `ATEL01` read compatibility (`:core:crypto`)
 
@@ -194,8 +234,11 @@ Isolation guarantees:
 - **Core library manifests**: zero `:core:*` manifests declare any Android permissions.
 - **Base app manifests**: zero `app-*/src/main/AndroidManifest.xml` files (including `app-suite/src/main/AndroidManifest.xml`) declare `INTERNET`, `ACCESS_NETWORK_STATE`, or `USE_EXACT_ALARM` (enforced by `scripts/audit_i18n_and_manifests.ps1`).
 - **Standard-only networking**: only `app-*/src/standard/AndroidManifest.xml` declares network permissions (`app-suite/src/standard/AndroidManifest.xml` also adds `REQUEST_INSTALL_PACKAGES` and `POST_NOTIFICATIONS`).
-- **Cleartext disabled in `:app-suite`**: `app-suite/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="false"` and references `network_security_config.xml` trusting system CAs only.
-- **Android backup disabled**: all app modules set `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"`, and `android:fullBackupContent="@xml/backup_rules"`.
+- **Cleartext disabled across all 8 apps**: all 8 `app-*/src/main/AndroidManifest.xml` files set `android:usesCleartextTraffic="false"` and reference a system-CA-only `network_security_config.xml`.
+- **`FileProvider` scoping**: 6/8 apps (`:app-contacts`, `:app-dialer`, `:app-messages`, `:app-calendar`, `:app-notes`, `:app-files`) declare non-exported `FileProvider`; `:app-messages` exposes strictly `cacheDir/mms_handoff/` for Arca handoff. `:app-clock` and `:app-suite` declare none.
+- **Android backup disabled**: all 8 app modules set `android:allowBackup="false"`, `android:dataExtractionRules="@xml/data_extraction_rules"` (both `<cloud-backup>` and `<device-transfer>` exclusions), and `android:fullBackupContent="@xml/backup_rules"`.
+- **Shared export hygiene & staging**: `SafFileHelper.cleanupSharedCache` sweeps `cacheDir/shared/` and `SmsRepository` sweeps `cacheDir/mms_handoff/` with a 5-minute (`300_000L` ms) TTL (canonical-root containment, symlink skip); `VaultFileManager.writeEncryptedStream` requires an explicit app-private `stagingDir`; share choosers attach `ClipData` + `FLAG_GRANT_READ_URI_PERMISSION`; sensitive clipboard copies set `EXTRA_IS_SENSITIVE = true`.
+- **Zero production `Log.*` & automated audit**: `0` `Log.[vdiwe]` calls in `src/main` across all 13 modules; `scripts/audit_zero_ai_and_security.ps1` enforces **13 blocking checks** over tracked files and commit history (including Check #12 `usesCleartextTraffic="false"` and Check #13 `GuestAttachmentSandboxService` `isolatedProcess="true"` & `exported="false"`).
 - **`:app-files` protocol dependency isolation**: SFTP/SMB/FTP/WebDAV libraries are scoped strictly to `standardImplementation` in `app-files/build.gradle`:
   - `com.github.mwiede:jsch:2.28.10`
   - `com.hierynomus:smbj:0.15.0` (excluding `org.bouncycastle:bcprov-jdk15on`)
@@ -225,6 +268,9 @@ flowchart LR
     SUMS --> VERIFY["ApkIntegrityVerifier (pinned cert + no-INTERNET check)"]
     VERIFY --> INSTALL["SuitePackageInstaller (PackageInstaller.Session + 128-bit nonce)"]
     INSTALL --> RECEIVER["SuiteInstallResultReceiver (non-exported)"]
+    INTEROP --> ARCA_BRIDGE["ArcaSafeOpener (pinned cert ACTION_SEND)"]
+    ARCA_BRIDGE --> ARCA["Arca (org.arca.viewer, offline, 0 perms, Rust+Wasm+isolatedProcess)"]
+    UI -->|"Messages optional fallback"| GUEST["GuestAttachmentSandboxService (isolatedProcess=true)"]
 ```
 
 ## Build, release configuration & signing

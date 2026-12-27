@@ -226,16 +226,51 @@ class SuiteUiStateAndCatalogLogicTest {
     }
 
     @Test
-    fun catalogHubIsStandardOnlyAndAllSevenAppsSupportOfflineWithRuEnHighlights() {
+    fun arcaItemStateResolvesVersionedApkAndPerFileChecksumAndHidesStandard() {
+        val arcaApk = GitHubReleaseAsset(
+            name = "arca-0.8.1.apk",
+            sizeBytes = 4096L,
+            downloadUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk",
+        )
+        val arcaSha = GitHubReleaseAsset(
+            name = "arca-0.8.1.apk.sha256",
+            sizeBytes = 82L,
+            downloadUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk.sha256",
+        )
+        val arcaState = itemState(
+            entry = SuiteCatalog.ARCA,
+            isInstalled = false,
+            installedVersion = null,
+            releaseVersion = "0.8.1",
+            assets = listOf(arcaApk, arcaSha),
+            selectedEdition = AppEdition.OFFLINE,
+        )
+        assertSame(arcaApk, arcaState.offlineAsset)
+        assertNull(arcaState.standardAsset)
+        assertSame(arcaApk, arcaState.assetForEdition(AppEdition.OFFLINE))
+        assertNull(arcaState.assetForEdition(AppEdition.STANDARD))
+        assertSame(arcaSha, arcaState.checksumsAsset)
+        assertSame(arcaSha, arcaState.checksumsAssetForEdition(AppEdition.OFFLINE))
+        assertNull(arcaState.checksumsAssetForEdition(AppEdition.STANDARD))
+    }
+
+    @Test
+    fun catalogHubIsStandardOnlyAndAllEightAppsSupportOfflineWithRuEnHighlights() {
         assertFalse(SuiteCatalog.HUB.supportsOfflineEdition)
+        assertTrue(SuiteCatalog.HUB.supportsStandardEdition)
         assertTrue(SuiteCatalog.HUB.highlightsEn.isNotEmpty())
         assertTrue(SuiteCatalog.HUB.highlightsRu.isNotEmpty())
         assertTrue(SuiteCatalog.HUB.highlightsEn.all { it.isNotBlank() })
         assertTrue(SuiteCatalog.HUB.highlightsRu.all { it.isNotBlank() })
 
-        assertEquals(7, SuiteCatalog.APPS.size)
+        assertEquals(8, SuiteCatalog.APPS.size)
         for (app in SuiteCatalog.APPS) {
             assertTrue("${app.id} should support offline edition", app.supportsOfflineEdition)
+            if (app.id == SuiteCatalog.ARCA_ID) {
+                assertFalse("arca must be offline-only", app.supportsStandardEdition)
+            } else {
+                assertTrue("${app.id} should support standard edition", app.supportsStandardEdition)
+            }
             assertTrue("${app.id} highlightsEn must not be empty", app.highlightsEn.isNotEmpty())
             assertTrue("${app.id} highlightsRu must not be empty", app.highlightsRu.isNotEmpty())
             assertTrue("${app.id} highlightsEn must not contain blank items", app.highlightsEn.all { it.isNotBlank() })

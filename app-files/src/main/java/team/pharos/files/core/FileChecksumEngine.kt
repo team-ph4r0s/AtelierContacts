@@ -11,9 +11,9 @@ object FileChecksumEngine {
     private const val ALGORITHM_SHA_512 = "SHA-512"
     private const val HEX_CHARS = "0123456789abcdef"
 
-    fun computeChecksums(file: File): ChecksumResult {
+    fun computeChecksums(file: File, isCancelled: () -> Boolean = { false }): ChecksumResult {
         require(file.exists() && file.isFile) { "Checksum target must be an existing regular file" }
-        checkCancellation()
+        checkCancellation(isCancelled)
         val sha256Digest = MessageDigest.getInstance(ALGORITHM_SHA_256)
         val sha512Digest = MessageDigest.getInstance(ALGORITHM_SHA_512)
         val buffer = ByteArray(BUFFER_BYTES)
@@ -21,7 +21,7 @@ object FileChecksumEngine {
 
         file.inputStream().buffered(BUFFER_BYTES).use { input ->
             while (true) {
-                checkCancellation()
+                checkCancellation(isCancelled)
                 val read = input.read(buffer, 0, buffer.size)
                 if (read == -1) break
                 sha256Digest.update(buffer, 0, read)
@@ -37,16 +37,22 @@ object FileChecksumEngine {
         )
     }
 
-    fun computeSha256(input: InputStream): String = computeDigest(input, ALGORITHM_SHA_256)
+    fun computeSha256(input: InputStream, isCancelled: () -> Boolean = { false }): String =
+        computeDigest(input, ALGORITHM_SHA_256, isCancelled)
 
-    fun computeSha512(input: InputStream): String = computeDigest(input, ALGORITHM_SHA_512)
+    fun computeSha512(input: InputStream, isCancelled: () -> Boolean = { false }): String =
+        computeDigest(input, ALGORITHM_SHA_512, isCancelled)
 
-    private fun computeDigest(input: InputStream, algorithm: String): String {
-        checkCancellation()
+    private fun computeDigest(
+        input: InputStream,
+        algorithm: String,
+        isCancelled: () -> Boolean
+    ): String {
+        checkCancellation(isCancelled)
         val digest = MessageDigest.getInstance(algorithm)
         val buffer = ByteArray(BUFFER_BYTES)
         while (true) {
-            checkCancellation()
+            checkCancellation(isCancelled)
             val read = input.read(buffer, 0, buffer.size)
             if (read == -1) break
             digest.update(buffer, 0, read)
@@ -54,8 +60,8 @@ object FileChecksumEngine {
         return digest.digest().toHexLower()
     }
 
-    private fun checkCancellation() {
-        if (Thread.currentThread().isInterrupted) {
+    private fun checkCancellation(isCancelled: () -> Boolean) {
+        if (Thread.currentThread().isInterrupted || isCancelled()) {
             throw CancellationException("Checksum calculation cancelled")
         }
     }

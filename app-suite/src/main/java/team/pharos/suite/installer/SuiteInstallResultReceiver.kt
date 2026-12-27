@@ -3,7 +3,9 @@ package team.pharos.suite.installer
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
 import java.security.MessageDigest
@@ -75,7 +77,7 @@ class SuiteInstallResultReceiver : BroadcastReceiver() {
         statusMessage: String,
     ) {
         val confirmIntent = extractConfirmIntent(intent)
-        if (confirmIntent == null || !isSafeConfirmIntent(confirmIntent)) {
+        if (confirmIntent == null || !isSafeConfirmIntent(confirmIntent, context)) {
             if (expectedSessions.remove(sessionId, session)) {
                 deleteApkQuietly(session.apkFile)
                 _results.tryEmit(
@@ -91,8 +93,12 @@ class SuiteInstallResultReceiver : BroadcastReceiver() {
         }
 
         val launched = try {
-            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(confirmIntent)
+            val sanitizedIntent = Intent(confirmIntent).apply {
+                selector = null
+                clipData = null
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(sanitizedIntent)
             true
         } catch (_: Exception) {
             false
@@ -155,6 +161,17 @@ class SuiteInstallResultReceiver : BroadcastReceiver() {
             "android.content.pm.action.CONFIRM_PERMISSIONS",
         )
         private val ALLOWED_CONFIRM_SCHEMES: Set<String> = setOf("package", "session")
+        private const val URI_GRANT_FLAGS_MASK: Int =
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        private val TRUSTED_INSTALLER_PACKAGES: Set<String> = setOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+            "com.miui.packageinstaller",
+        )
 
         private val expectedSessions = ConcurrentHashMap<Int, ExpectedSession>()
         private val _results = MutableSharedFlow<InstallResultEvent>(extraBufferCapacity = 16)
@@ -180,18 +197,63 @@ class SuiteInstallResultReceiver : BroadcastReceiver() {
             return MessageDigest.isEqual(expectedBytes, actualBytes)
         }
 
-        internal fun isSafeConfirmIntent(confirmIntent: Intent?): Boolean {
+        internal fun evaluateConfirmIntentPolicy(
+            action: String?,
+            dataScheme: String?,
+            componentPackage: String?,
+            hasSelector: Boolean,
+            hasClipData: Boolean,
+            flags: Int,
+            requireTrustedPackageWithoutContext: Boolean = true,
+        ): Boolean {
+            if (action !in ALLOWED_INSTALLER_ACTIONS) return false
+            if (hasSelector || hasClipData) return false
+            if ((flags and URI_GRANT_FLAGS_MASK) != 0) return false
+            if (dataScheme != null && dataScheme.lowercase(Locale.ROOT) !in ALLOWED_CONFIRM_SCHEMES) {
+                return false
+            }
+            if (requireTrustedPackageWithoutContext && componentPackage != null &&
+                componentPackage !in TRUSTED_INSTALLER_PACKAGES
+            ) {
+                return false
+            }
+            return true
+        }
+
+        internal fun isSafeConfirmIntent(confirmIntent: Intent?, context: Context? = null): Boolean {
             if (confirmIntent == null) return false
-            val data = confirmIntent.data
-            if (data != null) {
-                val scheme = data.scheme?.lowercase(Locale.ROOT)
-                if (scheme !in ALLOWED_CONFIRM_SCHEMES) {
+            val explicitComponent = confirmIntent.component
+            val policyOk = evaluateConfirmIntentPolicy(
+                action = confirmIntent.action,
+                dataScheme = confirmIntent.data?.scheme,
+                componentPackage = explicitComponent?.packageName,
+                hasSelector = confirmIntent.selector != null,
+                hasClipData = confirmIntent.clipData != null,
+                flags = confirmIntent.flags,
+                requireTrustedPackageWithoutContext = (context == null),
+            )
+            if (!policyOk) return false
+            if (context != null) {
+                if (explicitComponent != null && explicitComponent.packageName == context.packageName) {
+                    return false
+                }
+                val resolved = try {
+                    context.packageManager.resolveActivity(
+                        confirmIntent,
+                        PackageManager.MATCH_SYSTEM_ONLY,
+                    )
+                } catch (_: Exception) {
+                    return false
+                } ?: return false
+                val activityInfo = resolved.activityInfo ?: return false
+                val appInfo = activityInfo.applicationInfo ?: return false
+                if ((appInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) return false
+                if (activityInfo.packageName == context.packageName) return false
+                if (explicitComponent != null && explicitComponent.packageName != activityInfo.packageName) {
                     return false
                 }
             }
-            val hasComponent = confirmIntent.component != null
-            val hasInstallerAction = confirmIntent.action in ALLOWED_INSTALLER_ACTIONS
-            return hasComponent || hasInstallerAction
+            return true
         }
 
         private fun deleteApkQuietly(apkFile: File?) {

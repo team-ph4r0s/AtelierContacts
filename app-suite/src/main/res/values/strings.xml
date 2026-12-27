@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosSuite</string>
+    <string name="launcher_name">PSuite</string>
     <string name="edition_offline">Offline</string>
     <string name="edition_standard">Standard</string>
 
@@ -80,6 +81,8 @@
     <string name="suite_app_clock_summary">Alarms, timers, stopwatch, and world clock with gradual volume.</string>
     <string name="suite_app_files_title">PharosFiles</string>
     <string name="suite_app_files_summary">Device file manager with safe previews, archives, and checksums.</string>
+    <string name="suite_app_arca_title">Arca</string>
+    <string name="suite_app_arca_summary">Isolated offline viewer for attachments and documents with zero permissions.</string>
     <string name="suite_app_suite_title">PharosSuite</string>
     <string name="suite_app_suite_summary">Catalog and verified installer for the Pharos app family.</string>
 
@@ -90,6 +93,9 @@
     <string name="suite_detail_edition_standard_title">Standard edition</string>
     <string name="suite_detail_edition_standard_body">Adds optional internet access for encrypted cloud sync and manual backup.</string>
     <string name="suite_detail_edition_offline_update_note">Offline builds receive verified updates through PharosSuite without gaining network access.</string>
+    <string name="suite_detail_offline_only_note">Offline only (0 permissions)</string>
+    <string name="suite_detail_offline_only_body">This app ships exclusively as an offline build with zero permissions and no network access.</string>
+    <string name="suite_detail_pinned_cert_label">Pinned signing certificate (SHA-256)</string>
     <string name="suite_detail_edition_switch_note">Switching editions keeps your local data when both builds share the same signing key.</string>
     <string name="suite_detail_installed_version">Installed</string>
     <string name="suite_detail_latest_version">Latest</string>
@@ -191,6 +197,8 @@
     <string name="suite_settings_privacy_shield_title">Privacy shield</string>
     <string name="suite_settings_privacy_shield_body">No analytics, telemetry, or crash uploads. Connections are limited to HTTPS requests against allowed release hosts.</string>
     <string name="suite_settings_pinned_cert">Pinned certificate SHA-256</string>
+    <string name="suite_settings_pinned_cert_pharos">Pharos apps signing key</string>
+    <string name="suite_settings_pinned_cert_arca">Arca signing key</string>
     <string name="suite_settings_pinned_cert_hint">Every APK signature must match this fingerprint before Android receives it.</string>
     <string name="suite_settings_allowed_hosts">Allowed hosts</string>
     <string name="suite_settings_allowed_hosts_hint">Redirects to any other domain are blocked automatically.</string>

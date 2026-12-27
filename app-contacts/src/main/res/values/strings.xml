@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosContacts</string>
+    <string name="launcher_name">PContacts</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_offline_short">Offline</string>
     <string name="edition_standard">Standard edition</string>

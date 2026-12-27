@@ -410,8 +410,18 @@ fun RemoteTransferSheet(
                     }
                 }
 
-                if (selectedProfile?.protocol == RemoteProtocol.FTP) {
-                    PlaintextFtpWarningBanner(isRu = isRu)
+                val activeProfile = selectedProfile
+                if (activeProfile != null) {
+                    TransportSecurityBadge(
+                        protocol = activeProfile.protocol,
+                        requireSmbEncryption = activeProfile.requireSmbEncryption,
+                        isRu = isRu
+                    )
+                    if (activeProfile.protocol == RemoteProtocol.FTP) {
+                        PlaintextFtpWarningBanner(isRu = isRu)
+                    } else if (activeProfile.protocol == RemoteProtocol.SMB && !activeProfile.requireSmbEncryption) {
+                        SmbSigningOnlyNoticeBanner(isRu = isRu)
+                    }
                 }
 
                 OutlinedTextField(

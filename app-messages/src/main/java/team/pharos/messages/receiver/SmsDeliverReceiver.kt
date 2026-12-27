@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import android.provider.Telephony
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
@@ -47,10 +48,21 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val pendingResult = runCatching { goAsync() }.getOrNull()
 
         if (pendingResult == null) {
-            try {
-                handleIncomingMessages(appContext, aggregated)
-            } catch (_: RuntimeException) {
-                // Never crash incoming SMS broadcast.
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                // Never run blocking DB queries on the main thread when goAsync() is unavailable.
+                executor.execute {
+                    try {
+                        handleIncomingMessages(appContext, aggregated)
+                    } catch (_: RuntimeException) {
+                        // Never crash incoming SMS broadcast.
+                    }
+                }
+            } else {
+                try {
+                    handleIncomingMessages(appContext, aggregated)
+                } catch (_: RuntimeException) {
+                    // Never crash incoming SMS broadcast.
+                }
             }
             return
         }
@@ -67,13 +79,14 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     }
 
     private fun aggregateMessagesBySender(
-        rawMessages: Array<android.telephony.SmsMessage>,
+        rawMessages: Array<out android.telephony.SmsMessage?>,
         subscriptionId: Int
     ): List<IncomingSmsPayload> {
         val now = System.currentTimeMillis()
         val grouped = LinkedHashMap<String, MessageAccumulator>()
 
-        for (sms in rawMessages) {
+        for (rawSms in rawMessages) {
+            val sms = rawSms ?: continue
             val sender = (sms.displayOriginatingAddress?.takeIf { it.isNotBlank() }
                 ?: sms.originatingAddress)
                 ?.trim()
@@ -83,8 +96,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 ?: ""
             if (sender.isEmpty() || bodyPart.isEmpty()) continue
 
+            val canonicalKey = SmsRepository.canonicalAddressKey(sender).ifEmpty { sender }
             val timestamp = sms.timestampMillis.takeIf { it > 0L } ?: now
-            val accumulator = grouped.getOrPut(sender) { MessageAccumulator(timestamp) }
+            val accumulator = grouped.getOrPut(canonicalKey) { MessageAccumulator(sender, timestamp) }
             if (accumulator.body.length < SmsNotificationHelper.MAX_MESSAGE_BODY_LENGTH) {
                 val remaining = SmsNotificationHelper.MAX_MESSAGE_BODY_LENGTH - accumulator.body.length
                 accumulator.body.append(bodyPart.take(remaining))
@@ -94,13 +108,13 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             }
         }
 
-        return grouped.entries.mapNotNull { (sender, acc) ->
+        return grouped.values.mapNotNull { acc ->
             val combinedBody = acc.body.toString().trim()
-            if (sender.isBlank() || combinedBody.isEmpty()) {
+            if (acc.displaySender.isBlank() || combinedBody.isEmpty()) {
                 null
             } else {
                 IncomingSmsPayload(
-                    sender = sender.take(SmsNotificationHelper.MAX_RECIPIENT_LENGTH),
+                    sender = acc.displaySender.take(SmsNotificationHelper.MAX_RECIPIENT_LENGTH),
                     body = combinedBody,
                     timestampMillis = acc.timestampMillis,
                     subscriptionId = subscriptionId
@@ -263,6 +277,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     )
 
     private class MessageAccumulator(
+        val displaySender: String,
         var timestampMillis: Long,
         val body: StringBuilder = StringBuilder()
     )

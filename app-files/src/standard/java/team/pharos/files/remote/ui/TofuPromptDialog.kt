@@ -19,6 +19,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GppBad
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -52,13 +54,18 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.files.remote.HostKeyVerificationResult
 import team.pharos.files.remote.RemoteProtocol
+import team.pharos.sync.network.redactSensitiveUrlAndText
 
 private val HairlineWidth = 0.5.dp
 private val BannerBorderWidth = 1.dp
 private val IconSize = 24.dp
 private val SmallIconSize = 18.dp
+private val BadgeIconSize = 13.dp
 private const val TINT_ALPHA = 0.12f
 private const val BORDER_ALPHA = 0.45f
+private const val MAX_UI_ERROR_LENGTH = 200
+private val STACK_TRACE_FRAME_REGEX = Regex("^at\\s+[\\w.$]+\\(")
+private val RAW_EXCEPTION_PREFIX_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[A-Za-z0-9_]+)+(Exception|Error)\\b")
 
 @Composable
 internal fun isRussianLocale(): Boolean {
@@ -85,17 +92,103 @@ internal fun protocolShortBadge(protocol: RemoteProtocol): String = when (protoc
     RemoteProtocol.SMB -> "SMB"
 }
 
+internal data class TransportSecurityInfo(
+    val label: String,
+    val isEncrypted: Boolean
+)
+
+internal fun transportSecurityInfo(
+    protocol: RemoteProtocol,
+    requireSmbEncryption: Boolean,
+    isRu: Boolean
+): TransportSecurityInfo = when (protocol) {
+    RemoteProtocol.SFTP -> TransportSecurityInfo(label = "SFTP · SSH", isEncrypted = true)
+    RemoteProtocol.FTPS_EXPLICIT -> TransportSecurityInfo(label = "FTPS · TLS", isEncrypted = true)
+    RemoteProtocol.FTPS_IMPLICIT -> TransportSecurityInfo(label = "FTPS · TLS", isEncrypted = true)
+    RemoteProtocol.WEBDAV -> TransportSecurityInfo(label = "HTTPS · WebDAV", isEncrypted = true)
+    RemoteProtocol.SMB -> if (requireSmbEncryption) {
+        TransportSecurityInfo(label = "SMB3", isEncrypted = true)
+    } else {
+        TransportSecurityInfo(
+            label = if (isRu) "SMB · без шифр." else "SMB · signed only",
+            isEncrypted = false
+        )
+    }
+    RemoteProtocol.FTP -> TransportSecurityInfo(
+        label = if (isRu) "FTP · без шифр." else "FTP · unencrypted",
+        isEncrypted = false
+    )
+}
+
+@Composable
+internal fun TransportSecurityBadge(
+    protocol: RemoteProtocol,
+    requireSmbEncryption: Boolean,
+    isRu: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val info = remember(protocol, requireSmbEncryption, isRu) {
+        transportSecurityInfo(protocol, requireSmbEncryption, isRu)
+    }
+    val tint = if (info.isEncrypted) PharosTheme.colors.success else PharosTheme.colors.warning
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        color = tint.copy(alpha = TINT_ALPHA),
+        border = BorderStroke(HairlineWidth, tint.copy(alpha = BORDER_ALPHA))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Icon(
+                imageVector = if (info.isEncrypted) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(BadgeIconSize)
+            )
+            Text(
+                text = info.label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = tint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Strips multiline stack traces, raw Java exception dumps, and sensitive URL/header tokens
+ * before any exception-derived text is rendered in the UI.
+ */
+internal fun sanitizeUiErrorText(raw: String?, fallback: String): String {
+    val firstLine = raw
+        ?.lineSequence()
+        ?.map { it.trim() }
+        ?.firstOrNull { it.isNotEmpty() }
+        ?: return fallback
+    if (STACK_TRACE_FRAME_REGEX.containsMatchIn(firstLine) ||
+        RAW_EXCEPTION_PREFIX_REGEX.containsMatchIn(firstLine)
+    ) {
+        return fallback
+    }
+    val redacted = redactSensitiveUrlAndText(firstLine).trim()
+    return if (redacted.isEmpty()) fallback else redacted.take(MAX_UI_ERROR_LENGTH)
+}
+
 @Composable
 internal fun PlaintextFtpWarningBanner(
     isRu: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val danger = PharosTheme.colors.danger
+    val warning = PharosTheme.colors.warning
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.control),
-        color = danger.copy(alpha = TINT_ALPHA),
-        border = BorderStroke(BannerBorderWidth, danger.copy(alpha = BORDER_ALPHA))
+        color = warning.copy(alpha = TINT_ALPHA),
+        border = BorderStroke(BannerBorderWidth, warning.copy(alpha = BORDER_ALPHA))
     ) {
         Row(
             modifier = Modifier
@@ -106,7 +199,7 @@ internal fun PlaintextFtpWarningBanner(
             Icon(
                 imageVector = Icons.Rounded.Warning,
                 contentDescription = null,
-                tint = danger,
+                tint = warning,
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .size(SmallIconSize)
@@ -123,18 +216,59 @@ internal fun PlaintextFtpWarningBanner(
                         "Unencrypted FTP connection"
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = danger
+                    color = warning
                 )
                 Text(
                     text = if (isRu) {
-                        "Логин, пароль и содержимое файлов передаются открытым текстом. Используйте SFTP или FTPS, если сервер их поддерживает."
+                        "Логин, пароль и файлы передаются без шифрования. Используйте SFTP или FTPS, если сервер их поддерживает."
                     } else {
-                        "Your username, password, and file contents travel in plaintext. Prefer SFTP or FTPS when available."
+                        "Credentials and files travel unencrypted unless you use FTPS or SFTP."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun SmbSigningOnlyNoticeBanner(
+    isRu: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val warning = PharosTheme.colors.warning
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PharosCornerRadius.control),
+        color = warning.copy(alpha = TINT_ALPHA),
+        border = BorderStroke(HairlineWidth, warning.copy(alpha = BORDER_ALPHA))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.sm),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.LockOpen,
+                contentDescription = null,
+                tint = warning,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(SmallIconSize)
+            )
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Text(
+                text = if (isRu) {
+                    "Шифрование SMB3 выключено: пакеты подписываются, но содержимое файлов передаётся без шифрования."
+                } else {
+                    "SMB3 encryption is off: packets are signed, but file contents travel unencrypted."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

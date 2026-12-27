@@ -450,7 +450,7 @@ class MessagesBackupSecurityTest {
             assertTrue(passphraseBuffer.all { it == '\u0000' })
         }
 
-        // 2. upload() throws IOException -> UNKNOWN failure, HLC and localEntities preserved.
+        // 2. upload() throws IOException -> NETWORK_ERROR failure, HLC and localEntities preserved.
         run {
             val hlcStore = FakeHlcStore(mapOf(MessagesSyncController.APP_ID to persistedHlc))
             val storage = FakeRemoteStorage(uploadError = IOException("network dropped"))
@@ -464,7 +464,7 @@ class MessagesBackupSecurityTest {
             )
 
             assertTrue(result is SyncResult.Failure)
-            assertEquals(SyncFailureReason.UNKNOWN, (result as SyncResult.Failure).reason)
+            assertEquals(SyncFailureReason.NETWORK_ERROR, (result as SyncResult.Failure).reason)
             assertSame(localEntities, returned)
             assertEquals(0, hlcStore.saveCalls)
             assertEquals(persistedHlc, hlcStore.values[MessagesSyncController.APP_ID])

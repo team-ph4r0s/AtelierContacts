@@ -257,7 +257,11 @@ object CalendarReminderScheduler {
             reminderMinutes = reminderMinutes,
             nowMillis = now,
             afterStartEpochMillis = firedStartEpochMillis
-        ) ?: return
+        )
+        if (nextStartMillis == null) {
+            cancelAlarmByOffset(appContext, entity.id, RC_ALARM_OFFSET)
+            return
+        }
 
         scheduleReminderWithPrivacy(
             context = appContext,
@@ -269,6 +273,9 @@ object CalendarReminderScheduler {
             isPrivate = isPrivate
         )
     }
+
+    internal fun shouldUseRecurringReschedule(rrule: String?, rdates: String): Boolean =
+        !rrule.isNullOrBlank() || rdates.isNotBlank()
 
     internal fun removePersistedSnooze(context: Context, eventId: Long) {
         if (eventId <= 0L) return
@@ -442,7 +449,7 @@ object CalendarReminderScheduler {
     private fun writePersistedSnoozesLocked(context: Context, entries: List<PersistedSnooze>) {
         val prefs = context.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
         if (entries.isEmpty()) {
-            prefs.edit().remove(KEY_PERSISTED_SNOOZES).apply()
+            prefs.edit().remove(KEY_PERSISTED_SNOOZES).commit()
             return
         }
         val array = JSONArray()
@@ -456,7 +463,7 @@ object CalendarReminderScheduler {
                 .put("isPrivate", entry.isPrivate)
             array.put(obj)
         }
-        prefs.edit().putString(KEY_PERSISTED_SNOOZES, array.toString()).apply()
+        prefs.edit().putString(KEY_PERSISTED_SNOOZES, array.toString()).commit()
     }
 
     private fun cancelAlarmByOffset(appContext: Context, eventId: Long, offset: Int) {
@@ -565,25 +572,46 @@ class CalendarReminderReceiver : BroadcastReceiver() {
 
         when (action) {
             CalendarReminderScheduler.ACTION_SHOW_REMINDER -> {
-                showReminderNotification(
-                    context = context,
-                    eventId = eventId,
-                    rawTitle = title,
-                    location = location,
-                    startEpochMillis = startEpochMillis,
-                    isPrivate = isPrivate
-                )
                 val appContext = context.applicationContext
                 val pendingResult = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
+                        var effectiveTitle = title
+                        var effectiveLocation = location
+                        var effectiveStart = startEpochMillis
+                        var effectivePrivate = isPrivate
+                        var shouldDisplay = true
+                        try {
+                            val dao = PharosCalendarDatabase.getInstance(appContext).calendarDao()
+                            val entity = dao.getEventById(eventId)
+                            if (entity == null || entity.isCompleted) {
+                                shouldDisplay = false
+                            } else {
+                                effectiveTitle = entity.title
+                                effectiveLocation = entity.location
+                                effectiveStart = if (isSnooze) startEpochMillis else entity.startEpochMillis
+                                effectivePrivate = dao.getCalendarById(entity.calendarId)?.isPrivate ?: isPrivate
+                            }
+                        } catch (_: Exception) {
+                            // Fall back to alarm intent extras on transient DB failure.
+                        }
                         if (isSnooze) {
                             CalendarReminderScheduler.removePersistedSnooze(appContext, eventId)
+                        }
+                        if (shouldDisplay) {
+                            showReminderNotification(
+                                context = appContext,
+                                eventId = eventId,
+                                rawTitle = effectiveTitle,
+                                location = effectiveLocation,
+                                startEpochMillis = effectiveStart,
+                                isPrivate = effectivePrivate
+                            )
                         }
                         CalendarReminderScheduler.rescheduleNextRecurringOccurrence(
                             context = appContext,
                             eventId = eventId,
-                            firedStartEpochMillis = if (isSnooze) null else startEpochMillis
+                            firedStartEpochMillis = if (isSnooze) null else effectiveStart
                         )
                     } finally {
                         pendingResult?.finish()

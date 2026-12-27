@@ -349,11 +349,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(activeTimers = listOf(newTimer) + state.activeTimers)
             }
-            AlarmScheduler.scheduleTimerAlert(
+            AlarmScheduler.scheduleTimerAlertAtElapsed(
                 context = appContext,
                 timerId = id,
                 label = newTimer.label,
-                triggerAtMillis = nowEpoch + totalMillis
+                triggerAtElapsedMillis = newTimer.endElapsedRealtimeMillis
             )
             persistTimerSnapshot(id, nowElapsed, nowEpoch)
             ensureTimerTicker()
@@ -398,11 +398,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     current + (target.id to target.remainingMillis)
                 }
                 if (target.isRunning) {
-                    AlarmScheduler.scheduleTimerAlert(
+                    AlarmScheduler.scheduleTimerAlertAtElapsed(
                         context = appContext,
                         timerId = target.id,
                         label = target.label,
-                        triggerAtMillis = nowEpoch + target.remainingMillis
+                        triggerAtElapsedMillis = target.endElapsedRealtimeMillis
                     )
                 } else {
                     AlarmScheduler.cancelTimerAlert(appContext, target.id)
@@ -449,11 +449,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                     current + (target.id to target.remainingMillis)
                 }
                 if (target.isRunning) {
-                    AlarmScheduler.scheduleTimerAlert(
+                    AlarmScheduler.scheduleTimerAlertAtElapsed(
                         context = appContext,
                         timerId = target.id,
                         label = target.label,
-                        triggerAtMillis = nowEpoch + target.remainingMillis
+                        triggerAtElapsedMillis = target.endElapsedRealtimeMillis
                     )
                 }
                 persistTimerSnapshot(target.id, nowElapsed, nowEpoch)
@@ -1119,11 +1119,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
                 _activeTimerRemainingMillis.update { current -> restoredRemaining + current }
             }
             for (timer in mergedToSchedule) {
-                AlarmScheduler.scheduleTimerAlert(
+                AlarmScheduler.scheduleTimerAlertAtElapsed(
                     context = appContext,
                     timerId = timer.id,
                     label = timer.label,
-                    triggerAtMillis = nowEpoch + timer.remainingMillis
+                    triggerAtElapsedMillis = timer.endElapsedRealtimeMillis
                 )
             }
             ensureTimerTicker()

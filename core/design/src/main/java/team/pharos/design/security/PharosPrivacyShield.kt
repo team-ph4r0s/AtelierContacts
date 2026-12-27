@@ -46,11 +46,17 @@ class WindowFlagRefCounter<T>(
 object PharosPrivacyShieldController {
     private val lock = Any()
     private val refCounter = WindowFlagRefCounter<Window>(WeakHashMap())
+    private val preExistingSecure = WeakHashMap<Window, Boolean>()
 
     fun acquire(window: Window) {
         synchronized(lock) {
             if (refCounter.acquire(window)) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val alreadySecure =
+                    ((window.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                preExistingSecure[window] = alreadySecure
+                if (!alreadySecure) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
     }
@@ -58,7 +64,10 @@ object PharosPrivacyShieldController {
     fun release(window: Window) {
         synchronized(lock) {
             if (refCounter.release(window)) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val wasExternallySecure = preExistingSecure.remove(window) == true
+                if (!wasExternallySecure) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
     }
@@ -75,7 +84,9 @@ fun PharosPrivacyShield(enabled: Boolean = true) {
     if (view.isInEditMode) return
 
     DisposableEffect(view) {
-        val window = (view.parent as? DialogWindowProvider)?.window
+        val window = generateSequence(view.parent) { it.parent }
+            .firstNotNullOfOrNull { it as? DialogWindowProvider }
+            ?.window
             ?: findActivityWindow(view.context)
         if (window != null) {
             PharosPrivacyShieldController.acquire(window)

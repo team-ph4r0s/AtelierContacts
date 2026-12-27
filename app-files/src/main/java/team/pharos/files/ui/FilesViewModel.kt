@@ -19,11 +19,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
 import team.pharos.common.runCatchingCancellable
+import team.pharos.crypto.VaultCipherSuite
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.ChecksumResult
@@ -36,6 +39,8 @@ import team.pharos.files.core.VaultInspectionResult
 import team.pharos.files.data.FilesRepository
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
 import team.pharos.files.data.sortEntries
+import team.pharos.interop.ArcaInstallStatus
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.sync.db.NetworkAuditLogEntity
 import team.pharos.sync.db.SyncDatabase
 import team.pharos.sync.network.NetworkAuditEntry
@@ -58,23 +63,28 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val keyedActionGuard = KeyedActionGuard<String>()
     private val activeBusyCount = AtomicInteger(0)
 
-    private val initialRoot = repository.workspaceRootPath
     private val initialSortBy = readSortBy()
     private val initialSortDir = readSortDir()
     private val initialGridView = prefs.getBoolean(KEY_USE_GRID_VIEW, false)
     private val initialShowHidden = prefs.getBoolean(KEY_SHOW_HIDDEN_FILES, false)
-    private val initialTab = buildTab(initialRoot)
+    private val initialOpenFilesOnlyInArca = repository.isOpenFilesOnlyInArca()
+    private val initialTab = FileTab(
+        id = UUID.randomUUID().toString(),
+        title = msg("Файлы", "Files"),
+        directoryPath = ""
+    )
 
     private val _uiState = MutableStateFlow(
         FilesUiState(
             tabs = listOf(initialTab),
             activeTabIndex = 0,
-            workspaceRootPath = initialRoot,
-            currentDirectoryPath = initialRoot,
+            workspaceRootPath = "",
+            currentDirectoryPath = "",
             sortBy = initialSortBy,
             sortDir = initialSortDir,
             useGridView = initialGridView,
-            showHiddenFiles = initialShowHidden
+            showHiddenFiles = initialShowHidden,
+            openFilesOnlyInArca = initialOpenFilesOnlyInArca
         )
     )
     val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
@@ -85,6 +95,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var navigateJob: Job? = null
     private var sortJob: Job? = null
     private var auditJob: Job? = null
+    private var arcaStatusJob: Job? = null
 
     private val isRu: Boolean
         get() = Locale.getDefault().language == "ru"
@@ -92,6 +103,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshCurrent()
         observeAuditLog()
+        refreshArcaStatus()
     }
 
     fun setActiveTab(tab: PharosFilesTab) {
@@ -109,7 +121,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         navigateJob = viewModelScope.launch {
             val safePath = runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    repository.resolveContained(targetPath).canonicalPath
+                    val initializedRoot = repository.ensureWorkspaceInitialized().canonicalPath
+                    val resolvedTarget = targetPath.ifBlank { initializedRoot }
+                    repository.resolveContained(resolvedTarget).canonicalPath
                 }
             }.getOrDefault(rootPath)
             val newTab = buildTab(safePath)
@@ -224,24 +238,27 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCurrent() {
         val snapshot = _uiState.value
-        val dirPath = snapshot.currentDirectoryPath.ifBlank { snapshot.workspaceRootPath }
+        val requestedDirPath = snapshot.currentDirectoryPath.ifBlank { snapshot.workspaceRootPath }
         refreshJob?.cancel()
         vaultRefreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             runCatchingCancellable {
-                val (rawEntries, vaults, roots) = withContext(Dispatchers.IO) {
+                val (rootPath, dirPath, rawEntries, vaults, roots) = withContext(Dispatchers.IO) {
+                    val initializedRoot = repository.ensureWorkspaceInitialized().canonicalPath
+                    val targetDir = requestedDirPath.ifBlank { initializedRoot }
                     val entries = repository.listDirectory(
-                        dirPath = dirPath,
+                        dirPath = targetDir,
                         showHidden = snapshot.showHiddenFiles,
                         sortBy = snapshot.sortBy,
                         sortDir = snapshot.sortDir
                     )
                     val vaultEntries = repository.listVaultFiles(showHidden = snapshot.showHiddenFiles)
                     val safRoots = repository.getSafRoots()
-                    Triple(entries, vaultEntries, safRoots)
+                    RefreshIoResult(initializedRoot, targetDir, entries, vaultEntries, safRoots)
                 }
                 withContext(Dispatchers.Default) {
                     DirectoryRefreshSnapshot(
+                        rootPath = rootPath,
                         dirPath = dirPath,
                         entries = rawEntries,
                         vaults = vaults,
@@ -251,18 +268,38 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onSuccess { refreshed ->
                 _uiState.update { state ->
-                    val sameDir = state.currentDirectoryPath.ifBlank { state.workspaceRootPath } == refreshed.dirPath
+                    val effectiveRoot = state.workspaceRootPath.ifBlank { refreshed.rootPath }
+                    val effectiveCurrent = state.currentDirectoryPath.ifBlank { refreshed.dirPath }
+                    val hydratedTabs = if (state.tabs.any { it.directoryPath.isBlank() }) {
+                        state.tabs.map { tab ->
+                            if (tab.directoryPath.isBlank()) tab.copy(directoryPath = refreshed.rootPath) else tab
+                        }
+                    } else {
+                        state.tabs
+                    }
+                    val sameDir = effectiveCurrent == refreshed.dirPath
                     val sameSort = state.sortBy == snapshot.sortBy && state.sortDir == snapshot.sortDir
                     val sameHidden = state.showHiddenFiles == snapshot.showHiddenFiles
                     if (!sameDir || !sameHidden) {
-                        state.copy(safRoots = refreshed.roots)
+                        state.copy(
+                            workspaceRootPath = effectiveRoot,
+                            currentDirectoryPath = effectiveCurrent,
+                            tabs = hydratedTabs,
+                            safRoots = refreshed.roots
+                        )
                     } else if (!sameSort) {
                         state.copy(
+                            workspaceRootPath = effectiveRoot,
+                            currentDirectoryPath = effectiveCurrent,
+                            tabs = hydratedTabs,
                             vaultFiles = refreshed.vaults,
                             safRoots = refreshed.roots
                         )
                     } else {
                         state.copy(
+                            workspaceRootPath = effectiveRoot,
+                            currentDirectoryPath = effectiveCurrent,
+                            tabs = hydratedTabs,
                             currentEntries = refreshed.entries,
                             vaultFiles = refreshed.vaults,
                             selectedPaths = if (state.selectedPaths.isEmpty()) {
@@ -345,6 +382,35 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val query = _uiState.value.searchQuery
         if (query.isNotBlank()) {
             onSearchQueryChange(query)
+        }
+    }
+
+    fun setOpenFilesOnlyInArca(enabled: Boolean) {
+        repository.setOpenFilesOnlyInArca(enabled)
+        _uiState.update { state ->
+            if (state.openFilesOnlyInArca == enabled) {
+                state
+            } else {
+                state.copy(openFilesOnlyInArca = enabled)
+            }
+        }
+    }
+
+    fun refreshArcaStatus() {
+        arcaStatusJob?.cancel()
+        arcaStatusJob = viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    ArcaSafeOpener.inspectArca(appContext)
+                }.getOrDefault(ArcaInstallStatus.NotInstalled)
+            }
+            _uiState.update { state ->
+                if (state.arcaStatus == status) {
+                    state
+                } else {
+                    state.copy(arcaStatus = status)
+                }
+            }
         }
     }
 
@@ -487,12 +553,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         paths: List<String>,
         archiveName: String,
         format: ArchiveFormat,
-        passphrase: CharArray? = null
+        passphrase: CharArray? = null,
+        cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM
     ) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
         val dirPath = _uiState.value.currentDirectoryPath
-        val actionKey = "archive_create:$dirPath:${archiveName.trim()}:${format.name}"
+        val actionKey = "archive_create:$dirPath:${archiveName.trim()}:${format.name}:${cipherSuite.name}"
         viewModelScope.launch {
             try {
                 val result = runGuardedBusy(actionKey, exclusive = true) {
@@ -501,7 +568,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         targetDirPath = dirPath,
                         archiveName = archiveName,
                         format = format,
-                        passphrase = secretCopy
+                        passphrase = secretCopy,
+                        cipherSuite = cipherSuite
                     )
                 } ?: return@launch
                 result.onSuccess { created ->
@@ -600,16 +668,19 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun computeFileChecksums(entry: FileEntry): Result<ChecksumResult> =
         runGuardedBusy("checksum:${entry.path}") {
-            repository.computeChecksums(entry.path)
+            val ctx = coroutineContext
+            repository.computeChecksums(entry.path) { !ctx.isActive }
         } ?: Result.failure(
             IllegalStateException(msg("Операция уже выполняется", "Operation already in progress"))
         )
 
-    fun getShareableUri(entry: FileEntry): Uri? = runCatchingCancellable {
-        repository.getShareableUri(entry.path)
-    }.onFailure { error ->
-        showMessage(userErrorMessage(error, msg("Не удалось подготовить файл", "Could not share file")))
-    }.getOrNull()
+    suspend fun getShareableUri(entry: FileEntry): Uri? = withContext(Dispatchers.IO) {
+        runCatchingCancellable {
+            repository.getShareableUri(entry.path)
+        }.onFailure { error ->
+            showMessage(userErrorMessage(error, msg("Не удалось подготовить файл", "Could not share file")))
+        }.getOrNull()
+    }
 
     fun addSafTree(uri: Uri) {
         viewModelScope.launch {
@@ -832,7 +903,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private fun tabTitleFor(directoryPath: String): String {
-        return if (directoryPath == repository.workspaceRootPath) {
+        val rootPath = _uiState.value.workspaceRootPath
+        return if (directoryPath.isBlank() || directoryPath == rootPath) {
             msg("Файлы", "Files")
         } else {
             File(directoryPath).name.ifBlank { msg("Файлы", "Files") }
@@ -846,7 +918,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private fun msg(ru: String, en: String): String = if (isRu) ru else en
 }
 
+private data class RefreshIoResult(
+    val rootPath: String,
+    val dirPath: String,
+    val entries: List<FileEntry>,
+    val vaults: List<FileEntry>,
+    val roots: List<SafRootBookmark>
+)
+
 private data class DirectoryRefreshSnapshot(
+    val rootPath: String,
     val dirPath: String,
     val entries: List<FileEntry>,
     val vaults: List<FileEntry>,

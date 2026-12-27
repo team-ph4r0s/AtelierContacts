@@ -22,6 +22,8 @@ import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncItemEntity
 import team.pharos.sync.db.SyncProviderConfigEntity
+import team.pharos.sync.engine.RemoteConflictException
+import team.pharos.sync.engine.RemoteDownload
 import team.pharos.sync.engine.SyncEngine
 import team.pharos.sync.engine.SyncRemoteStorage
 import team.pharos.sync.hlc.HlcStore
@@ -33,10 +35,14 @@ import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.model.SyncSnapshot
+import team.pharos.sync.network.HostNotAllowedException
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.network.NetworkAuditLogger
 import team.pharos.sync.network.PersistentNetworkAudit
+import team.pharos.sync.network.SyncConsentRequiredException
 import team.pharos.sync.network.sanitizeUrlPath
+import team.pharos.sync.providers.GoogleDriveUnauthorizedException
+import team.pharos.sync.providers.YandexDiskAuthException
 import team.pharos.sync.update.GitHubReleaseParser
 import team.pharos.sync.update.GitHubReleaseUpdateChecker
 import team.pharos.sync.update.ReleaseParseResult
@@ -225,7 +231,7 @@ class SyncEngineSecurityAuditTest {
             Triple(
                 "download IOException",
                 FakeRemoteStorage(downloadError = IOException(secretErrorDetail)),
-                SyncFailureReason.UNKNOWN
+                SyncFailureReason.NETWORK_ERROR
             ),
             Triple(
                 "garbage remote blob",
@@ -305,7 +311,7 @@ class SyncEngineSecurityAuditTest {
             Triple(
                 "upload throws IOException",
                 FakeRemoteStorage(blob = validRemote, uploadError = IOException(secretErrorDetail)),
-                SyncFailureReason.UNKNOWN
+                SyncFailureReason.NETWORK_ERROR
             )
         )
 
@@ -754,5 +760,146 @@ class SyncEngineSecurityAuditTest {
         }
         assertFalse("sanitizedPath leaked email domain", persisted.sanitizedPath.contains("example.org"))
         assertFalse("errorNote leaked email domain", (persisted.errorNote ?: "").contains("example.org"))
+    }
+
+    @Test
+    fun syncEngineMapsAuthConsentAndHostExceptionsAccurately() = runTest {
+        val appId = "pharos-contacts"
+        val engine = SyncEngine(
+            appId = appId,
+            deviceId = "device-a",
+            clock = HybridLogicalClock("device-a", nowMillis = { 1_700_000_000_000L })
+        )
+
+        val (gDriveRes, _) = engine.synchronize(
+            localEntities = emptyList(),
+            remoteStorage = FakeRemoteStorage(downloadError = GoogleDriveUnauthorizedException()),
+            passphraseProvider = { "pw".toCharArray() }
+        )
+        val gDriveFail = gDriveRes as SyncResult.Failure
+        assertEquals(SyncFailureReason.REAUTH_REQUIRED, gDriveFail.reason)
+        assertTrue(gDriveFail.requiresReauth)
+        assertFalse(gDriveFail.retryable)
+
+        val (yandexRes, _) = engine.synchronize(
+            localEntities = emptyList(),
+            remoteStorage = FakeRemoteStorage(downloadError = YandexDiskAuthException(401, "expired")),
+            passphraseProvider = { "pw".toCharArray() }
+        )
+        val yandexFail = yandexRes as SyncResult.Failure
+        assertEquals(SyncFailureReason.REAUTH_REQUIRED, yandexFail.reason)
+        assertTrue(yandexFail.requiresReauth)
+        assertFalse(yandexFail.retryable)
+
+        val (consentRes, _) = engine.synchronize(
+            localEntities = emptyList(),
+            remoteStorage = FakeRemoteStorage(downloadError = SyncConsentRequiredException("disabled")),
+            passphraseProvider = { "pw".toCharArray() }
+        )
+        assertFalse((consentRes as SyncResult.Failure).retryable)
+
+        val (hostRes, _) = engine.synchronize(
+            localEntities = emptyList(),
+            remoteStorage = FakeRemoteStorage(downloadError = HostNotAllowedException("blocked")),
+            passphraseProvider = { "pw".toCharArray() }
+        )
+        assertFalse((hostRes as SyncResult.Failure).retryable)
+    }
+
+    @Test
+    fun syncEngineRetriesOnceOnRemoteConflictException() = runTest {
+        val appId = "pharos-contacts"
+        val passphrase = "correct horse battery staple"
+        val baseMillis = 1_700_000_000_000L
+        val remoteV1 = buildEncryptedSnapshot(
+            appId = appId,
+            deviceId = "device-b",
+            hlcTimestamp = hlc(baseMillis + 1000, 1, "device-b"),
+            entities = listOf(
+                entity(
+                    id = "remote-1",
+                    fields = mapOf("name" to SyncFieldValue("R1", hlc(baseMillis + 1000, 1, "device-b"))),
+                    updatedHlc = hlc(baseMillis + 1000, 1, "device-b")
+                )
+            ),
+            passphrase = passphrase
+        )
+        val remoteV2 = buildEncryptedSnapshot(
+            appId = appId,
+            deviceId = "device-c",
+            hlcTimestamp = hlc(baseMillis + 2000, 1, "device-c"),
+            entities = listOf(
+                entity(
+                    id = "remote-2",
+                    fields = mapOf("name" to SyncFieldValue("R2", hlc(baseMillis + 2000, 1, "device-c"))),
+                    updatedHlc = hlc(baseMillis + 2000, 1, "device-c")
+                )
+            ),
+            passphrase = passphrase
+        )
+
+        val seenEtags = mutableListOf<String?>()
+        val storage = object : SyncRemoteStorage {
+            private var downloads = 0
+            override suspend fun downloadLatest(remoteKey: String): ByteArray? =
+                downloadLatestVersioned(remoteKey)?.bytes
+
+            override suspend fun downloadLatestVersioned(remoteKey: String): RemoteDownload {
+                downloads++
+                return if (downloads == 1) {
+                    RemoteDownload(remoteV1.copyOf(), versionTag = "\"etag-v1\"")
+                } else {
+                    RemoteDownload(remoteV2.copyOf(), versionTag = "\"etag-v2\"")
+                }
+            }
+
+            override suspend fun upload(remoteKey: String, encryptedBytes: ByteArray): Boolean = true
+
+            override suspend fun uploadIfMatch(
+                remoteKey: String,
+                encryptedBytes: ByteArray,
+                expectedVersionTag: String?
+            ): Boolean {
+                seenEtags.add(expectedVersionTag)
+                if (seenEtags.size == 1) {
+                    throw RemoteConflictException("412")
+                }
+                return true
+            }
+        }
+
+        val engine = SyncEngine(
+            appId = appId,
+            deviceId = "device-a",
+            clock = HybridLogicalClock("device-a", nowMillis = { baseMillis })
+        )
+        val (result, merged) = engine.synchronize(
+            localEntities = listOf(
+                entity(
+                    id = "local-1",
+                    fields = mapOf("name" to SyncFieldValue("L1", hlc(baseMillis, 1, "device-a"))),
+                    updatedHlc = hlc(baseMillis, 1, "device-a")
+                )
+            ),
+            remoteStorage = storage,
+            passphraseProvider = { passphrase.toCharArray() }
+        )
+
+        assertTrue(result is SyncResult.Success)
+        assertEquals(listOf("\"etag-v1\"", "\"etag-v2\""), seenEtags)
+        assertTrue(merged.any { it.entityId == "remote-2" })
+        assertTrue(merged.any { it.entityId == "local-1" })
+    }
+
+    @Test
+    fun gitHubReleaseParserRejectsExplicitNullDraftAndPrerelease() {
+        val nullDraft = """
+            {"tag_name":"v2.1.0","html_url":"https://github.com/team-ph4r0s/PharosContacts/releases/tag/v2.1.0","draft":null,"prerelease":false}
+        """.trimIndent()
+        val nullPre = """
+            {"tag_name":"v2.1.0","html_url":"https://github.com/team-ph4r0s/PharosContacts/releases/tag/v2.1.0","draft":false,"prerelease":null}
+        """.trimIndent()
+        assertTrue(GitHubReleaseParser.parse(nullDraft, "PharosContacts") is ReleaseParseResult.InvalidResponse)
+        assertTrue(GitHubReleaseParser.parse(nullPre, "PharosContacts") is ReleaseParseResult.InvalidResponse)
     }
 }

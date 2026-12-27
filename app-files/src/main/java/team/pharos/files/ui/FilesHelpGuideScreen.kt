@@ -41,7 +41,9 @@ fun FilesHelpGuideScreen(
 
 private fun buildEnglishFilesGuideSections(): List<PharosGuideSection> = listOf(
     workspaceAndFoldersSectionEn(),
+    arcaSafeOpeningSectionEn(),
     vaultsAndArchivesSectionEn(),
+    vaultCiphersAndKeystoreSectionEn(),
     checksumsSectionEn(),
     remoteStorageSecuritySectionEn(),
     sshKeysAndTofuSectionEn(),
@@ -50,7 +52,9 @@ private fun buildEnglishFilesGuideSections(): List<PharosGuideSection> = listOf(
 
 private fun buildRussianFilesGuideSections(): List<PharosGuideSection> = listOf(
     workspaceAndFoldersSectionRu(),
+    arcaSafeOpeningSectionRu(),
     vaultsAndArchivesSectionRu(),
+    vaultCiphersAndKeystoreSectionRu(),
     checksumsSectionRu(),
     remoteStorageSecuritySectionRu(),
     sshKeysAndTofuSectionRu(),
@@ -124,6 +128,78 @@ private fun workspaceAndFoldersSectionRu() = PharosGuideSection(
                 title = "Защита данных на устройстве",
                 body = "Отказ от полного доступа к памяти ограничивает работу приложения только вашей рабочей областью и явно выбранными папками.",
                 tone = PharosCalloutTone.INFO
+            )
+        )
+    )
+)
+
+private fun arcaSafeOpeningSectionEn() = PharosGuideSection(
+    id = "arca_safe_opening",
+    title = "Safe opening (Arca)",
+    summary = "Why unknown files open only through Arca's zero-import Wasm sandbox, how to install it via PharosSuite, and the optional toggle",
+    initiallyExpanded = true,
+    items = listOf(
+        PharosGuideItem(
+            id = "why_open_only_in_arca",
+            title = "Why opening files only via Arca protects your device",
+            body = "Documents from outside sources — PDFs, images, office files, or archives — can trigger memory or parser bugs in ordinary viewers. " +
+                "By default, PharosFiles hands documents strictly to Arca, which decodes and renders them using Safe Rust inside a zero-import WebAssembly (Wasm) sandbox with zero Android permissions and no network access. " +
+                "Before opening a file, PharosFiles also verifies Arca's signing certificate so unofficial copies cannot intercept your documents.",
+            keywords = listOf(
+                "arca", "sandbox", "wasm", "webassembly", "rust", "safe rust",
+                "permissions", "zero permissions", "signature", "viewer", "pdf", "security", "safe opening"
+            ),
+            callout = PharosGuideCallout(
+                title = "Contained by design",
+                body = "Even if a file is malformed or hostile, it stays isolated inside Arca's sandbox without access to your files, contacts, clipboard, or internet.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
+            id = "arca_install_and_toggle",
+            title = "Installing Arca and changing the mode",
+            body = "If Arca is missing or has an unverified signature, PharosFiles shows a calm prompt with a one-tap «Install Arca via PharosSuite» button (falling back to the official GitHub releases page if PharosSuite is not installed). " +
+                "You can check Arca's live status or adjust the «Open files only in Arca» switch in Settings → Safe file opening via Arca. " +
+                "If you turn the toggle off, you can still pick «Open in Arca» anytime from any file's actions menu.",
+            keywords = listOf(
+                "install", "pharossuite", "toggle", "disable", "settings", "menu",
+                "untrusted", "signature", "github", "releases", "open in arca"
+            )
+        )
+    )
+)
+
+private fun arcaSafeOpeningSectionRu() = PharosGuideSection(
+    id = "arca_safe_opening",
+    title = "Открытие через Arca",
+    summary = "Почему неизвестные файлы открываются только в песочнице Arca, как установить её через PharosSuite и как работает переключатель",
+    initiallyExpanded = true,
+    items = listOf(
+        PharosGuideItem(
+            id = "why_open_only_in_arca",
+            title = "Зачем открывать файлы только через Arca",
+            body = "Документы из внешних источников — PDF, изображения, офисные файлы и архивы — могут вызывать ошибки разбора и уязвимости в обычных просмотрщиках. " +
+                "По умолчанию PharosFiles передаёт файлы только в Arca: просмотр выполняется на Safe Rust внутри изолированной песочницы WebAssembly (Wasm) без импортов, без разрешений Android и без доступа к сети. " +
+                "Перед передачей файла PharosFiles дополнительно проверяет подпись приложения, чтобы неофициальная сборка не могла перехватить документ.",
+            keywords = listOf(
+                "arca", "песочница", "wasm", "webassembly", "rust", "safe rust",
+                "разрешения", "без разрешений", "подпись", "просмотрщик", "pdf", "безопасность"
+            ),
+            callout = PharosGuideCallout(
+                title = "Изоляция на уровне архитектуры",
+                body = "Даже повреждённый или вредоносный файл остаётся внутри песочницы Arca и не получает доступа к вашим файлам, контактам или интернету.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
+            id = "arca_install_and_toggle",
+            title = "Установка Arca и настройка режима",
+            body = "Если Arca не установлен или его подпись не совпадает с официальной, PharosFiles покажет уведомление с кнопкой «Установить Arca через PharosSuite» (если PharosSuite не установлен, откроется официальная страница релизов на GitHub). " +
+                "Проверить статус Arca и переключить режим «Открывать файлы только через Arca» можно в разделе «Настройки» → «Открытие файлов через Arca». " +
+                "Даже при выключенном переключателе пункт «Открыть в Arca» остаётся доступен в меню каждого файла.",
+            keywords = listOf(
+                "установка", "pharossuite", "переключатель", "отключить", "настройки", "меню",
+                "подпись", "неофициальная", "github", "релизы", "открыть в arca"
             )
         )
     )
@@ -210,6 +286,122 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
                 title = "Забытую парольную фразу нельзя восстановить",
                 body = "PharosFiles не хранит и не передаёт пароли от .phvault и не имеет кнопки сброса. Сохраните парольную фразу в надёжном месте.",
                 tone = PharosCalloutTone.CAUTION
+            )
+        )
+    )
+)
+
+private fun vaultCiphersAndKeystoreSectionEn() = PharosGuideSection(
+    id = "vault_ciphers_and_keystore",
+    title = "Archive ciphers & credentials",
+    summary = "Choosing AES-256-GCM, Kuznyechik, or Cascade for .phvault, v2.0.0 compatibility, and Android Keystore protection",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "vault_cipher_choices",
+            title = "Comparing .phvault encryption algorithms",
+            body = "When creating a .phvault archive, you can choose between three authenticated encryption suites. " +
+                "All three derive keys from your passphrase on-device and detect the chosen cipher automatically when you open the archive. " +
+                "Archives created with AES-256-GCM keep the PHAR02 container format for backward compatibility with v2.0.0; " +
+                "Kuznyechik and Cascade use the PHAR03 header supported in this version and newer.",
+            keywords = listOf(
+                "cipher", "algorithm", "aes", "aes-256-gcm", "kuznyechik", "gost",
+                "34.12-2015", "cascade", "hkdf", "hmac", "phar02", "phar03", "v2.0.0", "compatibility"
+            ),
+            table = PharosGuideTable(
+                headers = listOf("Algorithm", "How it works", "When to pick"),
+                rows = listOf(
+                    listOf(
+                        "AES-256-GCM",
+                        "Hardware-accelerated AEAD (PHAR02)",
+                        "Everyday default, fastest on large archives, compatible with v2.0.0"
+                    ),
+                    listOf(
+                        "Kuznyechik (GOST R 34.12-2015)",
+                        "256-bit block cipher in CTR mode + HMAC-SHA256 (EtM, PHAR03)",
+                        "When GOST standard or an alternative cipher family is preferred"
+                    ),
+                    listOf(
+                        "Cascade: AES-256-GCM + Kuznyechik",
+                        "Two independent HKDF-SHA256 keys: inner Kuznyechik + EtM, outer AES-256-GCM (PHAR03)",
+                        "Maximum defense-in-depth for high-value backups"
+                    )
+                ),
+                caption = "Existing v2.0.0 and older .phvault archives continue to open as AES-256-GCM."
+            )
+        ),
+        PharosGuideItem(
+            id = "credential_keystore_protection",
+            title = "How remote passwords & SSH keys are stored",
+            body = "Saved remote storage passwords and SSH private keys are encrypted with a non-exportable AES-256-GCM key managed by Android Keystore before being written to device-private app storage. " +
+                "System backups and automatic device transfers are disabled for app data, so credentials are not copied to cloud backups. " +
+                "Passwords, passphrases, and private keys are never written to app logs or the Network audit log.",
+            keywords = listOf(
+                "keystore", "android keystore", "password", "credentials", "ssh",
+                "private key", "backup", "logs", "security", "strongbox"
+            ),
+            callout = PharosGuideCallout(
+                title = "Not included in backups or logs",
+                body = "Because keys stay bound to this device's Keystore and Android Auto Backup is disabled, saved server credentials must be entered again if you move to a new phone.",
+                tone = PharosCalloutTone.INFO
+            )
+        )
+    )
+)
+
+private fun vaultCiphersAndKeystoreSectionRu() = PharosGuideSection(
+    id = "vault_ciphers_and_keystore",
+    title = "Шифры и ключи доступа",
+    summary = "Выбор AES-256-GCM, Кузнечика или Каскада для .phvault, совместимость с v2.0.0 и защита в Android Keystore",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "vault_cipher_choices",
+            title = "Сравнение алгоритмов шифрования .phvault",
+            body = "При создании архива .phvault можно выбрать один из трёх алгоритмов с проверкой подлинности. " +
+                "Во всех вариантах ключи выводятся из парольной фразы локально на устройстве, а нужный шифр автоматически определяется по заголовку файла при открытии. " +
+                "Архивы AES-256-GCM сохраняют формат контейнера PHAR02 для обратной совместимости с v2.0.0; " +
+                "Кузнечик и Каскад используют заголовок PHAR03, поддерживаемый этой и более новыми версиями.",
+            keywords = listOf(
+                "шифр", "алгоритм", "aes", "aes-256-gcm", "кузнечик", "гост",
+                "34.12-2015", "каскад", "hkdf", "hmac", "phar02", "phar03", "v2.0.0", "совместимость"
+            ),
+            table = PharosGuideTable(
+                headers = listOf("Алгоритм", "Как устроен", "Когда выбрать"),
+                rows = listOf(
+                    listOf(
+                        "AES-256-GCM",
+                        "Аппаратное AEAD-шифрование (PHAR02)",
+                        "Вариант по умолчанию: максимальная скорость и совместимость с v2.0.0"
+                    ),
+                    listOf(
+                        "Кузнечик (ГОСТ Р 34.12-2015)",
+                        "256-битный блочный шифр CTR + HMAC-SHA256 (EtM, PHAR03)",
+                        "Если нужен стандарт ГОСТ или альтернативное семейство шифров"
+                    ),
+                    listOf(
+                        "Каскад: AES-256-GCM + Кузнечик",
+                        "Два независимых ключа HKDF-SHA256: внутри Кузнечик + EtM, снаружи AES-256-GCM (PHAR03)",
+                        "Максимальная эшелонированная защита важных резервных копий"
+                    )
+                ),
+                caption = "Существующие архивы .phvault из v2.0.0 и более ранних версий открываются как AES-256-GCM."
+            )
+        ),
+        PharosGuideItem(
+            id = "credential_keystore_protection",
+            title = "Как защищены пароли и SSH-ключи",
+            body = "Сохранённые пароли от удалённых серверов и закрытые SSH-ключи шифруются неизвлекаемым ключом AES-256-GCM из Android Keystore перед записью в закрытое хранилище приложения. " +
+                "Системное резервное копирование и автоматический перенос данных приложения отключены, поэтому учётные данные не попадают в облачные копии. " +
+                "Пароли, парольные фразы и закрытые ключи никогда не записываются в журналы работы или журнал сети.",
+            keywords = listOf(
+                "keystore", "android keystore", "пароль", "учётные данные", "ssh",
+                "закрытый ключ", "резервная копия", "логи", "журнал", "безопасность"
+            ),
+            callout = PharosGuideCallout(
+                title = "Без попадания в бэкапы и логи",
+                body = "Ключи привязаны к Android Keystore конкретного устройства, а автокопирование Android отключено. При переезде на новый телефон доступы к серверам потребуется ввести заново.",
+                tone = PharosCalloutTone.INFO
             )
         )
     )

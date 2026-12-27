@@ -163,8 +163,13 @@ object PharosSuiteBackupCodec {
 
             val digest = sha256Bytes(module.payload)
             if (module.sha256Hex.isNotEmpty()) {
+                require(isValidSha256Hex(module.sha256Hex)) {
+                    "Invalid SHA-256 hex for module '${module.appId}'"
+                }
                 val computedHex = bytesToHex(digest)
-                require(module.sha256Hex.equals(computedHex, ignoreCase = true)) {
+                val suppliedLower = module.sha256Hex.lowercase().toByteArray(Charsets.US_ASCII)
+                val computedLower = computedHex.toByteArray(Charsets.US_ASCII)
+                require(MessageDigest.isEqual(suppliedLower, computedLower)) {
                     "SHA-256 mismatch for module '${module.appId}'"
                 }
             }
@@ -312,6 +317,12 @@ object PharosSuiteBackupCodec {
         )
     }
 
+    /**
+     * Encrypts [backup] into a `PHAR02` streaming AES-256-GCM vault container.
+     *
+     * Unlike lower-level [PharosVaultStream] APIs, this method copies [passphrase] internally
+     * and leaves the caller's array intact.
+     */
     fun encryptSuiteVault(backup: PharosSuiteBackup, passphrase: CharArray): ByteArray {
         require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
             "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
@@ -327,6 +338,12 @@ object PharosSuiteBackupCodec {
         }
     }
 
+    /**
+     * Decrypts and validates a `PHAR02`-wrapped `PHSTE1` suite backup vault.
+     *
+     * Unlike lower-level [PharosVaultStream] APIs, this method copies [passphrase] internally
+     * and leaves the caller's array intact.
+     */
     fun decryptSuiteVault(vaultBytes: ByteArray, passphrase: CharArray): PharosSuiteBackup {
         val passphraseCopy = passphrase.copyOf()
         val output = WipeableByteArrayOutputStream()
@@ -355,8 +372,24 @@ object PharosSuiteBackupCodec {
     }
 
     private fun requireNoControlChars(value: String, field: String) {
-        require(value.none { it.isISOControl() }) {
-            "$field must not contain control characters"
+        require(value.none { isControlOrBidiChar(it) }) {
+            "$field must not contain control or bidi characters"
+        }
+    }
+
+    private fun isControlOrBidiChar(ch: Char): Boolean {
+        val code = ch.code
+        return ch.isISOControl() ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069 ||
+            code == 0x200E ||
+            code == 0x200F
+    }
+
+    private fun isValidSha256Hex(value: String): Boolean {
+        if (value.length != SHA256_BYTES * 2) return false
+        return value.all { ch ->
+            ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
         }
     }
 
@@ -369,6 +402,14 @@ object PharosSuiteBackupCodec {
                 !appId.last().isWhitespace()
         ) {
             "Module appId must not have leading or trailing whitespace"
+        }
+        require(
+            !appId.contains('/') &&
+                !appId.contains('\\') &&
+                !appId.contains("..") &&
+                appId != "."
+        ) {
+            "Module appId must not contain path separators or traversal segments"
         }
     }
 

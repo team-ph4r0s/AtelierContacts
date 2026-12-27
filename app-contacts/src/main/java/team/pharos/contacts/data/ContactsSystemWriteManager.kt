@@ -545,12 +545,16 @@ class ContactsSystemWriteManager(
         val note = contact.note.trim()
         val existingNoteId = findDataRowId(rawContactId, Note.CONTENT_ITEM_TYPE)
         when {
-            note.isNotEmpty() && existingNoteId != null -> add(
-                ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
-                    .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(existingNoteId.toString()))
-                    .withValue(Note.NOTE, note)
-                    .build()
-            )
+            note.isNotEmpty() && existingNoteId != null -> {
+                add(deleteMimeTypeOp(rawContactId, Note.CONTENT_ITEM_TYPE))
+                add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                        .withValue(ContactsContract.Data.MIMETYPE, Note.CONTENT_ITEM_TYPE)
+                        .withValue(Note.NOTE, note)
+                        .build()
+                )
+            }
             note.isNotEmpty() -> add(
                 ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                     .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
@@ -1120,43 +1124,8 @@ class ContactsSystemWriteManager(
         return ContactsRepository(resolver).loadContactByIdSync(contactId)
     }
 
-    private fun mergeMissingFields(existing: ContactRecord, incoming: ContactRecord): ContactRecord {
-        val existingPhoneKeys = existing.effectivePhones()
-            .mapNotNull { PhoneNormalizer.canonicalComparisonKey(it.number) }
-            .toHashSet()
-        val addedPhones = incoming.effectivePhones().filter { entry ->
-            val key = PhoneNormalizer.canonicalComparisonKey(entry.number)
-            key != null && existingPhoneKeys.add(key)
-        }
-        val existingEmailKeys = existing.effectiveEmails()
-            .map { it.address.trim().lowercase(Locale.ROOT) }
-            .filter(String::isNotEmpty)
-            .toHashSet()
-        val addedEmails = incoming.effectiveEmails().filter { entry ->
-            val key = entry.address.trim().lowercase(Locale.ROOT)
-            key.isNotEmpty() && existingEmailKeys.add(key)
-        }
-        val mergedGroups = existing.groups + incoming.groups.map(String::trim).filter(String::isNotEmpty)
-        val mergedWebsites = (existing.websites + incoming.websites.map(String::trim).filter(String::isNotEmpty)).distinct()
-        val mergedAddresses = (existing.addresses + incoming.addresses).distinctBy { it.formatted.trim().lowercase(Locale.ROOT) }
-        val mergedPhoneEntries = existing.effectivePhones() + addedPhones
-        val mergedEmailEntries = existing.effectiveEmails() + addedEmails
-        return existing.copy(
-            displayName = existing.displayName.ifBlank { incoming.displayName.trim() },
-            phones = mergedPhoneEntries.map(PhoneEntry::number),
-            emails = mergedEmailEntries.map(EmailEntry::address),
-            phoneEntries = mergedPhoneEntries,
-            emailEntries = mergedEmailEntries,
-            organization = existing.organization.ifBlank { incoming.organization.trim() },
-            title = existing.title.ifBlank { incoming.title.trim() },
-            birthday = existing.birthday?.takeIf(String::isNotBlank) ?: incoming.birthday?.trim()?.takeIf(String::isNotBlank),
-            note = existing.note.ifBlank { incoming.note.trim() },
-            favorite = existing.favorite || incoming.favorite,
-            addresses = mergedAddresses,
-            websites = mergedWebsites,
-            groups = mergedGroups
-        )
-    }
+    private fun mergeMissingFields(existing: ContactRecord, incoming: ContactRecord): ContactRecord =
+        mergeContactMissingFields(existing, incoming)
 
     private fun mapPhoneType(type: ContactFieldType): Int = when (type) {
         ContactFieldType.MOBILE -> Phone.TYPE_MOBILE
@@ -1348,4 +1317,55 @@ class ContactsSystemWriteManager(
             "com.google.android.apps.tachyon"
         )
     }
+}
+
+internal fun mergeContactMissingFields(existing: ContactRecord, incoming: ContactRecord): ContactRecord {
+    fun phoneKey(raw: String): String =
+        PhoneNormalizer.canonicalComparisonKey(raw)
+            ?: raw.filterNot(Char::isWhitespace)
+
+    val existingPhoneKeys = existing.effectivePhones()
+        .map { phoneKey(it.number) }
+        .filter(String::isNotEmpty)
+        .toHashSet()
+    val addedPhones = incoming.effectivePhones().filter { entry ->
+        val key = phoneKey(entry.number)
+        key.isNotEmpty() && existingPhoneKeys.add(key)
+    }
+    val existingEmailKeys = existing.effectiveEmails()
+        .map { it.address.trim().lowercase(Locale.ROOT) }
+        .filter(String::isNotEmpty)
+        .toHashSet()
+    val addedEmails = incoming.effectiveEmails().filter { entry ->
+        val key = entry.address.trim().lowercase(Locale.ROOT)
+        key.isNotEmpty() && existingEmailKeys.add(key)
+    }
+    val existingNote = existing.note.trim()
+    val incomingNote = incoming.note.trim()
+    val mergedNote = when {
+        existingNote.isEmpty() -> incomingNote
+        incomingNote.isEmpty() || existingNote == incomingNote || existingNote.contains(incomingNote) -> existingNote
+        incomingNote.contains(existingNote) -> incomingNote
+        else -> "$existingNote\n$incomingNote"
+    }
+    val mergedGroups = existing.groups + incoming.groups.map(String::trim).filter(String::isNotEmpty)
+    val mergedWebsites = (existing.websites + incoming.websites.map(String::trim).filter(String::isNotEmpty)).distinct()
+    val mergedAddresses = (existing.addresses + incoming.addresses).distinctBy { it.formatted.trim().lowercase(Locale.ROOT) }
+    val mergedPhoneEntries = existing.effectivePhones() + addedPhones
+    val mergedEmailEntries = existing.effectiveEmails() + addedEmails
+    return existing.copy(
+        displayName = existing.displayName.ifBlank { incoming.displayName.trim() },
+        phones = mergedPhoneEntries.map(PhoneEntry::number),
+        emails = mergedEmailEntries.map(EmailEntry::address),
+        phoneEntries = mergedPhoneEntries,
+        emailEntries = mergedEmailEntries,
+        organization = existing.organization.ifBlank { incoming.organization.trim() },
+        title = existing.title.ifBlank { incoming.title.trim() },
+        birthday = existing.birthday?.takeIf(String::isNotBlank) ?: incoming.birthday?.trim()?.takeIf(String::isNotBlank),
+        note = mergedNote,
+        favorite = existing.favorite || incoming.favorite,
+        addresses = mergedAddresses,
+        websites = mergedWebsites,
+        groups = mergedGroups
+    )
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,6 +54,8 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.ArcaInstallStatus
+import team.pharos.messages.R
 
 private val TrailingIconSize = 20.dp
 private val ExternalIconSize = 18.dp
@@ -127,11 +130,16 @@ fun MessagesSettingsScreen(
     updateStatusMessage: String? = null,
     onUpdateIntervalChange: (Int) -> Unit = {},
     onCheckUpdateNow: () -> Unit = {},
-    onOpenReleasesPage: () -> Unit = {}
+    onOpenReleasesPage: () -> Unit = {},
+    openAttachmentsOnlyInArca: Boolean = true,
+    arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
+    onOpenAttachmentsOnlyInArcaChange: (Boolean) -> Unit = {},
+    onInstallArca: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
     var showClearAuditConfirm by remember { mutableStateOf(false) }
+    var showDisableArcaWarning by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -185,6 +193,24 @@ fun MessagesSettingsScreen(
             onOpenBlocked = {
                 haptics.tick()
                 onOpenBlocked()
+            }
+        )
+
+        // (2b) Safe attachment opening (Arca & guest sandbox)
+        SafeAttachmentsSection(
+            arcaStatus = arcaStatus,
+            openAttachmentsOnlyInArca = openAttachmentsOnlyInArca,
+            onInstallArca = {
+                haptics.tick()
+                onInstallArca()
+            },
+            onToggleOpenOnlyInArca = { enabled ->
+                haptics.tick()
+                if (!enabled && openAttachmentsOnlyInArca) {
+                    showDisableArcaWarning = true
+                } else {
+                    onOpenAttachmentsOnlyInArcaChange(enabled)
+                }
             }
         )
 
@@ -247,6 +273,20 @@ fun MessagesSettingsScreen(
             onOpenAbout = {
                 haptics.tick()
                 onOpenAbout()
+            }
+        )
+    }
+
+    if (showDisableArcaWarning) {
+        DisableArcaWarningDialog(
+            onConfirmAllowGuest = {
+                showDisableArcaWarning = false
+                haptics.warning()
+                onOpenAttachmentsOnlyInArcaChange(false)
+            },
+            onKeepArcaOnly = {
+                showDisableArcaWarning = false
+                haptics.tick()
             }
         )
     }
@@ -376,17 +416,9 @@ private fun PrivacyAndMessagingSection(
         PharosListRow(
             title = settingsText(isRu, "SMS по умолчанию", "Default SMS app"),
             subtitle = if (isDefaultSmsApp) {
-                settingsText(
-                    isRu,
-                    "Pharos Messages назначен основным приложением",
-                    "Pharos Messages is the active default SMS app"
-                )
+                stringResource(R.string.settings_default_sms_exclusive_active)
             } else {
-                settingsText(
-                    isRu,
-                    "Режим чтения. Нажмите, чтобы назначить основным.",
-                    "Read-only mode. Tap to set as default SMS app."
-                )
+                stringResource(R.string.settings_default_sms_exclusive_inactive)
             },
             meta = if (isDefaultSmsApp) {
                 settingsText(isRu, "Активно", "Active")
@@ -457,6 +489,83 @@ private fun PrivacyAndMessagingSection(
             meta = if (safeQuarantinedCount > 0) safeQuarantinedCount.toString() else null,
             trailing = { RowChevronIcon() },
             onClick = onOpenBlocked
+        )
+    }
+}
+
+@Composable
+private fun SafeAttachmentsSection(
+    arcaStatus: ArcaInstallStatus,
+    openAttachmentsOnlyInArca: Boolean,
+    onInstallArca: () -> Unit,
+    onToggleOpenOnlyInArca: (Boolean) -> Unit
+) {
+    val (statusSubtitle, statusMeta, metaColor) = when (arcaStatus) {
+        is ArcaInstallStatus.InstalledOfficial -> Triple(
+            if (arcaStatus.versionName.isNotBlank()) {
+                stringResource(R.string.settings_arca_status_official, arcaStatus.versionName)
+            } else {
+                stringResource(R.string.settings_arca_status_official_no_version)
+            },
+            stringResource(R.string.settings_arca_meta_official),
+            PharosTheme.colors.success
+        )
+
+        is ArcaInstallStatus.InstalledUntrustedSignature -> Triple(
+            if (arcaStatus.versionName.isNotBlank()) {
+                stringResource(R.string.settings_arca_status_untrusted, arcaStatus.versionName)
+            } else {
+                stringResource(R.string.settings_arca_status_untrusted_no_version)
+            },
+            stringResource(R.string.settings_arca_meta_blocked),
+            PharosTheme.colors.danger
+        )
+
+        ArcaInstallStatus.NotInstalled -> Triple(
+            stringResource(R.string.settings_arca_status_not_installed),
+            stringResource(R.string.settings_arca_meta_missing),
+            PharosTheme.colors.warning
+        )
+    }
+
+    PharosGroupedSection(
+        title = stringResource(R.string.settings_section_safe_attachments)
+    ) {
+        PharosListRow(
+            title = stringResource(R.string.settings_arca_status_title),
+            subtitle = statusSubtitle,
+            trailing = {
+                Text(
+                    text = statusMeta,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = metaColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLineTitle = false
+        )
+
+        if (arcaStatus !is ArcaInstallStatus.InstalledOfficial) {
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+            PharosListRow(
+                title = stringResource(R.string.arca_install_via_suite),
+                titleColor = if (arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature) {
+                    PharosTheme.colors.danger
+                } else {
+                    PharosTheme.colors.accentInk
+                },
+                trailing = { RowChevronIcon() },
+                onClick = onInstallArca
+            )
+        }
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_arca_only_title),
+            subtitle = stringResource(R.string.settings_arca_only_desc),
+            checked = openAttachmentsOnlyInArca,
+            onCheckedChange = onToggleOpenOnlyInArca
         )
     }
 }

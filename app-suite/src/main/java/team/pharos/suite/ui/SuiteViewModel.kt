@@ -384,20 +384,28 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
         cancelFlag: AtomicBoolean
     ): Boolean {
         val entry = item.entry
-        val checksumsAsset = item.checksumsAsset
-        if (checksumsAsset == null) {
+        val apkAsset = item.assetForEdition(targetEdition)
+        if (apkAsset == null) {
+            val missingLabel = if (entry.id == SuiteCatalog.ARCA_ID) {
+                "${entry.shortName}-*.apk"
+            } else {
+                entry.apkFileName(targetEdition)
+            }
             updateItemStage(
                 entry.id,
-                InstallStage.Error(InstallErrorKind.MISSING_CHECKSUMS, "SHA256SUMS.txt not found")
+                InstallStage.Error(InstallErrorKind.MISSING_ASSET, missingLabel)
             )
             return false
         }
 
-        val apkAsset = item.assetForEdition(targetEdition)
-        if (apkAsset == null) {
+        val checksumsAsset = item.checksumsAssetForEdition(targetEdition)
+        if (checksumsAsset == null) {
             updateItemStage(
                 entry.id,
-                InstallStage.Error(InstallErrorKind.MISSING_ASSET, entry.apkFileName(targetEdition))
+                InstallStage.Error(
+                    InstallErrorKind.MISSING_CHECKSUMS,
+                    "Checksum file not found for ${apkAsset.name}"
+                )
             )
             return false
         }
@@ -511,7 +519,8 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
                     SuitePackageInstaller.installVerifiedApk(
                         context = appContext,
                         apkFile = downloadedPart,
-                        expectedPackageId = entry.packageId
+                        expectedPackageId = entry.packageId,
+                        expectedSha256Hex = expectedHash
                     )
                     true
                 }
@@ -539,7 +548,7 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectEdition(appId: String, edition: AppEdition) {
         val entry = SuiteCatalog.byId(appId) ?: return
-        val resolved = if (entry.supportsOfflineEdition) edition else AppEdition.STANDARD
+        val resolved = entry.normalizeEdition(edition)
         prefs.setPreferredEditionOverride(appId, resolved)
 
         _uiState.update { current ->
@@ -558,7 +567,11 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { current ->
             val updatedApps = current.apps.map { item ->
                 val hasOverride = prefs.getPreferredEditionOverride(item.entry.id) != null
-                if (!item.installed.isInstalled && !hasOverride && item.entry.supportsOfflineEdition) {
+                if (!item.installed.isInstalled &&
+                    !hasOverride &&
+                    item.entry.supportsOfflineEdition &&
+                    item.entry.supportsStandardEdition
+                ) {
                     item.copy(selectedEdition = edition)
                 } else {
                     item
@@ -695,12 +708,11 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
         snapshot: RepoReleaseSnapshot?
     ): SuiteAppItemState {
         val installed = installedStatus ?: existing?.installed ?: notInstalledStatus(entry)
-        val edition = if (!entry.supportsOfflineEdition) {
-            AppEdition.STANDARD
-        } else if (installed.isInstalled && installed.detectedEdition != null) {
-            installed.detectedEdition
-        } else {
-            prefs.getPreferredEditionOverride(entry.id) ?: prefs.defaultEdition
+        val edition = when {
+            !entry.supportsOfflineEdition -> AppEdition.STANDARD
+            !entry.supportsStandardEdition -> AppEdition.OFFLINE
+            installed.isInstalled && installed.detectedEdition != null -> installed.detectedEdition
+            else -> prefs.getPreferredEditionOverride(entry.id) ?: prefs.defaultEdition
         }
 
         return SuiteAppItemState(
@@ -719,6 +731,7 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
         status: InstalledAppStatus
     ): AppEdition {
         if (!item.entry.supportsOfflineEdition) return AppEdition.STANDARD
+        if (!item.entry.supportsStandardEdition) return AppEdition.OFFLINE
         return if (status.isInstalled && status.detectedEdition != null) {
             status.detectedEdition
         } else {
@@ -731,6 +744,7 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
         edition: AppEdition?
     ): AppEdition {
         if (!item.entry.supportsOfflineEdition) return AppEdition.STANDARD
+        if (!item.entry.supportsStandardEdition) return AppEdition.OFFLINE
         if (edition != null) return edition
         if (item.installed.isInstalled && item.installed.detectedEdition != null) {
             return item.installed.detectedEdition
@@ -740,6 +754,7 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun initialDefaultEdition(entry: SuiteAppEntry): AppEdition {
         if (!entry.supportsOfflineEdition) return AppEdition.STANDARD
+        if (!entry.supportsStandardEdition) return AppEdition.OFFLINE
         return prefs.getPreferredEditionOverride(entry.id) ?: prefs.defaultEdition
     }
 

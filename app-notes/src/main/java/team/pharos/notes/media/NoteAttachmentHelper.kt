@@ -50,6 +50,7 @@ object NoteAttachmentHelper {
     private const val ATTACHMENTS_ROOT_DIR = "attachments"
     private const val IMAGES_SUBDIR = "images"
     private const val SKETCHES_SUBDIR = "sketches"
+    private const val VOICE_SUBDIR = "voice"
     private const val SHARED_CACHE_DIR = "shared"
     private const val JPEG_QUALITY = 88
     private const val MAX_RAW_DIMENSION_PX = 32_768
@@ -91,7 +92,11 @@ object NoteAttachmentHelper {
     fun resolveContainedFile(context: Context, relativePath: String): File? {
         if (!isSafeRelativePath(relativePath)) return null
         return runCatchingCancellable {
-            val rootCanonical = attachmentsRoot(context).canonicalFile
+            val rawRoot = attachmentsRoot(context)
+            if (isSymbolicLinkSafely(rawRoot)) {
+                return@runCatchingCancellable null
+            }
+            val rootCanonical = rawRoot.canonicalFile
             if (hasSymlinkSegmentInside(rootCanonical, relativePath)) {
                 return@runCatchingCancellable null
             }
@@ -100,6 +105,44 @@ object NoteAttachmentHelper {
             }
             val candidateCanonical = File(rootCanonical, relativePath).canonicalFile
             if (!candidateCanonical.path.startsWith(rootPrefix)) {
+                null
+            } else {
+                candidateCanonical
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Resolves a voice memo path strictly within `filesDir/attachments/voice/`.
+     * Accepts either `voice/<filename>` or `attachments/voice/<filename>` after validating
+     * against traversal, backslashes, null bytes, non-voice subdirectories, and symlinks.
+     */
+    fun resolveContainedVoiceMemoFile(context: Context, relativePath: String): File? {
+        if (!isSafeRelativePath(relativePath)) return null
+        val normalizedUnderAttachments = relativePath.removePrefix("$ATTACHMENTS_ROOT_DIR/")
+        if (!normalizedUnderAttachments.startsWith("$VOICE_SUBDIR/")) return null
+        if (normalizedUnderAttachments.length <= VOICE_SUBDIR.length + 1) return null
+        return runCatchingCancellable {
+            val rawRoot = attachmentsRoot(context)
+            if (isSymbolicLinkSafely(rawRoot)) {
+                return@runCatchingCancellable null
+            }
+            val rootCanonical = rawRoot.canonicalFile
+            if (hasSymlinkSegmentInside(rootCanonical, normalizedUnderAttachments)) {
+                return@runCatchingCancellable null
+            }
+            val voiceDirCanonical = File(rootCanonical, VOICE_SUBDIR).canonicalFile
+            val rootPrefix = rootCanonical.path.let { path ->
+                if (path.endsWith(File.separator)) path else path + File.separator
+            }
+            if (!voiceDirCanonical.path.startsWith(rootPrefix)) {
+                return@runCatchingCancellable null
+            }
+            val voicePrefix = voiceDirCanonical.path.let { path ->
+                if (path.endsWith(File.separator)) path else path + File.separator
+            }
+            val candidateCanonical = File(rootCanonical, normalizedUnderAttachments).canonicalFile
+            if (!candidateCanonical.path.startsWith(voicePrefix)) {
                 null
             } else {
                 candidateCanonical
@@ -420,7 +463,7 @@ object NoteAttachmentHelper {
         return false
     }
 
-    private fun isSymbolicLinkSafely(file: File): Boolean = try {
+    internal fun isSymbolicLinkSafely(file: File): Boolean = try {
         Files.isSymbolicLink(file.toPath())
     } catch (_: SecurityException) {
         true

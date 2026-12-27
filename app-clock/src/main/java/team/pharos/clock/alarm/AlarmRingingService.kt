@@ -1,6 +1,5 @@
 package team.pharos.clock.alarm
 
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -42,7 +41,6 @@ private const val WAKE_LOCK_TAG = "pharos_clock:alarm_ringing"
 private const val DEFAULT_SNOOZE_MINUTES = 10
 private const val MIN_SNOOZE_MINUTES = 1
 private const val MAX_SNOOZE_MINUTES = 60
-private const val MILLIS_PER_MINUTE = 60_000L
 
 private const val MAX_RINGTONE_URI_LENGTH = 512
 private const val INITIAL_GRADUAL_VOLUME = 0.08f
@@ -54,7 +52,6 @@ private const val FALLBACK_NOTIFICATION_ID = 39_999
 private const val RC_FULLSCREEN_OFFSET = 10
 private const val RC_SNOOZE_ACTION_OFFSET = 11
 private const val RC_DISMISS_ACTION_OFFSET = 12
-private const val RC_SNOOZE_ALARM_OFFSET = 13
 
 private val ALLOWED_RINGTONE_SCHEMES = setOf("content", "android.resource")
 private val VIBRATION_PATTERN_MS = longArrayOf(0L, 500L, 500L, 500L, 700L)
@@ -78,6 +75,7 @@ class AlarmRingingService : Service() {
     private var currentVibrate: Boolean = true
     private var currentGradualVolume: Boolean = false
     private var currentChallengeType: String = CHALLENGE_NONE
+    private var currentRawChallengeType: String = CHALLENGE_NONE
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -110,7 +108,9 @@ class AlarmRingingService : Service() {
             .coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES)
         val vibrate = intent.getBooleanExtra(EXTRA_VIBRATE, true)
         val gradualVolume = intent.getBooleanExtra(EXTRA_GRADUAL_VOLUME, false)
-        val challengeType = normalizeChallengeType(intent.getStringExtra(EXTRA_CHALLENGE_TYPE))
+        val rawChallenge = intent.getStringExtra(EXTRA_CHALLENGE_TYPE)
+        val challengeType = normalizeChallengeType(rawChallenge)
+        val rawChallengeMode = preserveChallengeMode(rawChallenge)
 
         stopAlertingResources()
 
@@ -121,6 +121,7 @@ class AlarmRingingService : Service() {
         currentVibrate = vibrate
         currentGradualVolume = gradualVolume
         currentChallengeType = challengeType
+        currentRawChallengeType = rawChallengeMode
 
         val notificationId = notificationIdFor(alarmId)
         val notification = buildRingingNotification(
@@ -130,7 +131,7 @@ class AlarmRingingService : Service() {
             snoozeMinutes = snoozeMinutes,
             vibrate = vibrate,
             gradualVolume = gradualVolume,
-            challengeType = challengeType
+            challengeType = rawChallengeMode
         )
 
         if (!promoteToForeground(notificationId, notification)) {
@@ -165,20 +166,29 @@ class AlarmRingingService : Service() {
             currentGradualVolume
         }
         val challengeType = if (intent.hasExtra(EXTRA_CHALLENGE_TYPE)) {
-            normalizeChallengeType(intent.getStringExtra(EXTRA_CHALLENGE_TYPE))
+            val incoming = preserveChallengeMode(intent.getStringExtra(EXTRA_CHALLENGE_TYPE))
+            if (incoming == CHALLENGE_MATH &&
+                alarmId == currentAlarmId &&
+                normalizeChallengeType(currentRawChallengeType) == CHALLENGE_MATH
+            ) {
+                currentRawChallengeType
+            } else {
+                incoming
+            }
         } else {
-            currentChallengeType
+            currentRawChallengeType
         }
 
         if (alarmId > 0L) {
-            scheduleSnoozeAlarm(
+            AlarmScheduler.scheduleSnooze(
+                context = applicationContext,
                 alarmId = alarmId,
                 label = label,
                 snoozeMinutes = snoozeMinutes,
-                ringtoneUri = ringtoneUri,
                 vibrate = vibrate,
                 gradualVolume = gradualVolume,
-                challengeType = challengeType
+                challengeType = challengeType,
+                ringtoneUri = ringtoneUri
             )
         }
 
@@ -187,6 +197,9 @@ class AlarmRingingService : Service() {
 
     private fun handleDismiss(intent: Intent) {
         val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, currentAlarmId)
+        if (alarmId > 0L) {
+            AlarmScheduler.clearPersistedSnooze(applicationContext, alarmId)
+        }
         stopAndFinish(alarmId)
     }
 
@@ -294,7 +307,7 @@ class AlarmRingingService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .build()
 
-        return NotificationCompat.Builder(this, AlarmScheduler.CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, AlarmScheduler.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(contentText)
@@ -310,8 +323,10 @@ class AlarmRingingService : Service() {
             .setContentIntent(activityPendingIntent)
             .setFullScreenIntent(activityPendingIntent, true)
             .addAction(android.R.drawable.ic_popup_reminder, snoozeLabel, snoozePendingIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, dismissLabel, dismissPendingIntent)
-            .build()
+        if (normalizeChallengeType(challengeType) == CHALLENGE_NONE) {
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, dismissLabel, dismissPendingIntent)
+        }
+        return builder.build()
     }
 
     private fun acquireWakeLock() {
@@ -527,61 +542,6 @@ class AlarmRingingService : Service() {
         releaseWakeLock()
     }
 
-    private fun scheduleSnoozeAlarm(
-        alarmId: Long,
-        label: String,
-        snoozeMinutes: Int,
-        ringtoneUri: String?,
-        vibrate: Boolean,
-        gradualVolume: Boolean,
-        challengeType: String
-    ) {
-        val appContext = applicationContext
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAtMillis = System.currentTimeMillis() + snoozeMinutes * MILLIS_PER_MINUTE
-        val triggerIntent = Intent(appContext, AlarmReceiver::class.java).apply {
-            action = AlarmScheduler.ACTION_ALARM_TRIGGER
-            putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
-            putExtra(AlarmScheduler.EXTRA_ALARM_LABEL, label)
-            putExtra(EXTRA_ALARM_ID, alarmId)
-            putExtra(EXTRA_LABEL, label)
-            putExtra(EXTRA_RINGTONE_URI, ringtoneUri)
-            putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes)
-            putExtra(EXTRA_VIBRATE, vibrate)
-            putExtra(EXTRA_GRADUAL_VOLUME, gradualVolume)
-            putExtra(EXTRA_CHALLENGE_TYPE, challengeType)
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            appContext,
-            AlarmScheduler.requestCodeFor(alarmId, RC_SNOOZE_ALARM_OFFSET),
-            triggerIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        if (AlarmScheduler.canScheduleExact(appContext)) {
-            try {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent
-                )
-                return
-            } catch (_: SecurityException) {
-                // Fall back to inexact alarm if exact alarm permission is unavailable.
-            }
-        }
-
-        try {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMillis,
-                pendingIntent
-            )
-        } catch (_: SecurityException) {
-            // Ignored when scheduling is restricted by the system.
-        }
-    }
-
     private fun resolveVibrator(context: Context): Vibrator? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -620,6 +580,15 @@ class AlarmRingingService : Service() {
         internal fun normalizeChallengeType(raw: String?): String = when (raw?.trim()?.uppercase(Locale.US)) {
             CHALLENGE_SHAKE -> CHALLENGE_SHAKE
             CHALLENGE_MATH, "MATH_EASY", "MATH_MEDIUM", "MATH_HARD" -> CHALLENGE_MATH
+            else -> CHALLENGE_NONE
+        }
+
+        internal fun preserveChallengeMode(raw: String?): String = when (raw?.trim()?.uppercase(Locale.US)) {
+            CHALLENGE_SHAKE -> CHALLENGE_SHAKE
+            "MATH_EASY" -> "MATH_EASY"
+            "MATH_MEDIUM" -> "MATH_MEDIUM"
+            "MATH_HARD" -> "MATH_HARD"
+            CHALLENGE_MATH -> CHALLENGE_MATH
             else -> CHALLENGE_NONE
         }
     }

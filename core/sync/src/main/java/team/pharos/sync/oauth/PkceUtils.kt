@@ -54,8 +54,12 @@ object PkceUtils {
         require(VERIFIER_CHARSET_REGEX.matches(verifier)) {
             "PKCE verifier contains characters outside RFC 7636 unreserved set"
         }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(verifier.toByteArray(StandardCharsets.US_ASCII))
+        val verifierBytes = verifier.toByteArray(StandardCharsets.US_ASCII)
+        val digest = try {
+            MessageDigest.getInstance("SHA-256").digest(verifierBytes)
+        } finally {
+            verifierBytes.fill(0)
+        }
         return urlEncoder.encodeToString(digest)
     }
 
@@ -80,6 +84,11 @@ object PkceUtils {
     fun constantTimeEquals(a: String, b: String): Boolean {
         val aBytes = a.toByteArray(StandardCharsets.UTF_8)
         val bBytes = b.toByteArray(StandardCharsets.UTF_8)
-        return MessageDigest.isEqual(aBytes, bBytes)
+        return try {
+            MessageDigest.isEqual(aBytes, bBytes)
+        } finally {
+            aBytes.fill(0)
+            bBytes.fill(0)
+        }
     }
 }

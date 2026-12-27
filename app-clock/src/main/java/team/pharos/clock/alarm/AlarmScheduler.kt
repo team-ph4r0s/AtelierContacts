@@ -10,9 +10,13 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import java.time.ZoneId
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import team.pharos.clock.MainActivity
 import team.pharos.clock.core.AlarmItem
 import team.pharos.clock.core.DismissMode
@@ -26,8 +30,20 @@ private const val NOTIFICATION_ID_MODULO = 100_000L
 
 private const val RC_ALARM_OFFSET = 0
 private const val RC_SHOW_ALARM_OFFSET = 1
-private const val RC_SNOOZE_OFFSET = 2
+internal const val RC_SNOOZE_OFFSET = 2
 private const val RC_TIMER_ALERT_OFFSET = 100
+
+private const val SNOOZE_PREFS_NAME = "pharos_clock_snoozes"
+private const val KEY_ACTIVE_SNOOZES = "active_snoozes"
+private const val SNOOZE_JSON_ALARM_ID = "alarmId"
+private const val SNOOZE_JSON_TRIGGER_AT = "triggerAtMillis"
+private const val SNOOZE_JSON_LABEL = "label"
+private const val SNOOZE_JSON_MINUTES = "snoozeMinutes"
+private const val SNOOZE_JSON_VIBRATE = "vibrate"
+private const val SNOOZE_JSON_GRADUAL = "gradualVolume"
+private const val SNOOZE_JSON_CHALLENGE = "challengeType"
+private const val SNOOZE_JSON_RINGTONE = "ringtoneUri"
+private const val MAX_PERSISTED_SNOOZES = 64
 
 private const val MIN_SNOOZE_MINUTES = 1
 private const val MAX_SNOOZE_MINUTES = 60
@@ -171,13 +187,29 @@ object AlarmScheduler {
             requestCodeSalt = RC_SNOOZE_OFFSET
         )
         val showIntent = buildShowAlarmPendingIntent(appContext, alarmId, label)
-        return scheduleAlarmClockOrFallback(
+        val scheduled = scheduleAlarmClockOrFallback(
             appContext = appContext,
             alarmManager = alarmManager,
             triggerAtMillis = triggerAtMillis,
             showIntent = showIntent,
             operation = pendingIntent
         )
+        if (scheduled != null) {
+            persistSnooze(
+                appContext,
+                PersistedSnooze(
+                    alarmId = alarmId,
+                    triggerAtMillis = scheduled,
+                    label = sanitizeLabel(label),
+                    snoozeMinutes = boundedMinutes,
+                    vibrate = vibrate,
+                    gradualVolume = gradualVolume,
+                    challengeType = challengeType,
+                    ringtoneUri = ringtoneUri
+                )
+            )
+        }
+        return scheduled
     }
 
     fun cancelAlarm(context: Context, alarmId: Long) {
@@ -186,6 +218,7 @@ object AlarmScheduler {
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         cancelAlarmPendingIntent(appContext, alarmManager, alarmId, RC_ALARM_OFFSET)
         cancelAlarmPendingIntent(appContext, alarmManager, alarmId, RC_SNOOZE_OFFSET)
+        clearPersistedSnooze(appContext, alarmId)
         NotificationManagerCompat.from(appContext).cancel(notificationIdFor(alarmId))
     }
 
@@ -199,6 +232,29 @@ object AlarmScheduler {
         if (timerId <= 0L) return null
         val appContext = context.applicationContext
         if (triggerAtMillis <= 0L) {
+            cancelTimerAlert(appContext, timerId)
+            return null
+        }
+        val remainingMillis = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        return scheduleTimerAlertAtElapsed(
+            context = appContext,
+            timerId = timerId,
+            label = label,
+            triggerAtElapsedMillis = SystemClock.elapsedRealtime() + remainingMillis,
+            vibrate = vibrate
+        )
+    }
+
+    fun scheduleTimerAlertAtElapsed(
+        context: Context,
+        timerId: Long,
+        label: String,
+        triggerAtElapsedMillis: Long,
+        vibrate: Boolean = true
+    ): Long? {
+        if (timerId <= 0L) return null
+        val appContext = context.applicationContext
+        if (triggerAtElapsedMillis <= 0L) {
             cancelTimerAlert(appContext, timerId)
             return null
         }
@@ -219,11 +275,11 @@ object AlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val scheduledAt = triggerAtMillis.coerceAtLeast(System.currentTimeMillis())
+        val scheduledAt = triggerAtElapsedMillis.coerceAtLeast(SystemClock.elapsedRealtime())
         if (canScheduleExactAlarms(appContext)) {
             try {
                 alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
                     scheduledAt,
                     pendingIntent
                 )
@@ -235,7 +291,7 @@ object AlarmScheduler {
 
         return try {
             alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 scheduledAt,
                 pendingIntent
             )
@@ -269,23 +325,150 @@ object AlarmScheduler {
         val appContext = context.applicationContext
         val dao = PharosClockDatabase.getInstance(appContext).clockDao()
         val alarms = dao.getAlarms()
+        val enabledIds = HashSet<Long>()
         for (entity in alarms) {
             val item = entity.toDomain()
             if (item.isEnabled) {
+                enabledIds.add(item.id)
                 scheduleAlarm(appContext, item)
             } else {
                 cancelAlarm(appContext, item.id)
             }
         }
+        reschedulePersistedSnoozes(appContext, enabledIds)
     }
 
-    internal fun challengeTypeFor(mode: DismissMode): String = when (mode) {
-        DismissMode.NONE -> CHALLENGE_NONE
-        DismissMode.MATH_EASY,
-        DismissMode.MATH_MEDIUM,
-        DismissMode.MATH_HARD -> CHALLENGE_MATH
-        DismissMode.SHAKE -> CHALLENGE_SHAKE
+    suspend fun rescheduleAllActiveTimers(context: Context) {
+        val appContext = context.applicationContext
+        val dao = PharosClockDatabase.getInstance(appContext).clockDao()
+        val nowEpoch = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        for (entity in dao.getActiveTimers()) {
+            val timerId = entity.timerId.toLongOrNull() ?: continue
+            if (timerId <= 0L) continue
+            if (entity.isRunning && entity.targetEndEpochMillis > 0L) {
+                val remainingMillis = (entity.targetEndEpochMillis - nowEpoch).coerceAtLeast(0L)
+                scheduleTimerAlertAtElapsed(
+                    context = appContext,
+                    timerId = timerId,
+                    label = entity.label,
+                    triggerAtElapsedMillis = nowElapsed + remainingMillis
+                )
+            } else {
+                cancelTimerAlert(appContext, timerId)
+            }
+        }
     }
+
+    internal fun clearPersistedSnooze(context: Context, alarmId: Long) {
+        if (alarmId <= 0L) return
+        val prefs = context.applicationContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+        val remaining = readPersistedSnoozes(prefs).filterNot { it.alarmId == alarmId }
+        writePersistedSnoozes(prefs, remaining)
+    }
+
+    private fun reschedulePersistedSnoozes(appContext: Context, enabledAlarmIds: Set<Long>) {
+        val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val valid = mutableListOf<PersistedSnooze>()
+        for (snooze in readPersistedSnoozes(prefs)) {
+            if (snooze.alarmId !in enabledAlarmIds || snooze.triggerAtMillis <= now) {
+                continue
+            }
+            val pendingIntent = buildAlarmPendingIntent(
+                context = appContext,
+                alarmId = snooze.alarmId,
+                label = snooze.label,
+                snoozeMinutes = snooze.snoozeMinutes,
+                vibrate = snooze.vibrate,
+                gradualVolume = snooze.gradualVolume,
+                challengeType = snooze.challengeType,
+                ringtoneUri = snooze.ringtoneUri,
+                isSnooze = true,
+                requestCodeSalt = RC_SNOOZE_OFFSET
+            )
+            val showIntent = buildShowAlarmPendingIntent(appContext, snooze.alarmId, snooze.label)
+            val scheduled = scheduleAlarmClockOrFallback(
+                appContext = appContext,
+                alarmManager = alarmManager,
+                triggerAtMillis = snooze.triggerAtMillis,
+                showIntent = showIntent,
+                operation = pendingIntent
+            )
+            if (scheduled != null) {
+                valid.add(snooze.copy(triggerAtMillis = scheduled))
+            }
+        }
+        writePersistedSnoozes(prefs, valid)
+    }
+
+    private fun persistSnooze(appContext: Context, entry: PersistedSnooze) {
+        val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val updated = (readPersistedSnoozes(prefs)
+            .filter { it.alarmId != entry.alarmId && it.triggerAtMillis > now } + entry)
+            .takeLast(MAX_PERSISTED_SNOOZES)
+        writePersistedSnoozes(prefs, updated)
+    }
+
+    private fun readPersistedSnoozes(prefs: android.content.SharedPreferences): List<PersistedSnooze> {
+        val raw = prefs.getString(KEY_ACTIVE_SNOOZES, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val alarmId = obj.optLong(SNOOZE_JSON_ALARM_ID, -1L)
+                    val triggerAt = obj.optLong(SNOOZE_JSON_TRIGGER_AT, -1L)
+                    if (alarmId <= 0L || triggerAt <= 0L) continue
+                    val ringtone = obj.optString(SNOOZE_JSON_RINGTONE, "").takeIf { it.isNotBlank() }
+                    add(
+                        PersistedSnooze(
+                            alarmId = alarmId,
+                            triggerAtMillis = triggerAt,
+                            label = sanitizeLabel(obj.optString(SNOOZE_JSON_LABEL, "")),
+                            snoozeMinutes = obj.optInt(SNOOZE_JSON_MINUTES, 10)
+                                .coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES),
+                            vibrate = obj.optBoolean(SNOOZE_JSON_VIBRATE, true),
+                            gradualVolume = obj.optBoolean(SNOOZE_JSON_GRADUAL, false),
+                            challengeType = obj.optString(SNOOZE_JSON_CHALLENGE, CHALLENGE_NONE)
+                                .ifBlank { CHALLENGE_NONE },
+                            ringtoneUri = ringtone
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writePersistedSnoozes(
+        prefs: android.content.SharedPreferences,
+        entries: List<PersistedSnooze>
+    ) {
+        val array = JSONArray()
+        for (entry in entries) {
+            val obj = JSONObject()
+                .put(SNOOZE_JSON_ALARM_ID, entry.alarmId)
+                .put(SNOOZE_JSON_TRIGGER_AT, entry.triggerAtMillis)
+                .put(SNOOZE_JSON_LABEL, entry.label)
+                .put(SNOOZE_JSON_MINUTES, entry.snoozeMinutes)
+                .put(SNOOZE_JSON_VIBRATE, entry.vibrate)
+                .put(SNOOZE_JSON_GRADUAL, entry.gradualVolume)
+                .put(SNOOZE_JSON_CHALLENGE, entry.challengeType)
+            if (!entry.ringtoneUri.isNullOrBlank()) {
+                obj.put(SNOOZE_JSON_RINGTONE, entry.ringtoneUri)
+            }
+            array.put(obj)
+        }
+        prefs.edit { putString(KEY_ACTIVE_SNOOZES, array.toString()) }
+    }
+
+    internal fun challengeTypeFor(mode: DismissMode): String = mode.name
+
+    internal fun snoozeRequestCodeFor(alarmId: Long): Int =
+        requestCodeFor(alarmId, RC_SNOOZE_OFFSET)
 
     internal fun notificationIdFor(alarmId: Long): Int {
         val folded = (alarmId and Long.MAX_VALUE) % NOTIFICATION_ID_MODULO
@@ -410,4 +593,15 @@ object AlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+
+    private data class PersistedSnooze(
+        val alarmId: Long,
+        val triggerAtMillis: Long,
+        val label: String,
+        val snoozeMinutes: Int,
+        val vibrate: Boolean,
+        val gradualVolume: Boolean,
+        val challengeType: String,
+        val ringtoneUri: String?
+    )
 }

@@ -128,27 +128,41 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return null
         if (!data.scheme.equals("tel", ignoreCase = true)) return null
         val raw = data.schemeSpecificPart ?: return null
-        return sanitizePhoneFilter(raw)
+        return sanitizeDialablePhone(raw)
     }
 
     private fun sanitizePhoneFilter(raw: String?): String? {
         if (raw == null) return null
         val sanitized = buildString(raw.length) {
             for (ch in raw) {
-                if (ch >= ' ' && ch != '\u007F') append(ch)
+                if (!PharosDeepLinkParser.isUnsafeControlOrBidiChar(ch)) append(ch)
             }
         }.trim()
-        return sanitized.takeIf { it.isNotEmpty() }
+        if (sanitized.isEmpty()) return null
+        return if (sanitized.length <= MAX_PHONE_FILTER_LENGTH) {
+            sanitized
+        } else {
+            val end = if (Character.isHighSurrogate(sanitized[MAX_PHONE_FILTER_LENGTH - 1])) {
+                MAX_PHONE_FILTER_LENGTH - 1
+            } else {
+                MAX_PHONE_FILTER_LENGTH
+            }
+            sanitized.substring(0, end).trimEnd().takeIf { it.isNotEmpty() }
+        }
     }
 
     private fun sanitizeDialablePhone(raw: String): String? {
         val sanitized = buildString(raw.length) {
             for (ch in raw) {
-                if (ch in '0'..'9' || ch == '+' || ch == '*' || ch == '#') {
+                if (ch in '0'..'9' || ch == '+') {
                     append(ch)
                 }
             }
         }
-        return sanitized.takeIf { it.isNotEmpty() }
+        return sanitized.take(MAX_PHONE_FILTER_LENGTH).takeIf { it.isNotEmpty() }
+    }
+
+    companion object {
+        private const val MAX_PHONE_FILTER_LENGTH = 128
     }
 }

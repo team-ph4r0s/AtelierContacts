@@ -23,3 +23,13 @@
 -keep public class team.pharos.suite.**.SuiteBackgroundUpdateWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# AppEdition is persisted by enum name in SharedPreferences.
+-keepclassmembers enum team.pharos.suite.catalog.AppEdition {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# SuiteAppEntry (data class), team.pharos.interop.ArcaSafeOpener (object), and
+# team.pharos.interop.ArcaInstallStatus (sealed interface) use direct Kotlin calls only
+# (no reflection, Parcelable, Serializable, or manifest instantiation), so no extra -keep is needed.

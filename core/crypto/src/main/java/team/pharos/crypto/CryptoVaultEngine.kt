@@ -58,6 +58,8 @@ object CryptoVaultEngine {
 
     fun isPhar02(bytes: ByteArray): Boolean = hasPrefix(bytes, PharosVaultStream.MAGIC)
 
+    fun isPhar03(bytes: ByteArray): Boolean = hasPrefix(bytes, PharosVaultStream.PHAR03_MAGIC)
+
     fun encrypt(plaintext: ByteArray, password: CharArray): ByteArray {
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
@@ -102,7 +104,8 @@ object CryptoVaultEngine {
     fun decryptAny(envelopeBytes: ByteArray, password: CharArray): ByteArray {
         return try {
             when {
-                isPhar02(envelopeBytes) -> PharosVaultStream.decryptBytes(envelopeBytes, password)
+                isPhar03(envelopeBytes) || isPhar02(envelopeBytes) ->
+                    PharosVaultStream.decryptBytes(envelopeBytes, password)
                 isAtel01(envelopeBytes) -> decrypt(envelopeBytes, password)
                 else -> throw DecryptionAuthException("Unsupported vault format")
             }

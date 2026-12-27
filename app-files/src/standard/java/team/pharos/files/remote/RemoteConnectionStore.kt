@@ -140,7 +140,11 @@ class RemoteConnectionStore internal constructor(
         readProfilesLocked()
     }
 
-    fun saveProfile(profile: RemoteProfile, secret: RemoteSecret? = null): RemoteSaveResult {
+    fun saveProfile(
+        profile: RemoteProfile,
+        secret: RemoteSecret? = null,
+        clearStoredSecret: Boolean = false
+    ): RemoteSaveResult {
         val validated = try {
             validateProfile(profile)
         } catch (error: IllegalArgumentException) {
@@ -148,6 +152,7 @@ class RemoteConnectionStore internal constructor(
         }
 
         val puts = LinkedHashMap<String, String>(2)
+        val removes = LinkedHashSet<String>(1)
         if (secret != null) {
             val encodedSecret = try {
                 encryptSecretForProfile(validated.id, secret)
@@ -159,6 +164,8 @@ class RemoteConnectionStore internal constructor(
                 return RemoteSaveResult.Error(error.message ?: "Invalid credentials payload.")
             }
             puts[secretStorageKey(validated.id)] = encodedSecret
+        } else if (clearStoredSecret) {
+            removes.add(secretStorageKey(validated.id))
         }
 
         return synchronized(lock) {
@@ -184,7 +191,7 @@ class RemoteConnectionStore internal constructor(
             }
             puts[KEY_PROFILES_JSON] = encodedProfiles
 
-            if (!storage.applyBatch(puts = puts)) {
+            if (!storage.applyBatch(puts = puts, removes = removes)) {
                 return@synchronized RemoteSaveResult.Error(MSG_PERSIST_FAILED)
             }
             RemoteSaveResult.Success(validated)

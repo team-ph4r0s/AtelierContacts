@@ -135,12 +135,13 @@ class HostAllowlist(
             "cloud-api.yandex.net",
             "uploader.disk.yandex.net",
             "downloader.disk.yandex.net",
+            "downloader.disk.yandex.ru",
             "webdav.yandex.ru"
         )
 
         private val YANDEX_DYNAMIC_SUFFIXES: List<String> = listOf(
             ".disk.yandex.net",
-            ".yandex.net"
+            ".storage.yandex.net"
         )
 
         private val HOST_CHAR_REGEX = Regex("^[a-z0-9.-]+$")

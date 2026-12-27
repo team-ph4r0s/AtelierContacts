@@ -5,6 +5,8 @@ import android.os.Build
 import android.telecom.Call
 import android.telecom.CallScreeningService
 import android.telecom.TelecomManager
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +42,9 @@ class PharosCallScreeningService : CallScreeningService() {
     }
 
     private suspend fun evaluateSafely(incomingNumber: String?): BlockDecision {
+        if (isEmergencyNumber(incomingNumber)) {
+            return BlockDecision(blocked = false, reason = "emergency")
+        }
         return try {
             withTimeoutOrNull(SCREENING_TIMEOUT_MS) {
                 val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -56,6 +61,23 @@ class PharosCallScreeningService : CallScreeningService() {
             } ?: BlockDecision(blocked = false)
         } catch (_: Exception) {
             BlockDecision(blocked = false)
+        }
+    }
+
+    private fun isEmergencyNumber(incomingNumber: String?): Boolean {
+        val trimmed = incomingNumber?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        if (BlocklistMatcher.isEmergencyNumber(trimmed)) return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val telephonyManager = getSystemService(TelephonyManager::class.java)
+                telephonyManager?.isEmergencyNumber(trimmed) == true
+            } else {
+                @Suppress("DEPRECATION")
+                PhoneNumberUtils.isEmergencyNumber(trimmed)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

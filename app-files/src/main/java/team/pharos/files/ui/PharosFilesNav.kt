@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,15 +26,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +49,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -62,10 +72,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.core.os.ConfigurationCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.util.Locale
@@ -87,6 +100,7 @@ import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -95,10 +109,13 @@ import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.files.BuildConfig
 import team.pharos.files.R
+import team.pharos.crypto.VaultCipherSuite
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.remote.RemoteFilesBridgeFactory
+import team.pharos.interop.ArcaOpenResult
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.MAX_URI_LENGTH
 import team.pharos.interop.PharosDeepLink
@@ -129,6 +146,12 @@ private val IMPORT_MIME_TYPES = arrayOf(DEFAULT_MIME_TYPE)
 private val SearchIconPlateSize = 40.dp
 private val SearchEntryIconSize = 20.dp
 private val SearchShareIconSize = 18.dp
+private const val ARCA_ICON_PLATE_ALPHA = 0.12f
+
+private data class ArcaBlockDialogState(
+    val fileName: String,
+    val isUntrusted: Boolean
+)
 
 private fun navLocalized(ru: String, en: String): String =
     if (Locale.getDefault().language == "ru") ru else en
@@ -246,6 +269,7 @@ private fun PharosFilesAppImpl(
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var isRemoteTabSelected by rememberSaveable { mutableStateOf(false) }
     var uploadToRemoteFile by remember { mutableStateOf<File?>(null) }
+    var arcaBlockDialog by remember { mutableStateOf<ArcaBlockDialogState?>(null) }
     var lastHandledDeepLinkId by rememberSaveable { mutableStateOf(-1L) }
 
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
@@ -256,7 +280,12 @@ private fun PharosFilesAppImpl(
         showHelpGuide = false
         showAboutSheet = false
         uploadToRemoteFile = null
+        arcaBlockDialog = null
         pendingUpdateRelease = null
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshArcaStatus()
     }
 
     val importFileLauncher = rememberLauncherForActivityResult(
@@ -333,6 +362,9 @@ private fun PharosFilesAppImpl(
         PharosSuiteApps.CALENDAR.displayName
     )
     val noteReadFailedMsg = stringResource(R.string.files_interop_note_read_failed)
+    val arcaOpenFailedMsg = stringResource(R.string.files_arca_open_failed)
+    val arcaInvalidUriMsg = stringResource(R.string.files_arca_invalid_uri)
+    val arcaInstallOpenFailedMsg = stringResource(R.string.files_arca_install_open_failed)
 
     val showInfoMessage: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
@@ -478,14 +510,16 @@ private fun PharosFilesAppImpl(
     }
 
     val onShareEntry: (FileEntry) -> Unit = { entry ->
-        shareFileEntry(
-            context = context,
-            viewModel = viewModel,
-            entry = entry,
-            chooserTitle = shareChooserTitle,
-            failedMessage = shareFailedMessage,
-            onError = showInfoMessage
-        )
+        scope.launch {
+            shareFileEntry(
+                context = context,
+                viewModel = viewModel,
+                entry = entry,
+                chooserTitle = shareChooserTitle,
+                failedMessage = shareFailedMessage,
+                onError = showInfoMessage
+            )
+        }
     }
 
     val onOpenSafFolder: (SafRootBookmark) -> Unit = { bookmark ->
@@ -499,6 +533,46 @@ private fun PharosFilesAppImpl(
 
     val onOpenDonation: () -> Unit = {
         openLinkWithFallback(SupportLinks.DONATION_URL)
+    }
+
+    val onInstallArca: () -> Unit = {
+        if (!ArcaSafeOpener.openInstallArcaInSuite(context)) {
+            showInfoMessage(arcaInstallOpenFailedMsg)
+        }
+    }
+
+    val onOpenInArca: (FileEntry) -> Unit = { entry ->
+        if (!entry.isDirectory) {
+            scope.launch {
+                val shareUri = viewModel.getShareableUri(entry) ?: return@launch
+                when (
+                    ArcaSafeOpener.openInArca(
+                        context = context,
+                        contentUri = shareUri,
+                        mimeType = entry.mimeType,
+                        displayName = entry.name
+                    )
+                ) {
+                    ArcaOpenResult.Opened -> Unit
+                    ArcaOpenResult.ArcaNotInstalled -> {
+                        viewModel.refreshArcaStatus()
+                        arcaBlockDialog = ArcaBlockDialogState(
+                            fileName = entry.name,
+                            isUntrusted = false
+                        )
+                    }
+                    ArcaOpenResult.ArcaSignatureUntrusted -> {
+                        viewModel.refreshArcaStatus()
+                        arcaBlockDialog = ArcaBlockDialogState(
+                            fileName = entry.name,
+                            isUntrusted = true
+                        )
+                    }
+                    ArcaOpenResult.InvalidUri -> showInfoMessage(arcaInvalidUriMsg)
+                    ArcaOpenResult.LaunchFailed -> showInfoMessage(arcaOpenFailedMsg)
+                }
+            }
+        }
     }
 
     val onUploadToRemote: ((FileEntry) -> Unit)? = if (remoteBridge.isSupported) {
@@ -545,29 +619,33 @@ private fun PharosFilesAppImpl(
                 }
 
                 "vcf" -> {
-                    openTypedFileInPharosApp(
-                        context = context,
-                        viewModel = viewModel,
-                        entry = entry,
-                        mimeType = MIME_VCARD,
-                        targetPackageId = PharosSuiteApps.CONTACTS.packageId,
-                        fallbackLink = PharosDeepLink.OpenContact(),
-                        unavailableMessage = contactsUnavailableMsg,
-                        onShowMessage = showInfoMessage
-                    )
+                    scope.launch {
+                        openTypedFileInPharosApp(
+                            context = context,
+                            viewModel = viewModel,
+                            entry = entry,
+                            mimeType = MIME_VCARD,
+                            targetPackageId = PharosSuiteApps.CONTACTS.packageId,
+                            fallbackLink = PharosDeepLink.OpenContact(),
+                            unavailableMessage = contactsUnavailableMsg,
+                            onShowMessage = showInfoMessage
+                        )
+                    }
                 }
 
                 "ics" -> {
-                    openTypedFileInPharosApp(
-                        context = context,
-                        viewModel = viewModel,
-                        entry = entry,
-                        mimeType = MIME_CALENDAR,
-                        targetPackageId = PharosSuiteApps.CALENDAR.packageId,
-                        fallbackLink = PharosDeepLink.OpenCalendarDate(),
-                        unavailableMessage = calendarUnavailableMsg,
-                        onShowMessage = showInfoMessage
-                    )
+                    scope.launch {
+                        openTypedFileInPharosApp(
+                            context = context,
+                            viewModel = viewModel,
+                            entry = entry,
+                            mimeType = MIME_CALENDAR,
+                            targetPackageId = PharosSuiteApps.CALENDAR.packageId,
+                            fallbackLink = PharosDeepLink.OpenCalendarDate(),
+                            unavailableMessage = calendarUnavailableMsg,
+                            onShowMessage = showInfoMessage
+                        )
+                    }
                 }
             }
         }
@@ -670,7 +748,8 @@ private fun PharosFilesAppImpl(
                                 onComputeChecksums = viewModel::computeFileChecksums,
                                 onShowMessage = showInfoMessage,
                                 onUploadToRemote = onUploadToRemote,
-                                onOpenInPharosApp = onOpenInPharosApp
+                                onOpenInPharosApp = onOpenInPharosApp,
+                                onOpenInArca = onOpenInArca
                             )
                         }
 
@@ -702,12 +781,13 @@ private fun PharosFilesAppImpl(
                             VaultArchivesScreen(
                                 vaultFiles = uiState.vaultFiles,
                                 workspaceFiles = uiState.currentEntries,
-                                onCreateVault = { paths, archiveName, passphrase ->
+                                onCreateVault = { paths, archiveName, passphrase, cipherSuite ->
                                     viewModel.createArchiveFromPaths(
                                         paths = paths,
                                         archiveName = archiveName,
                                         format = ArchiveFormat.PHVAULT,
-                                        passphrase = passphrase
+                                        passphrase = passphrase,
+                                        cipherSuite = cipherSuite
                                     )
                                 },
                                 onInspectVault = { entry, passphrase ->
@@ -787,7 +867,11 @@ private fun PharosFilesAppImpl(
                                     openLinkWithFallback(PHAROS_FILES_RELEASES_URL)
                                 },
                                 screenProtectionEnabled = screenProtectionEnabled,
-                                onScreenProtectionChange = onScreenProtectionChange
+                                onScreenProtectionChange = onScreenProtectionChange,
+                                openFilesOnlyInArca = uiState.openFilesOnlyInArca,
+                                onOpenFilesOnlyInArcaChange = viewModel::setOpenFilesOnlyInArca,
+                                arcaStatus = uiState.arcaStatus,
+                                onInstallArca = onInstallArca
                             )
                         }
                     }
@@ -849,6 +933,26 @@ private fun PharosFilesAppImpl(
             }
         }
 
+        val activeArcaDialog = arcaBlockDialog
+        if (activeArcaDialog != null) {
+            ArcaRequiredDialog(
+                fileName = activeArcaDialog.fileName,
+                isUntrustedSignature = activeArcaDialog.isUntrusted,
+                onInstallArca = {
+                    arcaBlockDialog = null
+                    onInstallArca()
+                },
+                onOpenSettings = {
+                    arcaBlockDialog = null
+                    isRemoteTabSelected = false
+                    viewModel.setActiveTab(PharosFilesTab.SETTINGS)
+                },
+                onDismiss = {
+                    arcaBlockDialog = null
+                }
+            )
+        }
+
         val activeUpdateRelease = pendingUpdateRelease
         if (activeUpdateRelease != null) {
             PharosUpdateChangelogDialog(
@@ -876,6 +980,149 @@ private fun PharosFilesAppImpl(
             )
         }
     }
+}
+
+@Composable
+private fun ArcaRequiredDialog(
+    fileName: String,
+    isUntrustedSignature: Boolean,
+    onInstallArca: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val iconColor = if (isUntrustedSignature) {
+        PharosTheme.colors.danger
+    } else {
+        PharosTheme.colors.accentInk
+    }
+    val iconBgColor = iconColor.copy(alpha = ARCA_ICON_PLATE_ALPHA)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(PharosCornerRadius.control))
+                    .background(iconBgColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isUntrustedSignature) {
+                        Icons.Rounded.WarningAmber
+                    } else {
+                        Icons.Rounded.Shield
+                    },
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = stringResource(
+                    if (isUntrustedSignature) {
+                        R.string.files_arca_dialog_untrusted_title
+                    } else {
+                        R.string.files_arca_dialog_missing_title
+                    }
+                ),
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            PharosPrivacyShield(enabled = true)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Text(
+                    text = stringResource(
+                        if (isUntrustedSignature) {
+                            R.string.files_arca_dialog_untrusted_body
+                        } else {
+                            R.string.files_arca_dialog_missing_body
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(PharosCornerRadius.chip),
+                    color = PharosTheme.colors.surfaceSubtle,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.files_arca_dialog_file_label, fileName),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            horizontal = PharosSpacing.sm,
+                            vertical = PharosSpacing.xs
+                        )
+                    )
+                }
+
+                Button(
+                    onClick = onInstallArca,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(SearchShareIconSize)
+                    )
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = stringResource(R.string.files_arca_dialog_install_cta),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.files_arca_dialog_settings_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_arca_dialog_open_settings),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_arca_dialog_dismiss),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    )
 }
 
 private fun validateGitHubReleaseUrl(rawUrl: String): String? {
@@ -1094,7 +1341,7 @@ private fun SearchResultRow(
     }
 }
 
-private fun shareFileEntry(
+private suspend fun shareFileEntry(
     context: Context,
     viewModel: FilesViewModel,
     entry: FileEntry,
@@ -1106,20 +1353,25 @@ private fun shareFileEntry(
     val shareUri = viewModel.getShareableUri(entry) ?: return
     val mimeType = entry.mimeType.ifBlank { DEFAULT_MIME_TYPE }
     val launched = runCatching {
+        val rawClip = ClipData.newRawUri(entry.name, shareUri)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, shareUri)
-            clipData = ClipData.newRawUri(entry.name, shareUri)
+            clipData = rawClip
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(sendIntent, chooserTitle))
+        val chooserIntent = Intent.createChooser(sendIntent, chooserTitle).apply {
+            clipData = rawClip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooserIntent)
     }.isSuccess
     if (!launched) {
         onError(failedMessage)
     }
 }
 
-private fun openTypedFileInPharosApp(
+private suspend fun openTypedFileInPharosApp(
     context: Context,
     viewModel: FilesViewModel,
     entry: FileEntry,

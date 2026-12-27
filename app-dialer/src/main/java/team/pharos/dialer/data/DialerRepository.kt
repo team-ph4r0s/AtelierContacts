@@ -14,6 +14,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.runCatchingCancellable
@@ -56,22 +58,24 @@ class DialerRepository(
         val cleanLabel = label.trim().take(MAX_RULE_LABEL_LENGTH)
 
         runCatchingCancellable {
-            val resolvedId = if (id > 0L) {
-                id
-            } else {
-                dialerDao.getAllRecordingRules()
-                    .firstOrNull { CallLogGrouper.phoneGroupKey(it.targetNumber) == canonicalNumber }
-                    ?.id
-                    ?: 0L
-            }
-            dialerDao.upsertRecordingRule(
-                RecordingRuleEntity(
-                    id = resolvedId,
-                    targetNumber = canonicalNumber,
-                    action = normalizedAction,
-                    label = cleanLabel
+            recordingRuleUpsertMutex.withLock {
+                val resolvedId = if (id > 0L) {
+                    id
+                } else {
+                    dialerDao.getAllRecordingRules()
+                        .firstOrNull { CallLogGrouper.phoneGroupKey(it.targetNumber) == canonicalNumber }
+                        ?.id
+                        ?: 0L
+                }
+                dialerDao.upsertRecordingRule(
+                    RecordingRuleEntity(
+                        id = resolvedId,
+                        targetNumber = canonicalNumber,
+                        action = normalizedAction,
+                        label = cleanLabel
+                    )
                 )
-            )
+            }
         }.getOrNull()
     }
 
@@ -435,6 +439,7 @@ class DialerRepository(
         if (columnIndex >= 0 && !isNull(columnIndex)) getLong(columnIndex) else 0L
 
     companion object {
+        private val recordingRuleUpsertMutex = Mutex()
         const val DEFAULT_CALL_LOG_LIMIT = 300
         const val RECORDING_MATCH_TOLERANCE_MILLIS = 120_000L
         const val KEY_SELECTED_SIM_INDEX = "selected_sim_index"

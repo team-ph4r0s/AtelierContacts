@@ -70,8 +70,15 @@ object ApkIntegrityVerifier {
             return VerificationFailureReason.SIGNATURE_MISMATCH
         }
 
-        if (installedVersionCode > 0L && archiveVersionCode < installedVersionCode) {
+        if (installedVersionCode < 0L) {
             return VerificationFailureReason.DOWNGRADE_REJECTED
+        }
+        if (installedVersionCode > 0L) {
+            val isDowngrade = archiveVersionCode < installedVersionCode
+            val isSameVersionWithoutSwitch = archiveVersionCode == installedVersionCode && !isEditionSwitch
+            if (isDowngrade || isSameVersionWithoutSwitch) {
+                return VerificationFailureReason.DOWNGRADE_REJECTED
+            }
         }
 
         if (expectedEdition == AppEdition.OFFLINE &&
@@ -160,7 +167,7 @@ object ApkIntegrityVerifier {
             installedVersionCode = installedVersionCode,
             isEditionSwitch = isEditionSwitch,
             signerDigestsSha256 = signerDigests,
-            pinnedCertHex = OFFICIAL_CERT_SHA256,
+            pinnedCertHex = entry.pinnedCertSha256,
         )
         if (failure != null) {
             return VerificationResult.Invalid(failure, "Policy check failed: ${failure.name}")

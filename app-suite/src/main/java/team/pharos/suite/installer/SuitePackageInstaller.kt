@@ -10,6 +10,9 @@ import android.os.Build
 import android.provider.Settings
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.security.SecureRandom
 import team.pharos.suite.security.Sha256SumsParser
 
@@ -36,7 +39,12 @@ object SuitePackageInstaller {
         )
     }
 
-    fun installVerifiedApk(context: Context, apkFile: File, expectedPackageId: String): Int {
+    fun installVerifiedApk(
+        context: Context,
+        apkFile: File,
+        expectedPackageId: String,
+        expectedSha256Hex: String? = null,
+    ): Int {
         require(PACKAGE_ID_REGEX.matches(expectedPackageId)) {
             "Invalid package identifier"
         }
@@ -62,7 +70,7 @@ object SuitePackageInstaller {
 
         try {
             session = packageInstaller.openSession(sessionId)
-            streamApkIntoSession(session, canonicalFile, apkSize)
+            streamApkIntoSession(session, canonicalFile, apkSize, expectedSha256Hex)
 
             val nonce = generateNonce()
             SuiteInstallResultReceiver.registerSession(
@@ -117,18 +125,42 @@ object SuitePackageInstaller {
         session: PackageInstaller.Session,
         apkFile: File,
         apkSize: Long,
+        expectedSha256Hex: String?,
     ) {
-        val buffer = ByteArray(STREAM_BUFFER_BYTES)
         session.openWrite(BASE_APK_NAME, 0L, apkSize).use { out ->
             FileInputStream(apkFile).use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                }
+                streamWithDigestCheck(
+                    input = input,
+                    output = out,
+                    expectedSha256Hex = expectedSha256Hex,
+                )
             }
             session.fsync(out)
         }
+    }
+
+    internal fun streamWithDigestCheck(
+        input: InputStream,
+        output: OutputStream,
+        expectedSha256Hex: String?,
+    ): Long {
+        val digest = if (expectedSha256Hex != null) MessageDigest.getInstance("SHA-256") else null
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        var totalBytes = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest?.update(buffer, 0, read)
+            output.write(buffer, 0, read)
+            totalBytes += read
+        }
+        if (digest != null && expectedSha256Hex != null) {
+            val actualDigest = digest.digest()
+            if (!Sha256SumsParser.matchesConstantTime(expectedSha256Hex, actualDigest)) {
+                throw SecurityException("APK SHA-256 changed before install commit")
+            }
+        }
+        return totalBytes
     }
 
     private fun generateNonce(): String {

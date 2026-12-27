@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -80,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +91,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -114,6 +117,8 @@ import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.ArcaInstallStatus
+import team.pharos.messages.R
 import team.pharos.messages.core.SmsCategory
 import team.pharos.messages.core.SmsThreadSummary
 
@@ -176,6 +181,7 @@ fun ConversationsScreen(
     onDeleteSelected: () -> Unit,
     onCopyOtp: (String) -> Unit,
     onHelpClick: () -> Unit,
+    onInstallArca: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
@@ -213,6 +219,7 @@ fun ConversationsScreen(
     val allMuted = selectionFlags.second
     val allArchived = selectionFlags.third
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var arcaBannerDismissed by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(isSelectionMode) {
         if (!isSelectionMode) {
@@ -368,6 +375,34 @@ fun ConversationsScreen(
                             start = PharosSpacing.screenHorizontal,
                             end = PharosSpacing.screenHorizontal,
                             top = PharosSpacing.xs,
+                            bottom = PharosSpacing.xxs
+                        )
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.arcaStatus !is ArcaInstallStatus.InstalledOfficial &&
+                        !arcaBannerDismissed &&
+                        !isSelectionMode,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    ArcaInboxBanner(
+                        untrustedSignature = uiState.arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature,
+                        onInstallArca = {
+                            runNavGuarded {
+                                haptics.confirm()
+                                onInstallArca()
+                            }
+                        },
+                        onDismiss = {
+                            haptics.tick()
+                            arcaBannerDismissed = true
+                        },
+                        modifier = Modifier.padding(
+                            start = PharosSpacing.screenHorizontal,
+                            end = PharosSpacing.screenHorizontal,
+                            top = PharosSpacing.xxs,
                             bottom = PharosSpacing.xxs
                         )
                     )
@@ -707,11 +742,7 @@ private fun DefaultSmsBanner(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (isRu) {
-                            "Просмотр переписок уже работает. Назначьте PharosMessages приложением по умолчанию для отправки, приёма и локальной фильтрации спама."
-                        } else {
-                            "Reading your SMS works now. Set PharosMessages as default to unlock sending, receiving, and local spam filtering."
-                        },
+                        text = stringResource(R.string.conversations_default_banner_exclusive_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -736,6 +767,120 @@ private fun DefaultSmsBanner(
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArcaInboxBanner(
+    untrustedSignature: Boolean,
+    onInstallArca: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (untrustedSignature) PharosTheme.colors.danger else PharosTheme.colors.accentInk
+    val iconPlateColor = if (untrustedSignature) {
+        PharosTheme.colors.danger.copy(alpha = 0.14f)
+    } else {
+        PharosTheme.colors.accentSoft
+    }
+    val borderColor = if (untrustedSignature) {
+        PharosTheme.colors.danger.copy(alpha = 0.35f)
+    } else {
+        PharosTheme.colors.hairline
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = BannerShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineWidth, borderColor),
+        tonalElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = PharosSpacing.sm, top = PharosSpacing.xs, end = PharosSpacing.xxs, bottom = PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(iconPlateColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (untrustedSignature) Icons.Rounded.GppBad else Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(PharosSpacing.sm))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (untrustedSignature) {
+                                R.string.conversations_arca_untrusted_banner_title
+                            } else {
+                                R.string.conversations_arca_banner_title
+                            }
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(
+                            if (untrustedSignature) {
+                                R.string.conversations_arca_untrusted_banner_body
+                            } else {
+                                R.string.conversations_arca_banner_body
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_dismiss),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = PharosSpacing.xs),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onInstallArca,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = stringResource(R.string.arca_install_short),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent
                     )
                 }
             }

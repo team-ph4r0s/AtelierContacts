@@ -20,6 +20,7 @@ class ClockBootReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 AlarmScheduler.rescheduleAllEnabled(appContext)
+                AlarmScheduler.rescheduleAllActiveTimers(appContext)
             } catch (_: Exception) {
                 // Keep receiver resilient against transient storage or scheduling errors.
             } finally {

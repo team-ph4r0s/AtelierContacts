@@ -1,14 +1,21 @@
 package team.pharos.suite
 
+import android.content.Intent
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256
+import team.pharos.suite.catalog.ARCA_PACKAGE_ID
 import team.pharos.suite.catalog.AppEdition
 import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256
 import team.pharos.suite.installer.SuiteInstallResultReceiver
+import team.pharos.suite.installer.SuitePackageInstaller
 import team.pharos.suite.security.ApkIntegrityVerifier
 import team.pharos.suite.security.Sha256SumsParser
 import team.pharos.suite.security.SuiteDownloadClient
@@ -40,9 +47,35 @@ class SuiteSecurityTest {
         Sha256SumsParser.parse("${"a".repeat(63)}  app-notes-offline-release.apk")
     }
 
+    @Test
+    fun parseAcceptsSingleSpaceAndBinaryStarPrefix() {
+        assertEquals(
+            mapOf("arca-0.8.1.apk" to digestA),
+            Sha256SumsParser.parse("$digestA arca-0.8.1.apk"),
+        )
+        assertEquals(
+            mapOf("arca-0.8.1.apk" to digestA),
+            Sha256SumsParser.parse("$digestA *arca-0.8.1.apk"),
+        )
+        assertEquals(
+            mapOf("arca-0.8.1.apk" to digestUpper.lowercase()),
+            Sha256SumsParser.parse("$digestUpper  *arca-0.8.1.apk\n"),
+        )
+    }
+
     @Test(expected = IllegalArgumentException::class)
-    fun parseRejectsSingleSpaceSeparator() {
-        Sha256SumsParser.parse("$digestA app-notes-offline-release.apk")
+    fun parseRejectsMissingWhitespaceSeparator() {
+        Sha256SumsParser.parse("${digestA}arca-0.8.1.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsDoubleStarPrefix() {
+        Sha256SumsParser.parse("$digestA **arca-0.8.1.apk")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseRejectsBinaryStarWithTraversal() {
+        Sha256SumsParser.parse("$digestA *../arca-0.8.1.apk")
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -589,6 +622,332 @@ class SuiteSecurityTest {
         assertFalse(SuiteInstallResultReceiver.isValidNonce(validNonce, ""))
         assertFalse(SuiteInstallResultReceiver.isValidNonce("", validNonce))
         assertFalse(SuiteInstallResultReceiver.isSafeConfirmIntent(null))
+    }
+
+    @Test
+    fun confirmIntentPolicyRejectsUnsafeComponentsFlagsAndSchemes() {
+        val confirmInstall = "android.content.pm.action.CONFIRM_INSTALL"
+        val confirmPermissions = "android.content.pm.action.CONFIRM_PERMISSIONS"
+
+        assertTrue(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "session",
+                componentPackage = "com.android.packageinstaller",
+                hasSelector = false,
+                hasClipData = false,
+                flags = 0,
+            )
+        )
+        assertTrue(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmPermissions,
+                dataScheme = "package",
+                componentPackage = null,
+                hasSelector = false,
+                hasClipData = false,
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK,
+            )
+        )
+        // Arbitrary component alone (no installer action) rejected
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = "android.intent.action.VIEW",
+                dataScheme = "package",
+                componentPackage = "team.pharos.suite",
+                hasSelector = false,
+                hasClipData = false,
+                flags = 0,
+            )
+        )
+        // Untrusted component package even with installer action rejected
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "session",
+                componentPackage = "com.evil.launcher",
+                hasSelector = false,
+                hasClipData = false,
+                flags = 0,
+            )
+        )
+        // Selector, clipData, URI grant flags, and disallowed scheme rejected
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "session",
+                componentPackage = null,
+                hasSelector = true,
+                hasClipData = false,
+                flags = 0,
+            )
+        )
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "session",
+                componentPackage = null,
+                hasSelector = false,
+                hasClipData = true,
+                flags = 0,
+            )
+        )
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "session",
+                componentPackage = null,
+                hasSelector = false,
+                hasClipData = false,
+                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        )
+        assertFalse(
+            SuiteInstallResultReceiver.evaluateConfirmIntentPolicy(
+                action = confirmInstall,
+                dataScheme = "content",
+                componentPackage = null,
+                hasSelector = false,
+                hasClipData = false,
+                flags = 0,
+            )
+        )
+    }
+
+    @Test
+    fun streamWithDigestCheckCopiesValidPayloadAndAbortsOnMismatch() {
+        val payload = "verified-apk-bytes-v2.1.0".toByteArray(Charsets.UTF_8)
+        val digestHex = MessageDigest.getInstance("SHA-256")
+            .digest(payload)
+            .joinToString("") { "%02x".format(it) }
+
+        val validOut = ByteArrayOutputStream()
+        val copied = SuitePackageInstaller.streamWithDigestCheck(
+            input = ByteArrayInputStream(payload),
+            output = validOut,
+            expectedSha256Hex = digestHex,
+        )
+        assertEquals(payload.size.toLong(), copied)
+        assertArrayEquals(payload, validOut.toByteArray())
+
+        val tampered = payload.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        var threwSecurity = false
+        try {
+            SuitePackageInstaller.streamWithDigestCheck(
+                input = ByteArrayInputStream(tampered),
+                output = ByteArrayOutputStream(),
+                expectedSha256Hex = digestHex,
+            )
+        } catch (_: SecurityException) {
+            threwSecurity = true
+        }
+        assertTrue("Expected SecurityException on tampered APK stream", threwSecurity)
+    }
+
+    @Test
+    fun archivePolicyEnforcesNegativeVersionAndSameVersionWithoutSwitch() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = -1L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 5L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+    }
+
+    @Test
+    fun archivePolicyPinsArcaKeyIndependentlyFromPharosKey() {
+        val pharosDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+        val arcaDigest = hexToBytes(ARCA_OFFICIAL_CERT_SHA256)
+
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = ARCA_PACKAGE_ID,
+                actualPackageId = ARCA_PACKAGE_ID,
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 1L,
+                installedVersionCode = 0L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(arcaDigest),
+                pinnedCertHex = ARCA_OFFICIAL_CERT_SHA256,
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = ARCA_PACKAGE_ID,
+                actualPackageId = ARCA_PACKAGE_ID,
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 1L,
+                installedVersionCode = 0L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(pharosDigest),
+                pinnedCertHex = ARCA_OFFICIAL_CERT_SHA256,
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.SIGNATURE_MISMATCH,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(arcaDigest),
+                pinnedCertHex = OFFICIAL_CERT_SHA256,
+            )
+        )
+
+        assertEquals(
+            VerificationFailureReason.OFFLINE_HAS_INTERNET,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = ARCA_PACKAGE_ID,
+                actualPackageId = ARCA_PACKAGE_ID,
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf("android.permission.INTERNET"),
+                archiveVersionCode = 1L,
+                installedVersionCode = 0L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(arcaDigest),
+                pinnedCertHex = ARCA_OFFICIAL_CERT_SHA256,
+            )
+        )
+    }
+
+    @Test
+    fun parseRejectsTrailingSpacesLeadingSpacesBomAndMalformedArcaEntries() {
+        val mixedCase = "AbCdEf0123456789".repeat(4)
+        assertEquals(
+            mapOf("arca-0.8.1.apk" to mixedCase.lowercase()),
+            Sha256SumsParser.parse("$mixedCase  arca-0.8.1.apk\n"),
+        )
+
+        val malformedInputs = listOf(
+            "$digestA  arca-0.8.1.apk ",
+            "$digestA  arca-0.8.1.apk\t",
+            " $digestA  arca-0.8.1.apk",
+            "\uFEFF$digestA  arca-0.8.1.apk",
+            "# comment\n$digestA  arca-0.8.1.apk",
+            "$digestA  arca-0.8.1.apk extra",
+            "$digestA  ",
+            "  arca-0.8.1.apk",
+            "$digestA  .",
+            "$digestA  sub\\arca-0.8.1.apk",
+            "${"0".repeat(65)}  arca-0.8.1.apk",
+        )
+        for (raw in malformedInputs) {
+            assertThrowsIllegalArgument("Expected rejection for: $raw") {
+                Sha256SumsParser.parse(raw)
+            }
+        }
+    }
+
+    @Test
+    fun archivePolicyAcceptsUppercasePinnedHexAndRejectsInvalidPinnedHex() {
+        val arcaDigest = hexToBytes(ARCA_OFFICIAL_CERT_SHA256)
+        assertNull(
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = ARCA_PACKAGE_ID,
+                actualPackageId = ARCA_PACKAGE_ID,
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 1L,
+                installedVersionCode = 0L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(arcaDigest),
+                pinnedCertHex = ARCA_OFFICIAL_CERT_SHA256.uppercase(),
+            )
+        )
+
+        val badPins = listOf("", "deadbeef", ARCA_OFFICIAL_CERT_SHA256.drop(2), "${ARCA_OFFICIAL_CERT_SHA256}00", "z".repeat(64))
+        for (badPin in badPins) {
+            assertEquals(
+                VerificationFailureReason.SIGNATURE_MISMATCH,
+                ApkIntegrityVerifier.validateArchivePolicy(
+                    expectedPackageId = ARCA_PACKAGE_ID,
+                    actualPackageId = ARCA_PACKAGE_ID,
+                    expectedEdition = AppEdition.OFFLINE,
+                    requestedPermissions = emptyArray(),
+                    archiveVersionCode = 1L,
+                    installedVersionCode = 0L,
+                    isEditionSwitch = false,
+                    signerDigestsSha256 = listOf(arcaDigest),
+                    pinnedCertHex = badPin,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun downloadUrlValidatesArcaReleaseAssetsAndRejectsCrossRepoMismatch() {
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk",
+                isInitialHop = true,
+                expectedRepo = "arca",
+                expectedFileName = "arca-0.8.1.apk",
+            )
+        )
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk.sha256",
+                isInitialHop = true,
+                expectedRepo = "arca",
+                expectedFileName = "arca-0.8.1.apk.sha256",
+            )
+        )
+        assertFalse(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk",
+                isInitialHop = true,
+                expectedRepo = "PharosNotes",
+                expectedFileName = "arca-0.8.1.apk",
+            )
+        )
+        assertFalse(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/arca/releases/download/v0.8.1/arca-0.8.1.apk?token=1",
+                isInitialHop = true,
+                expectedRepo = "arca",
+                expectedFileName = "arca-0.8.1.apk",
+            )
+        )
+    }
+
+    private fun assertThrowsIllegalArgument(message: String, block: () -> Unit) {
+        var threw = false
+        try {
+            block()
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(message, threw)
     }
 
     private fun hexToBytes(hex: String): ByteArray {

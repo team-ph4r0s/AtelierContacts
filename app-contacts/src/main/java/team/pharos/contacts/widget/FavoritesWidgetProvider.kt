@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import java.util.concurrent.Executors
 import team.pharos.contacts.MainActivity
 import team.pharos.contacts.R
 
@@ -22,13 +23,26 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        for (appWidgetId in appWidgetIds) {
-            updateWidget(context, appWidgetManager, appWidgetId)
+        val appContext = context.applicationContext ?: context
+        val idsCopy = appWidgetIds.copyOf()
+        val pendingResult = runCatching { goAsync() }.getOrNull()
+        widgetExecutor.execute {
+            try {
+                for (appWidgetId in idsCopy) {
+                    updateWidget(appContext, appWidgetManager, appWidgetId)
+                }
+            } finally {
+                runCatching { pendingResult?.finish() }
+            }
         }
     }
 
     companion object {
         const val EXTRA_CONTACT_ID = "team.pharos.contacts.EXTRA_CONTACT_ID"
+
+        private val widgetExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "pharos-contacts-widget").apply { isDaemon = true }
+        }
 
         private const val MAX_FAVORITES = 4
         private const val REQUEST_CODE_STRIDE = 100
@@ -226,7 +240,13 @@ internal fun extractInitial(name: String): String {
 internal fun sanitizeSingleLine(raw: String): String {
     return buildString(raw.length) {
         for (ch in raw) {
-            if (ch < ' ' || ch == '\u007F') append(' ') else append(ch)
+            when {
+                ch in '\u200B'..'\u200F' || ch == '\u061C' ||
+                    ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' ||
+                    ch == '\uFEFF' || ch in '\u0080'..'\u009F' -> Unit
+                ch < ' ' || ch == '\u007F' -> append(' ')
+                else -> append(ch)
+            }
         }
     }.trim()
 }

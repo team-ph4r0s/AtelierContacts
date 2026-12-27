@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
 import team.pharos.sync.network.PharosHttpClient
+import team.pharos.sync.network.redactSensitiveUrlAndText
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URLDecoder
@@ -162,7 +163,9 @@ class PharosOAuthManager(
 
         val error = params["error"]
         if (!error.isNullOrBlank()) {
-            val safeError = error.take(MAX_ERROR_CODE_LENGTH)
+            val safeError = redactSensitiveUrlAndText(
+                error.replace(CONTROL_CHAR_REGEX, " ").trim()
+            ).take(MAX_ERROR_CODE_LENGTH)
             val description = sanitizeErrorDescription(params["error_description"])
             val message = if (description != null) {
                 "OAuth authorization failed ($safeError): $description"
@@ -256,7 +259,8 @@ class PharosOAuthManager(
                 headers = mapOf("Accept" to "application/json"),
                 body = encodedBody,
                 contentType = FORM_CONTENT_TYPE,
-                providerType = config.providerType
+                providerType = config.providerType,
+                followRedirects = false
             )
             val response = withContext(ioDispatcher) {
                 httpClient.execute(request)
@@ -282,15 +286,20 @@ class PharosOAuthManager(
         val bodyText = String(response.body, StandardCharsets.UTF_8)
         val parsed = try {
             if (bodyText.isBlank()) emptyMap() else OAuthJsonCodec.parseFlatObject(bodyText)
-        } catch (error: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             return if (response.statusCode !in 200..299) {
                 Result.failure(OAuthException("Token endpoint returned HTTP ${response.statusCode}"))
             } else {
-                Result.failure(OAuthException("Malformed JSON in token response", cause = error))
+                Result.failure(OAuthException("Malformed JSON in token response"))
             }
         }
 
-        val errorCode = (parsed["error"] as? String)?.takeIf { it.isNotBlank() }?.take(MAX_ERROR_CODE_LENGTH)
+        val errorCode = (parsed["error"] as? String)
+            ?.filterNot { it.isISOControl() }
+            ?.let(::redactSensitiveUrlAndText)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(MAX_ERROR_CODE_LENGTH)
         if (response.statusCode !in 200..299 || errorCode != null) {
             val description = sanitizeErrorDescription(parsed["error_description"] as? String)
             val message = buildString {
@@ -356,7 +365,7 @@ class PharosOAuthManager(
             val value = decodeQueryComponent(rawValue)
                 ?: return Result.failure(OAuthException("Malformed query value in callback", errorCode = "invalid_callback"))
             if (key in result) {
-                return Result.failure(OAuthException("Duplicate parameter '$key' in OAuth callback", errorCode = "invalid_callback"))
+                return Result.failure(OAuthException("Duplicate parameter in OAuth callback", errorCode = "invalid_callback"))
             }
             result[key] = value
         }
@@ -394,6 +403,9 @@ class PharosOAuthManager(
         } catch (_: URISyntaxException) {
             throw IllegalArgumentException("Malformed OAuth $label URL")
         }
+        require(uri.rawUserInfo == null) {
+            "OAuth $label URL must not contain userinfo"
+        }
         require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
             "OAuth $label URL must use HTTPS"
         }
@@ -401,7 +413,8 @@ class PharosOAuthManager(
 
     private fun sanitizeErrorDescription(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        return raw.replace(CONTROL_CHAR_REGEX, " ").trim().take(MAX_ERROR_DESCRIPTION_LENGTH)
+        return redactSensitiveUrlAndText(raw.replace(CONTROL_CHAR_REGEX, " ").trim())
+            .take(MAX_ERROR_DESCRIPTION_LENGTH)
             .ifEmpty { null }
     }
 

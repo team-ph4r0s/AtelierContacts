@@ -455,12 +455,15 @@ fun SshKeyManagerSheet(
                         )
                     }.onFailure { err ->
                         haptics.warning()
-                        errorMessage = if (err is SshKeyException) {
-                            err.message
-                        } else if (isRu) {
+                        val fallback = if (isRu) {
                             "Не удалось создать SSH-ключ."
                         } else {
                             "Failed to generate SSH key."
+                        }
+                        errorMessage = if (err is SshKeyException) {
+                            sanitizeUiErrorText(err.message, fallback)
+                        } else {
+                            fallback
                         }
                     }
                 }
@@ -510,12 +513,15 @@ fun SshKeyManagerSheet(
                         )
                     }.onFailure { err ->
                         haptics.warning()
-                        errorMessage = if (err is SshKeyException) {
-                            err.message
-                        } else if (isRu) {
+                        val fallback = if (isRu) {
                             "Не удалось импортировать ключ."
                         } else {
                             "Failed to import private key."
+                        }
+                        errorMessage = if (err is SshKeyException) {
+                            sanitizeUiErrorText(err.message, fallback)
+                        } else {
+                            fallback
                         }
                     }
                 }
@@ -804,6 +810,7 @@ private fun ImportSshKeyDialog(
         onDismissRequest = {
             Arrays.fill(passphraseBuf, '\u0000')
             passphraseBuf = CharArray(0)
+            passphraseVisible = false
             onDismiss()
         },
         title = {
@@ -883,6 +890,7 @@ private fun ImportSshKeyDialog(
                     val copy = if (passphraseBuf.isEmpty()) null else passphraseBuf.copyOf()
                     Arrays.fill(passphraseBuf, '\u0000')
                     passphraseBuf = CharArray(0)
+                    passphraseVisible = false
                     onConfirm(label.trim().ifEmpty { "imported-key" }, copy)
                 },
                 enabled = !submitted,
@@ -896,6 +904,7 @@ private fun ImportSshKeyDialog(
                 onClick = {
                     Arrays.fill(passphraseBuf, '\u0000')
                     passphraseBuf = CharArray(0)
+                    passphraseVisible = false
                     onDismiss()
                 },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)

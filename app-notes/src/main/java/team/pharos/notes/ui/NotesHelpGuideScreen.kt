@@ -388,17 +388,38 @@ private fun attachmentsSectionEn() = PharosGuideSection(
     items = listOf(
         PharosGuideItem(
             id = "voice_memos",
-            title = "Voice memos with pause & resume",
+            title = "Voice memos with waveform playback",
             body = "Grant microphone access when prompted to record voice memos directly inside a note. " +
-                "You can pause and resume recording before saving, then play memos inline without leaving the editor.",
-            keywords = listOf("voice", "memo", "audio", "record", "pause", "resume", "play", "microphone")
+                "You can pause and resume recording before saving. Saved memos appear as inline waveform cards: " +
+                "tap or drag along the bars to jump to any second, and switch playback speed between 1×, 1.5×, and 2×.",
+            keywords = listOf("voice", "memo", "audio", "record", "pause", "resume", "play", "waveform", "scrub", "seek", "speed", "microphone")
+        ),
+        PharosGuideItem(
+            id = "voice_legal_disclaimer",
+            title = "Voice recording consent & local storage",
+            body = "PharosNotes saves audio strictly locally inside your note with zero cloud transmission unless you explicitly enable encrypted sync. " +
+                "Recording laws vary by country and region — notify participants and obtain consent whenever required.",
+            keywords = listOf("voice", "legal", "consent", "law", "disclaimer", "privacy", "local", "risk"),
+            callout = PharosGuideCallout(
+                title = "Record responsibly at your own risk",
+                body = "Recording conversations or other people's voices without consent may violate local laws. You are solely responsible for complying with applicable regulations.",
+                tone = PharosCalloutTone.CAUTION
+            )
         ),
         PharosGuideItem(
             id = "sketches_and_photos",
             title = "Sketches & photo previews",
             body = "Attach photos from your gallery or draw quick diagrams on the built-in sketch canvas. " +
-                "Tap any photo or sketch to open the full-screen preview with pinch-to-zoom, pan, double-tap reset, and removal controls.",
+                "Tap any sketch to open the full-screen preview with pinch-to-zoom, pan, double-tap reset, and removal controls.",
             keywords = listOf("sketch", "draw", "photo", "image", "picture", "preview", "zoom", "attachment")
+        ),
+        PharosGuideItem(
+            id = "arca_viewer",
+            title = "Safe file viewing with Arca",
+            body = "By default, external file attachments open strictly in Arca — an isolated offline viewer built with Safe Rust and WebAssembly that asks for zero Android permissions. " +
+                "Voice memos stay inline inside your note and never leave PharosNotes. " +
+                "To install or update Arca, open Settings → Privacy & data → Arca attachment viewer and tap Install (opens PharosSuite).",
+            keywords = listOf("arca", "viewer", "sandbox", "rust", "wasm", "attachment", "file", "photo", "install", "security", "permissions", "suite")
         )
     )
 )
@@ -411,17 +432,38 @@ private fun attachmentsSectionRu() = PharosGuideSection(
     items = listOf(
         PharosGuideItem(
             id = "voice_memos",
-            title = "Голосовые заметки с паузой и продолжением",
+            title = "Голосовые заметки со шкалой волны",
             body = "Разрешите доступ к микрофону, чтобы записывать аудио прямо внутри заметки. " +
-                "Запись можно ставить на паузу и продолжать перед сохранением, а затем слушать прямо в редакторе.",
-            keywords = listOf("голос", "аудио", "диктофон", "запись", "пауза", "продолжить", "микрофон")
+                "Запись можно ставить на паузу и продолжать перед сохранением. Готовые записи отображаются прямо в заметке: " +
+                "нажимайте или перетаскивайте ползунок по волне для точной перемотки и переключайте скорость 1×, 1.5× или 2×.",
+            keywords = listOf("голос", "аудио", "диктофон", "запись", "пауза", "продолжить", "волна", "перемотка", "скорость", "микрофон")
+        ),
+        PharosGuideItem(
+            id = "voice_legal_disclaimer",
+            title = "Согласие на запись и локальное хранение",
+            body = "PharosNotes хранит аудио строго локально внутри заметки и никуда его не отправляет, если вы сами не включите зашифрованную синхронизацию. " +
+                "Требования закона зависят от страны и региона — уведомляйте собеседников и получайте согласие, когда это требуется.",
+            keywords = listOf("голос", "закон", "согласие", "предупреждение", "дисклеймер", "приватность", "локально", "риск"),
+            callout = PharosGuideCallout(
+                title = "Запись ведётся на ваш страх и риск",
+                body = "Запись разговоров или голосов других людей без их согласия может нарушать местные законы. Ответственность за соблюдение правил лежит полностью на вас.",
+                tone = PharosCalloutTone.CAUTION
+            )
         ),
         PharosGuideItem(
             id = "sketches_and_photos",
             title = "Наброски и предпросмотр фотографий",
             body = "Прикрепляйте фотографии из галереи или рисуйте схемы на встроенном холсте. " +
-                "Нажмите на фото или набросок, чтобы открыть полноэкранный просмотр с масштабированием, сдвигом и сбросом двойным нажатием.",
+                "Нажмите на набросок, чтобы открыть полноэкранный просмотр с масштабированием, сдвигом и сбросом двойным нажатием.",
             keywords = listOf("набросок", "рисунок", "фото", "изображение", "просмотр", "масштаб", "вложение")
+        ),
+        PharosGuideItem(
+            id = "arca_viewer",
+            title = "Безопасный просмотр вложений через Arca",
+            body = "По умолчанию внешние файловые вложения открываются только через Arca — изолированный офлайн-просмотрщик на Safe Rust и WebAssembly без единого разрешения Android. " +
+                "Голосовые заметки остаются прямо внутри заметки и воспроизводятся локально. " +
+                "Чтобы установить или обновить Arca, перейдите в «Настройки» → «Приватность и данные» → «Просмотрщик вложений Arca» и нажмите «Установить» (откроется PharosSuite).",
+            keywords = listOf("arca", "арка", "просмотрщик", "песочница", "rust", "wasm", "вложение", "файл", "фото", "установка", "безопасность", "разрешения", "suite")
         )
     )
 )

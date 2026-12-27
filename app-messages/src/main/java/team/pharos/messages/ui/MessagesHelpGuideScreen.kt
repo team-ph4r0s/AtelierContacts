@@ -41,6 +41,7 @@ fun MessagesHelpGuideScreen(
 
 private fun buildEnglishMessagesGuideSections(): List<PharosGuideSection> = listOf(
     defaultSmsRoleSectionEn(),
+    mmsAttachmentsAndArcaSectionEn(),
     dualSimAndSegmentsSectionEn(),
     otpAndLockScreenSectionEn(),
     spamRulesAndQuarantineSectionEn(),
@@ -51,6 +52,7 @@ private fun buildEnglishMessagesGuideSections(): List<PharosGuideSection> = list
 
 private fun buildRussianMessagesGuideSections(): List<PharosGuideSection> = listOf(
     defaultSmsRoleSectionRu(),
+    mmsAttachmentsAndArcaSectionRu(),
     dualSimAndSegmentsSectionRu(),
     otpAndLockScreenSectionRu(),
     spamRulesAndQuarantineSectionRu(),
@@ -117,6 +119,80 @@ private fun defaultSmsRoleSectionRu() = PharosGuideSection(
                     listOf("Карантин входящего спама", "Только основное")
                 )
             )
+        )
+    )
+)
+
+private fun mmsAttachmentsAndArcaSectionEn() = PharosGuideSection(
+    id = "mms_attachments_arca",
+    title = "MMS & Arca",
+    summary = "Dedicated SMS/MMS inbox, Arca Wasm sandbox, and optional guest inspection",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "dedicated_inbox_exclusivity",
+            title = "Dedicated SMS/MMS inbox",
+            body = "Setting Pharos Messages as your default SMS app ensures incoming SMS and MMS messages are delivered only here, " +
+                "keeping conversations, codes, and quarantined spam inside one local inbox. Attachments are never rendered automatically inside chat bubbles.",
+            keywords = listOf("mms", "dedicated", "inbox", "exclusive", "default", "sms", "attachments")
+        ),
+        PharosGuideItem(
+            id = "arca_wasm_handoff",
+            title = "Opening attachments through Arca",
+            body = "By default, every MMS attachment opens only through Arca (org.arca.viewer). Arca parses untrusted files using Safe Rust inside a zero-import Wasm sandbox and isolatedProcess with zero permissions. " +
+                "Messages verifies Arca's official signing certificate before handing off a file and blocks handoff if an unofficial build is detected. " +
+                "Install or update Arca through PharosSuite.",
+            keywords = listOf("arca", "wasm", "rust", "sandbox", "isolatedProcess", "signature", "PharosSuite", "install"),
+            callout = PharosGuideCallout(
+                title = "Realistic security boundary",
+                body = "Isolating file parsing sharply reduces risk inside Messages, but no app sandbox can guarantee immunity to Android OS or kernel bugs.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
+            id = "guest_isolated_mode",
+            title = "Optional basic guest inspection",
+            body = "If you turn off \"Open attachments only in Arca\" in Settings, Messages routes attachments through a throwaway isolatedProcess guest inspector instead of Arca's Wasm sandbox. " +
+                "Guest mode checks magic bytes, filename spoofing, and MIME mismatches, displays bounded sanitized plain text, and re-encodes safe raster images (PNG/JPEG/GIF/WebP) as EXIF-stripped PNGs. " +
+                "Executables, macros, active scripts, PDFs, Office files, and archives are not rendered inside Messages — use Arca to open them.",
+            keywords = listOf("guest", "isolated_app", "isolatedProcess", "exif", "png", "pdf", "office", "zip", "blocked")
+        )
+    )
+)
+
+private fun mmsAttachmentsAndArcaSectionRu() = PharosGuideSection(
+    id = "mms_attachments_arca",
+    title = "MMS и Arca",
+    summary = "Отдельные входящие SMS/MMS, песочница Arca Wasm и гостевая проверка",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "dedicated_inbox_exclusivity",
+            title = "Отдельные входящие SMS и MMS",
+            body = "Когда Pharos Messages назначен приложением SMS по умолчанию, входящие SMS и MMS поступают только сюда — " +
+                "переписки, коды и карантин остаются в одном локальном приложении. Вложения никогда не отображаются автоматически внутри сообщений.",
+            keywords = listOf("mms", "входящие", "отдельное", "по умолчанию", "sms", "вложения")
+        ),
+        PharosGuideItem(
+            id = "arca_wasm_handoff",
+            title = "Открытие вложений через Arca",
+            body = "По умолчанию все MMS-вложения открываются только через Arca (org.arca.viewer). Arca разбирает недоверенные файлы парсерами на Safe Rust в Wasm-песочнице без импортов и isolatedProcess без разрешений. " +
+                "Перед передачей файла Сообщения проверяют официальную подпись Arca и блокируют запуск при обнаружении неофициальной сборки. " +
+                "Устанавливайте и обновляйте Arca через PharosSuite.",
+            keywords = listOf("arca", "wasm", "rust", "песочница", "isolatedProcess", "подпись", "PharosSuite", "установка"),
+            callout = PharosGuideCallout(
+                title = "Границы защиты",
+                body = "Изоляция разбора файлов заметно снижает риск внутри Сообщений, но ни одна песочница не гарантирует защиту от уязвимостей ОС или ядра Android.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
+            id = "guest_isolated_mode",
+            title = "Необязательная гостевая проверка",
+            body = "Если отключить «Открывать вложения только через Arca» в настройках, вложения проходят базовую проверку в отдельном isolatedProcess вместо полной Wasm-песочницы Arca. " +
+                "Гостевой режим проверяет сигнатуры файла, подмену имени и несоответствие MIME, показывает ограниченный очищенный текст и перекодирует безопасные растровые картинки (PNG/JPEG/GIF/WebP) в PNG без EXIF. " +
+                "Исполняемые файлы, макросы, активные скрипты, PDF, документы Office и архивы внутри Сообщений не отображаются — для них нужен Arca.",
+            keywords = listOf("гостевой", "isolated_app", "isolatedProcess", "exif", "png", "pdf", "office", "zip", "блокировка")
         )
     )
 )

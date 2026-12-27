@@ -66,29 +66,34 @@ data class SuiteAppItemState(
         }
 
     val offlineAsset: GitHubReleaseAsset?
-        get() = if (!entry.supportsOfflineEdition) {
-            null
-        } else {
-            findAssetByName(entry.apkFileName(AppEdition.OFFLINE))
+        get() {
+            val release = latestRelease ?: return null
+            if (!entry.supportsOfflineEdition) return null
+            return entry.resolveApkAsset(release, AppEdition.OFFLINE)
         }
 
     val standardAsset: GitHubReleaseAsset?
-        get() = findAssetByName(entry.apkFileName(AppEdition.STANDARD))
+        get() {
+            val release = latestRelease ?: return null
+            if (!entry.supportsStandardEdition) return null
+            return entry.resolveApkAsset(release, AppEdition.STANDARD)
+        }
 
     val checksumsAsset: GitHubReleaseAsset?
-        get() = latestRelease?.assets?.firstOrNull { asset ->
-            asset.name.equals(SHA256SUMS_FILE_NAME, ignoreCase = true)
+        get() {
+            val release = latestRelease ?: return null
+            return entry.resolveChecksumsAsset(release, assetForEdition(selectedEdition))
         }
+
+    fun checksumsAssetForEdition(edition: AppEdition): GitHubReleaseAsset? {
+        val release = latestRelease ?: return null
+        return entry.resolveChecksumsAsset(release, assetForEdition(edition))
+    }
 
     fun assetForEdition(edition: AppEdition): GitHubReleaseAsset? = when (edition) {
         AppEdition.OFFLINE -> offlineAsset
         AppEdition.STANDARD -> standardAsset
     }
-
-    private fun findAssetByName(fileName: String): GitHubReleaseAsset? =
-        latestRelease?.assets?.firstOrNull { asset ->
-            asset.name.equals(fileName, ignoreCase = true)
-        }
 
     companion object {
         const val SHA256SUMS_FILE_NAME = "SHA256SUMS.txt"

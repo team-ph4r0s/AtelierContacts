@@ -1,6 +1,8 @@
 package team.pharos.suite.catalog
 
 import team.pharos.suite.R
+import team.pharos.sync.update.GitHubReleaseAsset
+import team.pharos.sync.update.GitHubReleaseInfo
 
 const val OFFICIAL_CERT_SHA256 =
     "c7101f23d62375f73fdbcce818c8d06b0edc7cb773cb58a3b1dcb4e73c923aed"
@@ -8,7 +10,18 @@ const val OFFICIAL_CERT_SHA256 =
 const val OFFICIAL_CERT_SHA256_FORMATTED =
     "C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4:E7:3C:92:3A:ED"
 
+const val ARCA_OFFICIAL_CERT_SHA256 =
+    "3b3b819dea6a02ffdea05ac7ce53df9b2bdf004dac3082c048557383cfaf737e"
+
+const val ARCA_OFFICIAL_CERT_SHA256_FORMATTED =
+    "3B:3B:81:9D:EA:6A:02:FF:DE:A0:5A:C7:CE:53:DF:9B:2B:DF:00:4D:AC:30:82:C0:48:55:73:83:CF:AF:73:7E"
+
+const val ARCA_PACKAGE_ID = "org.arca.viewer"
+
 const val GITHUB_ORG = "team-ph4r0s"
+
+private const val SHA256SUMS_FILE_NAME = "SHA256SUMS.txt"
+private val ARCA_APK_ASSET_REGEX = Regex("^arca-[0-9]+\\.[0-9]+\\.[0-9]+\\.apk$", RegexOption.IGNORE_CASE)
 
 enum class AppEdition {
     OFFLINE,
@@ -28,9 +41,50 @@ data class SuiteAppEntry(
     val summaryRu: String,
     val highlightsEn: List<String>,
     val highlightsRu: List<String>,
+    val supportsStandardEdition: Boolean = true,
+    val pinnedCertSha256: String = OFFICIAL_CERT_SHA256,
+    val pinnedCertSha256Formatted: String = OFFICIAL_CERT_SHA256_FORMATTED,
 ) {
+    val isOfflineOnly: Boolean
+        get() = supportsOfflineEdition && !supportsStandardEdition
+
+    fun normalizeEdition(edition: AppEdition): AppEdition = when {
+        !supportsOfflineEdition -> AppEdition.STANDARD
+        !supportsStandardEdition -> AppEdition.OFFLINE
+        else -> edition
+    }
+
     fun apkFileName(edition: AppEdition): String =
         "app-$shortName-${if (edition == AppEdition.OFFLINE) "offline" else "standard"}-release.apk"
+
+    fun resolveApkAsset(release: GitHubReleaseInfo, edition: AppEdition): GitHubReleaseAsset? {
+        if (edition == AppEdition.OFFLINE && !supportsOfflineEdition) return null
+        if (edition == AppEdition.STANDARD && !supportsStandardEdition) return null
+        return if (id == SuiteCatalog.ARCA_ID) {
+            if (edition != AppEdition.OFFLINE) return null
+            release.assets.firstOrNull { asset -> ARCA_APK_ASSET_REGEX.matches(asset.name) }
+        } else {
+            val expectedName = apkFileName(edition)
+            release.assets.firstOrNull { asset -> asset.name.equals(expectedName, ignoreCase = true) }
+        }
+    }
+
+    fun resolveChecksumsAsset(
+        release: GitHubReleaseInfo,
+        apkAsset: GitHubReleaseAsset?,
+    ): GitHubReleaseAsset? {
+        val sumsAsset = release.assets.firstOrNull { asset ->
+            asset.name.equals(SHA256SUMS_FILE_NAME, ignoreCase = true)
+        }
+        if (sumsAsset != null) return sumsAsset
+        if (apkAsset != null) {
+            val perFileName = "${apkAsset.name}.sha256"
+            return release.assets.firstOrNull { asset ->
+                asset.name.equals(perFileName, ignoreCase = true)
+            }
+        }
+        return null
+    }
 
     fun repoUrl(): String = "https://github.com/$GITHUB_ORG/$repoName"
 
@@ -38,6 +92,8 @@ data class SuiteAppEntry(
 }
 
 object SuiteCatalog {
+    const val ARCA_ID = "arca"
+
     val HUB: SuiteAppEntry = SuiteAppEntry(
         id = "suite",
         shortName = "suite",
@@ -58,6 +114,32 @@ object SuiteCatalog {
             "Определяет установленные редакции и проверяет подписи релизов",
             "Проверяет публичные релизы GitHub без аккаунтов и телеметрии",
             "Загружает и передаёт APK только после проверки SHA-256",
+        ),
+    )
+
+    val ARCA: SuiteAppEntry = SuiteAppEntry(
+        id = ARCA_ID,
+        shortName = "arca",
+        repoName = "arca",
+        packageId = ARCA_PACKAGE_ID,
+        displayName = "Arca",
+        accentHex = 0xFF0B6B63,
+        iconResId = R.drawable.ic_app_arca,
+        supportsOfflineEdition = true,
+        supportsStandardEdition = false,
+        pinnedCertSha256 = ARCA_OFFICIAL_CERT_SHA256,
+        pinnedCertSha256Formatted = ARCA_OFFICIAL_CERT_SHA256_FORMATTED,
+        summaryEn = "Isolated offline viewer for attachments and documents with zero permissions.",
+        summaryRu = "Изолированный офлайн-просмотрщик вложений и документов без разрешений.",
+        highlightsEn = listOf(
+            "Safe Rust parsers and an ephemeral zero-import Wasm sandbox",
+            "Runs in an isolatedProcess with zero permissions and no network access",
+            "Default safe viewer for MMS and files from PharosMessages, PharosFiles, and PharosNotes",
+        ),
+        highlightsRu = listOf(
+            "Безопасные парсеры на Rust и эфемерная Wasm-песочница без импортов",
+            "Работает в isolatedProcess без разрешений и доступа в сеть",
+            "Безопасный просмотрщик для MMS и файлов из PharosMessages, PharosFiles и PharosNotes",
         ),
     )
 
@@ -216,6 +298,7 @@ object SuiteCatalog {
                 "В standard доступны SFTP, FTPS, FTP, WebDAV и SMB",
             ),
         ),
+        ARCA,
     )
 
     val ALL_WITH_HUB: List<SuiteAppEntry> = listOf(HUB) + APPS

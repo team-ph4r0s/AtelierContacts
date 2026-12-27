@@ -62,24 +62,23 @@ object PharosInteropRouter {
     }
 
     fun openSmsThread(context: Context, phoneOrThreadId: String? = null): Boolean {
-        val target = phoneOrThreadId?.trim()?.takeIf { it.isNotEmpty() }
+        val link = buildOpenSmsThreadLink(phoneOrThreadId)
         val opened = try {
-            open(context, PharosDeepLink.OpenSmsThread(phoneOrThreadId = target))
+            open(context, link)
         } catch (_: IllegalArgumentException) {
             false
         }
-        return if (opened) true else launchSmsFallback(context, phone = target, body = null)
+        return if (opened) true else launchSmsFallback(context, phone = link.phoneOrThreadId, body = null)
     }
 
     fun composeSms(context: Context, phone: String? = null, body: String? = null): Boolean {
-        val cleanPhone = phone?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanBody = body?.takeIf { it.isNotEmpty() }
+        val link = buildComposeSmsLink(phone = phone, body = body)
         val opened = try {
-            open(context, PharosDeepLink.ComposeSms(phone = cleanPhone, body = cleanBody))
+            open(context, link)
         } catch (_: IllegalArgumentException) {
             false
         }
-        return if (opened) true else launchSmsFallback(context, phone = cleanPhone, body = cleanBody)
+        return if (opened) true else launchSmsFallback(context, phone = link.phone, body = link.body)
     }
 
     fun createNote(
@@ -158,8 +157,21 @@ object PharosInteropRouter {
         }
     }
 
+    internal fun buildOpenSmsThreadLink(phoneOrThreadId: String? = null): PharosDeepLink.OpenSmsThread =
+        PharosDeepLink.OpenSmsThread(
+            phoneOrThreadId = PharosDeepLinkParser.sanitizeBoundedParam(phoneOrThreadId)
+        )
+
+    internal fun buildComposeSmsLink(
+        phone: String? = null,
+        body: String? = null
+    ): PharosDeepLink.ComposeSms = PharosDeepLink.ComposeSms(
+        phone = PharosDeepLinkParser.sanitizeBoundedParam(phone),
+        body = PharosDeepLinkParser.sanitizeBoundedParam(body)
+    )
+
     internal fun buildDialNumberLink(phone: String): PharosDeepLink.DialNumber? {
-        val cleaned = PharosDeepLinkParser.sanitizeBoundedParam(phone) ?: return null
+        val cleaned = PharosDeepLinkParser.sanitizeDialablePhone(phone) ?: return null
         return PharosDeepLink.DialNumber(phone = cleaned)
     }
 
@@ -169,11 +181,13 @@ object PharosInteropRouter {
     }
 
     internal fun buildOpenFilesPathLink(relativePath: String? = null): PharosDeepLink.OpenFilesPath? {
-        val sanitized = PharosDeepLinkParser.sanitizeBoundedParam(relativePath)
-        if (sanitized != null && !PharosDeepLinkParser.isSafeRelativePath(sanitized)) {
-            return null
-        }
-        return PharosDeepLink.OpenFilesPath(relativePath = sanitized)
+        if (relativePath == null) return PharosDeepLink.OpenFilesPath(relativePath = null)
+        if (relativePath.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) return null
+        val trimmed = relativePath.trim()
+        if (trimmed.isEmpty()) return PharosDeepLink.OpenFilesPath(relativePath = null)
+        if (PharosDeepLinkParser.sanitizeBoundedParam(trimmed) != trimmed) return null
+        if (!PharosDeepLinkParser.isSafeRelativePath(trimmed)) return null
+        return PharosDeepLink.OpenFilesPath(relativePath = trimmed)
     }
 
     private fun openSafely(context: Context, link: PharosDeepLink): Boolean = try {
@@ -187,9 +201,10 @@ object PharosInteropRouter {
     }
 
     private fun launchDialFallback(context: Context, cleanedPhone: String): Boolean {
+        val safePhone = PharosDeepLinkParser.sanitizeDialablePhone(cleanedPhone) ?: return false
         val fallbackIntent = Intent(
             Intent.ACTION_DIAL,
-            Uri.parse("tel:${Uri.encode(cleanedPhone, "+#*,;")}")
+            Uri.parse("tel:${Uri.encode(safePhone, "+")}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(fallbackIntent)
@@ -202,15 +217,17 @@ object PharosInteropRouter {
     }
 
     private fun launchSmsFallback(context: Context, phone: String?, body: String?): Boolean {
-        val smsUri = if (phone != null) {
-            Uri.parse("smsto:${Uri.encode(phone, "+")}")
+        val safePhone = PharosDeepLinkParser.sanitizeBoundedParam(phone)
+        val safeBody = PharosDeepLinkParser.sanitizeBoundedParam(body)
+        val smsUri = if (safePhone != null) {
+            Uri.parse("smsto:${Uri.encode(safePhone, "+")}")
         } else {
             Uri.parse("smsto:")
         }
         val fallbackIntent = Intent(Intent.ACTION_SENDTO, smsUri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (!body.isNullOrEmpty()) {
-            fallbackIntent.putExtra("sms_body", body)
+        if (!safeBody.isNullOrEmpty()) {
+            fallbackIntent.putExtra("sms_body", safeBody)
         }
         return try {
             context.startActivity(fallbackIntent)

@@ -50,9 +50,9 @@ object BiometricVaultHelper {
     internal const val STATUS_ERROR_SECURITY_UPDATE_REQUIRED = 15
 
     /**
-     * Checks device biometric availability. Callers enabling biometrics must declare
-     * `android.permission.USE_BIOMETRIC` (and `android.permission.USE_FINGERPRINT`
-     * with `android:maxSdkVersion="28"` for API 28).
+     * Checks device biometric availability for strong (`BIOMETRIC_STRONG`, Class 3) authenticators.
+     * Callers enabling biometrics must declare `android.permission.USE_BIOMETRIC` (and
+     * `android.permission.USE_FINGERPRINT` with `android:maxSdkVersion="28"` for API 28).
      */
     fun checkAvailability(context: Context): BiometricAvailability {
         return when {
@@ -64,10 +64,16 @@ object BiometricVaultHelper {
     }
 
     /**
-     * Shows the system biometric prompt. Callers enabling biometrics must declare
-     * `android.permission.USE_BIOMETRIC` (and `android.permission.USE_FINGERPRINT`
-     * with `android:maxSdkVersion="28"` for API 28).
+     * Shows the system biometric prompt with callback-only gating (no `CryptoObject` binding).
+     * Callers protecting vault secrets should use [authenticateWithCryptoObject] backed by an
+     * AndroidKeyStore key created with `setUserAuthenticationRequired(true)`.
+     *
+     * Callers enabling biometrics must declare `android.permission.USE_BIOMETRIC` (and
+     * `android.permission.USE_FINGERPRINT` with `android:maxSdkVersion="28"` for API 28).
      */
+    @Deprecated(
+        message = "Callback-only biometric gating is bypassable on rooted/instrumented devices; use authenticateWithCryptoObject for vault unlock."
+    )
     fun authenticate(
         activity: Activity,
         title: String,
@@ -87,6 +93,43 @@ object BiometricVaultHelper {
         }
         return authenticateApi28(
             activity = activity,
+            title = title,
+            subtitle = subtitle,
+            negativeButtonText = negativeButtonText,
+            onSuccess = onSuccess,
+            onError = onError,
+            onCancel = onCancel
+        )
+    }
+
+    /**
+     * Shows the system biometric prompt bound to a [BiometricPrompt.CryptoObject] backed by a
+     * `BIOMETRIC_STRONG` (Class 3) authenticator. Callers enabling biometrics must declare
+     * `android.permission.USE_BIOMETRIC` (and `android.permission.USE_FINGERPRINT` with
+     * `android:maxSdkVersion="28"` for API 28).
+     */
+    @TargetApi(Build.VERSION_CODES.P)
+    fun authenticateWithCryptoObject(
+        activity: Activity,
+        cryptoObject: BiometricPrompt.CryptoObject,
+        title: String,
+        subtitle: String? = null,
+        negativeButtonText: String,
+        onSuccess: (BiometricPrompt.CryptoObject?) -> Unit,
+        onError: (String) -> Unit,
+        onCancel: () -> Unit = {}
+    ): CancellationSignal? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            onError("Biometric authentication is not supported on this Android version")
+            return null
+        }
+        if (activity.isFinishing || activity.isDestroyed) {
+            onCancel()
+            return null
+        }
+        return authenticateApi28Internal(
+            activity = activity,
+            cryptoObject = cryptoObject,
             title = title,
             subtitle = subtitle,
             negativeButtonText = negativeButtonText,
@@ -125,8 +168,7 @@ object BiometricVaultHelper {
         return try {
             val manager = context.getSystemService(BiometricManager::class.java)
                 ?: return BiometricAvailability.UNSUPPORTED
-            val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG
             mapBiometricStatus(manager.canAuthenticate(authenticators))
         } catch (_: SecurityException) {
             BiometricAvailability.UNSUPPORTED
@@ -186,6 +228,30 @@ object BiometricVaultHelper {
         onError: (String) -> Unit,
         onCancel: () -> Unit
     ): CancellationSignal? {
+        return authenticateApi28Internal(
+            activity = activity,
+            cryptoObject = null,
+            title = title,
+            subtitle = subtitle,
+            negativeButtonText = negativeButtonText,
+            onSuccess = { onSuccess() },
+            onError = onError,
+            onCancel = onCancel
+        )
+    }
+
+    @TargetApi(Build.VERSION_CODES.P)
+    @SuppressLint("MissingPermission")
+    private fun authenticateApi28Internal(
+        activity: Activity,
+        cryptoObject: BiometricPrompt.CryptoObject?,
+        title: String,
+        subtitle: String?,
+        negativeButtonText: String,
+        onSuccess: (BiometricPrompt.CryptoObject?) -> Unit,
+        onError: (String) -> Unit,
+        onCancel: () -> Unit
+    ): CancellationSignal? {
         val delivered = AtomicBoolean(false)
         val executor = activity.mainExecutor
         val cancellationSignal = CancellationSignal()
@@ -204,7 +270,9 @@ object BiometricVaultHelper {
 
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                dispatchOnce(delivered, onSuccess)
+                dispatchOnce(delivered) {
+                    onSuccess(result?.cryptoObject)
+                }
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
@@ -219,7 +287,12 @@ object BiometricVaultHelper {
         }
 
         return try {
-            builder.build().authenticate(cancellationSignal, executor, callback)
+            val prompt = builder.build()
+            if (cryptoObject != null) {
+                prompt.authenticate(cryptoObject, cancellationSignal, executor, callback)
+            } else {
+                prompt.authenticate(cancellationSignal, executor, callback)
+            }
             cancellationSignal
         } catch (error: SecurityException) {
             dispatchOnce(delivered) {
@@ -241,9 +314,6 @@ object BiometricVaultHelper {
 
     @TargetApi(Build.VERSION_CODES.R)
     private fun configureAllowedAuthenticatorsApi30(builder: BiometricPrompt.Builder) {
-        builder.setAllowedAuthenticators(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
-        )
+        builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
     }
 }

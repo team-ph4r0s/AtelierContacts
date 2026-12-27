@@ -15,6 +15,7 @@ import team.pharos.suite.catalog.SuiteAppEntry
 import team.pharos.suite.catalog.SuiteCatalog
 import team.pharos.sync.update.GitHubReleaseAsset
 import team.pharos.sync.update.GitHubReleaseInfo
+import team.pharos.sync.update.GitHubReleaseParser
 import team.pharos.sync.update.GitHubReleaseUpdateChecker
 import team.pharos.sync.update.ReleaseListOutcome
 import team.pharos.sync.update.UpdateCheckOutcome
@@ -315,13 +316,14 @@ class SuiteUpdateRepository(
         val keys = reposObj.keys()
         while (keys.hasNext()) {
             val repoName = keys.next()
+            if (SuiteCatalog.byRepoName(repoName) == null) continue
             val snapObj = reposObj.optJSONObject(repoName) ?: continue
-            val latest = snapObj.optJSONObject(KEY_LATEST)?.let(::jsonToRelease)
+            val latest = snapObj.optJSONObject(KEY_LATEST)?.let { jsonToRelease(it, repoName) }
             val recentArray = snapObj.optJSONArray(KEY_RECENT)
             val recent = ArrayList<GitHubReleaseInfo>()
             if (recentArray != null) {
                 for (i in 0 until minOf(recentArray.length(), RECENT_RELEASES_LIMIT)) {
-                    recentArray.optJSONObject(i)?.let(::jsonToRelease)?.let(recent::add)
+                    recentArray.optJSONObject(i)?.let { jsonToRelease(it, repoName) }?.let(recent::add)
                 }
             }
             val errorName = snapObj.optString(KEY_ERROR, "")
@@ -342,22 +344,30 @@ class SuiteUpdateRepository(
         return result
     }
 
-    private fun jsonToRelease(obj: JSONObject): GitHubReleaseInfo? {
+    private fun jsonToRelease(obj: JSONObject, repoName: String): GitHubReleaseInfo? {
         val tagName = obj.optString(KEY_TAG_NAME, "").trim()
         val versionName = obj.optString(KEY_VERSION_NAME, "").trim()
         val htmlUrl = obj.optString(KEY_HTML_URL, "").trim()
-        if (tagName.isEmpty() || versionName.isEmpty() || !htmlUrl.startsWith("https://github.com/")) {
+        if (tagName.isEmpty() ||
+            versionName.isEmpty() ||
+            !GitHubReleaseParser.isValidReleaseTag(tagName) ||
+            !GitHubReleaseParser.isValidReleaseHtmlUrl(htmlUrl, repoName)
+        ) {
             return null
         }
 
         val assetsArray = obj.optJSONArray(KEY_ASSETS)
         val assets = ArrayList<GitHubReleaseAsset>()
         if (assetsArray != null) {
-            for (i in 0 until assetsArray.length()) {
+            for (i in 0 until minOf(assetsArray.length(), MAX_CACHED_ASSETS)) {
                 val assetObj = assetsArray.optJSONObject(i) ?: continue
                 val name = assetObj.optString(KEY_ASSET_NAME, "").trim()
                 val downloadUrl = assetObj.optString(KEY_ASSET_URL, "").trim()
-                if (name.isEmpty() || !downloadUrl.startsWith("https://")) continue
+                if (name.isEmpty() ||
+                    !GitHubReleaseParser.isValidAssetDownloadUrl(downloadUrl, repoName, tagName, name)
+                ) {
+                    continue
+                }
                 assets.add(
                     GitHubReleaseAsset(
                         name = name,
@@ -385,6 +395,7 @@ class SuiteUpdateRepository(
         const val MAX_CACHE_BYTES = 512 * 1024
         const val RECENT_RELEASES_LIMIT = 6
         private const val MAX_CONCURRENT_REQUESTS = 3
+        private const val MAX_CACHED_ASSETS = 16
         private const val MAX_CACHED_CHANGELOG_CHARS = 4_000
         private const val CACHE_SCHEMA_VERSION = 1
         private const val BASELINE_VERSION = "0.0.0"

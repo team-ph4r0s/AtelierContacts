@@ -8,5 +8,6 @@
         <package android:name="team.pharos.notes" />
         <package android:name="team.pharos.clock" />
         <package android:name="team.pharos.files" />
+        <package android:name="org.arca.viewer" />
     </queries>
 </manifest>

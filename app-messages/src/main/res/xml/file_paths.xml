@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <cache-path name="shared_messages" path="shared/" />
-    <files-path name="message_attachments" path="attachments/" />
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="mms_handoff"
+        path="mms_handoff/" />
 </paths>

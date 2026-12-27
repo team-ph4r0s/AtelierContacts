@@ -282,7 +282,7 @@ class VCardRoundTripTest {
             )
         )
         val tinyPngBase64 = Base64.getEncoder().encodeToString(
-            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         )
         val raw = buildString {
             // Card 1: matches existing contact by normalized phone

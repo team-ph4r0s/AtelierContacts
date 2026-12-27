@@ -387,5 +387,11 @@ object VCardSerializer {
 
     private fun isUnsafeControlChar(ch: Char): Boolean = ch == '\u0000' ||
         (ch < ' ' && ch != '\t' && ch != '\n' && ch != '\r') ||
-        ch == '\u007F'
+        ch == '\u007F' ||
+        ch in '\u0080'..'\u009F' ||
+        ch in '\u200B'..'\u200F' ||
+        ch == '\u061C' ||
+        ch in '\u202A'..'\u202E' ||
+        ch in '\u2066'..'\u2069' ||
+        ch == '\uFEFF'
 }

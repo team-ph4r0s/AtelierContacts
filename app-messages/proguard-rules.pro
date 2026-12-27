@@ -16,13 +16,22 @@
 -keep @androidx.room.Fts4 class team.pharos.messages.** { *; }
 -keep @androidx.room.Dao class team.pharos.messages.** { *; }
 
-# Manifest-declared FileProvider for sharing message attachments.
--keep class androidx.core.content.FileProvider {
-    <init>();
-}
-
 # ViewModel / AndroidViewModel constructors invoked reflectively by ViewModelProvider.
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
     public <init>();
     public <init>(android.app.Application);
+}
+
+# Manifest-declared FileProvider (scoped strictly to cacheDir/mms_handoff/) and isolated sandbox service.
+-keep class androidx.core.content.FileProvider {
+    <init>();
+}
+-keep class team.pharos.messages.sandbox.GuestAttachmentSandboxService {
+    <init>();
+}
+
+# Keep GuestSafetyLevel enum helpers for IPC/serialization safety.
+-keepclassmembers enum team.pharos.messages.sandbox.GuestSafetyLevel {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
 }

@@ -20,7 +20,7 @@ object OtpExtractor {
     private const val SIX_DIGIT_BONUS = -2
 
     private val CANDIDATE_REGEX = Regex(
-        pattern = """(?:\d{2}-\d{2}-\d{2}|\d{4}-\d{4}|\d{3}-\d{3}|\d{2}-\d{2}|\d{4,8})""",
+        pattern = """(?:\d{2}-\d{2}-\d{2}|\d{4}-\d{4}|\d{3}-\d{3}|\d{4} \d{4}|\d{3} \d{3}|\d{2}-\d{2}|\d{4,8})""",
     )
 
     private val OTP_KEYWORDS: List<String> = listOf(
@@ -46,7 +46,6 @@ object OtpExtractor {
         "login",
         "логин",
         "вход",
-        "банк",
         "code",
         "код",
         "otp",
@@ -106,7 +105,7 @@ object OtpExtractor {
             val start = regexMatch.range.first
             val end = regexMatch.range.last + 1
             val raw = regexMatch.value
-            val normalized = raw.replace("-", "")
+            val normalized = raw.replace("-", "").replace(" ", "")
             if (normalized.length !in MIN_CODE_DIGITS..MAX_CODE_DIGITS) continue
             if (isFalsePositive(bounded, lower, start, end, normalized)) continue
 
@@ -159,16 +158,18 @@ object OtpExtractor {
     private fun hasDisallowedBoundary(text: String, start: Int, end: Int): Boolean {
         val prev = if (start > 0) text[start - 1] else null
         val next = if (end < text.length) text[end] else null
-        if (prev != null && (prev.isDigit() || prev == '+')) return true
+        if (prev != null && (prev.isDigit() || prev == '+' || prev == '#')) return true
         if (next != null && next.isDigit()) return true
 
-        // Part of a longer hyphenated chain such as 8-800-555-35-35 or 2026-12-26.
+        // Part of a longer hyphenated or spaced numeric chain such as 8-800-555-35-35 or 999 123 456 78.
         if (prev == '-' && start >= 2 && text[start - 2].isDigit()) return true
         if (next == '-' && end + 1 < text.length && text[end + 1].isDigit()) return true
+        if (prev == ' ' && start >= 2 && text[start - 2].isDigit() && text.substring(start, end).contains(' ')) return true
+        if (next == ' ' && end + 1 < text.length && text[end + 1].isDigit() && text.substring(start, end).contains(' ')) return true
 
-        // Dates or decimal numbers such as 26.12.2026, 26/12/2026, 1500.00.
-        if ((prev == '.' || prev == '/') && start >= 2 && text[start - 2].isDigit()) return true
-        if ((next == '.' || next == '/') && end + 1 < text.length && text[end + 1].isDigit()) return true
+        // Dates or decimal numbers such as 26.12.2026, 26/12/2026, 1500.00, 1500,00.
+        if ((prev == '.' || prev == '/' || prev == ',') && start >= 2 && text[start - 2].isDigit()) return true
+        if ((next == '.' || next == '/' || next == ',') && end + 1 < text.length && text[end + 1].isDigit()) return true
 
         // Times such as 14:30 or 09:05:12 (still allows "Код:1234").
         if (prev == ':' && start >= 2 && text[start - 2].isDigit()) return true

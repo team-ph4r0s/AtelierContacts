@@ -71,6 +71,9 @@ class SftpClient(
             val rawEntries = channel.ls(normalized)
             val entries = ArrayList<RemoteEntry>()
             for (item in rawEntries) {
+                if (entries.size >= MAX_LISTING_ENTRIES) {
+                    throw RemoteSizeLimitExceededException("SFTP directory listing exceeded entry limit")
+                }
                 val lsEntry = item as? ChannelSftp.LsEntry ?: continue
                 val name = lsEntry.filename ?: continue
                 if (name == "." || name == "..") continue
@@ -312,6 +315,9 @@ class SftpClient(
         if (profile.username.isBlank()) {
             return RemoteOpResult.Failure(RemoteErrorCode.AUTH_FAILED, MSG_USERNAME_REQUIRED)
         }
+        if (profile.username.any { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F }) {
+            return RemoteOpResult.Failure(RemoteErrorCode.AUTH_FAILED, MSG_AUTH_FAILED)
+        }
         return when (profile.authMode) {
             RemoteAuthMode.PASSWORD -> {
                 val password = secret?.password
@@ -337,7 +343,12 @@ class SftpClient(
 
     private fun connectSession(jsch: JSch, hostKeyRepo: TofuHostKeyRepository): Session {
         val config = buildHardenedSessionConfig(profile.authMode)
-        val session = jsch.getSession(profile.username, profile.host, profile.port)
+        val connectHost = if (profile.host.startsWith('[') && profile.host.endsWith(']')) {
+            profile.host.substring(1, profile.host.length - 1)
+        } else {
+            profile.host
+        }
+        val session = jsch.getSession(profile.username, connectHost, profile.port)
         for ((key, value) in config) {
             session.setConfig(key, value)
         }
@@ -508,6 +519,7 @@ class SftpClient(
         private const val ERROR_UNKNOWN_HOST = "UNKNOWN_HOST"
         private const val ERROR_IO = "IO_ERROR"
         private const val ERROR_PROTOCOL = "PROTOCOL_ERROR"
+        private const val MAX_LISTING_ENTRIES = 10_000
 
         private const val MSG_CLOSED = "SFTP client is closed."
         private const val MSG_UNSUPPORTED_PROTOCOL = "SFTP client supports SFTP profiles only."

@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import team.pharos.design.PharosAppAccent
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosDesignPreferences
 import team.pharos.design.theme.PharosTheme
 import team.pharos.dialer.R
@@ -60,7 +61,12 @@ class InCallActivity : ComponentActivity() {
                     ?: pending
             } ?: CallController.callState.value.primaryCall
             if (targetCall != null && targetCall.status == CallStatus.ACTIVE) {
-                startRecordingForCall(targetCall)
+                val recordingManager = CallRecordingManager.getInstance(applicationContext)
+                if (!recordingManager.config.value.legalConsentAcknowledged) {
+                    pendingLegalConsentCall = targetCall
+                } else {
+                    startRecordingForCall(targetCall)
+                }
             }
         } else {
             recordingPermissionError = if (
@@ -105,6 +111,7 @@ class InCallActivity : ComponentActivity() {
                 dynamicColor = false,
                 hapticsEnabled = hapticsEnabled
             ) {
+                PharosPrivacyShield(enabled = true)
                 InCallScreen(
                     state = callState,
                     isRecording = recState.status == RecordingStatus.RECORDING,
@@ -140,8 +147,7 @@ class InCallActivity : ComponentActivity() {
                             )
                             val liveCall = CallController.callState.value.calls
                                 .firstOrNull { it.callId == consentCall.callId }
-                                ?: consentCall
-                            if (liveCall.status != CallStatus.DISCONNECTED) {
+                            if (liveCall != null && liveCall.status == CallStatus.ACTIVE) {
                                 proceedWithRecordToggle(liveCall)
                             }
                         },
@@ -213,6 +219,16 @@ class InCallActivity : ComponentActivity() {
             CallController.callState.collectLatest { state ->
                 if (state.calls.isNotEmpty()) {
                     hasObservedCall = true
+                }
+                val consentCall = pendingLegalConsentCall
+                if (consentCall != null) {
+                    val liveCall = state.calls.firstOrNull { it.callId == consentCall.callId }
+                    if (liveCall == null ||
+                        liveCall.status == CallStatus.DISCONNECTED ||
+                        liveCall.status == CallStatus.DISCONNECTING
+                    ) {
+                        pendingLegalConsentCall = null
+                    }
                 }
                 applyWindowKeepScreenOn(state)
                 updateProximityWakeLock(state)
@@ -310,6 +326,10 @@ class InCallActivity : ComponentActivity() {
 
     private fun proceedWithRecordToggle(call: ActiveCallUi) {
         val recordingManager = CallRecordingManager.getInstance(applicationContext)
+        if (!recordingManager.config.value.legalConsentAcknowledged) {
+            pendingLegalConsentCall = call
+            return
+        }
         recordingPermissionError = null
         val hasMicPermission = ContextCompat.checkSelfPermission(
             this,
@@ -331,6 +351,10 @@ class InCallActivity : ComponentActivity() {
 
     private fun startRecordingForCall(call: ActiveCallUi) {
         val recordingManager = CallRecordingManager.getInstance(applicationContext)
+        if (!recordingManager.config.value.legalConsentAcknowledged) {
+            pendingLegalConsentCall = call
+            return
+        }
         val status = recordingManager.recordingState.value.status
         if (status == RecordingStatus.RECORDING || status == RecordingStatus.SEALING) {
             return

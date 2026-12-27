@@ -190,7 +190,7 @@ class BirthdayCalendarSyncManager(
     }
 
     fun upsert(event: BirthdayEvent, calendarId: Long, year: Int): Boolean {
-        if (!hasWriteCalendarPermission()) return false
+        if (!hasWriteCalendarPermission() || !hasReadCalendarPermission()) return false
         return runCatchingCancellable {
             val (_, month, day) = BirthdaysHelper.parseBirthday("--${event.monthDay}")
                 ?: return@runCatchingCancellable false

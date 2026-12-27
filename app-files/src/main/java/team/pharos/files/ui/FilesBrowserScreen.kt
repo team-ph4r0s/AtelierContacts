@@ -84,6 +84,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -281,7 +282,8 @@ fun FilesBrowserScreen(
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     onUploadToRemote: ((FileEntry) -> Unit)? = null,
-    onOpenInPharosApp: ((FileEntry) -> Unit)? = null
+    onOpenInPharosApp: ((FileEntry) -> Unit)? = null,
+    onOpenInArca: ((FileEntry) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -581,6 +583,15 @@ fun FilesBrowserScreen(
                                         onToggleSelection(entry.path)
                                     } else if (entry.isDirectory) {
                                         runActionGuarded { onNavigateTo(entry.path) }
+                                    } else if (
+                                        uiState.openFilesOnlyInArca &&
+                                        !isEncryptedVault(entry.name) &&
+                                        onOpenInArca != null
+                                    ) {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            onOpenInArca(entry)
+                                        }
                                     } else {
                                         runActionGuarded { sheetEntry = entry }
                                     }
@@ -626,6 +637,15 @@ fun FilesBrowserScreen(
                                             onToggleSelection(entry.path)
                                         } else if (entry.isDirectory) {
                                             runActionGuarded { onNavigateTo(entry.path) }
+                                        } else if (
+                                            uiState.openFilesOnlyInArca &&
+                                            !isEncryptedVault(entry.name) &&
+                                            onOpenInArca != null
+                                        ) {
+                                            runActionGuarded {
+                                                haptics.tick()
+                                                onOpenInArca(entry)
+                                            }
                                         } else {
                                             runActionGuarded { sheetEntry = entry }
                                         }
@@ -670,6 +690,18 @@ fun FilesBrowserScreen(
                     sheetActionDispatched = true
                     sheetEntry = null
                     onShareEntry(entry)
+                },
+                onOpenInArca = if (!entry.isDirectory && !isEncryptedVault(entry.name) && onOpenInArca != null) {
+                    {
+                        if (!sheetActionDispatched) {
+                            sheetActionDispatched = true
+                            sheetEntry = null
+                            haptics.tick()
+                            onOpenInArca(entry)
+                        }
+                    }
+                } else {
+                    null
                 },
                 onOpenInPharosApp = if (!entry.isDirectory && onOpenInPharosApp != null && isPharosOpenableExtension(entry.name)) {
                     {
@@ -1700,6 +1732,7 @@ private fun FilePropertiesSheetContent(
     checksumState: ChecksumState,
     onOpenFolder: () -> Unit,
     onShare: () -> Unit,
+    onOpenInArca: (() -> Unit)?,
     onOpenInPharosApp: (() -> Unit)?,
     onUploadToRemote: (() -> Unit)?,
     onRename: () -> Unit,
@@ -1832,6 +1865,16 @@ private fun FilePropertiesSheetContent(
                 )
                 PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
             } else {
+                if (onOpenInArca != null) {
+                    SheetActionRow(
+                        icon = Icons.Rounded.Shield,
+                        label = stringResource(R.string.files_action_open_in_arca),
+                        subtitle = stringResource(R.string.files_arca_action_open_subtitle),
+                        tint = PharosTheme.colors.accentInk,
+                        onClick = onOpenInArca
+                    )
+                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                }
                 if (onOpenInPharosApp != null) {
                     val pharosAction = resolvePharosOpenAction(entry.name)
                     if (pharosAction != null) {
@@ -2032,11 +2075,13 @@ private fun ChecksumDigestRow(
 private fun SheetActionRow(
     icon: ImageVector,
     label: String,
+    subtitle: String? = null,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
 ) {
     PharosListRow(
         title = label,
+        subtitle = subtitle,
         titleColor = tint,
         leading = {
             Icon(

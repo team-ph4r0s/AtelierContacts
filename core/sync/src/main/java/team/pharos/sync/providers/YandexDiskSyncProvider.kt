@@ -8,8 +8,11 @@ import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
 import team.pharos.sync.network.PharosHttpClient
 import java.io.IOException
+import java.net.URI
+import java.net.URISyntaxException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Metadata for a single file or directory returned by Yandex Disk REST v1
@@ -318,10 +321,36 @@ class YandexDiskSyncProvider(
                 .replace("+", "%20")
         }
 
-        private fun isSafeTransferHref(href: String): Boolean {
+        private val ALLOWED_TRANSFER_HOSTS = setOf(
+            "cloud-api.yandex.net",
+            "downloader.disk.yandex.net",
+            "downloader.disk.yandex.ru",
+            "uploader.disk.yandex.net"
+        )
+        private val ALLOWED_TRANSFER_SUFFIXES = listOf(
+            ".disk.yandex.net",
+            ".storage.yandex.net"
+        )
+
+        internal fun isSafeTransferHref(href: String): Boolean {
             if (href.isBlank()) return false
-            if (href.any { it.code < 0x20 || it.code == 0x7F }) return false
-            return href.startsWith("https://", ignoreCase = true)
+            if (href.any { it.code <= 0x20 || it.code == 0x7F || it == '\\' }) return false
+            val uri = try {
+                URI(href)
+            } catch (_: URISyntaxException) {
+                return false
+            }
+            if (uri.scheme?.equals("https", ignoreCase = true) != true) return false
+            if (uri.rawUserInfo != null) return false
+            val rawAuthority = uri.rawAuthority ?: return false
+            if ('@' in rawAuthority || rawAuthority.endsWith(':')) return false
+            if (uri.port != -1) return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            if (host.isEmpty() || host.endsWith('.') || ".." in host) return false
+            return host in ALLOWED_TRANSFER_HOSTS ||
+                ALLOWED_TRANSFER_SUFFIXES.any { suffix ->
+                    host.length > suffix.length && host.endsWith(suffix)
+                }
         }
     }
 }

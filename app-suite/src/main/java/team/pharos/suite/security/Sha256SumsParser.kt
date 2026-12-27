@@ -12,8 +12,8 @@ object Sha256SumsParser {
     private const val SHA256_BYTE_LENGTH = 32
     private const val HEX_DIGITS = "0123456789abcdef"
 
-    private val LINE_SPLIT_REGEX = Regex("\r\n|\n")
-    private val ENTRY_LINE_REGEX = Regex("^([0-9a-fA-F]{64})  ([A-Za-z0-9._-]+)$")
+    private val LINE_SPLIT_REGEX = Regex("\r\n|\n|\r")
+    private val ENTRY_LINE_REGEX = Regex("^([0-9a-fA-F]{64})[ \\t]+\\*?([A-Za-z0-9._-]+)$")
     private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     data class ParseResult(val entries: Map<String, String>)

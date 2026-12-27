@@ -10,6 +10,7 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
 import java.util.Locale
+import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import team.pharos.suite.catalog.GITHUB_ORG
 import team.pharos.sync.network.NetworkAuditEntry
@@ -73,7 +74,7 @@ class SuiteDownloadClient(
             ?: throw DownloadError.BlockedUrl("Invalid target filename")
 
         val canonicalDir = prepareDestinationDir(destinationDir)
-        val partFile = File(canonicalDir, "$safeName.part")
+        val partFile = File(canonicalDir, "$safeName-${UUID.randomUUID()}.part")
         verifyContainedInDir(canonicalDir, partFile)
         deleteQuietly(partFile)
 

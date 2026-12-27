@@ -13,6 +13,42 @@ import team.pharos.sync.db.SyncDatabase
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+private const val SHARED_REDACTED_PLACEHOLDER = "<redacted>"
+private val URL_SCHEME_USERINFO_REGEX =
+    Regex("(?i)\\b([a-z][a-z0-9+.-]*://)([^/\\s?#]*@)")
+private val BARE_USERINFO_REGEX =
+    Regex("(?<![A-Za-z0-9+.-]:/)\\b([^\\s/:?#]+:[^\\s/?#]+@)(?=[A-Za-z0-9\\[.])")
+private val SENSITIVE_PARAM_VALUE_REGEX = Regex(
+    "(?i)([?&;#:=\\s\"'(\\[,]|%26|%3f|%23|%3b|^)" +
+        "(access_token|refresh_token|id_token|code_verifier|code|client_secret|token|signature|sig|api_key|apikey|key|authorization|auth|password|passwd|pwd|secret|sessionid|session|sid|csrf|cookie|state)" +
+        "(=|%3d)([^&#\\s\"')\\],;]*)"
+)
+private val AUTH_HEADER_SCHEME_REGEX =
+    Regex("(?i)\\b(bearer|basic|oauth)(\\s+|%20)([^\\s\"'&,;\\]\\)]+)")
+private val COOKIE_HEADER_REGEX =
+    Regex("(?i)\\b((?:set-)?cookie\\s*:\\s*)([^\\r\\n]+)")
+
+/**
+ * Centralized redactor for URLs, logs, audit metadata, and error text.
+ *
+ * Strips:
+ * - URL userinfo (`https://user:pass@host` -> `https://host`, and bare `user:pass@host` -> `host`)
+ * - Sensitive query/form/matrix parameters (`access_token`, `refresh_token`, `id_token`,
+ *   `code`, `code_verifier`, `client_secret`, `token`, `sig`, `key`, `authorization`,
+ *   `password`, `pwd`, etc.)
+ * - `Bearer`, `Basic`, and `OAuth` authorization scheme values
+ * - `Cookie` and `Set-Cookie` header values
+ */
+fun redactSensitiveUrlAndText(raw: String): String {
+    if (raw.isEmpty()) return raw
+    return raw
+        .replace(URL_SCHEME_USERINFO_REGEX, "$1")
+        .replace(BARE_USERINFO_REGEX, "")
+        .replace(AUTH_HEADER_SCHEME_REGEX, "$1$2$SHARED_REDACTED_PLACEHOLDER")
+        .replace(SENSITIVE_PARAM_VALUE_REGEX, "$1$2$3$SHARED_REDACTED_PLACEHOLDER")
+        .replace(COOKIE_HEADER_REGEX, "$1$SHARED_REDACTED_PLACEHOLDER")
+}
+
 /**
  * Room-backed persistence bridge for [NetworkAuditLogger].
  *
@@ -38,16 +74,29 @@ object PersistentNetworkAudit {
         "cookie",
         "password",
         "passwd",
-        "client_secret"
+        "pwd=",
+        "pwd",
+        "token",
+        "secret",
+        "api_key",
+        "apikey",
+        "private_key",
+        "passphrase",
+        "client_secret",
+        "code_verifier",
+        "access_token",
+        "refresh_token",
+        "id_token"
     )
     private val WEBDAV_FILES_USER_REGEX =
         Regex("(?i)((?:/remote\\.php)?/dav/files/)([^/]+)")
     private val WEBDAV_SCOPED_USER_REGEX =
         Regex("(?i)((?:/remote\\.php)?/dav/(?:addressbooks|calendars|principals)/users/)([^/]+)")
     private val SENSITIVE_PATH_KEY_VALUE_REGEX =
-        Regex("(?i)(?:^|[^a-z0-9])(access_token|refresh_token|id_token|token|code|code_verifier|state|sig|signature|key|auth|authorization|password|passwd|secret|client_secret|api_key|apikey|session|sessionid|sid|csrf|cookie)(?:=|%3d)")
+        Regex("(?i)(?:^|[^a-z0-9])(access_token|refresh_token|id_token|token|code|code_verifier|state|sig|signature|key|auth|authorization|password|passwd|pwd|secret|client_secret|api_key|apikey|session|sessionid|sid|csrf|cookie)(?:=|%3d)")
     private val AUTH_SCHEME_REGEX =
         Regex("(?i)\\b(bearer|basic|oauth)(\\s|%20)+\\S+")
+    private val VALID_AUDIT_HOST_REGEX = Regex("^[a-z0-9._:\\[\\]-]+$")
 
     private val lock = Any()
     private val persistenceDispatcher: CoroutineDispatcher by lazy {
@@ -142,7 +191,8 @@ object PersistentNetworkAudit {
      * token-like path segments.
      */
     fun sanitizePathForAudit(path: String): String {
-        val base = sanitizeUrlPath(path)
+        val schemeRedacted = path.replace(URL_SCHEME_USERINFO_REGEX, "$1")
+        val base = sanitizeUrlPath(schemeRedacted)
         val webDavRedacted = base
             .replace(WEBDAV_FILES_USER_REGEX, "$1$REDACTED_PLACEHOLDER")
             .replace(WEBDAV_SCOPED_USER_REGEX, "$1$REDACTED_PLACEHOLDER")
@@ -158,7 +208,7 @@ object PersistentNetworkAudit {
                     "://" in segment -> REDACTED_PLACEHOLDER
                     SENSITIVE_PATH_KEY_VALUE_REGEX.containsMatchIn(segment) -> REDACTED_PLACEHOLDER
                     AUTH_SCHEME_REGEX.containsMatchIn(segment) -> REDACTED_PLACEHOLDER
-                    else -> segment
+                    else -> redactSensitiveUrlAndText(segment)
                 }
             }
     }
@@ -170,10 +220,11 @@ object PersistentNetworkAudit {
      */
     fun sanitizeErrorNote(note: String?): String? {
         val trimmed = note?.trim() ?: return null
-        if (!SAFE_ERROR_NOTE_REGEX.matches(trimmed)) return null
-        val lower = trimmed.lowercase(Locale.ROOT)
+        val redacted = redactSensitiveUrlAndText(trimmed)
+        if (!SAFE_ERROR_NOTE_REGEX.matches(redacted)) return null
+        val lower = redacted.lowercase(Locale.ROOT)
         if (FORBIDDEN_ERROR_NOTE_SUBSTRINGS.any { it in lower }) return null
-        return trimmed
+        return redacted
     }
 
     private suspend fun persistEntry(
@@ -195,16 +246,25 @@ object PersistentNetworkAudit {
         }
     }
 
+    private const val MAX_AUDIT_HOST_LENGTH = 128
+
     internal fun sanitizeHostForAudit(rawHost: String): String {
         val trimmed = rawHost.trim()
         if (trimmed.isEmpty()) return "invalid-host"
-        val hasUnsafeDelim = '@' in trimmed || '?' in trimmed || '#' in trimmed ||
-            '/' in trimmed || '\\' in trimmed || trimmed.any { it <= ' ' }
-        return if (hasUnsafeDelim) {
-            extractSafeHost("https://$trimmed")
+        val redacted = redactSensitiveUrlAndText(trimmed)
+        val hasUnsafeDelim = '@' in redacted || '?' in redacted || '#' in redacted ||
+            '/' in redacted || '\\' in redacted || redacted.any { it <= ' ' } || "://" in redacted
+        val sanitized = if (hasUnsafeDelim) {
+            val withScheme = if ("://" in redacted) redacted else "https://$redacted"
+            extractSafeHost(withScheme)
         } else {
-            trimmed.lowercase(Locale.ROOT)
+            redacted.lowercase(Locale.ROOT)
         }
+        val capped = sanitized.take(MAX_AUDIT_HOST_LENGTH)
+        if (capped.isEmpty() || !VALID_AUDIT_HOST_REGEX.matches(capped) || capped.none { it.isLetterOrDigit() }) {
+            return "invalid-host"
+        }
+        return capped
     }
 
     private fun NetworkAuditEntry.toAuditLogEntity(): NetworkAuditLogEntity = NetworkAuditLogEntity(

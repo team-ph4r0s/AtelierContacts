@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.ContactsContract
 import android.view.View
 import android.widget.RemoteViews
+import java.util.concurrent.Executors
 import team.pharos.contacts.R
 
 class QuickContactWidgetProvider : AppWidgetProvider() {
@@ -18,12 +19,24 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        for (appWidgetId in appWidgetIds) {
-            updateWidget(context, appWidgetManager, appWidgetId)
+        val appContext = context.applicationContext ?: context
+        val idsCopy = appWidgetIds.copyOf()
+        val pendingResult = runCatching { goAsync() }.getOrNull()
+        widgetExecutor.execute {
+            try {
+                for (appWidgetId in idsCopy) {
+                    updateWidget(appContext, appWidgetManager, appWidgetId)
+                }
+            } finally {
+                runCatching { pendingResult?.finish() }
+            }
         }
     }
 
     companion object {
+        private val widgetExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "pharos-quick-widget").apply { isDaemon = true }
+        }
         private const val REQUEST_CODE_STRIDE = 100
         private const val REQUEST_CODE_OPEN = 0
         private const val REQUEST_CODE_CALL = 1

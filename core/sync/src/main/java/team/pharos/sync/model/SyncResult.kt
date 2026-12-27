@@ -29,6 +29,7 @@ sealed class SyncResult {
         val message: String,
         val cause: Throwable? = null,
         val requiresReauth: Boolean = false,
-        val reason: SyncFailureReason = SyncFailureReason.UNKNOWN
+        val reason: SyncFailureReason = SyncFailureReason.UNKNOWN,
+        val retryable: Boolean = true
     ) : SyncResult()
 }

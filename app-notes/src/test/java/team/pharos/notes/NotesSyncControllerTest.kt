@@ -721,7 +721,7 @@ class NotesSyncControllerTest {
                 notebookId = 2L,
                 title = "Закрытая запись",
                 contentMarkdown = "",
-                tagsCsv = "private",
+                tagsCsv = "",
                 colorArgb = 0,
                 isPinned = false,
                 isArchived = false,

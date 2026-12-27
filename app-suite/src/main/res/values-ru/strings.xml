@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosSuite</string>
+    <string name="launcher_name">PSuite</string>
     <string name="edition_offline">Офлайн</string>
     <string name="edition_standard">Стандарт</string>
 
@@ -80,6 +81,8 @@
     <string name="suite_app_clock_summary">Будильники, таймеры, секундомер и мировое время с плавной громкостью.</string>
     <string name="suite_app_files_title">PharosFiles</string>
     <string name="suite_app_files_summary">Файловый менеджер с предпросмотром, архивами и проверкой контрольных сумм.</string>
+    <string name="suite_app_arca_title">Arca</string>
+    <string name="suite_app_arca_summary">Изолированный офлайн-просмотрщик вложений и документов без разрешений.</string>
     <string name="suite_app_suite_title">PharosSuite</string>
     <string name="suite_app_suite_summary">Каталог и проверенный установщик для семейства приложений Pharos.</string>
 
@@ -90,6 +93,9 @@
     <string name="suite_detail_edition_standard_title">Стандартная версия</string>
     <string name="suite_detail_edition_standard_body">Добавляет необязательный доступ в интернет для зашифрованной облачной синхронизации и копий.</string>
     <string name="suite_detail_edition_offline_update_note">Офлайн-сборки получают проверенные обновления через PharosSuite, оставаясь без доступа в сеть.</string>
+    <string name="suite_detail_offline_only_note">Только офлайн-версия (0 разрешений)</string>
+    <string name="suite_detail_offline_only_body">Это приложение выпускается только в офлайн-сборке без разрешений и без доступа в сеть.</string>
+    <string name="suite_detail_pinned_cert_label">Закреплённый сертификат подписи (SHA-256)</string>
     <string name="suite_detail_edition_switch_note">Смена редакции сохраняет локальные данные, если обе сборки подписаны одним ключом.</string>
     <string name="suite_detail_installed_version">Установлено</string>
     <string name="suite_detail_latest_version">Доступно</string>
@@ -191,6 +197,8 @@
     <string name="suite_settings_privacy_shield_title">Защита приватности</string>
     <string name="suite_settings_privacy_shield_body">Без аналитики, телеметрии и отправки отчётов о сбоях. Запросы ограничены HTTPS к разрешённым узлам релизов.</string>
     <string name="suite_settings_pinned_cert">Закреплённый SHA-256 сертификата</string>
+    <string name="suite_settings_pinned_cert_pharos">Ключ подписи приложений Pharos</string>
+    <string name="suite_settings_pinned_cert_arca">Ключ подписи Arca</string>
     <string name="suite_settings_pinned_cert_hint">Подпись каждого APK должна совпасть с этим отпечатком до передачи Android.</string>
     <string name="suite_settings_allowed_hosts">Разрешённые узлы</string>
     <string name="suite_settings_allowed_hosts_hint">Перенаправления на любые другие домены блокируются автоматически.</string>

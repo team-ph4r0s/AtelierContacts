@@ -45,6 +45,7 @@ data class ParsedRRule(
 private const val MAX_INTERVAL = 1000
 private const val MAX_COUNT = 10_000
 private const val MAX_CANDIDATE_STEPS = 2_000
+private const val MAX_COUNT_CANDIDATE_STEPS = MAX_COUNT
 private const val MAX_RRULE_LENGTH = 512
 private const val WINDOW_BUFFER_DAYS = 2L
 private const val MIN_MONTH = 1
@@ -265,7 +266,7 @@ fun expandEvent(
     for (occStart in sortedStarts) {
         val isRDateOnly = occStart in rdateStarts && occStart !in ruleStartSet
         if (event.isAllDay) {
-            val occDate = Instant.ofEpochMilli(occStart).atZone(eventZone).toLocalDate()
+            val occDate = resolveAllDayOccurrenceDate(occStart, eventZone)
             if (exdateMatcher.isExcludedAllDay(occStart, occDate)) continue
             sliceAllDayOccurrence(
                 event = event,
@@ -388,8 +389,12 @@ private fun buildExdateMatcher(
 
 private fun computeAllDayDurationDays(event: CalendarEvent, eventZone: ZoneId): Long {
     if (event.endEpochMillis <= event.startEpochMillis) return 1L
-    val startDate = Instant.ofEpochMilli(event.startEpochMillis).atZone(eventZone).toLocalDate()
-    val endZdt = Instant.ofEpochMilli(event.endEpochMillis).atZone(eventZone)
+    val useUtc = eventZone == ZoneOffset.UTC ||
+        (Math.floorMod(event.startEpochMillis, MILLIS_PER_DAY) == 0L &&
+            Math.floorMod(event.endEpochMillis, MILLIS_PER_DAY) == 0L)
+    val effectiveZone = if (useUtc) ZoneOffset.UTC else eventZone
+    val startDate = Instant.ofEpochMilli(event.startEpochMillis).atZone(effectiveZone).toLocalDate()
+    val endZdt = Instant.ofEpochMilli(event.endEpochMillis).atZone(effectiveZone)
     val between = ChronoUnit.DAYS.between(startDate, endZdt.toLocalDate())
     val inclusive = if (endZdt.toLocalTime() != LocalTime.MIDNIGHT) between + 1L else between
     return inclusive.coerceAtLeast(1L)
@@ -523,20 +528,35 @@ private fun generateRuleStartMillis(
         (durationMillis / MILLIS_PER_DAY) + 1L
     }
     val fastForwardTarget = windowStartDate.minusDays(eventSpanDays + WINDOW_BUFFER_DAYS)
-    val canFastForward = rule.count == null && fastForwardTarget.isAfter(baseDate)
+    val isSimpleFixedPeriodRule = (rule.freq == RRuleFreq.DAILY || rule.freq == RRuleFreq.WEEKLY) &&
+        rule.byDay.isEmpty() &&
+        rule.byMonthDay.isEmpty() &&
+        rule.byMonth.isEmpty() &&
+        rule.bySetPos.isEmpty()
+    val canFastForward = fastForwardTarget.isAfter(baseDate) &&
+        (rule.count == null || isSimpleFixedPeriodRule)
     val startPeriod = if (canFastForward) {
         computeFastForwardPeriods(rule.freq, rule.interval, rule.wkst, baseDate, fastForwardTarget)
     } else {
         0L
     }
 
+    if (canFastForward && rule.count != null && startPeriod > 0L) {
+        if (startPeriod >= rule.count.toLong()) {
+            return results
+        }
+        // Simple DAILY/WEEKLY rules emit exactly one occurrence per period starting at period 0.
+        generatedCount = startPeriod.toInt()
+    }
+
     var steps = 0
     var period = startPeriod
+    val stepLimit = if (rule.count != null) MAX_COUNT_CANDIDATE_STEPS else MAX_CANDIDATE_STEPS
     val byDaySet = rule.byDay.mapTo(HashSet()) { it.dayOfWeek }
     val byMonthSet = rule.byMonth.toHashSet()
     val byMonthDaySet = rule.byMonthDay.toHashSet()
 
-    while (steps < MAX_CANDIDATE_STEPS) {
+    while (steps < stepLimit) {
         steps++
         val candidateDates = candidateDatesForPeriod(
             freq = rule.freq,
@@ -570,6 +590,14 @@ private fun generateRuleStartMillis(
     }
 
     return results
+}
+
+private fun resolveAllDayOccurrenceDate(epochMillis: Long, eventZone: ZoneId): LocalDate {
+    return if (eventZone == ZoneOffset.UTC || Math.floorMod(epochMillis, MILLIS_PER_DAY) == 0L) {
+        Instant.ofEpochMilli(epochMillis).atZone(ZoneOffset.UTC).toLocalDate()
+    } else {
+        Instant.ofEpochMilli(epochMillis).atZone(eventZone).toLocalDate()
+    }
 }
 
 private fun isAfterUntil(

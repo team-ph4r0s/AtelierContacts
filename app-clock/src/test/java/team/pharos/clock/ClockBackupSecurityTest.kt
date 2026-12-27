@@ -486,7 +486,7 @@ class ClockBackupSecurityTest {
             remoteStorage = uploadThrowStorage,
             passphraseProvider = { passphrase.toCharArray() }
         )
-        assertEquals(SyncFailureReason.UNKNOWN, (uploadThrowResult as SyncResult.Failure).reason)
+        assertEquals(SyncFailureReason.NETWORK_ERROR, (uploadThrowResult as SyncResult.Failure).reason)
         assertSame(localEntities, uploadThrowReturned)
         assertFalse(uploadThrowResult.message.contains("disk full"))
 
@@ -496,7 +496,7 @@ class ClockBackupSecurityTest {
             remoteStorage = downloadThrowStorage,
             passphraseProvider = { passphrase.toCharArray() }
         )
-        assertEquals(SyncFailureReason.UNKNOWN, (downloadThrowResult as SyncResult.Failure).reason)
+        assertEquals(SyncFailureReason.NETWORK_ERROR, (downloadThrowResult as SyncResult.Failure).reason)
         assertSame(localEntities, downloadThrowReturned)
         assertFalse(downloadThrowResult.message.contains("storage offline"))
 

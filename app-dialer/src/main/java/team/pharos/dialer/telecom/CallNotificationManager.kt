@@ -55,7 +55,7 @@ object CallNotificationManager {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = appContext.getString(R.string.call_notif_channel_incoming_desc)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)
@@ -67,7 +67,7 @@ object CallNotificationManager {
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = appContext.getString(R.string.call_notif_channel_ongoing_desc)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)
@@ -114,7 +114,15 @@ object CallNotificationManager {
             .setContentText(statusText)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                buildPublicRedactedNotification(
+                    context = context,
+                    channelId = CHANNEL_INCOMING_CALL,
+                    smallIcon = android.R.drawable.sym_call_incoming,
+                    textResId = R.string.call_notif_incoming
+                )
+            )
             .setOngoing(true)
             .setAutoCancel(false)
             .setShowWhen(false)
@@ -167,7 +175,15 @@ object CallNotificationManager {
             .setContentText(statusText)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                buildPublicRedactedNotification(
+                    context = context,
+                    channelId = CHANNEL_ONGOING_CALL,
+                    smallIcon = android.R.drawable.stat_sys_phone_call,
+                    textResId = R.string.call_notif_ongoing
+                )
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
@@ -305,6 +321,21 @@ object CallNotificationManager {
             CallStatus.HOLDING -> context.getString(R.string.call_status_holding)
             else -> context.getString(R.string.call_notif_ongoing)
         }
+
+    private fun buildPublicRedactedNotification(
+        context: Context,
+        channelId: String,
+        smallIcon: Int,
+        textResId: Int
+    ): Notification {
+        return NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(textResId))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+    }
 
     private fun pendingIntentFlags(): Int =
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

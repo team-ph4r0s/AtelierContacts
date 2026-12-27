@@ -337,13 +337,13 @@ class DialerBackupSecurityTest {
         """.trimIndent()
 
         val firstPass = BlocklistCodec.decodeJson(json)
-        assertEquals(5, firstPass.size)
+        assertEquals(4, firstPass.size)
         assertEquals("+79991234567", firstPass[0].pattern)
         assertEquals("+79991234567", firstPass[1].pattern)
         assertEquals("+79991234567", firstPass[2].pattern)
         assertEquals("+74950001122", firstPass[3].pattern)
         assertTrue(firstPass[3].isAllowlist)
-        assertEquals("112", firstPass[4].pattern)
+        assertFalse(firstPass.any { it.pattern == "112" })
 
         val encoded = BlocklistCodec.encodeJson(firstPass)
         val secondPass = BlocklistCodec.decodeJson(encoded)

@@ -51,21 +51,42 @@ object SpamFilterEngine {
         val boundedBody = if (body.length > MAX_BODY_LENGTH) body.substring(0, MAX_BODY_LENGTH) else body
         val bodyLower = boundedBody.lowercase(Locale.ROOT)
 
-        val allowMatch = rules.firstOrNull { rule ->
+        val senderAllowMatch = rules.firstOrNull { rule ->
             rule.action == SpamRuleAction.ALLOW &&
+                rule.type != SpamRuleType.KEYWORD &&
                 matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
         }
-        if (allowMatch != null) {
-            return SpamVerdict.Allowed(allowMatch)
+        if (senderAllowMatch != null) {
+            return SpamVerdict.Allowed(senderAllowMatch)
         }
 
-        val blockMatch = rules.firstOrNull { rule ->
+        val senderBlockMatch = rules.firstOrNull { rule ->
             rule.action == SpamRuleAction.BLOCK &&
+                rule.type != SpamRuleType.KEYWORD &&
                 matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
         }
-        if (blockMatch != null) {
-            val reason = blockMatch.note.ifBlank { "${blockMatch.type.name}: ${blockMatch.pattern.trim()}" }
-            return SpamVerdict.Blocked(matchedRule = blockMatch, reason = reason)
+        if (senderBlockMatch != null) {
+            val reason = senderBlockMatch.note.ifBlank { "${senderBlockMatch.type.name}: ${senderBlockMatch.pattern.trim()}" }
+            return SpamVerdict.Blocked(matchedRule = senderBlockMatch, reason = reason)
+        }
+
+        val keywordAllowMatch = rules.firstOrNull { rule ->
+            rule.action == SpamRuleAction.ALLOW &&
+                rule.type == SpamRuleType.KEYWORD &&
+                matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
+        }
+        if (keywordAllowMatch != null) {
+            return SpamVerdict.Allowed(keywordAllowMatch)
+        }
+
+        val keywordBlockMatch = rules.firstOrNull { rule ->
+            rule.action == SpamRuleAction.BLOCK &&
+                rule.type == SpamRuleType.KEYWORD &&
+                matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
+        }
+        if (keywordBlockMatch != null) {
+            val reason = keywordBlockMatch.note.ifBlank { "${keywordBlockMatch.type.name}: ${keywordBlockMatch.pattern.trim()}" }
+            return SpamVerdict.Blocked(matchedRule = keywordBlockMatch, reason = reason)
         }
 
         return SpamVerdict.Pass

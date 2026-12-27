@@ -189,6 +189,7 @@ fun PharosDialerApp(
         dialerDao.observeRecordingRules()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val recordingConfig by viewModel.recordingConfig.collectAsStateWithLifecycle()
+    val latestRecordingConfig by rememberUpdatedState(recordingConfig)
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
@@ -969,7 +970,9 @@ fun PharosDialerApp(
                 mode = recordingConfig.autoRecordMode,
                 rules = recordingRules,
                 onModeChange = { nextMode ->
-                    viewModel.updateRecordingConfig(recordingConfig.copy(autoRecordMode = nextMode))
+                    viewModel.updateRecordingConfig(
+                        latestRecordingConfig.copy(autoRecordMode = nextMode)
+                    )
                 },
                 onAddRule = { phoneNumber, label ->
                     val trimmedNumber = phoneNumber.trim()
@@ -1011,7 +1014,15 @@ fun PharosDialerApp(
                 legalConsentAcknowledged = recordingConfig.legalConsentAcknowledged,
                 onAcknowledgeLegalConsent = {
                     viewModel.updateRecordingConfig(
-                        recordingConfig.copy(legalConsentAcknowledged = true)
+                        latestRecordingConfig.copy(legalConsentAcknowledged = true)
+                    )
+                },
+                onAcknowledgeAndChangeMode = { nextMode ->
+                    viewModel.updateRecordingConfig(
+                        latestRecordingConfig.copy(
+                            legalConsentAcknowledged = true,
+                            autoRecordMode = nextMode
+                        )
                     )
                 }
             )

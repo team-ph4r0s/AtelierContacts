@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +87,8 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.suite.BuildConfig
+import team.pharos.suite.R
+import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256_FORMATTED
 import team.pharos.suite.catalog.AppEdition
 import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256_FORMATTED
 import team.pharos.suite.security.SuiteDownloadClient
@@ -457,7 +460,22 @@ private fun SecurityAndPrivacySection(
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
-        PinnedCertificateRow(isRu = isRu, context = context)
+        PinnedCertificateRow(
+            isRu = isRu,
+            context = context,
+            title = stringResource(R.string.suite_settings_pinned_cert_pharos),
+            clipboardLabel = suiteText(isRu, "SHA-256 сертификата Pharos", "Pharos certificate SHA-256"),
+            formattedFingerprint = OFFICIAL_CERT_SHA256_FORMATTED
+        )
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PinnedCertificateRow(
+            isRu = isRu,
+            context = context,
+            title = stringResource(R.string.suite_settings_pinned_cert_arca),
+            clipboardLabel = suiteText(isRu, "SHA-256 сертификата Arca", "Arca certificate SHA-256"),
+            formattedFingerprint = ARCA_OFFICIAL_CERT_SHA256_FORMATTED
+        )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
         AllowedHostsRow(isRu = isRu)
@@ -477,10 +495,13 @@ private fun SecurityAndPrivacySection(
 @Composable
 private fun PinnedCertificateRow(
     isRu: Boolean,
-    context: Context
+    context: Context,
+    title: String,
+    clipboardLabel: String,
+    formattedFingerprint: String
 ) {
     var copied by remember { mutableStateOf(false) }
-    val formattedLines = remember { formatFingerprintLines(OFFICIAL_CERT_SHA256_FORMATTED) }
+    val formattedLines = remember(formattedFingerprint) { formatFingerprintLines(formattedFingerprint) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -495,8 +516,8 @@ private fun PinnedCertificateRow(
             .clickable(role = Role.Button) {
                 copyTextToClipboard(
                     context = context,
-                    label = suiteText(isRu, "SHA-256 сертификата Pharos", "Pharos certificate SHA-256"),
-                    text = OFFICIAL_CERT_SHA256_FORMATTED
+                    label = clipboardLabel,
+                    text = formattedFingerprint
                 )
                 copied = true
             }
@@ -513,11 +534,7 @@ private fun PinnedCertificateRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = suiteText(
-                        isRu,
-                        "Закреплённый SHA-256 сертификата",
-                        "Pinned signing certificate SHA-256"
-                    ),
+                    text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2

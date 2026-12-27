@@ -43,6 +43,7 @@ enum class LinkWarningFlag {
     HTTP_INSECURE,
     MIXED_SCRIPT,
     USERINFO_SPOOF,
+    DANGEROUS_SCHEME,
 }
 
 /**
@@ -93,6 +94,14 @@ data class SmsThreadSummary(
     val subscriptionId: Int? = null,
 )
 
+data class MmsAttachmentItem(
+    val partId: Long,
+    val messageId: Long,
+    val mimeType: String,
+    val fileName: String,
+    val sizeBytes: Long,
+)
+
 data class SmsMessageItem(
     val id: Long,
     val threadId: Long,
@@ -105,6 +114,8 @@ data class SmsMessageItem(
     val subscriptionId: Int? = null,
     val otpMatch: OtpMatch? = null,
     val inspectedLinks: List<InspectedLink> = emptyList(),
+    val isMms: Boolean = false,
+    val attachments: List<MmsAttachmentItem> = emptyList(),
 )
 
 data class SimSlotInfo(

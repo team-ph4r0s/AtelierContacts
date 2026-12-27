@@ -37,8 +37,10 @@ object GitHubReleaseParser {
     private const val MIN_RELEASES_LIMIT = 1
     private const val MAX_RELEASES_LIMIT = 20
 
-    private val REPO_NAME_REGEX = Regex("^Pharos[A-Za-z]+$")
-    private val ASSET_FILE_NAME_REGEX = Regex("^(app-[a-z]+-(standard|offline)-release\\.apk|SHA256SUMS\\.txt)$")
+    private val REPO_NAME_REGEX = Regex("^(Pharos[A-Za-z]+|arca)$")
+    private val ASSET_FILE_NAME_REGEX = Regex(
+        "^(app-[a-z]+-(standard|offline)-release\\.apk|SHA256SUMS\\.txt|arca-[0-9]+\\.[0-9]+\\.[0-9]+\\.apk(\\.sha256)?)$"
+    )
 
     private val DANGEROUS_HTML_BLOCK_REGEX = Regex(
         pattern = "<(script|style|iframe|object|embed|svg)\\b[^>]*>[\\s\\S]*?</\\1\\s*>",
@@ -363,7 +365,6 @@ object GitHubReleaseParser {
     private fun readOptionalBoolean(obj: Map<*, *>, key: String): Boolean? {
         if (!obj.containsKey(key)) return false
         return when (val value = obj[key]) {
-            null -> false
             is Boolean -> value
             else -> null
         }

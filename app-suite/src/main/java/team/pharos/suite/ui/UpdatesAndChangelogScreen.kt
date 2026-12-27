@@ -718,7 +718,7 @@ private fun PendingUpdateRow(
         }
     }
 
-    val detectedEdition = item.installed.detectedEdition ?: item.selectedEdition
+    val detectedEdition = item.entry.normalizeEdition(item.installed.detectedEdition ?: item.selectedEdition)
     val editionLabel = if (detectedEdition == AppEdition.OFFLINE) "Offline" else "Standard"
     val activeStageLabel = formatActiveStage(item.installStage, isRu)
 
@@ -1440,16 +1440,16 @@ private fun formatApkSizesSummary(
 ): String {
     val parts = ArrayList<String>(2)
     if (entry.supportsOfflineEdition) {
-        val offlineFile = entry.apkFileName(AppEdition.OFFLINE)
-        val offlineAsset = release.assets.firstOrNull { it.name.equals(offlineFile, ignoreCase = true) }
+        val offlineAsset = entry.resolveApkAsset(release, AppEdition.OFFLINE)
         if (offlineAsset != null && offlineAsset.sizeBytes > 0L) {
             parts.add("Offline: ${formatMegabytes(offlineAsset.sizeBytes, isRu)}")
         }
     }
-    val standardFile = entry.apkFileName(AppEdition.STANDARD)
-    val standardAsset = release.assets.firstOrNull { it.name.equals(standardFile, ignoreCase = true) }
-    if (standardAsset != null && standardAsset.sizeBytes > 0L) {
-        parts.add("Standard: ${formatMegabytes(standardAsset.sizeBytes, isRu)}")
+    if (entry.supportsStandardEdition) {
+        val standardAsset = entry.resolveApkAsset(release, AppEdition.STANDARD)
+        if (standardAsset != null && standardAsset.sizeBytes > 0L) {
+            parts.add("Standard: ${formatMegabytes(standardAsset.sizeBytes, isRu)}")
+        }
     }
     return parts.joinToString(" · ")
 }

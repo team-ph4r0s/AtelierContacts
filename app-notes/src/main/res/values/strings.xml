@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosNotes</string>
+    <string name="launcher_name">PNotes</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -253,6 +254,32 @@
     <string name="notes_voice_error_start">Could not start recording. Check microphone availability.</string>
     <string name="notes_voice_error_stop">Recording was too short or could not be saved.</string>
     <string name="notes_voice_error_playback">Could not play this recording.</string>
+    <string name="notes_voice_error_missing_file">Recording file is unavailable.</string>
+    <string name="notes_voice_card_title">Voice memo</string>
+    <string name="notes_voice_play_cd">Play voice memo</string>
+    <string name="notes_voice_pause_cd">Pause voice memo</string>
+    <string name="notes_voice_delete_cd">Delete voice memo</string>
+    <string name="notes_voice_speed_cd">Playback speed: %1$s. Tap to change.</string>
+    <string name="notes_voice_scrubber_cd">Voice memo waveform scrubber</string>
+    <string name="notes_voice_scrubber_state">%1$s of %2$s</string>
+    <string name="notes_voice_speed_1x">1×</string>
+    <string name="notes_voice_speed_1_5x">1.5×</string>
+    <string name="notes_voice_speed_2x">2×</string>
+    <string name="notes_voice_paused_status">Paused</string>
+    <string name="notes_voice_pause_recording_cd">Pause recording</string>
+    <string name="notes_voice_resume_recording_cd">Resume recording</string>
+    <string name="notes_voice_pause_preview">Pause</string>
+    <string name="notes_voice_resume_preview">Resume</string>
+    <string name="notes_voice_stop_preview_cd">Stop playback</string>
+    <string name="notes_voice_paused_hint">Paused — resume or stop</string>
+    <string name="notes_voice_legal_dialog_title">Before you record</string>
+    <string name="notes_voice_legal_dialog_body_laws">Recording conversations or other people\'s voices without their consent or prior notice may violate local laws depending on your country or jurisdiction.</string>
+    <string name="notes_voice_legal_dialog_body_local">PharosNotes stores recordings strictly locally inside your note. Audio is never sent to any server unless you explicitly enable encrypted sync.</string>
+    <string name="notes_voice_legal_dialog_body_risk">Proceeding with voice recording is entirely at your own risk and responsibility.</string>
+    <string name="notes_voice_legal_dialog_confirm">I understand, continue</string>
+    <string name="notes_voice_legal_dialog_cancel">Cancel</string>
+    <string name="notes_voice_settings_title">Voice recording notice</string>
+    <string name="notes_voice_settings_subtitle">Local-only storage and consent responsibility</string>
 
     <!-- Revisions & autocomplete -->
     <string name="notes_revisions_title">Revision history</string>
@@ -403,4 +430,28 @@
     <string name="notes_passphrase_continue">Continue</string>
     <string name="notes_passphrase_export_confirm">Export</string>
     <string name="notes_passphrase_import_confirm">Import</string>
+
+    <!-- Arca attachment viewer -->
+    <string name="notes_arca_dialog_title_missing">Open attachments in Arca</string>
+    <string name="notes_arca_dialog_title_untrusted">Untrusted Arca signature</string>
+    <string name="notes_arca_dialog_body_missing">PharosNotes opens file attachments strictly in Arca — an isolated Safe Rust and Wasm viewer with zero permissions. Arca is not installed on this device, so this attachment was not handed to another app.</string>
+    <string name="notes_arca_dialog_body_untrusted">The installed Arca package is not signed with the official release key. PharosNotes refuses to hand attachments to it. Reinstall the official Arca build via PharosSuite.</string>
+    <string name="notes_arca_dialog_install_cta">Install Arca via PharosSuite</string>
+    <string name="notes_arca_dialog_reinstall_cta">Reinstall Arca via PharosSuite</string>
+    <string name="notes_arca_dialog_dismiss">Close</string>
+    <string name="notes_arca_settings_status_title">Arca attachment viewer</string>
+    <string name="notes_arca_settings_status_installed">Installed</string>
+    <string name="notes_arca_settings_status_installed_version">Installed · %1$s</string>
+    <string name="notes_arca_settings_status_not_installed">Not installed</string>
+    <string name="notes_arca_settings_status_untrusted">Untrusted signature</string>
+    <string name="notes_arca_settings_status_desc_installed">Official signature verified. Zero permissions, Safe Rust and Wasm sandbox.</string>
+    <string name="notes_arca_settings_status_desc_missing">Isolated offline viewer for file attachments with zero permissions.</string>
+    <string name="notes_arca_settings_status_desc_untrusted">Signing key does not match the official release. Reinstall from PharosSuite.</string>
+    <string name="notes_arca_settings_install_action">Install</string>
+    <string name="notes_arca_settings_reinstall_action">Reinstall</string>
+    <string name="notes_arca_settings_only_title">Open file attachments only in Arca</string>
+    <string name="notes_arca_settings_only_desc">Blocks handoff to system viewers if Arca is missing or untrusted. Voice memos stay inline.</string>
+    <string name="notes_arca_disable_confirm_title">Allow other attachment viewers?</string>
+    <string name="notes_arca_disable_confirm_body">When turned off, non-voice attachments can open in the built-in preview or system viewers outside the Arca sandbox. You can turn Arca-only mode back on at any time.</string>
+    <string name="notes_arca_disable_confirm_action">Turn off</string>
 </resources>

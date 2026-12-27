@@ -161,10 +161,10 @@ private fun callRecordingSectionEn() = PharosGuideSection(
                 caption = "Scroll horizontally to see every column."
             ),
             callout = PharosGuideCallout(
-                title = "Respect call recording consent laws",
-                body = "Laws governing one-party and two-party call recording vary by country and region. " +
-                    "Before recording calls, make sure you inform participants or obtain consent where required by local law. " +
-                    "You can enable the optional recording notice tone in Recording & diagnostics.",
+                title = "Call recording legal notice",
+                body = "In many countries and jurisdictions, recording phone calls without the other party's consent or prior notice is restricted or illegal. " +
+                    "Check the rules that apply to both participants before recording, and use call recording strictly at your own risk and responsibility. " +
+                    "An optional notice tone is available in Recording & diagnostics.",
                 tone = PharosCalloutTone.CAUTION
             )
         )
@@ -213,9 +213,9 @@ private fun callRecordingSectionRu() = PharosGuideSection(
                 caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы."
             ),
             callout = PharosGuideCallout(
-                title = "Соблюдайте законы о согласии на запись",
-                body = "В разных странах действуют правила уведомления одного или всех участников разговора перед записью. " +
-                    "Перед использованием записи убедитесь, что вы соблюдаете местное законодательство. " +
+                title = "Правовое предупреждение о записи",
+                body = "Во многих странах и юрисдикциях запись звонков без согласия или предварительного предупреждения собеседника ограничена или запрещена законом. " +
+                    "Перед записью проверьте правила, действующие для обоих участников, и используйте эту функцию строго на свой страх и риск и под свою ответственность. " +
                     "В разделе «Запись и диагностика» можно включить короткий звуковой сигнал начала записи.",
                 tone = PharosCalloutTone.CAUTION
             )

@@ -27,9 +27,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.IdempotentActionGuard
+import team.pharos.common.KeyedActionGuard
 import team.pharos.common.runCatchingCancellable
+import team.pharos.interop.ArcaOpenResult
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.messages.BuildConfig
 import team.pharos.messages.core.LinkSafetyInspector
+import team.pharos.messages.core.MmsAttachmentItem
 import team.pharos.messages.core.OtpExtractor
 import team.pharos.messages.core.SimSlotInfo
 import team.pharos.messages.core.SmsCategory
@@ -45,6 +49,7 @@ import team.pharos.messages.data.SimInfo
 import team.pharos.messages.data.SmsRepository
 import team.pharos.messages.data.SpamRuleEntity
 import team.pharos.messages.data.ThreadMetadataEntity
+import team.pharos.messages.sandbox.GuestAttachmentInspector
 import team.pharos.messages.sync.DeletedMessagesTombstones
 import team.pharos.messages.sync.MessageBackupRecord
 import team.pharos.messages.sync.MessagesBackupPayload
@@ -72,6 +77,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     private val sendGuard = IdempotentActionGuard()
     private val transferGuard = IdempotentActionGuard()
+    private val quarantineRestoreGuard = KeyedActionGuard<Long>()
+    private val attachmentOpenGuard = IdempotentActionGuard()
 
     private val contactCacheLock = Any()
     private val contactNameCache = LinkedHashMap<String, String>()
@@ -88,6 +95,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         MessagesUiState(
             flagSecureEnabled = prefs.getBoolean(KEY_FLAG_SECURE, true),
             lockScreenRedactionEnabled = true,
+            openAttachmentsOnlyInArca = repository.isOpenAttachmentsOnlyInArca(),
         )
     )
     val uiState: StateFlow<MessagesUiState> = _uiState.asStateFlow()
@@ -96,6 +104,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         observeRoomStreams()
         refreshEnvironmentAndThreads()
         refreshSyncSetupState()
+        refreshArcaStatus()
     }
 
     fun refreshEnvironmentAndThreads() {
@@ -790,44 +799,46 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            val insertedUri = withContext(Dispatchers.IO) {
-                runCatchingCancellable {
-                    val values = ContentValues().apply {
-                        put(Telephony.Sms.ADDRESS, item.sender)
-                        put(Telephony.Sms.BODY, item.body)
-                        put(Telephony.Sms.DATE, item.receivedAtMillis)
-                        put(Telephony.Sms.DATE_SENT, item.receivedAtMillis)
-                        put(Telephony.Sms.READ, 1)
-                        put(Telephony.Sms.SEEN, 1)
-                        put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
-                        if (item.simSubscriptionId >= 0) {
-                            put(Telephony.Sms.SUBSCRIPTION_ID, item.simSubscriptionId)
+            quarantineRestoreGuard.runOrSkip(item.id) {
+                val insertedUri = withContext(Dispatchers.IO) {
+                    runCatchingCancellable {
+                        val values = ContentValues().apply {
+                            put(Telephony.Sms.ADDRESS, item.sender)
+                            put(Telephony.Sms.BODY, item.body)
+                            put(Telephony.Sms.DATE, item.receivedAtMillis)
+                            put(Telephony.Sms.DATE_SENT, item.receivedAtMillis)
+                            put(Telephony.Sms.READ, 1)
+                            put(Telephony.Sms.SEEN, 1)
+                            put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+                            if (item.simSubscriptionId >= 0) {
+                                put(Telephony.Sms.SUBSCRIPTION_ID, item.simSubscriptionId)
+                            }
                         }
+                        appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+                    }.getOrNull()
+                }
+                if (insertedUri == null) {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = localized(
+                                "Не удалось восстановить сообщение во входящие",
+                                "Couldn't restore message to the inbox",
+                            )
+                        )
                     }
-                    appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
-                }.getOrNull()
-            }
-            if (insertedUri == null) {
+                    return@runOrSkip
+                }
+                repository.deleteQuarantinedMessage(item.id)
                 _uiState.update {
                     it.copy(
-                        errorMessage = localized(
-                            "Не удалось восстановить сообщение во входящие",
-                            "Couldn't restore message to the inbox",
+                        noticeMessage = localized(
+                            "Сообщение восстановлено во входящие",
+                            "Message restored to inbox",
                         )
                     )
                 }
-                return@launch
+                refreshThreadsOnly()
             }
-            repository.deleteQuarantinedMessage(item.id)
-            _uiState.update {
-                it.copy(
-                    noticeMessage = localized(
-                        "Сообщение восстановлено во входящие",
-                        "Message restored to inbox",
-                    )
-                )
-            }
-            refreshThreadsOnly()
         }
     }
 
@@ -870,6 +881,204 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     fun setFlagSecureEnabled(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_FLAG_SECURE, enabled) }
         _uiState.update { it.copy(flagSecureEnabled = enabled) }
+    }
+
+    fun setOpenAttachmentsOnlyInArca(enabled: Boolean) {
+        repository.setOpenAttachmentsOnlyInArca(enabled)
+        _uiState.update { it.copy(openAttachmentsOnlyInArca = enabled) }
+    }
+
+    fun refreshArcaStatus() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                ArcaSafeOpener.inspectArca(appContext)
+            }
+            _uiState.update { it.copy(arcaStatus = status) }
+        }
+    }
+
+    fun openMmsAttachment(item: MmsAttachmentItem) {
+        if (item.partId <= 0L) return
+        viewModelScope.launch {
+            attachmentOpenGuard.runOrSkip {
+                if (_uiState.value.openAttachmentsOnlyInArca) {
+                    openAttachmentViaArcaInternal(item)
+                } else {
+                    inspectAttachmentInGuestSandboxInternal(item)
+                }
+            }
+        }
+    }
+
+    fun openMmsAttachmentInArca(item: MmsAttachmentItem) {
+        if (item.partId <= 0L) return
+        viewModelScope.launch {
+            attachmentOpenGuard.runOrSkip {
+                openAttachmentViaArcaInternal(item)
+            }
+        }
+    }
+
+    fun openInstallArcaInSuite() {
+        val opened = ArcaSafeOpener.openInstallArcaInSuite(appContext)
+        if (!opened) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = localized(
+                        "Не удалось открыть страницу установки Arca",
+                        "Couldn't open the Arca install page",
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissGuestReport() {
+        _uiState.update { it.copy(guestInspectionReport = null, isGuestInspecting = false) }
+    }
+
+    fun dismissArcaRequiredSheet() {
+        _uiState.update {
+            it.copy(showArcaRequiredSheet = false, arcaUntrustedSignature = false)
+        }
+    }
+
+    private suspend fun openAttachmentViaArcaInternal(item: MmsAttachmentItem) {
+        _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        val stagedFile = repository.stageMmsAttachmentForHandoff(
+            partId = item.partId,
+            suggestedName = item.fileName,
+            mimeType = item.mimeType,
+        )
+        if (stagedFile == null) {
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    errorMessage = localized(
+                        "Не удалось подготовить вложение для открытия",
+                        "Couldn't prepare attachment for opening",
+                    ),
+                )
+            }
+            return
+        }
+
+        val shareUri = repository.getShareableMmsHandoffUri(stagedFile)
+        if (shareUri == null) {
+            runCatchingCancellable { stagedFile.delete() }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    errorMessage = localized(
+                        "Не удалось создать защищённую ссылку на вложение",
+                        "Couldn't create a protected attachment link",
+                    ),
+                )
+            }
+            return
+        }
+
+        val arcaResult = withContext(Dispatchers.IO) {
+            ArcaSafeOpener.openInArca(
+                context = appContext,
+                contentUri = shareUri,
+                mimeType = item.mimeType,
+                displayName = item.fileName,
+            )
+        }
+
+        when (arcaResult) {
+            is ArcaOpenResult.Opened -> {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        guestInspectionReport = null,
+                        showArcaRequiredSheet = false,
+                        arcaUntrustedSignature = false,
+                    )
+                }
+            }
+            is ArcaOpenResult.ArcaNotInstalled -> {
+                runCatchingCancellable { stagedFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        showArcaRequiredSheet = true,
+                        arcaUntrustedSignature = false,
+                    )
+                }
+            }
+            is ArcaOpenResult.ArcaSignatureUntrusted -> {
+                runCatchingCancellable { stagedFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        showArcaRequiredSheet = true,
+                        arcaUntrustedSignature = true,
+                    )
+                }
+            }
+            is ArcaOpenResult.InvalidUri,
+            is ArcaOpenResult.LaunchFailed -> {
+                runCatchingCancellable { stagedFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = localized(
+                            "Не удалось открыть вложение в Arca",
+                            "Couldn't open attachment in Arca",
+                        ),
+                    )
+                }
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            repository.sweepMmsHandoffCache()
+        }
+    }
+
+    private suspend fun inspectAttachmentInGuestSandboxInternal(item: MmsAttachmentItem) {
+        _uiState.update {
+            it.copy(
+                isGuestInspecting = true,
+                guestInspectionReport = null,
+                errorMessage = null,
+            )
+        }
+        val stagedFile = repository.stageMmsAttachmentForHandoff(
+            partId = item.partId,
+            suggestedName = item.fileName,
+            mimeType = item.mimeType,
+        )
+        if (stagedFile == null) {
+            _uiState.update {
+                it.copy(
+                    isGuestInspecting = false,
+                    errorMessage = localized(
+                        "Не удалось подготовить вложение для проверки",
+                        "Couldn't prepare attachment for inspection",
+                    ),
+                )
+            }
+            return
+        }
+
+        val report = GuestAttachmentInspector.inspect(
+            context = appContext,
+            stagedFile = stagedFile,
+            declaredMime = item.mimeType,
+            displayName = item.fileName,
+        )
+        _uiState.update {
+            it.copy(
+                isGuestInspecting = false,
+                guestInspectionReport = report,
+            )
+        }
+        withContext(Dispatchers.IO) {
+            repository.sweepMmsHandoffCache()
+        }
     }
 
     fun exportEncryptedBackup(uri: Uri, passphrase: CharArray) {
@@ -1441,6 +1650,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 val threadMessages = repository.loadMessagesForThread(thread.threadId)
                 for (msg in threadMessages) {
                     if (loaded.size >= MAX_BACKUP_MESSAGES) break
+                    if (msg.isMms) continue
                     val isOutgoing = msg.type != Telephony.Sms.MESSAGE_TYPE_INBOX
                     loaded.add(
                         MessageBackupRecord(
@@ -1544,22 +1754,45 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         val existingUids = HashSet<String>()
         if (repository.hasReadSmsPermission()) {
             runCatchingCancellable {
-                val threads = repository.loadThreads(limit = SmsRepository.DEFAULT_THREAD_LIMIT)
-                for (thread in threads) {
-                    val items = repository.loadMessagesForThread(thread.threadId)
-                    for (item in items) {
+                val projection = arrayOf(
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE,
+                )
+                appContext.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val addressIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
+                    val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
+                    val typeIdx = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                    while (cursor.moveToNext()) {
+                        val address = if (addressIdx >= 0) cursor.getString(addressIdx).orEmpty() else ""
+                        val body = if (bodyIdx >= 0) cursor.getString(bodyIdx).orEmpty() else ""
+                        val date = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+                        val type = if (typeIdx >= 0) cursor.getInt(typeIdx) else Telephony.Sms.MESSAGE_TYPE_INBOX
                         existingUids.add(
                             computeMessageUid(
-                                address = item.address,
-                                body = item.body,
-                                timestampMillis = item.timestampMillis,
-                                isOutgoing = item.type != Telephony.Sms.MESSAGE_TYPE_INBOX,
+                                address = address,
+                                body = body,
+                                timestampMillis = date,
+                                isOutgoing = type != Telephony.Sms.MESSAGE_TYPE_INBOX,
                             )
                         )
                     }
                 }
             }
         }
+
+        val subIdBySlot = runCatchingCancellable {
+            repository.getActiveSimSubscriptions()
+                .associate { it.slotIndex to it.subscriptionId }
+        }.getOrDefault(emptyMap())
 
         var inserted = 0
         for (record in messages) {
@@ -1581,8 +1814,9 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                         Telephony.Sms.TYPE,
                         if (record.isOutgoing) Telephony.Sms.MESSAGE_TYPE_SENT else Telephony.Sms.MESSAGE_TYPE_INBOX,
                     )
-                    if (record.simSlot >= 0) {
-                        put(Telephony.Sms.SUBSCRIPTION_ID, record.simSlot)
+                    val mappedSubId = if (record.simSlot >= 0) subIdBySlot[record.simSlot] else null
+                    if (mappedSubId != null && mappedSubId >= 0) {
+                        put(Telephony.Sms.SUBSCRIPTION_ID, mappedSubId)
                     }
                 }
                 appContext.contentResolver.insert(targetUri, values) != null
@@ -1634,6 +1868,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             subscriptionId = simSubscriptionId.takeIf { it >= 0 },
             otpMatch = OtpExtractor.extract(body),
             inspectedLinks = LinkSafetyInspector.inspect(body),
+            isMms = isMms,
+            attachments = attachments,
         )
     }
 

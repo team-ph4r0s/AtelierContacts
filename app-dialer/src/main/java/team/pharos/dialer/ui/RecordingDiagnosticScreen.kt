@@ -111,6 +111,7 @@ import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -289,6 +290,7 @@ fun RecordingDiagnosticScreen(
     var pendingProbeAfterPermission by remember { mutableStateOf(false) }
     var showLegalInfoDialog by remember { mutableStateOf(false) }
     var pendingAutoRecordMode by remember { mutableStateOf<AutoRecordMode?>(null) }
+    var pendingProbeAfterConsent by remember { mutableStateOf(false) }
     val probeJobRef = remember { AtomicReference<Job?>(null) }
     val runCounter = remember { AtomicLong(0L) }
     val recorderGuard = remember { ProbeRecorderGuard() }
@@ -376,26 +378,41 @@ fun RecordingDiagnosticScreen(
         if (granted) {
             permissionDeniedForProbe = false
             if (shouldStart) {
-                startProbeExecution()
+                if (!latestConfig.legalConsentAcknowledged) {
+                    pendingProbeAfterConsent = true
+                } else {
+                    startProbeExecution()
+                }
             }
         } else if (shouldStart) {
             permissionDeniedForProbe = true
         }
     }
 
-    val requestOrStartProbe = remember(context, haptics, micPermissionLauncher, startProbeExecution, lastProbeStartTimeMs) {
+    val proceedWithProbePermissionOrStart = remember(context, micPermissionLauncher, startProbeExecution) {
+        {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                startProbeExecution()
+            } else {
+                pendingProbeAfterPermission = true
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    val requestOrStartProbe = remember(haptics, proceedWithProbePermissionOrStart, lastProbeStartTimeMs) {
         {
             if (!probeState.isRunning && tryAcquireDiagnosticCooldown(lastProbeStartTimeMs, PROBE_ACTION_COOLDOWN_MS)) {
-                haptics.confirm()
-                val hasMic = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasMic) {
-                    startProbeExecution()
+                if (!latestConfig.legalConsentAcknowledged) {
+                    haptics.warning()
+                    pendingProbeAfterConsent = true
                 } else {
-                    pendingProbeAfterPermission = true
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    haptics.confirm()
+                    proceedWithProbePermissionOrStart()
                 }
             }
         }
@@ -467,10 +484,7 @@ fun RecordingDiagnosticScreen(
         { mode: AutoRecordMode ->
             val current = latestConfig
             if (current.autoRecordMode != mode) {
-                if (current.autoRecordMode == AutoRecordMode.OFF &&
-                    mode != AutoRecordMode.OFF &&
-                    !current.legalConsentAcknowledged
-                ) {
+                if (mode != AutoRecordMode.OFF && !current.legalConsentAcknowledged) {
                     haptics.warning()
                     pendingAutoRecordMode = mode
                 } else {
@@ -625,6 +639,21 @@ fun RecordingDiagnosticScreen(
                 pendingAutoRecordMode = null
             }
         )
+    } else if (pendingProbeAfterConsent) {
+        RecordingLegalWarningDialog(
+            requireConsent = true,
+            onConfirm = {
+                pendingProbeAfterConsent = false
+                haptics.confirm()
+                latestOnUpdateConfig(
+                    latestConfig.copy(legalConsentAcknowledged = true)
+                )
+                proceedWithProbePermissionOrStart()
+            },
+            onDismiss = {
+                pendingProbeAfterConsent = false
+            }
+        )
     } else if (showLegalInfoDialog) {
         RecordingLegalWarningDialog(
             requireConsent = !config.legalConsentAcknowledged,
@@ -643,7 +672,7 @@ fun RecordingDiagnosticScreen(
 }
 
 @Composable
-private fun RecordingLegalWarningCard(
+internal fun RecordingLegalWarningCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -724,6 +753,7 @@ internal fun RecordingLegalWarningDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

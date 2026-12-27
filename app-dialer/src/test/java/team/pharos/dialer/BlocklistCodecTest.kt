@@ -224,7 +224,7 @@ class BlocklistCodecTest {
               {"pattern": "8 (999) 123-45-67", "matchType": "EXACT", "label": "RU trunk"},
               {"pattern": "+7 999 123-45-67", "matchType": "EXACT", "label": "RU e164"},
               {"pattern": "999-123-45-67", "matchType": "EXACT", "label": "RU national"},
-              {"pattern": "112", "matchType": "EXACT", "label": "Service"}
+              {"pattern": "900", "matchType": "EXACT", "label": "Service"}
             ]
         """.trimIndent()
 
@@ -233,7 +233,35 @@ class BlocklistCodecTest {
         assertEquals("+79991234567", decoded[0].pattern)
         assertEquals("+79991234567", decoded[1].pattern)
         assertEquals("+79991234567", decoded[2].pattern)
-        assertEquals("112", decoded[3].pattern)
+        assertEquals("900", decoded[3].pattern)
+    }
+
+    @Test
+    fun decodeJson_andPlainLines_rejectEmergencyNumbersAndWildcards() {
+        val json = """
+            [
+              {"pattern": "112", "matchType": "EXACT", "label": "EU"},
+              {"pattern": "911", "matchType": "EXACT", "label": "US"},
+              {"pattern": "101", "matchType": "EXACT", "label": "Fire"},
+              {"pattern": "102", "matchType": "EXACT", "label": "Police"},
+              {"pattern": "103", "matchType": "EXACT", "label": "Ambulance"},
+              {"pattern": "104", "matchType": "EXACT", "label": "Gas"},
+              {"pattern": "999", "matchType": "EXACT", "label": "UK"},
+              {"pattern": "000", "matchType": "EXACT", "label": "AU"},
+              {"pattern": "1*", "matchType": "MASK", "label": "Wildcard 1"},
+              {"pattern": "9??", "matchType": "MASK", "label": "Wildcard 9"},
+              {"pattern": "11", "matchType": "PREFIX", "label": "Prefix 11"},
+              {"pattern": "+79991112233", "matchType": "EXACT", "label": "Valid"}
+            ]
+        """.trimIndent()
+
+        val decodedJson = BlocklistCodec.decodeJson(json)
+        assertEquals(1, decodedJson.size)
+        assertEquals("+79991112233", decodedJson[0].pattern)
+
+        val plain = "112\n911\n1*\n9??\n900\n+79991112233"
+        val decodedPlain = BlocklistCodec.decodePlainLines(plain)
+        assertEquals(listOf("900", "+79991112233"), decodedPlain.map { it.pattern })
     }
 
     @Test
@@ -295,7 +323,7 @@ class BlocklistCodecTest {
             DROP TABLE blocklist;
             8-916-555-01-99
             +7999*00??
-            112
+            900
         """.trimIndent()
 
         val decoded = BlocklistCodec.decodePlainLines(raw)
@@ -304,7 +332,7 @@ class BlocklistCodecTest {
         assertEquals(BlockMatchType.EXACT, decoded[0].matchType)
         assertEquals("+7999*00??", decoded[1].pattern)
         assertEquals(BlockMatchType.MASK, decoded[1].matchType)
-        assertEquals("112", decoded[2].pattern)
+        assertEquals("900", decoded[2].pattern)
         assertEquals(BlockMatchType.EXACT, decoded[2].matchType)
     }
 }

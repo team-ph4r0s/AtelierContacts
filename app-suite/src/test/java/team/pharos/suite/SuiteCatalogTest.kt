@@ -2,27 +2,50 @@ package team.pharos.suite
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URI
+import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256
+import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256_FORMATTED
+import team.pharos.suite.catalog.ARCA_PACKAGE_ID
 import team.pharos.suite.catalog.AppEdition
 import team.pharos.suite.catalog.GITHUB_ORG
 import team.pharos.suite.catalog.InstalledAppInspector
 import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256
 import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256_FORMATTED
 import team.pharos.suite.catalog.SuiteCatalog
+import team.pharos.sync.update.GitHubReleaseAsset
+import team.pharos.sync.update.GitHubReleaseInfo
 
 class SuiteCatalogTest {
 
     @Test
-    fun catalogContainsHubAndSevenApps() {
-        assertEquals(7, SuiteCatalog.APPS.size)
-        assertEquals(8, SuiteCatalog.ALL_WITH_HUB.size)
+    fun catalogContainsHubAndEightApps() {
+        assertEquals(8, SuiteCatalog.APPS.size)
+        assertEquals(9, SuiteCatalog.ALL_WITH_HUB.size)
         assertSame(SuiteCatalog.HUB, SuiteCatalog.ALL_WITH_HUB.first())
         assertFalse(SuiteCatalog.HUB.supportsOfflineEdition)
+        assertTrue(SuiteCatalog.HUB.supportsStandardEdition)
         assertTrue(SuiteCatalog.APPS.all { it.supportsOfflineEdition })
+
+        assertSame(SuiteCatalog.ARCA, SuiteCatalog.byId("arca"))
+        assertSame(SuiteCatalog.ARCA, SuiteCatalog.byRepoName("arca"))
+        assertSame(SuiteCatalog.ARCA, SuiteCatalog.byPackageId(ARCA_PACKAGE_ID))
+        assertTrue(SuiteCatalog.ARCA.supportsOfflineEdition)
+        assertFalse(SuiteCatalog.ARCA.supportsStandardEdition)
+        assertTrue(SuiteCatalog.ARCA.isOfflineOnly)
+        assertEquals(ARCA_OFFICIAL_CERT_SHA256, SuiteCatalog.ARCA.pinnedCertSha256)
+        assertEquals(ARCA_OFFICIAL_CERT_SHA256_FORMATTED, SuiteCatalog.ARCA.pinnedCertSha256Formatted)
+
+        SuiteCatalog.APPS.filter { it.id != SuiteCatalog.ARCA_ID }.forEach { entry ->
+            assertTrue("${entry.id} should support standard edition", entry.supportsStandardEdition)
+            assertFalse("${entry.id} should not be offline-only", entry.isOfflineOnly)
+            assertEquals(OFFICIAL_CERT_SHA256, entry.pinnedCertSha256)
+        }
     }
 
     @Test
@@ -55,7 +78,7 @@ class SuiteCatalogTest {
         assertEquals("app-files-standard-release.apk", files.apkFileName(AppEdition.STANDARD))
         assertEquals("app-suite-standard-release.apk", SuiteCatalog.HUB.apkFileName(AppEdition.STANDARD))
 
-        SuiteCatalog.APPS.forEach { entry ->
+        SuiteCatalog.APPS.filter { it.id != SuiteCatalog.ARCA_ID }.forEach { entry ->
             assertEquals(
                 "app-${entry.shortName}-offline-release.apk",
                 entry.apkFileName(AppEdition.OFFLINE),
@@ -65,6 +88,55 @@ class SuiteCatalogTest {
                 entry.apkFileName(AppEdition.STANDARD),
             )
         }
+    }
+
+    @Test
+    fun arcaAssetAndChecksumResolutionMatchReleaseConvention() {
+        val arcaApk = GitHubReleaseAsset(
+            name = "arca-0.8.1.apk",
+            sizeBytes = 2048L,
+            downloadUrl = "https://github.com/$GITHUB_ORG/arca/releases/download/v0.8.1/arca-0.8.1.apk",
+        )
+        val arcaSha = GitHubReleaseAsset(
+            name = "arca-0.8.1.apk.sha256",
+            sizeBytes = 82L,
+            downloadUrl = "https://github.com/$GITHUB_ORG/arca/releases/download/v0.8.1/arca-0.8.1.apk.sha256",
+        )
+        val debugAsset = GitHubReleaseAsset(
+            name = "arca-debug.apk",
+            sizeBytes = 1024L,
+            downloadUrl = "https://github.com/$GITHUB_ORG/arca/releases/download/v0.8.1/arca-debug.apk",
+        )
+        val betaAsset = GitHubReleaseAsset(
+            name = "arca-0.8.1-beta.apk",
+            sizeBytes = 1024L,
+            downloadUrl = "https://github.com/$GITHUB_ORG/arca/releases/download/v0.8.1/arca-0.8.1-beta.apk",
+        )
+        val release = GitHubReleaseInfo(
+            tagName = "v0.8.1",
+            versionName = "0.8.1",
+            title = "Arca 0.8.1",
+            htmlUrl = "https://github.com/$GITHUB_ORG/arca/releases/tag/v0.8.1",
+            publishedAtIso = "2026-12-27T00:00:00Z",
+            sanitizedChangelog = "Initial Arca release",
+            assets = listOf(debugAsset, betaAsset, arcaSha, arcaApk),
+        )
+
+        assertSame(arcaApk, SuiteCatalog.ARCA.resolveApkAsset(release, AppEdition.OFFLINE))
+        assertNull(SuiteCatalog.ARCA.resolveApkAsset(release, AppEdition.STANDARD))
+        assertSame(arcaSha, SuiteCatalog.ARCA.resolveChecksumsAsset(release, arcaApk))
+        assertNull(SuiteCatalog.ARCA.resolveChecksumsAsset(release, null))
+
+        val sumsTxt = GitHubReleaseAsset(
+            name = "SHA256SUMS.txt",
+            sizeBytes = 128L,
+            downloadUrl = "https://github.com/$GITHUB_ORG/arca/releases/download/v0.8.1/SHA256SUMS.txt",
+        )
+        val releaseWithBoth = release.copy(assets = listOf(arcaApk, arcaSha, sumsTxt))
+        assertSame(sumsTxt, SuiteCatalog.ARCA.resolveChecksumsAsset(releaseWithBoth, arcaApk))
+
+        val releaseWithoutMatch = release.copy(assets = listOf(debugAsset, betaAsset))
+        assertNull(SuiteCatalog.ARCA.resolveApkAsset(releaseWithoutMatch, AppEdition.OFFLINE))
     }
 
     @Test
@@ -137,6 +209,40 @@ class SuiteCatalogTest {
                 supportsOfflineEdition = false,
             ),
         )
+        assertEquals(
+            AppEdition.OFFLINE,
+            InstalledAppInspector.detectEditionFromPermissions(
+                requestedPermissions = emptyArray(),
+                supportsOfflineEdition = true,
+                supportsStandardEdition = false,
+            ),
+        )
+        assertEquals(
+            AppEdition.OFFLINE,
+            InstalledAppInspector.detectEditionFromPermissions(
+                requestedPermissions = arrayOf(InstalledAppInspector.INTERNET_PERMISSION),
+                supportsOfflineEdition = true,
+                supportsStandardEdition = false,
+            ),
+        )
+    }
+
+    @Test
+    fun arcaAndPharosCertPinningRejectCrossKeys() {
+        val normalizedArcaFormatted = ARCA_OFFICIAL_CERT_SHA256_FORMATTED.replace(":", "").lowercase()
+        assertEquals(ARCA_OFFICIAL_CERT_SHA256, normalizedArcaFormatted)
+
+        val pharosBytes = decodeHex(OFFICIAL_CERT_SHA256)
+        val arcaBytes = decodeHex(ARCA_OFFICIAL_CERT_SHA256)
+        assertEquals(32, arcaBytes.size)
+
+        assertTrue(InstalledAppInspector.isPinnedCertDigest(arcaBytes, SuiteCatalog.ARCA.pinnedCertSha256))
+        assertFalse(InstalledAppInspector.isPinnedCertDigest(pharosBytes, SuiteCatalog.ARCA.pinnedCertSha256))
+
+        val contacts = SuiteCatalog.byId("contacts")!!
+        assertTrue(InstalledAppInspector.isPinnedCertDigest(pharosBytes, contacts.pinnedCertSha256))
+        assertFalse(InstalledAppInspector.isPinnedCertDigest(arcaBytes, contacts.pinnedCertSha256))
+        assertFalse(InstalledAppInspector.isPinnedCertDigest(arcaBytes, "not-a-valid-hex"))
     }
 
     @Test
@@ -183,6 +289,30 @@ class SuiteCatalogTest {
         assertTrue(enText.contains("consent", ignoreCase = true))
         assertTrue(ruText.contains("выключена по умолчанию", ignoreCase = true))
         assertTrue(ruText.contains("согласии", ignoreCase = true))
+    }
+
+    @Test
+    fun arcaEntryEnforcesOfflineOnlyAndCrossKeyAndDeepLinkHygiene() {
+        assertEquals(AppEdition.OFFLINE, SuiteCatalog.ARCA.normalizeEdition(AppEdition.STANDARD))
+        assertEquals(AppEdition.OFFLINE, SuiteCatalog.ARCA.normalizeEdition(AppEdition.OFFLINE))
+        assertNotEquals(OFFICIAL_CERT_SHA256, SuiteCatalog.ARCA.pinnedCertSha256)
+        assertNotEquals(OFFICIAL_CERT_SHA256, ARCA_OFFICIAL_CERT_SHA256)
+
+        assertNull(SuiteCatalog.byId("ARCA"))
+        assertNull(SuiteCatalog.byId("arca/"))
+        assertNull(SuiteCatalog.byId("arca?x=1"))
+        assertNull(SuiteCatalog.byId("../arca"))
+        assertNull(SuiteCatalog.byId("arca\u202E"))
+        assertNull(SuiteCatalog.byId(" arca "))
+
+        val releasesUri = URI(SuiteCatalog.ARCA.releasesUrl())
+        assertEquals("https", releasesUri.scheme)
+        assertEquals("github.com", releasesUri.host)
+        assertEquals("/$GITHUB_ORG/arca/releases", releasesUri.rawPath)
+        assertNull(releasesUri.rawUserInfo)
+        assertEquals(-1, releasesUri.port)
+        assertNull(releasesUri.rawQuery)
+        assertNull(releasesUri.rawFragment)
     }
 
     private fun decodeHex(hex: String): ByteArray =

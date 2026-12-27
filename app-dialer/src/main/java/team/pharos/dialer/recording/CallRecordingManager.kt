@@ -44,8 +44,14 @@ class CallRecordingManager(context: Context) {
     private val _recordingState = MutableStateFlow(RecordingState())
     val recordingState: StateFlow<RecordingState> = _recordingState.asStateFlow()
 
+    init {
+        scope.launch {
+            sweepOrphanedTempFiles()
+        }
+    }
+
     fun updateConfig(next: RecordingConfig) {
-        val sanitized = next.copy(retentionDays = next.retentionDays.coerceAtLeast(0))
+        val sanitized = enforceLegalConsent(next.copy(retentionDays = next.retentionDays.coerceAtLeast(0)))
         persistConfig(sanitized)
         _config.value = sanitized
     }
@@ -56,6 +62,16 @@ class CallRecordingManager(context: Context) {
         contactName: String,
         direction: String
     ) {
+        val currentConfig = _config.value
+        if (!canStartRecording(currentConfig)) {
+            _recordingState.value = RecordingState(
+                status = RecordingStatus.ERROR,
+                activeCallId = callId,
+                errorMessage = localizedLegalConsentRequired()
+            )
+            return
+        }
+
         val capabilities = PrivilegedTierDetector.detect(appContext)
         if (!capabilities.tier1NativeAvailable && !capabilities.tier3CaptureAudioOutputGranted) {
             _recordingState.value = RecordingState(
@@ -66,7 +82,6 @@ class CallRecordingManager(context: Context) {
             return
         }
 
-        val currentConfig = _config.value
         val effectiveTier = PrivilegedTierDetector.resolveEffectiveTier(
             preferred = currentConfig.preferredTier,
             capabilities = capabilities
@@ -244,7 +259,7 @@ class CallRecordingManager(context: Context) {
         isKnownContact: Boolean
     ) {
         val snapshot = _config.value
-        if (snapshot.autoRecordMode == AutoRecordMode.OFF) return
+        if (!snapshot.legalConsentAcknowledged || snapshot.autoRecordMode == AutoRecordMode.OFF) return
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val rules = try {
@@ -263,8 +278,12 @@ class CallRecordingManager(context: Context) {
                 emptyList()
             }
 
+            val latestConfig = _config.value
+            if (!latestConfig.legalConsentAcknowledged || latestConfig.autoRecordMode == AutoRecordMode.OFF) {
+                return@launch
+            }
             val shouldRecord = RecordingRuleEvaluator.shouldAutoRecord(
-                mode = _config.value.autoRecordMode,
+                mode = latestConfig.autoRecordMode,
                 phoneNumber = phoneNumber,
                 isKnownContact = isKnownContact,
                 rules = rules
@@ -541,6 +560,55 @@ class CallRecordingManager(context: Context) {
         "Microphone permission is required to record calls."
     )
 
+    private fun localizedLegalConsentRequired(): String = localized(
+        "Подтвердите уведомление о законности записи перед началом записи.",
+        "Acknowledge the legal recording notice before starting a recording."
+    )
+
+    fun cleanupSharedRecordings(maxAgeMs: Long = SHARED_CLEANUP_AGE_MS) {
+        scope.launch {
+            val sharedDir = File(appContext.cacheDir, EncryptedRecordingStore.SHARED_DIR_NAME)
+            sweepDirectoryFiles(
+                dir = sharedDir,
+                excludedCanonicalPath = null,
+                maxAgeMs = maxAgeMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    fun scheduleSharedCopyCleanup(file: File, delayMs: Long = SHARED_CLEANUP_AGE_MS) {
+        val clampedDelayMs = delayMs.coerceAtLeast(0L)
+        scope.launch {
+            if (clampedDelayMs > 0L) {
+                delay(clampedDelayMs)
+            }
+            runCatchingCancellable {
+                val sharedDir = File(appContext.cacheDir, EncryptedRecordingStore.SHARED_DIR_NAME)
+                    .canonicalFile
+                val candidate = file.canonicalFile
+                if (candidate.parentFile == sharedDir && candidate.isFile) {
+                    EncryptedRecordingStore.wipeFileBlocking(candidate)
+                }
+            }
+        }
+    }
+
+    private fun sweepOrphanedTempFiles() {
+        val activeTempPath = synchronized(sessionLock) {
+            activeSession?.tempFile?.let { runCatching { it.canonicalPath }.getOrNull() }
+        }
+        val recTmpDir = File(appContext.cacheDir, TEMP_DIR_NAME)
+        val playbackDir = File(appContext.cacheDir, EncryptedRecordingStore.DEFAULT_PLAYBACK_DIR_NAME)
+        val sharedDir = File(appContext.cacheDir, EncryptedRecordingStore.SHARED_DIR_NAME)
+        sweepDirectoryFiles(recTmpDir, excludedCanonicalPath = activeTempPath)
+        sweepDirectoryFiles(playbackDir, excludedCanonicalPath = null)
+        sweepDirectoryFiles(
+            dir = sharedDir,
+            excludedCanonicalPath = null,
+            maxAgeMs = SHARED_CLEANUP_AGE_MS
+        )
+    }
+
     private fun localizedValidationError(reason: String): String {
         val lower = reason.lowercase(Locale.ROOT)
         return when {
@@ -606,14 +674,16 @@ class CallRecordingManager(context: Context) {
             KEY_LEGAL_CONSENT_ACKNOWLEDGED,
             defaults.legalConsentAcknowledged
         )
-        return RecordingConfig(
-            autoRecordMode = mode,
-            preferredFormat = format,
-            preferredTier = tier,
-            speakerphoneAssist = speakerphone,
-            playComplianceTone = complianceTone,
-            retentionDays = retentionDays,
-            legalConsentAcknowledged = legalConsentAcknowledged
+        return enforceLegalConsent(
+            RecordingConfig(
+                autoRecordMode = mode,
+                preferredFormat = format,
+                preferredTier = tier,
+                speakerphoneAssist = speakerphone,
+                playComplianceTone = complianceTone,
+                retentionDays = retentionDays,
+                legalConsentAcknowledged = legalConsentAcknowledged
+            )
         )
     }
 
@@ -662,6 +732,7 @@ class CallRecordingManager(context: Context) {
 
     companion object {
         const val PREFS_NAME = "pharos_dialer_prefs"
+        const val SHARED_CLEANUP_AGE_MS = 300_000L
         private const val TEMP_DIR_NAME = "rec_tmp"
         private const val ACTION_ALLOW = "ALLOW"
         private const val TIMER_TICK_MS = 1_000L
@@ -673,6 +744,36 @@ class CallRecordingManager(context: Context) {
         private const val KEY_COMPLIANCE_TONE = "rec_compliance_tone"
         private const val KEY_RETENTION_DAYS = "rec_retention_days"
         private const val KEY_LEGAL_CONSENT_ACKNOWLEDGED = "legal_consent_acknowledged"
+
+        fun canStartRecording(config: RecordingConfig): Boolean =
+            config.legalConsentAcknowledged
+
+        fun enforceLegalConsent(config: RecordingConfig): RecordingConfig =
+            if (!config.legalConsentAcknowledged && config.autoRecordMode != AutoRecordMode.OFF) {
+                config.copy(autoRecordMode = AutoRecordMode.OFF)
+            } else {
+                config
+            }
+
+        internal fun sweepDirectoryFiles(
+            dir: File,
+            excludedCanonicalPath: String?,
+            maxAgeMs: Long = 0L,
+            nowMillis: Long = System.currentTimeMillis()
+        ) {
+            if (!dir.exists() || !dir.isDirectory) return
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                if (!child.isFile) continue
+                val childCanonical = runCatching { child.canonicalPath }.getOrNull()
+                if (excludedCanonicalPath != null && childCanonical == excludedCanonicalPath) continue
+                if (maxAgeMs > 0L) {
+                    val lastModified = child.lastModified()
+                    if (lastModified > 0L && nowMillis - lastModified < maxAgeMs) continue
+                }
+                EncryptedRecordingStore.wipeFileBlocking(child)
+            }
+        }
 
         @Volatile
         private var instance: CallRecordingManager? = null

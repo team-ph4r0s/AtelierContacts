@@ -1,6 +1,7 @@
 package team.pharos.messages.ui
 
 import androidx.compose.runtime.Immutable
+import team.pharos.interop.ArcaInstallStatus
 import team.pharos.messages.core.SimSlotInfo
 import team.pharos.messages.core.SmsCategory
 import team.pharos.messages.core.SmsMessageItem
@@ -9,6 +10,7 @@ import team.pharos.messages.core.SmsSegmentInfo
 import team.pharos.messages.core.SmsThreadSummary
 import team.pharos.messages.data.QuarantinedMessageEntity
 import team.pharos.messages.data.SpamRuleEntity
+import team.pharos.messages.sandbox.GuestInspectionReport
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -55,4 +57,10 @@ data class MessagesUiState(
     val noticeMessage: String? = null,
     val errorMessage: String? = null,
     val pendingSendResultThreadId: Long? = null,
+    val openAttachmentsOnlyInArca: Boolean = true,
+    val arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
+    val guestInspectionReport: GuestInspectionReport? = null,
+    val isGuestInspecting: Boolean = false,
+    val showArcaRequiredSheet: Boolean = false,
+    val arcaUntrustedSignature: Boolean = false,
 )

@@ -430,18 +430,19 @@ object NotesSyncCodec {
             "Note trashedAtMillis must be non-negative"
         }
 
+        val effectiveLocked = isLocked || encryptedPayload != null
         return NoteEntity(
             id = id,
             uid = uid,
             notebookId = notebookId,
             title = title,
-            contentMarkdown = contentMarkdown,
-            tagsCsv = tagsCsv,
+            contentMarkdown = if (effectiveLocked) "" else contentMarkdown,
+            tagsCsv = if (effectiveLocked) "" else tagsCsv,
             colorArgb = colorArgb,
             isPinned = isPinned,
             isArchived = isArchived,
             isTrashed = isTrashed,
-            isLocked = isLocked,
+            isLocked = effectiveLocked,
             encryptedPayload = encryptedPayload,
             createdAtMillis = createdAtMillis,
             updatedAtMillis = updatedAtMillis,
@@ -536,18 +537,20 @@ object NotesSyncCodec {
             }
         }
 
+        val rawIsLocked = entity.readField("isLocked")?.toBooleanStrictOrNull() ?: false
+        val effectiveLocked = rawIsLocked || encryptedPayload != null
         return NoteEntity(
             id = id,
             uid = uid,
             notebookId = notebookId,
             title = title,
-            contentMarkdown = entity.readField("contentMarkdown").orEmpty(),
-            tagsCsv = entity.readField("tagsCsv").orEmpty(),
+            contentMarkdown = if (effectiveLocked) "" else entity.readField("contentMarkdown").orEmpty(),
+            tagsCsv = if (effectiveLocked) "" else entity.readField("tagsCsv").orEmpty(),
             colorArgb = entity.readField("colorArgb")?.toIntOrNull() ?: 0,
             isPinned = entity.readField("isPinned")?.toBooleanStrictOrNull() ?: false,
             isArchived = entity.readField("isArchived")?.toBooleanStrictOrNull() ?: false,
             isTrashed = entity.readField("isTrashed")?.toBooleanStrictOrNull() ?: false,
-            isLocked = entity.readField("isLocked")?.toBooleanStrictOrNull() ?: false,
+            isLocked = effectiveLocked,
             encryptedPayload = encryptedPayload,
             createdAtMillis = createdAtMillis,
             updatedAtMillis = updatedAtMillis,

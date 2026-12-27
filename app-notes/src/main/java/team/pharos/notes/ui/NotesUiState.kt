@@ -1,6 +1,7 @@
 package team.pharos.notes.ui
 
 import androidx.compose.runtime.Immutable
+import team.pharos.interop.ArcaInstallStatus
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteSortOrder
@@ -37,6 +38,9 @@ data class NotesUiState(
     val persistedNoteId: Long = 0L,
     val isSaving: Boolean = false,
     val isRecordingVoiceMemo: Boolean = false,
+    val voiceRecordingLegalConsentAcknowledged: Boolean = false,
+    val openAttachmentsOnlyInArca: Boolean = true,
+    val arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
     val attachmentRefCounts: Map<String, Int> = emptyMap(),
     val syncConflicts: List<SyncConflict> = emptyList(),
     val isLoading: Boolean = true,

@@ -348,4 +348,26 @@ class YandexDiskProviderTest {
             assertEquals(401, e.statusCode)
         }
     }
+
+    @Test
+    fun isSafeTransferHrefEnforcesYandexDiskHostsHttpsAndDefaultPort() {
+        assertTrue(YandexDiskSyncProvider.isSafeTransferHref("https://downloader.disk.yandex.ru/rdisk/file"))
+        assertTrue(YandexDiskSyncProvider.isSafeTransferHref("https://uploader12.disk.yandex.net/upload-target/x"))
+        assertTrue(YandexDiskSyncProvider.isSafeTransferHref("https://s123vla.storage.yandex.net/rdisk/file"))
+
+        val rejected = listOf(
+            "",
+            "http://downloader.disk.yandex.ru/rdisk/file",
+            "https://user:pass@downloader.disk.yandex.ru/rdisk/file",
+            "https://downloader.disk.yandex.ru:443/rdisk/file",
+            "https://downloader.disk.yandex.ru:8443/rdisk/file",
+            "https://mail.yandex.net/steal",
+            "https://evil.example.org/upload",
+            "https://downloader.disk.yandex.ru./rdisk/file",
+            "https://uploader.disk.yandex.net\\bad"
+        )
+        for (href in rejected) {
+            assertFalse("Expected rejection for transfer href '$href'", YandexDiskSyncProvider.isSafeTransferHref(href))
+        }
+    }
 }

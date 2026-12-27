@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">PharosFiles</string>
+    <string name="launcher_name">PFiles</string>
     <string name="edition_offline">Offline edition</string>
     <string name="edition_standard">Standard edition</string>
 
@@ -59,11 +60,25 @@
     <string name="files_action_archive">Archive</string>
     <string name="files_action_extract">Extract</string>
     <string name="files_action_delete">Delete</string>
+    <string name="files_action_open_in_arca">Open in Arca</string>
+    <string name="files_arca_action_open_subtitle">Isolated viewer with zero permissions</string>
     <string name="files_action_open_in_notes">Open in Pharos Notes</string>
     <string name="files_action_open_in_contacts">Open in Pharos Contacts</string>
     <string name="files_action_open_in_calendar">Open in Pharos Calendar</string>
     <string name="files_interop_app_unavailable">%1$s is not installed</string>
     <string name="files_interop_note_read_failed">Could not read file excerpt</string>
+    <string name="files_arca_dialog_missing_title">Arca is required to open files</string>
+    <string name="files_arca_dialog_missing_body">PharosFiles opens documents only in Arca to protect your device. Arca renders files inside an isolated Safe Rust + Wasm sandbox with zero permissions and no network access.</string>
+    <string name="files_arca_dialog_untrusted_title">Arca signature could not be verified</string>
+    <string name="files_arca_dialog_untrusted_body">The installed Arca app does not match the official Pharos signature. For your safety, the file was not opened. Reinstall the official Arca build via PharosSuite.</string>
+    <string name="files_arca_dialog_file_label">File: %1$s</string>
+    <string name="files_arca_dialog_settings_note">You can change the «Open files only in Arca» mode in Settings.</string>
+    <string name="files_arca_dialog_install_cta">Install Arca via PharosSuite</string>
+    <string name="files_arca_dialog_open_settings">Settings</string>
+    <string name="files_arca_dialog_dismiss">Close</string>
+    <string name="files_arca_open_failed">Could not open file in Arca</string>
+    <string name="files_arca_invalid_uri">Could not prepare a safe link to this file</string>
+    <string name="files_arca_install_open_failed">Could not open PharosSuite or the release page</string>
     <string name="files_action_more_cd">More actions for %1$s</string>
     <string name="files_sheet_details_title">Details</string>
     <string name="files_sheet_actions_title">Actions</string>
@@ -158,6 +173,15 @@
     <string name="files_vault_error_passphrase_empty">Enter a passphrase</string>
     <string name="files_vault_error_passphrase_short">Passphrase must be at least %1$d characters</string>
     <string name="files_vault_error_passphrase_mismatch">Passphrases don\'t match</string>
+    <string name="files_vault_cipher_section_label">Encryption algorithm</string>
+    <string name="files_vault_cipher_aes_subtitle">Hardware-accelerated AEAD. Fastest option, compatible with v2.0.0.</string>
+    <string name="files_vault_cipher_kuznyechik_title">Kuznyechik (GOST R 34.12-2015)</string>
+    <string name="files_vault_cipher_kuznyechik_subtitle">256-bit block cipher in CTR mode with HMAC-SHA256 authentication (EtM).</string>
+    <string name="files_vault_cipher_kuznyechik_badge">Kuznyechik-256</string>
+    <string name="files_vault_cipher_cascade_title">Cascade: %1$s + Kuznyechik</string>
+    <string name="files_vault_cipher_cascade_subtitle">Dual independent HKDF-SHA256 keys: inner Kuznyechik + EtM, outer %1$s.</string>
+    <string name="files_vault_cipher_cascade_badge">AES + Kuznyechik</string>
+    <string name="files_vault_cipher_meta_label">Cipher: %1$s</string>
 
     <!-- Settings -->
     <string name="files_settings_section_appearance">Appearance</string>
@@ -175,6 +199,22 @@
     <string name="files_settings_grid_view_desc">Show files as compact cards instead of rows</string>
     <string name="files_settings_saf_folders">External folders</string>
     <string name="files_settings_saf_folders_desc">Grant access to a folder with the system picker</string>
+    <string name="files_settings_arca_section">Safe file opening via Arca</string>
+    <string name="files_settings_arca_status_title">Arca viewer</string>
+    <string name="files_settings_arca_status_installed">Installed</string>
+    <string name="files_settings_arca_status_installed_version">Installed (%1$s)</string>
+    <string name="files_settings_arca_status_not_installed">Not installed</string>
+    <string name="files_settings_arca_status_untrusted">Unofficial signature</string>
+    <string name="files_settings_arca_status_untrusted_version">Unofficial signature (%1$s)</string>
+    <string name="files_settings_arca_status_desc_official">Official signature verified. Files open in a zero-permission Wasm sandbox.</string>
+    <string name="files_settings_arca_status_desc_missing">Required when Arca-only opening is enabled. Zero permissions, Safe Rust + Wasm sandbox.</string>
+    <string name="files_settings_arca_status_desc_untrusted">Installed certificate does not match the official key. Reinstall Arca via PharosSuite.</string>
+    <string name="files_settings_arca_only_toggle_title">Open files only in Arca</string>
+    <string name="files_settings_arca_only_toggle_desc">Blocks handoff to unverified viewers when opening documents from PharosFiles.</string>
+    <string name="files_settings_arca_disable_title">Disable Arca-only mode?</string>
+    <string name="files_settings_arca_disable_body">Opening unknown files in standard apps may expose your device to parser bugs, telemetry, or broad app permissions. You can still pick «Open in Arca» from any file menu.</string>
+    <string name="files_settings_arca_disable_confirm">Disable</string>
+    <string name="files_settings_arca_disable_keep">Keep enabled</string>
     <string name="files_settings_section_privacy">Privacy &amp; network</string>
     <string name="files_settings_audit_log">Network audit log</string>
     <string name="files_settings_audit_log_desc">Verify zero unexpected network requests</string>

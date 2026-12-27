@@ -210,14 +210,22 @@ class CalendarRepository(context: Context) {
 
         val reminderMinutes = entity.reminderMinutes
         if (reminderMinutes != null && !entity.isCompleted) {
-            CalendarReminderScheduler.scheduleReminder(
-                context = appContext,
-                eventId = savedId,
-                title = entity.title,
-                location = entity.location,
-                startEpochMillis = entity.startEpochMillis,
-                reminderMinutes = reminderMinutes
-            )
+            if (isRecurringSchedule(entity.rrule, entity.rdates)) {
+                CalendarReminderScheduler.rescheduleNextRecurringOccurrence(
+                    context = appContext,
+                    eventId = savedId,
+                    firedStartEpochMillis = null
+                )
+            } else {
+                CalendarReminderScheduler.scheduleReminder(
+                    context = appContext,
+                    eventId = savedId,
+                    title = entity.title,
+                    location = entity.location,
+                    startEpochMillis = entity.startEpochMillis,
+                    reminderMinutes = reminderMinutes
+                )
+            }
         } else {
             dao.deleteSnoozesForEvent(savedId)
             CalendarReminderScheduler.cancelReminder(appContext, savedId)
@@ -243,17 +251,28 @@ class CalendarRepository(context: Context) {
             val event = dao.getEventById(localId)
             val reminderMinutes = event?.reminderMinutes
             if (event != null && reminderMinutes != null) {
-                CalendarReminderScheduler.scheduleReminder(
-                    context = appContext,
-                    eventId = event.id,
-                    title = event.title,
-                    location = event.location,
-                    startEpochMillis = event.startEpochMillis,
-                    reminderMinutes = reminderMinutes
-                )
+                if (isRecurringSchedule(event.rrule, event.rdates)) {
+                    CalendarReminderScheduler.rescheduleNextRecurringOccurrence(
+                        context = appContext,
+                        eventId = event.id,
+                        firedStartEpochMillis = null
+                    )
+                } else {
+                    CalendarReminderScheduler.scheduleReminder(
+                        context = appContext,
+                        eventId = event.id,
+                        title = event.title,
+                        location = event.location,
+                        startEpochMillis = event.startEpochMillis,
+                        reminderMinutes = reminderMinutes
+                    )
+                }
             }
         }
     }
+
+    private fun isRecurringSchedule(rrule: String?, rdates: String): Boolean =
+        CalendarReminderScheduler.shouldUseRecurringReschedule(rrule, rdates)
 
     suspend fun createLocalCalendar(name: String, colorArgb: Int): Long = withContext(Dispatchers.IO) {
         val trimmedName = name.trim()

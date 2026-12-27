@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Call
@@ -51,14 +52,18 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Unarchive
@@ -70,6 +75,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -96,6 +102,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +130,7 @@ import team.pharos.interop.PharosInteropRouter
 import team.pharos.messages.R
 import team.pharos.messages.core.InspectedLink
 import team.pharos.messages.core.LinkWarningFlag
+import team.pharos.messages.core.MmsAttachmentItem
 import team.pharos.messages.core.OtpMatch
 import team.pharos.messages.core.SimSlotInfo
 import team.pharos.messages.core.SmsDeliveryStatus
@@ -197,6 +206,7 @@ fun ConversationDetailScreen(
     onDeleteThread: () -> Unit,
     onCopyOtp: (String) -> Unit,
     onShowMessage: (String) -> Unit = {},
+    onOpenAttachment: (MmsAttachmentItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -577,6 +587,14 @@ fun ConversationDetailScreen(
             }
         }
 
+        AnimatedVisibility(
+            visible = uiState.isGuestInspecting,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            GuestInspectingStrip()
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -655,6 +673,14 @@ fun ConversationDetailScreen(
                                     onInspectLink = { link ->
                                         haptics.tick()
                                         linkToInspect = link
+                                    },
+                                    openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
+                                    isGuestInspecting = uiState.isGuestInspecting,
+                                    onOpenAttachment = { attachment ->
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            onOpenAttachment(attachment)
+                                        }
                                     },
                                     onCreateCalendarEvent = {
                                         runActionGuarded {
@@ -1017,6 +1043,9 @@ private fun MessageBubbleItem(
     openContactActionLabel: String,
     onRetry: () -> Unit,
     onInspectLink: (InspectedLink) -> Unit,
+    openAttachmentsOnlyInArca: Boolean,
+    isGuestInspecting: Boolean,
+    onOpenAttachment: (MmsAttachmentItem) -> Unit,
     onCreateCalendarEvent: () -> Unit,
     onSaveAsNote: () -> Unit,
     onDialNumber: () -> Unit,
@@ -1061,12 +1090,33 @@ private fun MessageBubbleItem(
                         vertical = PharosSpacing.xs
                     )
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text = message.body,
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                            color = contentColor
-                        )
+                    if (message.body.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = message.body,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                                color = contentColor
+                            )
+                        }
+                    }
+
+                    if (message.attachments.isNotEmpty()) {
+                        if (message.body.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                        ) {
+                            message.attachments.forEach { attachment ->
+                                QuarantinedAttachmentCard(
+                                    attachment = attachment,
+                                    openOnlyInArca = openAttachmentsOnlyInArca,
+                                    enabled = !isGuestInspecting,
+                                    isOutgoing = isOutgoing,
+                                    onClick = { onOpenAttachment(attachment) }
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(PharosSpacing.xxs))
@@ -1200,6 +1250,184 @@ private fun MessageBubbleItem(
                         link = link,
                         strings = strings,
                         onClick = { onInspectLink(link) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestInspectingStrip() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = PharosTheme.colors.surfaceSubtle
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Security,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = stringResource(R.string.guest_inspecting_status),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuarantinedAttachmentCard(
+    attachment: MmsAttachmentItem,
+    openOnlyInArca: Boolean,
+    enabled: Boolean,
+    isOutgoing: Boolean,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val unnamedFallback = stringResource(R.string.attachment_unnamed_file)
+    val safeName = remember(attachment.fileName, unnamedFallback) {
+        sanitizeAttachmentFileName(attachment.fileName, unnamedFallback)
+    }
+    val cleanMime = remember(attachment.mimeType) {
+        attachment.mimeType.trim().lowercase(Locale.ROOT).substringBefore(';').ifBlank { "application/octet-stream" }
+    }
+    val formattedSize = remember(attachment.sizeBytes, context) {
+        formatAttachmentBytes(context, attachment.sizeBytes)
+    }
+    val metaLine = remember(cleanMime, formattedSize) {
+        if (formattedSize.isNotEmpty()) "$cleanMime · $formattedSize" else cleanMime
+    }
+    val actionLabel = stringResource(
+        if (openOnlyInArca) R.string.attachment_open_in_arca else R.string.attachment_open_in_guest
+    )
+    val a11yDescription = stringResource(R.string.attachment_cd_open, safeName, actionLabel)
+
+    val fileIcon = remember(cleanMime) {
+        when {
+            cleanMime.startsWith("image/") -> Icons.Rounded.Image
+            cleanMime == "application/pdf" -> Icons.Rounded.PictureAsPdf
+            cleanMime.startsWith("text/") -> Icons.Rounded.Description
+            else -> Icons.Rounded.AttachFile
+        }
+    }
+
+    val cardColor = if (isOutgoing) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val actionColor = if (openOnlyInArca) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        PharosTheme.colors.accentInk
+    }
+
+    Surface(
+        shape = RoundedCornerShape(PharosCornerRadius.control),
+        color = cardColor,
+        border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = a11yDescription
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                        .background(PharosTheme.colors.surfaceSubtle),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = fileIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = safeName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = metaLine,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.attachment_quarantine_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (openOnlyInArca) Icons.Rounded.Shield else Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = actionColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = actionColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1894,6 +2122,12 @@ private class ConversationStrings(private val isRu: Boolean) {
             "Содержит символ @ перед доменом, что может скрывать настоящий адрес."
         } else {
             "Contains '@' before the host, which can mask the real domain."
+        }
+
+        LinkWarningFlag.DANGEROUS_SCHEME -> if (isRu) {
+            "Небезопасная схема ссылки (не HTTP/HTTPS)."
+        } else {
+            "Uses a potentially dangerous non-HTTP(S) URI scheme."
         }
     }
 }

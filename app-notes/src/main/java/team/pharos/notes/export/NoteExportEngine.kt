@@ -447,6 +447,8 @@ object NoteExportEngine {
                 '\t' -> sb.append("\\t")
                 '\b' -> sb.append("\\b")
                 '\u000C' -> sb.append("\\f")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
                 else -> if (ch.code < 0x20 || ch.code == 0x7F) {
                     sb.append(String.format(Locale.ROOT, "\\u%04x", ch.code))
                 } else {
@@ -710,15 +712,16 @@ object NoteExportEngine {
             return if (htmlMode) escapeHtml(text) else text
         }
         val sb = StringBuilder(text.length + 16)
+        val unclosedMarkers = HashSet<String>()
         var i = 0
         while (i < text.length) {
             val ch = text[i]
             val consumed = when (ch) {
-                '`' -> tryRenderCodeSpan(text, i, htmlMode, sb)
-                '[' -> tryRenderLink(text, i, htmlMode, sb)
-                '*' -> tryRenderStarSpan(text, i, depth, htmlMode, sb)
-                '_' -> tryRenderUnderscoreSpan(text, i, depth, htmlMode, sb)
-                '~' -> tryRenderStrikeSpan(text, i, depth, htmlMode, sb)
+                '`' -> tryRenderCodeSpan(text, i, htmlMode, sb, unclosedMarkers)
+                '[' -> tryRenderLink(text, i, htmlMode, sb, unclosedMarkers)
+                '*' -> tryRenderStarSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
+                '_' -> tryRenderUnderscoreSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
+                '~' -> tryRenderStrikeSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
                 else -> 0
             }
             if (consumed > 0) {
@@ -731,14 +734,24 @@ object NoteExportEngine {
         return sb.toString()
     }
 
-    private fun tryRenderCodeSpan(text: String, start: Int, htmlMode: Boolean, out: StringBuilder): Int {
+    private fun tryRenderCodeSpan(
+        text: String,
+        start: Int,
+        htmlMode: Boolean,
+        out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
+    ): Int {
         var tickCount = 0
         while (start + tickCount < text.length && text[start + tickCount] == '`') {
             tickCount += 1
         }
         val marker = text.substring(start, start + tickCount)
+        if (marker in unclosedMarkers) return 0
         val close = text.indexOf(marker, startIndex = start + tickCount)
-        if (close < 0) return 0
+        if (close < 0) {
+            unclosedMarkers.add(marker)
+            return 0
+        }
         val inner = text.substring(start + tickCount, close)
         if (htmlMode) {
             out.append("<code>").append(escapeHtml(inner)).append("</code>")
@@ -748,11 +761,25 @@ object NoteExportEngine {
         return (close + tickCount) - start
     }
 
-    private fun tryRenderLink(text: String, start: Int, htmlMode: Boolean, out: StringBuilder): Int {
+    private fun tryRenderLink(
+        text: String,
+        start: Int,
+        htmlMode: Boolean,
+        out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
+    ): Int {
+        if ("](" in unclosedMarkers || ")" in unclosedMarkers) return 0
         val labelEnd = text.indexOf(']', startIndex = start + 1)
-        if (labelEnd < 0 || labelEnd + 1 >= text.length || text[labelEnd + 1] != '(') return 0
+        if (labelEnd < 0) {
+            unclosedMarkers.add("](")
+            return 0
+        }
+        if (labelEnd + 1 >= text.length || text[labelEnd + 1] != '(') return 0
         val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
-        if (urlEnd < 0) return 0
+        if (urlEnd < 0) {
+            unclosedMarkers.add(")")
+            return 0
+        }
 
         val label = text.substring(start + 1, labelEnd)
         val url = text.substring(labelEnd + 2, urlEnd).trim()
@@ -778,24 +805,34 @@ object NoteExportEngine {
         depth: Int,
         htmlMode: Boolean,
         out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
     ): Int {
-        if (text.startsWith("***", start)) {
+        if (text.startsWith("***", start) && "***" !in unclosedMarkers) {
             val close = text.indexOf("***", startIndex = start + 3)
-            if (close > start + 3 && !text[start + 3].isWhitespace() && !text[close - 1].isWhitespace()) {
+            if (close < 0) {
+                unclosedMarkers.add("***")
+            } else if (close > start + 3 && !text[start + 3].isWhitespace() && !text[close - 1].isWhitespace()) {
                 val inner = renderInline(text.substring(start + 3, close), depth + 1, htmlMode)
                 if (htmlMode) out.append("<strong><em>").append(inner).append("</em></strong>") else out.append(inner)
                 return (close + 3) - start
             }
         }
-        if (text.startsWith("**", start)) {
+        if (text.startsWith("**", start) && "**" !in unclosedMarkers) {
             val close = text.indexOf("**", startIndex = start + 2)
-            if (close > start + 2 && !text[start + 2].isWhitespace() && !text[close - 1].isWhitespace()) {
+            if (close < 0) {
+                unclosedMarkers.add("**")
+            } else if (close > start + 2 && !text[start + 2].isWhitespace() && !text[close - 1].isWhitespace()) {
                 val inner = renderInline(text.substring(start + 2, close), depth + 1, htmlMode)
                 if (htmlMode) out.append("<strong>").append(inner).append("</strong>") else out.append(inner)
                 return (close + 2) - start
             }
         }
+        if ("*" in unclosedMarkers) return 0
         val close = text.indexOf('*', startIndex = start + 1)
+        if (close < 0) {
+            unclosedMarkers.add("*")
+            return 0
+        }
         if (close > start + 1 && !text[start + 1].isWhitespace() && !text[close - 1].isWhitespace()) {
             val inner = renderInline(text.substring(start + 1, close), depth + 1, htmlMode)
             if (htmlMode) out.append("<em>").append(inner).append("</em>") else out.append(inner)
@@ -810,11 +847,14 @@ object NoteExportEngine {
         depth: Int,
         htmlMode: Boolean,
         out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
     ): Int {
         if (start > 0 && text[start - 1].isLetterOrDigit()) return 0
-        if (text.startsWith("___", start)) {
+        if (text.startsWith("___", start) && "___" !in unclosedMarkers) {
             val close = text.indexOf("___", startIndex = start + 3)
-            if (close > start + 3 &&
+            if (close < 0) {
+                unclosedMarkers.add("___")
+            } else if (close > start + 3 &&
                 !text[start + 3].isWhitespace() &&
                 !text[close - 1].isWhitespace() &&
                 !isFollowedByWordChar(text, close + 3)
@@ -824,9 +864,11 @@ object NoteExportEngine {
                 return (close + 3) - start
             }
         }
-        if (text.startsWith("__", start)) {
+        if (text.startsWith("__", start) && "__" !in unclosedMarkers) {
             val close = text.indexOf("__", startIndex = start + 2)
-            if (close > start + 2 &&
+            if (close < 0) {
+                unclosedMarkers.add("__")
+            } else if (close > start + 2 &&
                 !text[start + 2].isWhitespace() &&
                 !text[close - 1].isWhitespace() &&
                 !isFollowedByWordChar(text, close + 2)
@@ -836,7 +878,12 @@ object NoteExportEngine {
                 return (close + 2) - start
             }
         }
+        if ("_" in unclosedMarkers) return 0
         val close = text.indexOf('_', startIndex = start + 1)
+        if (close < 0) {
+            unclosedMarkers.add("_")
+            return 0
+        }
         if (close > start + 1 &&
             !text[start + 1].isWhitespace() &&
             !text[close - 1].isWhitespace() &&
@@ -855,9 +902,14 @@ object NoteExportEngine {
         depth: Int,
         htmlMode: Boolean,
         out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
     ): Int {
-        if (!text.startsWith("~~", start)) return 0
+        if (!text.startsWith("~~", start) || "~~" in unclosedMarkers) return 0
         val close = text.indexOf("~~", startIndex = start + 2)
+        if (close < 0) {
+            unclosedMarkers.add("~~")
+            return 0
+        }
         if (close <= start + 2) return 0
         val inner = renderInline(text.substring(start + 2, close), depth + 1, htmlMode)
         if (htmlMode) out.append("<del>").append(inner).append("</del>") else out.append(inner)
@@ -882,6 +934,9 @@ object NoteExportEngine {
  * never load `android.graphics.pdf.PdfDocument`.
  */
 object NotePdfExporter {
+    const val MAX_PDF_PAGES = 200
+    const val MAX_PDF_CHARS = 500_000
+
     private const val PAGE_WIDTH_PT = 595
     private const val PAGE_HEIGHT_PT = 842
     private const val MARGIN_PT = 40f
@@ -939,9 +994,15 @@ object NotePdfExporter {
             var cursorY = MARGIN_PT + TITLE_SIZE_PT
             val maxBodyY = PAGE_HEIGHT_PT - MARGIN_PT - FOOTER_RESERVE_PT
 
-            val titleText = note.title.trim().ifEmpty { "note" }
+            val titleText = capPdfText(note.title.trim().ifEmpty { "note" }, MAX_PDF_CHARS)
+            var remainingBudget = (MAX_PDF_CHARS - titleText.length).coerceAtLeast(0)
+            var pageLimitReached = false
             for (line in wrapText(titleText, titlePaint, CONTENT_WIDTH_PT)) {
                 if (cursorY > maxBodyY) {
+                    if (pageNumber >= MAX_PDF_PAGES) {
+                        pageLimitReached = true
+                        break
+                    }
                     finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
                     pageNumber += 1
                     page = startNewPage(document, pageNumber)
@@ -953,9 +1014,13 @@ object NotePdfExporter {
             }
 
             val metaLine = buildMetadataLine(note)
-            if (metaLine.isNotEmpty()) {
+            if (!pageLimitReached && metaLine.isNotEmpty()) {
                 for (line in wrapText(metaLine, metaPaint, CONTENT_WIDTH_PT)) {
                     if (cursorY > maxBodyY) {
+                        if (pageNumber >= MAX_PDF_PAGES) {
+                            pageLimitReached = true
+                            break
+                        }
                         finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
                         pageNumber += 1
                         page = startNewPage(document, pageNumber)
@@ -967,34 +1032,56 @@ object NotePdfExporter {
                 }
             }
 
-            val dividerY = cursorY - 4f
-            canvas.drawLine(MARGIN_PT, dividerY, PAGE_WIDTH_PT - MARGIN_PT, dividerY, dividerPaint)
-            cursorY = dividerY + BODY_LINE_HEIGHT_PT + 6f
-
-            val bodyText = NoteExportEngine.exportPlainText(note.copy(title = ""))
-            val paragraphs = bodyText.lines()
-            for (rawLine in paragraphs) {
-                if (rawLine.isEmpty()) {
-                    cursorY += BODY_LINE_HEIGHT_PT * 0.65f
-                    if (cursorY > maxBodyY) {
+            if (!pageLimitReached) {
+                if (cursorY > maxBodyY) {
+                    if (pageNumber >= MAX_PDF_PAGES) {
+                        pageLimitReached = true
+                    } else {
                         finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
                         pageNumber += 1
                         page = startNewPage(document, pageNumber)
                         canvas = page.canvas
                         cursorY = MARGIN_PT + BODY_SIZE_PT
                     }
-                    continue
                 }
-                for (wrapped in wrapText(rawLine, bodyPaint, CONTENT_WIDTH_PT)) {
-                    if (cursorY > maxBodyY) {
-                        finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
-                        pageNumber += 1
-                        page = startNewPage(document, pageNumber)
-                        canvas = page.canvas
-                        cursorY = MARGIN_PT + BODY_SIZE_PT
+            }
+            if (!pageLimitReached) {
+                val dividerY = cursorY - 4f
+                canvas.drawLine(MARGIN_PT, dividerY, PAGE_WIDTH_PT - MARGIN_PT, dividerY, dividerPaint)
+                cursorY = dividerY + BODY_LINE_HEIGHT_PT + 6f
+
+                val rawBodyText = NoteExportEngine.exportPlainText(note.copy(title = ""))
+                val bodyText = capPdfText(rawBodyText, remainingBudget)
+                val paragraphs = bodyText.lines()
+                outer@ for (rawLine in paragraphs) {
+                    if (rawLine.isEmpty()) {
+                        cursorY += BODY_LINE_HEIGHT_PT * 0.65f
+                        if (cursorY > maxBodyY) {
+                            if (pageNumber >= MAX_PDF_PAGES) {
+                                break@outer
+                            }
+                            finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
+                            pageNumber += 1
+                            page = startNewPage(document, pageNumber)
+                            canvas = page.canvas
+                            cursorY = MARGIN_PT + BODY_SIZE_PT
+                        }
+                        continue
                     }
-                    canvas.drawText(wrapped, MARGIN_PT, cursorY, bodyPaint)
-                    cursorY += BODY_LINE_HEIGHT_PT
+                    for (wrapped in wrapText(rawLine, bodyPaint, CONTENT_WIDTH_PT)) {
+                        if (cursorY > maxBodyY) {
+                            if (pageNumber >= MAX_PDF_PAGES) {
+                                break@outer
+                            }
+                            finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
+                            pageNumber += 1
+                            page = startNewPage(document, pageNumber)
+                            canvas = page.canvas
+                            cursorY = MARGIN_PT + BODY_SIZE_PT
+                        }
+                        canvas.drawText(wrapped, MARGIN_PT, cursorY, bodyPaint)
+                        cursorY += BODY_LINE_HEIGHT_PT
+                    }
                 }
             }
 
@@ -1069,22 +1156,43 @@ object NotePdfExporter {
         return if (lines.isEmpty()) listOf("") else lines
     }
 
-    private fun splitLongWord(
+    internal fun capPdfText(text: String, maxChars: Int = MAX_PDF_CHARS): String {
+        if (maxChars <= 0) return ""
+        if (text.length <= maxChars) return text
+        val suffix = "\n…"
+        val budget = (maxChars - suffix.length).coerceAtLeast(0)
+        var end = budget
+        if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1])) {
+            end -= 1
+        }
+        return text.substring(0, end) + suffix
+    }
+
+    internal fun splitLongWord(
         word: String,
         paint: Paint,
         maxWidth: Float,
         lines: MutableList<String>,
         remainder: StringBuilder,
     ) {
-        var chunk = StringBuilder()
-        for (ch in word) {
-            val next = chunk.toString() + ch
-            if (chunk.isNotEmpty() && paint.measureText(next) > maxWidth) {
-                lines.add(chunk.toString())
-                chunk = StringBuilder()
+        var start = 0
+        val length = word.length
+        while (start < length) {
+            val measured = paint.breakText(word, start, length, true, maxWidth, null)
+            var step = maxOf(1, measured)
+            if (start + step < length &&
+                Character.isHighSurrogate(word[start + step - 1]) &&
+                Character.isLowSurrogate(word[start + step])
+            ) {
+                step = if (step > 1) step - 1 else minOf(2, length - start)
             }
-            chunk.append(ch)
+            val end = (start + step).coerceAtMost(length)
+            if (end < length) {
+                lines.add(word.substring(start, end))
+            } else {
+                remainder.append(word, start, end)
+            }
+            start = end
         }
-        remainder.append(chunk)
     }
 }

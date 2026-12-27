@@ -671,4 +671,78 @@ class PharosInteropTest {
             PharosSuiteBackupCodec.decryptSuiteVault(truncatedVault, passphrase)
         }
     }
+
+    @Test
+    fun suiteBackupCodecRejectsBidiAndPathSeparatorAppIdsAndInvalidHex() {
+        val bidiValues = listOf(
+            "notes\u202Etxt",
+            "\u202Anotes",
+            "notes\u2066",
+            "notes\u2069",
+            "notes\u200E",
+            "notes\u200F"
+        )
+        for (bad in bidiValues) {
+            assertIllegalArgument("encode appId bidi char") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(module(bad, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode appId bidi char") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawPlainContainer(modules = listOf(module(bad, 1, "x")))
+                )
+            }
+            assertIllegalArgument("encode suiteVersion bidi char") {
+                PharosSuiteBackupCodec.encodePlain(PharosSuiteBackup(100L, bad, emptyList()))
+            }
+            assertIllegalArgument("decode suiteVersion bidi char") {
+                PharosSuiteBackupCodec.decodePlain(buildRawPlainContainer(suiteVersion = bad))
+            }
+        }
+
+        val pathValues = listOf("a/b", "a\\b", "..", "a..b", ".", "../notes")
+        for (bad in pathValues) {
+            assertIllegalArgument("encode appId path char '$bad'") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(100L, "1.0.0", listOf(module(bad, 1, "x")))
+                )
+            }
+            assertIllegalArgument("decode appId path char '$bad'") {
+                PharosSuiteBackupCodec.decodePlain(
+                    buildRawPlainContainer(modules = listOf(module(bad, 1, "x")))
+                )
+            }
+        }
+
+        val payload = "hex-check".toByteArray(Charsets.UTF_8)
+        val validHex = PharosSuiteBackupCodec.sha256Hex(payload)
+        // Uppercase valid SHA-256 hex is accepted.
+        val upperEncoded = PharosSuiteBackupCodec.encodePlain(
+            PharosSuiteBackup(
+                100L,
+                "1.0.0",
+                listOf(SuiteModuleSnapshot("notes", 1, payload, validHex.uppercase()))
+            )
+        )
+        assertEquals(1, PharosSuiteBackupCodec.decodePlain(upperEncoded).modules.size)
+
+        val badHexValues = listOf(
+            "not-hex",
+            validHex.dropLast(1),
+            validHex + "0",
+            "g".repeat(64)
+        )
+        for (badHex in badHexValues) {
+            assertIllegalArgument("encode invalid sha256Hex '$badHex'") {
+                PharosSuiteBackupCodec.encodePlain(
+                    PharosSuiteBackup(
+                        100L,
+                        "1.0.0",
+                        listOf(SuiteModuleSnapshot("notes", 1, payload, badHex))
+                    )
+                )
+            }
+        }
+    }
 }

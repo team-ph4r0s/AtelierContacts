@@ -64,7 +64,17 @@ data class WebDavConfigDraft(
     val username: String = "",
     val password: String = "",
     val allowInsecureLocalLan: Boolean = false
-)
+) {
+    override fun toString(): String =
+        "WebDavConfigDraft(" +
+            "presetId=$presetId, " +
+            "serverUrl=${team.pharos.sync.network.redactSensitiveUrlAndText(serverUrl)}, " +
+            "folderPath=$folderPath, " +
+            "username=${if (username.isBlank()) "" else "<redacted>"}, " +
+            "password=${if (password.isBlank()) "" else "<redacted>"}, " +
+            "allowInsecureLocalLan=$allowInsecureLocalLan" +
+            ")"
+}
 
 @Immutable
 sealed interface WebDavTestState {

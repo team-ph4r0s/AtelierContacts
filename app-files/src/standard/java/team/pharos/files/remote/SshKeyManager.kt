@@ -3,11 +3,11 @@ package team.pharos.files.remote
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
-import androidx.core.content.edit
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.StringWriter
+import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -275,6 +275,12 @@ class SshKeyManager internal constructor(
         const val MAX_KEY_BYTES: Int = 64 * 1024
         const val RSA_KEY_BITS: Int = 4096
         const val MIN_IMPORT_RSA_KEY_BITS: Int = 2048
+        const val MAX_PKCS8_KDF_ITERATIONS: Int = 2_000_000
+        const val MAX_PKCS8_ALG_NAME_LENGTH: Int = 128
+        const val MAX_SCRYPT_COST_N: Int = 1 shl 17
+        const val MAX_SCRYPT_BLOCK_SIZE_R: Int = 16
+        const val MAX_SCRYPT_PARALLELIZATION_P: Int = 8
+        const val MAX_SCRYPT_MEMORY_BYTES: Long = 64L * 1024L * 1024L
         const val KEYSTORE_ALIAS: String = "team.pharos.files.ssh_keys"
         const val PREFS_NAME: String = "pharos_ssh_keys"
         const val AAD_PREFIX: String = "pharos-ssh-key:v1:"
@@ -286,6 +292,24 @@ class SshKeyManager internal constructor(
         private const val PKCS8_PRIVATE_KEY_TYPE = "PRIVATE KEY"
         private const val PKCS8_ENCRYPTED_PRIVATE_KEY_TYPE = "ENCRYPTED PRIVATE KEY"
         private const val PKCS1_RSA_PRIVATE_KEY_TYPE = "RSA PRIVATE KEY"
+        private const val OID_PBES2 = "1.2.840.113549.1.5.13"
+        private const val OID_PBKDF2 = "1.2.840.113549.1.5.12"
+        private const val OID_SCRYPT = "1.3.6.1.4.1.11591.4.11"
+        private val ALLOWED_PKCS8_ALG_NAMES = setOf("PBES2", OID_PBES2)
+        private val ALLOWED_PBES2_CIPHER_OIDS = setOf(
+            "2.16.840.1.101.3.4.1.2",  // aes128-CBC
+            "2.16.840.1.101.3.4.1.22", // aes192-CBC
+            "2.16.840.1.101.3.4.1.42", // aes256-CBC
+            "2.16.840.1.101.3.4.1.6",  // aes128-GCM
+            "2.16.840.1.101.3.4.1.26", // aes192-GCM
+            "2.16.840.1.101.3.4.1.46", // aes256-GCM
+            "1.2.840.113549.3.7"       // des-EDE3-CBC
+        )
+        private val MAX_KDF_ITERATIONS_BIG = BigInteger.valueOf(MAX_PKCS8_KDF_ITERATIONS.toLong())
+        private val MAX_KEY_LENGTH_BIG = BigInteger.valueOf(64L)
+        private val MAX_SCRYPT_N_BIG = BigInteger.valueOf(MAX_SCRYPT_COST_N.toLong())
+        private val MAX_SCRYPT_R_BIG = BigInteger.valueOf(MAX_SCRYPT_BLOCK_SIZE_R.toLong())
+        private val MAX_SCRYPT_P_BIG = BigInteger.valueOf(MAX_SCRYPT_PARALLELIZATION_P.toLong())
         private val OPENSSH_AUTH_MAGIC = "openssh-key-v1\u0000".toByteArray(StandardCharsets.US_ASCII)
         private val KEY_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")
         private val WHITESPACE_RUN_REGEX = Regex("\\s+")
@@ -534,6 +558,9 @@ class SshKeyManager internal constructor(
                 }
                 throw SshKeyException("Encrypted PEM private key cipher is not supported for import")
             }
+            if (content.isEmpty() || content[0] != 0x30.toByte()) {
+                throw SshKeyException("Malformed PKCS#1 RSA private key")
+            }
             return OpenSSHPrivateKeyUtil.parsePrivateKeyBlob(content)
         }
 
@@ -544,23 +571,236 @@ class SshKeyManager internal constructor(
             if (passphrase == null || passphrase.isEmpty()) {
                 throw SshKeyException("Passphrase required for encrypted SSH private key")
             }
+            validateEncryptedPkcs8Der(content)
             val pbeSpec = PBEKeySpec(passphrase)
             var decrypted: ByteArray? = null
             return try {
                 val encryptedInfo = EncryptedPrivateKeyInfo(content)
-                val keyFactory = SecretKeyFactory.getInstance(encryptedInfo.algName, bcProvider)
+                val algName = encryptedInfo.algName
+                if (algName.isNullOrEmpty() ||
+                    algName.length > MAX_PKCS8_ALG_NAME_LENGTH ||
+                    algName !in ALLOWED_PKCS8_ALG_NAMES
+                ) {
+                    throw SshKeyException("Unsupported encrypted PKCS#8 algorithm")
+                }
+                val keyFactory = SecretKeyFactory.getInstance(algName, bcProvider)
                 val secretKey = keyFactory.generateSecret(pbeSpec)
-                val cipher = Cipher.getInstance(encryptedInfo.algName, bcProvider)
+                val cipher = Cipher.getInstance(algName, bcProvider)
                 cipher.init(Cipher.DECRYPT_MODE, secretKey, encryptedInfo.algParameters)
                 val pkcs8Bytes = cipher.doFinal(encryptedInfo.encryptedData)
                 decrypted = pkcs8Bytes
                 PrivateKeyFactory.createKey(pkcs8Bytes)
+            } catch (error: SshKeyException) {
+                throw error
             } catch (_: Exception) {
                 throw SshKeyException("Failed to decrypt SSH private key")
             } finally {
                 pbeSpec.clearPassword()
                 decrypted?.fill(0)
             }
+        }
+
+        /**
+         * Parses DER-encoded PKCS#8 `EncryptedPrivateKeyInfo` and enforces algorithm allowlists
+         * plus KDF cost bounds before delegating to BouncyCastle key derivation.
+         */
+        internal fun validateEncryptedPkcs8Der(der: ByteArray) {
+            val root = readDerTlv(der, 0, der.size, expectedTag = 0x30)
+            if (root.nextOffset != der.size) {
+                throw SshKeyException("Malformed encrypted PKCS#8 private key")
+            }
+            val algId = readDerTlv(der, root.contentStart, root.contentEnd, expectedTag = 0x30)
+            val encData = readDerTlv(der, algId.nextOffset, root.contentEnd, expectedTag = 0x04)
+            if (encData.nextOffset != root.contentEnd) {
+                throw SshKeyException("Malformed encrypted PKCS#8 private key")
+            }
+
+            val outerOidTlv = readDerTlv(der, algId.contentStart, algId.contentEnd, expectedTag = 0x06)
+            val outerOid = decodeDerOid(der, outerOidTlv.contentStart, outerOidTlv.contentEnd)
+            if (outerOid.length > MAX_PKCS8_ALG_NAME_LENGTH || outerOid != OID_PBES2) {
+                throw SshKeyException("Unsupported encrypted PKCS#8 algorithm")
+            }
+
+            val pbes2 = readDerTlv(der, outerOidTlv.nextOffset, algId.contentEnd, expectedTag = 0x30)
+            if (pbes2.nextOffset != algId.contentEnd) {
+                throw SshKeyException("Malformed PBES2 parameters")
+            }
+            val kdfAlgId = readDerTlv(der, pbes2.contentStart, pbes2.contentEnd, expectedTag = 0x30)
+            val cipherAlgId = readDerTlv(der, kdfAlgId.nextOffset, pbes2.contentEnd, expectedTag = 0x30)
+            if (cipherAlgId.nextOffset != pbes2.contentEnd) {
+                throw SshKeyException("Malformed PBES2 parameters")
+            }
+
+            val kdfOidTlv = readDerTlv(der, kdfAlgId.contentStart, kdfAlgId.contentEnd, expectedTag = 0x06)
+            val kdfOid = decodeDerOid(der, kdfOidTlv.contentStart, kdfOidTlv.contentEnd)
+            val kdfParams = readDerTlv(der, kdfOidTlv.nextOffset, kdfAlgId.contentEnd, expectedTag = 0x30)
+            if (kdfParams.nextOffset != kdfAlgId.contentEnd) {
+                throw SshKeyException("Malformed PBES2 KDF parameters")
+            }
+            when (kdfOid) {
+                OID_PBKDF2 -> validatePbkdf2Params(der, kdfParams.contentStart, kdfParams.contentEnd)
+                OID_SCRYPT -> validateScryptParams(der, kdfParams.contentStart, kdfParams.contentEnd)
+                else -> throw SshKeyException("Unsupported encrypted PKCS#8 KDF algorithm")
+            }
+
+            val cipherOidTlv = readDerTlv(der, cipherAlgId.contentStart, cipherAlgId.contentEnd, expectedTag = 0x06)
+            val cipherOid = decodeDerOid(der, cipherOidTlv.contentStart, cipherOidTlv.contentEnd)
+            if (cipherOid !in ALLOWED_PBES2_CIPHER_OIDS) {
+                throw SshKeyException("Unsupported encrypted PKCS#8 cipher algorithm")
+            }
+        }
+
+        private fun validatePbkdf2Params(der: ByteArray, start: Int, end: Int) {
+            val saltTlv = readDerTlv(der, start, end, expectedTag = 0x04)
+            val iterTlv = readDerTlv(der, saltTlv.nextOffset, end, expectedTag = 0x02)
+            val iterations = decodePositiveDerInteger(der, iterTlv.contentStart, iterTlv.contentEnd)
+            if (iterations > MAX_KDF_ITERATIONS_BIG) {
+                throw SshKeyException("PKCS#8 PBKDF2 iteration count exceeds safe limit")
+            }
+            var offset = iterTlv.nextOffset
+            if (offset < end && (der[offset].toInt() and 0xFF) == 0x02) {
+                val keyLenTlv = readDerTlv(der, offset, end, expectedTag = 0x02)
+                val keyLen = decodePositiveDerInteger(der, keyLenTlv.contentStart, keyLenTlv.contentEnd)
+                if (keyLen > MAX_KEY_LENGTH_BIG) {
+                    throw SshKeyException("PKCS#8 PBKDF2 key length exceeds safe limit")
+                }
+                offset = keyLenTlv.nextOffset
+            }
+            if (offset < end) {
+                val prfTlv = readDerTlv(der, offset, end, expectedTag = 0x30)
+                val prfOidTlv = readDerTlv(der, prfTlv.contentStart, prfTlv.contentEnd, expectedTag = 0x06)
+                val prfOid = decodeDerOid(der, prfOidTlv.contentStart, prfOidTlv.contentEnd)
+                if (prfOid.length > MAX_PKCS8_ALG_NAME_LENGTH) {
+                    throw SshKeyException("Invalid PKCS#8 PRF identifier")
+                }
+                if (prfTlv.nextOffset != end) {
+                    throw SshKeyException("Malformed PBKDF2 parameters")
+                }
+            }
+        }
+
+        private fun validateScryptParams(der: ByteArray, start: Int, end: Int) {
+            val saltTlv = readDerTlv(der, start, end, expectedTag = 0x04)
+            val nTlv = readDerTlv(der, saltTlv.nextOffset, end, expectedTag = 0x02)
+            val rTlv = readDerTlv(der, nTlv.nextOffset, end, expectedTag = 0x02)
+            val pTlv = readDerTlv(der, rTlv.nextOffset, end, expectedTag = 0x02)
+
+            val costN = decodePositiveDerInteger(der, nTlv.contentStart, nTlv.contentEnd)
+            val blockR = decodePositiveDerInteger(der, rTlv.contentStart, rTlv.contentEnd)
+            val parallelP = decodePositiveDerInteger(der, pTlv.contentStart, pTlv.contentEnd)
+            if (costN > MAX_SCRYPT_N_BIG || blockR > MAX_SCRYPT_R_BIG || parallelP > MAX_SCRYPT_P_BIG) {
+                throw SshKeyException("PKCS#8 scrypt parameters exceed safe limit")
+            }
+            val nLong = costN.toLong()
+            val rLong = blockR.toLong()
+            if (nLong < 2L || (nLong and (nLong - 1L)) != 0L) {
+                throw SshKeyException("Invalid PKCS#8 scrypt cost parameter")
+            }
+            val estimatedMemBytes = 128L * rLong * nLong
+            if (estimatedMemBytes > MAX_SCRYPT_MEMORY_BYTES) {
+                throw SshKeyException("PKCS#8 scrypt memory cost exceeds safe limit")
+            }
+            if (pTlv.nextOffset < end) {
+                val keyLenTlv = readDerTlv(der, pTlv.nextOffset, end, expectedTag = 0x02)
+                val keyLen = decodePositiveDerInteger(der, keyLenTlv.contentStart, keyLenTlv.contentEnd)
+                if (keyLen > MAX_KEY_LENGTH_BIG || keyLenTlv.nextOffset != end) {
+                    throw SshKeyException("PKCS#8 scrypt key length exceeds safe limit")
+                }
+            }
+        }
+
+        private class DerTlv(
+            val contentStart: Int,
+            val contentEnd: Int,
+            val nextOffset: Int
+        )
+
+        private fun readDerTlv(data: ByteArray, start: Int, limit: Int, expectedTag: Int): DerTlv {
+            if (start < 0 || start >= limit || limit > data.size) {
+                throw SshKeyException("Malformed encrypted PKCS#8 ASN.1 structure")
+            }
+            val tag = data[start].toInt() and 0xFF
+            if (tag != expectedTag) {
+                throw SshKeyException("Unexpected encrypted PKCS#8 ASN.1 tag")
+            }
+            var offset = start + 1
+            if (offset >= limit) {
+                throw SshKeyException("Truncated encrypted PKCS#8 ASN.1 length")
+            }
+            val firstLen = data[offset].toInt() and 0xFF
+            offset += 1
+            val length: Int = if (firstLen and 0x80 == 0) {
+                firstLen
+            } else {
+                val numLenBytes = firstLen and 0x7F
+                if (numLenBytes == 0 || numLenBytes > 4 || numLenBytes > limit - offset) {
+                    throw SshKeyException("Unsupported encrypted PKCS#8 ASN.1 length")
+                }
+                var acc = 0
+                for (i in 0 until numLenBytes) {
+                    acc = (acc shl 8) or (data[offset + i].toInt() and 0xFF)
+                }
+                offset += numLenBytes
+                if (acc < 0) {
+                    throw SshKeyException("Overflowing encrypted PKCS#8 ASN.1 length")
+                }
+                acc
+            }
+            if (length > limit - offset) {
+                throw SshKeyException("Truncated encrypted PKCS#8 ASN.1 value")
+            }
+            return DerTlv(
+                contentStart = offset,
+                contentEnd = offset + length,
+                nextOffset = offset + length
+            )
+        }
+
+        private fun decodeDerOid(data: ByteArray, start: Int, end: Int): String {
+            if (start >= end || end - start > MAX_PKCS8_ALG_NAME_LENGTH) {
+                throw SshKeyException("Invalid encrypted PKCS#8 OID")
+            }
+            val first = data[start].toInt() and 0xFF
+            val sb = StringBuilder()
+            val firstArc = when {
+                first < 40 -> 0
+                first < 80 -> 1
+                else -> 2
+            }
+            val secondArc = if (firstArc == 2) first - 80 else first - firstArc * 40
+            sb.append(firstArc).append('.').append(secondArc)
+            var index = start + 1
+            while (index < end) {
+                var value = BigInteger.ZERO
+                var continued = true
+                var arcBytes = 0
+                while (continued) {
+                    if (index >= end || arcBytes > 16) {
+                        throw SshKeyException("Malformed encrypted PKCS#8 OID")
+                    }
+                    val b = data[index].toInt() and 0xFF
+                    index += 1
+                    arcBytes += 1
+                    value = value.shiftLeft(7).or(BigInteger.valueOf((b and 0x7F).toLong()))
+                    continued = (b and 0x80) != 0
+                }
+                sb.append('.').append(value)
+                if (sb.length > MAX_PKCS8_ALG_NAME_LENGTH) {
+                    throw SshKeyException("Encrypted PKCS#8 OID exceeds safe length")
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun decodePositiveDerInteger(data: ByteArray, start: Int, end: Int): BigInteger {
+            if (start >= end || end - start > 16) {
+                throw SshKeyException("Invalid encrypted PKCS#8 integer parameter")
+            }
+            val value = BigInteger(data.copyOfRange(start, end))
+            if (value <= BigInteger.ZERO) {
+                throw SshKeyException("Encrypted PKCS#8 KDF parameter must be positive")
+            }
+            return value
         }
 
         private fun readOpenSshCipherName(blob: ByteArray): String {
@@ -578,7 +818,7 @@ class SshKeyManager internal constructor(
                 ((blob[offset + 2].toInt() and 0xFF) shl 8) or
                 (blob[offset + 3].toInt() and 0xFF)
             val start = offset + 4
-            if (length < 0 || start + length > blob.size) {
+            if (length < 0 || length > blob.size - start) {
                 throw SshKeyException("Malformed OpenSSH private key")
             }
             return String(blob, start, length, StandardCharsets.US_ASCII)
@@ -604,8 +844,11 @@ private class SharedPrefsSshKeyStorage(context: Context) : SshKeyBlobStorage {
     override fun loadMetadataJson(): String? = preferences.getString(METADATA_KEY, null)
 
     override fun saveMetadataJson(json: String) {
-        preferences.edit {
-            putString(METADATA_KEY, json)
+        val committed = preferences.edit()
+            .putString(METADATA_KEY, json)
+            .commit()
+        if (!committed) {
+            throw SshKeyException("Failed to persist SSH key metadata")
         }
     }
 
@@ -620,14 +863,20 @@ private class SharedPrefsSshKeyStorage(context: Context) : SshKeyBlobStorage {
 
     override fun saveEncryptedKey(keyId: String, blob: ByteArray) {
         val encoded = Base64.getEncoder().encodeToString(blob)
-        preferences.edit {
-            putString(blobKey(keyId), encoded)
+        val committed = preferences.edit()
+            .putString(blobKey(keyId), encoded)
+            .commit()
+        if (!committed) {
+            throw SshKeyException("Failed to persist SSH key material")
         }
     }
 
     override fun deleteEncryptedKey(keyId: String) {
-        preferences.edit {
-            remove(blobKey(keyId))
+        val committed = preferences.edit()
+            .remove(blobKey(keyId))
+            .commit()
+        if (!committed) {
+            throw SshKeyException("Failed to delete SSH key material")
         }
     }
 

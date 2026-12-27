@@ -48,7 +48,8 @@ data class VCardDedupePlan(
     val photosByIndex: List<ByteArray?> = emptyList(),
     val skippedDuplicateCount: Int = 0,
     val skippedCardCount: Int = 0,
-    val rejectedPhotoCount: Int = 0
+    val rejectedPhotoCount: Int = 0,
+    val mergeCandidates: List<ContactRecord> = emptyList()
 ) {
     val totalSkippedCount: Int
         get() = skippedDuplicateCount + skippedCardCount
@@ -270,6 +271,7 @@ object VCardParser {
 
         val toInsert = ArrayList<ContactRecord>(parsed.contacts.size)
         val photosToInsert = ArrayList<ByteArray?>(parsed.contacts.size)
+        val mergeCandidates = ArrayList<ContactRecord>()
         var skippedDuplicates = 0
 
         for ((index, contact) in parsed.contacts.withIndex()) {
@@ -299,6 +301,16 @@ object VCardParser {
 
             if (isDuplicate) {
                 skippedDuplicates++
+                val hasExtraData = (phones.isNotEmpty() && emails.isNotEmpty()) ||
+                    phones.size > 1 ||
+                    contact.note.isNotBlank() ||
+                    !contact.birthday.isNullOrBlank() ||
+                    contact.organization.isNotBlank() ||
+                    contact.websites.isNotEmpty() ||
+                    contact.addresses.isNotEmpty()
+                if (hasExtraData) {
+                    mergeCandidates.add(contact)
+                }
             } else {
                 toInsert.add(contact)
                 photosToInsert.add(parsed.photosByIndex.getOrNull(index))
@@ -311,7 +323,8 @@ object VCardParser {
             photosByIndex = photosToInsert,
             skippedDuplicateCount = skippedDuplicates,
             skippedCardCount = parsed.skippedCards,
-            rejectedPhotoCount = parsed.rejectedPhotos
+            rejectedPhotoCount = parsed.rejectedPhotos,
+            mergeCandidates = mergeCandidates
         )
     }
 
@@ -344,7 +357,54 @@ object VCardParser {
 
         val decoded = runCatching { Base64.getDecoder().decode(compact.toString()) }.getOrNull()
             ?: return null
-        return decoded.takeIf { it.isNotEmpty() && it.size <= MAX_PHOTO_BYTES }
+        return decoded.takeIf {
+            it.isNotEmpty() && it.size <= MAX_PHOTO_BYTES && hasValidImageMagicBytes(it)
+        }
+    }
+
+    internal fun hasValidImageMagicBytes(bytes: ByteArray): Boolean {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return true // JPEG
+        }
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+        ) {
+            return true // PNG
+        }
+        if (bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == '8'.code.toByte() &&
+            (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+            bytes[5] == 'a'.code.toByte()
+        ) {
+            return true // GIF87a / GIF89a
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return true // WebP
+        }
+        return false
     }
 
     private fun parseStream(
@@ -386,14 +446,15 @@ object VCardParser {
                         if (card.isEmpty()) {
                             skippedCards++
                         } else {
-                            val contact = toContact(card, contacts.size.toLong())
+                            val sequentialKey = contacts.size.toLong()
+                            val contact = toContact(card, sequentialKey)
                             var retainedPhoto: ByteArray? = null
                             val photo = card.photoBytes
                             if (retainPhotos && photo != null) {
                                 if (totalPhotoBytes + photo.size <= MAX_TOTAL_PHOTO_BYTES) {
                                     totalPhotoBytes += photo.size
                                     retainedPhoto = photo
-                                    photosById.putIfAbsent(contact.id, photo)
+                                    photosById.putIfAbsent(sequentialKey, photo)
                                 } else {
                                     rejectedPhotos++
                                     card.photoRejected = true
@@ -890,7 +951,13 @@ object VCardParser {
 
     private fun isUnsafeControlChar(ch: Char): Boolean = ch == '\u0000' ||
         (ch < ' ' && ch != '\t' && ch != '\n' && ch != '\r') ||
-        ch == '\u007F'
+        ch == '\u007F' ||
+        ch in '\u0080'..'\u009F' ||
+        ch in '\u200B'..'\u200F' ||
+        ch == '\u061C' ||
+        ch in '\u202A'..'\u202E' ||
+        ch in '\u2066'..'\u2069' ||
+        ch == '\uFEFF'
 
     private fun String.removePrefixIgnoreCase(prefix: String): String =
         if (startsWith(prefix, ignoreCase = true)) substring(prefix.length) else this

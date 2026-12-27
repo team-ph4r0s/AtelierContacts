@@ -442,7 +442,7 @@ class GitHubReleaseUpdateChecker(
         private const val MIN_RELEASE_LIST_LIMIT = 1
         private const val MAX_RELEASE_LIST_LIMIT = 20
         private const val READ_BUFFER_BYTES = 8 * 1024
-        private val REPO_NAME_REGEX = Regex("^Pharos[A-Za-z]+$")
+        private val REPO_NAME_REGEX = Regex("^(Pharos[A-Za-z]+|arca)$")
 
         val STATIC_REQUEST_HEADERS: Map<String, String> = mapOf(
             "User-Agent" to "PharosUpdater/1.0",

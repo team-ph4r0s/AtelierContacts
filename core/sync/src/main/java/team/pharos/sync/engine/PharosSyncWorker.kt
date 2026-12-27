@@ -62,7 +62,7 @@ class PharosSyncWorker(
                 is SyncResult.Success,
                 is SyncResult.Skipped -> Result.success()
                 is SyncResult.Failure -> {
-                    if (result.requiresReauth || runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                    if (result.requiresReauth || !result.retryable || runAttemptCount >= MAX_RETRY_ATTEMPTS) {
                         Result.failure()
                     } else {
                         Result.retry()

@@ -3,11 +3,14 @@ package team.pharos.sync.providers
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import team.pharos.sync.engine.RemoteConflictException
+import team.pharos.sync.engine.RemoteDownload
 import team.pharos.sync.engine.SyncRemoteStorage
 import team.pharos.sync.network.HostAllowlist
 import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
 import team.pharos.sync.network.PharosHttpClient
+import team.pharos.sync.network.redactSensitiveUrlAndText
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
@@ -90,7 +93,7 @@ data class WebDavConfig(
     }
 
     override fun toString(): String {
-        return "WebDavConfig(baseUrl=$baseUrl, folderPath=$folderPath, " +
+        return "WebDavConfig(baseUrl=${redactSensitiveUrlAndText(baseUrl)}, folderPath=$folderPath, " +
             "username=${if (username.isEmpty()) "<empty>" else "***"}, " +
             "password=[REDACTED], allowInsecureLocalLan=$allowInsecureLocalLan)"
     }
@@ -132,29 +135,57 @@ class WebDavSyncProvider(
         registerHostIfPermitted(baseUri, config.allowInsecureLocalLan)
     }
 
-    override suspend fun downloadLatest(remoteKey: String): ByteArray? = withContext(ioDispatcher) {
-        val segments = validateNestedRemoteKey(remoteKey)
-        val response = executeDavRequest(
-            method = "GET",
-            url = buildFileUrl(segments)
-        )
-        when (response.statusCode) {
-            in 200..299 -> response.body
-            HTTP_NOT_FOUND -> null
-            else -> throw IOException("WebDAV download failed (HTTP ${response.statusCode})")
+    override suspend fun downloadLatest(remoteKey: String): ByteArray? =
+        downloadLatestVersioned(remoteKey)?.bytes
+
+    override suspend fun downloadLatestVersioned(remoteKey: String): RemoteDownload? =
+        withContext(ioDispatcher) {
+            val segments = validateNestedRemoteKey(remoteKey)
+            val response = executeDavRequest(
+                method = "GET",
+                url = buildFileUrl(segments)
+            )
+            when (response.statusCode) {
+                in 200..299 -> {
+                    val etag = response.headers.entries
+                        .firstOrNull { (name, _) -> name.equals("ETag", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.trim()
+                        ?.takeIf { '\r' !in it && '\n' !in it }
+                    RemoteDownload(bytes = response.body, versionTag = etag)
+                }
+                HTTP_NOT_FOUND -> null
+                else -> throw IOException("WebDAV download failed (HTTP ${response.statusCode})")
+            }
         }
-    }
 
     override suspend fun upload(remoteKey: String, encryptedBytes: ByteArray): Boolean =
+        uploadIfMatch(remoteKey, encryptedBytes, expectedVersionTag = null)
+
+    override suspend fun uploadIfMatch(
+        remoteKey: String,
+        encryptedBytes: ByteArray,
+        expectedVersionTag: String?
+    ): Boolean =
         withContext(ioDispatcher) {
             val segments = validateNestedRemoteKey(remoteKey)
             val targetUrl = buildFileUrl(segments)
+            val conditionalHeaders = expectedVersionTag
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && '\r' !in it && '\n' !in it }
+                ?.let { mapOf("If-Match" to it) }
+                ?: emptyMap()
             val firstAttempt = executeDavRequest(
                 method = "PUT",
                 url = targetUrl,
+                headers = conditionalHeaders,
                 body = encryptedBytes,
                 contentType = OCTET_STREAM_CONTENT_TYPE
             )
+            if (firstAttempt.statusCode == HTTP_PRECONDITION_FAILED) {
+                throw RemoteConflictException("WebDAV snapshot ETag mismatch (HTTP 412)")
+            }
             if (firstAttempt.statusCode in 200..299) {
                 return@withContext true
             }
@@ -165,9 +196,13 @@ class WebDavSyncProvider(
                 val retry = executeDavRequest(
                     method = "PUT",
                     url = targetUrl,
+                    headers = conditionalHeaders,
                     body = encryptedBytes,
                     contentType = OCTET_STREAM_CONTENT_TYPE
                 )
+                if (retry.statusCode == HTTP_PRECONDITION_FAILED) {
+                    throw RemoteConflictException("WebDAV snapshot ETag mismatch (HTTP 412)")
+                }
                 return@withContext retry.statusCode in 200..299
             }
             false
@@ -308,6 +343,7 @@ class WebDavSyncProvider(
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_METHOD_NOT_ALLOWED = 405
         private const val HTTP_CONFLICT = 409
+        private const val HTTP_PRECONDITION_FAILED = 412
 
         private const val MAX_PROPFIND_XML_CHARS = 4 * 1024 * 1024
         private const val MAX_REMOTE_KEY_LENGTH = 255

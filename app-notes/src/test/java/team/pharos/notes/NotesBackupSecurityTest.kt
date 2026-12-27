@@ -111,7 +111,7 @@ class NotesBackupSecurityTest {
                     notebookId = 2L,
                     title = "Защищённая запись",
                     contentMarkdown = "",
-                    tagsCsv = "private",
+                    tagsCsv = "",
                     colorArgb = 0,
                     isPinned = false,
                     isArchived = false,

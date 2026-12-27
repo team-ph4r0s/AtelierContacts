@@ -244,6 +244,7 @@ class EncryptedRecordingStore(
     }
 
     suspend fun deleteRecording(entity: CallRecordingEntity): Boolean = withContext(Dispatchers.IO) {
+        deleteSharedCopiesForRecording(entity.id)
         val safeFile = resolveSafeRecordingFile(entity.encryptedFilePath)
         val fileDeleted = if (safeFile != null && safeFile.exists()) {
             wipeAndDelete(safeFile)
@@ -273,6 +274,7 @@ class EncryptedRecordingStore(
 
             var purgedCount = 0
             for (entity in expired) {
+                deleteSharedCopiesForRecording(entity.id)
                 val safeFile = resolveSafeRecordingFile(entity.encryptedFilePath)
                 if (safeFile != null && safeFile.exists()) {
                     wipeAndDelete(safeFile)
@@ -291,64 +293,33 @@ class EncryptedRecordingStore(
         purgeExpired(retentionDays)
     }
 
+    internal fun deleteSharedCopiesForRecording(recordingId: Long) {
+        if (recordingId <= 0L) return
+        val sharedDir = File(appContext.cacheDir, SHARED_DIR_NAME)
+        wipeSharedCopiesForRecording(sharedDir, recordingId)
+    }
+
     fun wipeTempFile(file: File?) {
         if (file == null) return
         if (isOnMainThread()) {
             WIPE_SCOPE.launch {
-                wipeTempFileBlocking(file)
+                wipeFileBlocking(file)
             }
         } else {
-            wipeTempFileBlocking(file)
+            wipeFileBlocking(file)
         }
     }
 
     private fun wipeTempFileBlocking(file: File?) {
-        if (file == null) return
-        try {
-            if (!file.exists()) return
-            if (file.isFile) {
-                overwriteFileWithZeros(file)
-            }
-        } catch (_: Exception) {
-            // Best-effort overwrite; proceed to delete below.
-        } finally {
-            try {
-                if (file.exists()) {
-                    file.delete()
-                }
-            } catch (_: Exception) {
-                // Never throw from wipeTempFile.
-            }
-        }
+        wipeFileBlocking(file)
     }
 
     private fun wipeAndDelete(file: File): Boolean {
-        wipeTempFileBlocking(file)
+        wipeFileBlocking(file)
         return try {
             !file.exists()
         } catch (_: Exception) {
             false
-        }
-    }
-
-    private fun overwriteFileWithZeros(file: File) {
-        val targetBytes = file.length()
-        if (targetBytes <= 0L) return
-
-        val zeros = ByteArray(WIPE_BUFFER_BYTES)
-        RandomAccessFile(file, "rw").use { raf ->
-            raf.seek(0L)
-            var remaining = targetBytes
-            while (remaining > 0L) {
-                val chunk = remaining.coerceAtMost(zeros.size.toLong()).toInt()
-                raf.write(zeros, 0, chunk)
-                remaining -= chunk.toLong()
-            }
-            try {
-                raf.fd.sync()
-            } catch (_: IOException) {
-                // Sync failure should not block deletion.
-            }
         }
     }
 
@@ -479,6 +450,8 @@ class EncryptedRecordingStore(
         const val KEYSTORE_ALIAS = "team.pharos.dialer.recordings.master_key"
         const val RECORDINGS_DIR_NAME = "recordings"
         const val DEFAULT_PLAYBACK_DIR_NAME = "playback"
+        const val SHARED_DIR_NAME = "shared"
+        const val SHARED_FILE_PREFIX = "pharos_recording_"
         const val RECORDING_EXTENSION = ".phrec"
 
         private const val KEY_PREFS_NAME = "pharos_recording_keys"
@@ -499,6 +472,54 @@ class EncryptedRecordingStore(
             '0', '1', '2', '3', '4', '5', '6', '7',
             '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
         )
+
+        internal fun wipeFileBlocking(file: File?) {
+            if (file == null) return
+            try {
+                if (!file.exists()) return
+                if (file.isFile) {
+                    val targetBytes = file.length()
+                    if (targetBytes > 0L) {
+                        val zeros = ByteArray(WIPE_BUFFER_BYTES)
+                        RandomAccessFile(file, "rw").use { raf ->
+                            raf.seek(0L)
+                            var remaining = targetBytes
+                            while (remaining > 0L) {
+                                val chunk = remaining.coerceAtMost(zeros.size.toLong()).toInt()
+                                raf.write(zeros, 0, chunk)
+                                remaining -= chunk.toLong()
+                            }
+                            try {
+                                raf.fd.sync()
+                            } catch (_: IOException) {
+                                // Sync failure should not block deletion.
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Best-effort overwrite; proceed to delete below.
+            } finally {
+                try {
+                    if (file.exists()) {
+                        file.delete()
+                    }
+                } catch (_: Exception) {
+                    // Never throw from wipeFileBlocking.
+                }
+            }
+        }
+
+        internal fun wipeSharedCopiesForRecording(sharedDir: File, recordingId: Long) {
+            if (recordingId <= 0L || !sharedDir.exists() || !sharedDir.isDirectory) return
+            val prefix = "$SHARED_FILE_PREFIX${recordingId}."
+            val children = sharedDir.listFiles() ?: return
+            for (child in children) {
+                if (child.isFile && child.name.startsWith(prefix)) {
+                    wipeFileBlocking(child)
+                }
+            }
+        }
 
         fun classifyError(error: Throwable): RecordingStoreError = when (error) {
             is KeystoreKeyInvalidatedException -> RecordingStoreError.KeyInvalidated(error)

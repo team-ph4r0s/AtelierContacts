@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -101,6 +102,7 @@ import team.pharos.files.remote.validateProfile
 private val ProgressSize = 18.dp
 private val ProgressStroke = 2.dp
 private val StatusIconSize = 18.dp
+private val NoteIconSize = 14.dp
 
 private sealed class ConnectionTestBanner {
     data class Success(val text: String) : ConnectionTestBanner()
@@ -158,7 +160,7 @@ fun RemoteConnectionEditorSheet(
     var passwordBuf by passwordState
     var tokenBuf by tokenState
     var passphraseBuf by passphraseState
-    var secretVisible by remember { mutableStateOf(false) }
+    var secretVisible by remember(existingProfile?.id) { mutableStateOf(false) }
 
     var testing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -269,6 +271,16 @@ fun RemoteConnectionEditorSheet(
         RemoteAuthMode.GUEST -> null
     }
 
+    fun credentialsContextMatches(
+        existing: RemoteProfile,
+        candidate: RemoteProfile
+    ): Boolean {
+        return existing.host.equals(candidate.host, ignoreCase = true) &&
+            existing.port == candidate.port &&
+            existing.protocol == candidate.protocol &&
+            existing.authMode == candidate.authMode
+    }
+
     fun runConnectionTest(profileToTest: RemoteProfile) {
         if (testing || saving) return
         val gen = testGeneration.incrementAndGet()
@@ -283,7 +295,11 @@ fun RemoteConnectionEditorSheet(
                     var loadedFromStore = false
                     var client: RemoteStorageClient? = null
                     try {
-                        if (secretToUse == null && existingProfile != null && profileToTest.authMode != RemoteAuthMode.GUEST) {
+                        if (secretToUse == null &&
+                            existingProfile != null &&
+                            profileToTest.authMode != RemoteAuthMode.GUEST &&
+                            credentialsContextMatches(existingProfile, profileToTest)
+                        ) {
                             when (val stored = connectionStore.getSecret(existingProfile.id)) {
                                 is RemoteSecretResult.Success -> {
                                     secretToUse = stored.secret
@@ -394,16 +410,23 @@ fun RemoteConnectionEditorSheet(
                 .padding(bottom = PharosSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
-            Text(
-                text = if (existingProfile == null) {
-                    if (isRu) "Новое подключение" else "New connection"
-                } else {
-                    if (isRu) "Редактировать подключение" else "Edit connection"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                Text(
+                    text = if (existingProfile == null) {
+                        if (isRu) "Новое подключение" else "New connection"
+                    } else {
+                        if (isRu) "Редактировать подключение" else "Edit connection"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TransportSecurityBadge(
+                    protocol = protocol,
+                    requireSmbEncryption = requireSmbEncryption,
+                    isRu = isRu
+                )
+            }
 
             OutlinedTextField(
                 value = label,
@@ -448,6 +471,7 @@ fun RemoteConnectionEditorSheet(
                             if (entry == RemoteProtocol.SFTP && authMode == RemoteAuthMode.GUEST) {
                                 authMode = RemoteAuthMode.PASSWORD
                             }
+                            secretVisible = false
                             testBanner = null
                             validationError = null
                         },
@@ -552,6 +576,7 @@ fun RemoteConnectionEditorSheet(
                     label = { Text(if (isRu) "Общая папка (share)" else "SMB share name") },
                     singleLine = true,
                     enabled = !isBusy,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -560,6 +585,7 @@ fun RemoteConnectionEditorSheet(
                     label = { Text(if (isRu) "Домен (необяз.)" else "Domain (optional)") },
                     singleLine = true,
                     enabled = !isBusy,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -584,6 +610,9 @@ fun RemoteConnectionEditorSheet(
                         enabled = !isBusy
                     )
                 }
+                if (!requireSmbEncryption) {
+                    SmbSigningOnlyNoticeBanner(isRu = isRu)
+                }
             }
 
             HorizontalDivider(color = PharosTheme.colors.hairline)
@@ -605,6 +634,7 @@ fun RemoteConnectionEditorSheet(
                         onClick = {
                             haptics.tick()
                             authMode = mode
+                            secretVisible = false
                             validationError = null
                         },
                         enabled = !isBusy,
@@ -634,6 +664,8 @@ fun RemoteConnectionEditorSheet(
 
             when (authMode) {
                 RemoteAuthMode.PASSWORD -> {
+                    val hasStoredPassword = existingProfile != null &&
+                        existingProfile.authMode == RemoteAuthMode.PASSWORD
                     SecretTextField(
                         value = passwordBuf,
                         onValueChange = { next ->
@@ -641,8 +673,21 @@ fun RemoteConnectionEditorSheet(
                             passwordBuf = next
                         },
                         label = if (isRu) "Пароль" else "Password",
-                        helperText = if (existingProfile != null) {
-                            if (isRu) "Оставьте пустым, чтобы сохранить текущий" else "Leave blank to keep saved password"
+                        placeholder = if (hasStoredPassword) {
+                            if (isRu) {
+                                "Сохранено в хранилище · введите новый для замены"
+                            } else {
+                                "Stored in keystore · enter new to replace"
+                            }
+                        } else {
+                            null
+                        },
+                        helperText = if (hasStoredPassword) {
+                            if (isRu) {
+                                "Сохранено в хранилище · введите новый для замены."
+                            } else {
+                                "Stored in keystore · enter new to replace."
+                            }
                         } else {
                             null
                         },
@@ -654,6 +699,8 @@ fun RemoteConnectionEditorSheet(
                 }
 
                 RemoteAuthMode.BEARER_TOKEN -> {
+                    val hasStoredToken = existingProfile != null &&
+                        existingProfile.authMode == RemoteAuthMode.BEARER_TOKEN
                     SecretTextField(
                         value = tokenBuf,
                         onValueChange = { next ->
@@ -661,8 +708,21 @@ fun RemoteConnectionEditorSheet(
                             tokenBuf = next
                         },
                         label = if (isRu) "Bearer-токен" else "Bearer token",
-                        helperText = if (existingProfile != null) {
-                            if (isRu) "Оставьте пустым, чтобы сохранить текущий" else "Leave blank to keep saved token"
+                        placeholder = if (hasStoredToken) {
+                            if (isRu) {
+                                "Сохранено в хранилище · введите новый для замены"
+                            } else {
+                                "Stored in keystore · enter new to replace"
+                            }
+                        } else {
+                            null
+                        },
+                        helperText = if (hasStoredToken) {
+                            if (isRu) {
+                                "Сохранено в хранилище · введите новый для замены."
+                            } else {
+                                "Stored in keystore · enter new to replace."
+                            }
                         } else {
                             null
                         },
@@ -731,6 +791,8 @@ fun RemoteConnectionEditorSheet(
                         }
                     }
 
+                    val editingSshKey = existingProfile != null &&
+                        existingProfile.authMode == RemoteAuthMode.SSH_KEY
                     SecretTextField(
                         value = passphraseBuf,
                         onValueChange = { next ->
@@ -738,7 +800,24 @@ fun RemoteConnectionEditorSheet(
                             passphraseBuf = next
                         },
                         label = if (isRu) "Парольная фраза ключа (необяз.)" else "Key passphrase (optional)",
-                        helperText = null,
+                        placeholder = if (editingSshKey) {
+                            if (isRu) {
+                                "Сохранено в хранилище · введите новую для замены"
+                            } else {
+                                "Stored in keystore · enter new to replace"
+                            }
+                        } else {
+                            null
+                        },
+                        helperText = if (editingSshKey) {
+                            if (isRu) {
+                                "Если фраза задана, оставьте поле пустым, чтобы не менять её."
+                            } else {
+                                "Leave blank to keep the stored passphrase, if set."
+                            }
+                        } else {
+                            null
+                        },
                         visible = secretVisible,
                         onToggleVisible = { secretVisible = !secretVisible },
                         enabled = !isBusy,
@@ -747,6 +826,33 @@ fun RemoteConnectionEditorSheet(
                 }
 
                 RemoteAuthMode.GUEST -> Unit
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = PharosSpacing.xxs),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(NoteIconSize)
+                )
+                Text(
+                    text = if (isRu) {
+                        "Пароли и закрытые SSH-ключи шифруются через Android Keystore и исключены из резервных копий, экспорта и журналов."
+                    } else {
+                        "Passwords and SSH private keys are encrypted via Android Keystore and excluded from backups, exports, and logs."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             if (validationError != null) {
@@ -819,7 +925,10 @@ fun RemoteConnectionEditorSheet(
                             .onSuccess { candidate -> runConnectionTest(candidate) }
                             .onFailure { err ->
                                 haptics.warning()
-                                validationError = err.message
+                                validationError = sanitizeUiErrorText(
+                                    err.message,
+                                    if (isRu) "Проверьте поля подключения." else "Check connection fields."
+                                )
                             }
                     },
                     enabled = !isBusy && !ftpNeedsConsent,
@@ -849,10 +958,18 @@ fun RemoteConnectionEditorSheet(
                                 saving = true
                                 validationError = null
                                 val secretCopy = buildSecretCopyOrNull()
+                                val shouldClearStoredSecret = existingProfile != null &&
+                                    secretCopy == null &&
+                                    (!credentialsContextMatches(existingProfile, candidate) ||
+                                        candidate.authMode == RemoteAuthMode.GUEST)
                                 scope.launch {
                                     val saveResult = withContext(Dispatchers.IO) {
                                         try {
-                                            connectionStore.saveProfile(candidate, secretCopy)
+                                            connectionStore.saveProfile(
+                                                profile = candidate,
+                                                secret = secretCopy,
+                                                clearStoredSecret = shouldClearStoredSecret
+                                            )
                                         } finally {
                                             secretCopy?.wipe()
                                         }
@@ -892,7 +1009,10 @@ fun RemoteConnectionEditorSheet(
                             }
                             .onFailure { err ->
                                 haptics.warning()
-                                validationError = err.message
+                                validationError = sanitizeUiErrorText(
+                                    err.message,
+                                    if (isRu) "Проверьте поля подключения." else "Check connection fields."
+                                )
                             }
                     },
                     enabled = !isBusy && !ftpNeedsConsent,
@@ -1010,6 +1130,7 @@ private fun SecretTextField(
     value: CharArray,
     onValueChange: (CharArray) -> Unit,
     label: String,
+    placeholder: String?,
     helperText: String?,
     visible: Boolean,
     onToggleVisible: () -> Unit,
@@ -1020,6 +1141,17 @@ private fun SecretTextField(
         value = String(value),
         onValueChange = { next -> onValueChange(next.toCharArray()) },
         label = { Text(label) },
+        placeholder = if (placeholder != null) {
+            {
+                Text(
+                    text = placeholder,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            null
+        },
         supportingText = if (helperText != null) {
             { Text(helperText) }
         } else {

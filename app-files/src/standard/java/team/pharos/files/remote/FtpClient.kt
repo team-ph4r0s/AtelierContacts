@@ -471,8 +471,6 @@ class FtpClient(
                 session = FtpSession(activeSocket, connectHost, useTls = true)
             }
 
-            authenticate(session)
-
             if (useTls) {
                 val pbszReply = session.sendCommand("PBSZ", "0")
                 if (!pbszReply.isPositiveCompletion()) {
@@ -491,6 +489,8 @@ class FtpClient(
                     )
                 }
             }
+
+            authenticate(session)
 
             return session
         } catch (ex: Exception) {
@@ -966,19 +966,24 @@ class FtpClient(
         private fun upgradeToTls(plainSocket: Socket, host: String, port: Int): SSLSocket {
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val sslSocket = factory.createSocket(plainSocket, host, port, true) as SSLSocket
-            val supported = sslSocket.supportedProtocols.toSet()
-            val selected = PREFERRED_TLS_PROTOCOLS.filter { it in supported }.toTypedArray()
-            if (selected.isEmpty()) {
-                throw SSLException("No supported TLS 1.2/1.3 protocol available")
+            return try {
+                val supported = sslSocket.supportedProtocols.toSet()
+                val selected = PREFERRED_TLS_PROTOCOLS.filter { it in supported }.toTypedArray()
+                if (selected.isEmpty()) {
+                    throw SSLException("No supported TLS 1.2/1.3 protocol available")
+                }
+                sslSocket.enabledProtocols = selected
+                sslSocket.useClientMode = true
+                val params = sslSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                sslSocket.sslParameters = params
+                sslSocket.soTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
+                sslSocket.startHandshake()
+                sslSocket
+            } catch (ex: Exception) {
+                closeQuietly(sslSocket)
+                throw ex
             }
-            sslSocket.enabledProtocols = selected
-            sslSocket.useClientMode = true
-            val params = sslSocket.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            sslSocket.sslParameters = params
-            sslSocket.soTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
-            sslSocket.startHandshake()
-            return sslSocket
         }
 
         private fun isSafeEntryName(name: String): Boolean {

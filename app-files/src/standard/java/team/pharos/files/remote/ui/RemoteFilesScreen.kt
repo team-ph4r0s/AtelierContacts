@@ -101,7 +101,6 @@ import team.pharos.common.SafFileHelper
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
-import team.pharos.design.components.PharosListRow
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -126,6 +125,8 @@ import team.pharos.files.remote.TofuHostKeyStore
 private val IconPlateSize = 40.dp
 private val FileIconSize = 20.dp
 private val SmallIconSize = 18.dp
+private val RowSlotSpacing = 14.dp
+private val RowVerticalPadding = 10.dp
 private val ListBottomPadding = 88.dp
 private const val MIME_ANY = "*/*"
 private const val MAX_NAME_LENGTH = 120
@@ -1311,100 +1312,123 @@ private fun RemoteProfileRow(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val isPlaintextFtp = profile.protocol == RemoteProtocol.FTP
-    val accentColor = if (isPlaintextFtp) PharosTheme.colors.danger else MaterialTheme.colorScheme.primary
-    val subtitle = remember(profile.protocol, profile.host, profile.port) {
-        "${protocolShortBadge(profile.protocol)} • ${profile.host}:${profile.port}"
-    }
-    val metaLabel = remember(isPlaintextFtp, isRu) {
-        if (isPlaintextFtp) {
-            if (isRu) "Без шифр." else "Plaintext"
-        } else {
-            null
-        }
+    val isUnencrypted = profile.protocol == RemoteProtocol.FTP ||
+        (profile.protocol == RemoteProtocol.SMB && !profile.requireSmbEncryption)
+    val accentColor = if (isUnencrypted) PharosTheme.colors.warning else MaterialTheme.colorScheme.primary
+    val subtitle = remember(profile.host, profile.port) {
+        "${profile.host}:${profile.port}"
     }
 
-    PharosListRow(
-        title = profile.label,
-        subtitle = subtitle,
-        meta = metaLabel,
-        leading = {
-            Box(
-                modifier = Modifier
-                    .size(IconPlateSize)
-                    .clip(RoundedCornerShape(PharosCornerRadius.control))
-                    .background(accentColor.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onConnect)
+            .padding(horizontal = PharosSpacing.md, vertical = RowVerticalPadding),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(IconPlateSize)
+                .clip(RoundedCornerShape(PharosCornerRadius.control))
+                .background(accentColor.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isUnencrypted) Icons.Rounded.LockOpen else Icons.Rounded.Dns,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(FileIconSize)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(RowSlotSpacing))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            Text(
+                text = profile.label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            TransportSecurityBadge(
+                protocol = profile.protocol,
+                requireSmbEncryption = profile.requireSmbEncryption,
+                isRu = isRu
+            )
+        }
+
+        Spacer(modifier = Modifier.width(PharosSpacing.xs))
+
+        Box(contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = { if (enabled) menuExpanded = true },
+                enabled = enabled,
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Icon(
-                    imageVector = if (isPlaintextFtp) Icons.Rounded.LockOpen else Icons.Rounded.Dns,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(FileIconSize)
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = if (isRu) "Действия" else "Actions"
                 )
             }
-        },
-        trailing = {
-            Box {
-                IconButton(
-                    onClick = { if (enabled) menuExpanded = true },
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (isRu) "Подключиться" else "Connect") },
                     enabled = enabled,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = PharosSpacing.minTouchTarget,
-                        minHeight = PharosSpacing.minTouchTarget
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = if (isRu) "Действия" else "Actions"
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (isRu) "Подключиться" else "Connect") },
-                        enabled = enabled,
-                        onClick = {
-                            menuExpanded = false
-                            onConnect()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (isRu) "Изменить" else "Edit") },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                        enabled = enabled,
-                        onClick = {
-                            menuExpanded = false
-                            onEdit()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isRu) "Удалить" else "Delete",
-                                color = PharosTheme.colors.danger
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                tint = PharosTheme.colors.danger
-                            )
-                        },
-                        enabled = enabled,
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        }
-                    )
-                }
+                    onClick = {
+                        menuExpanded = false
+                        onConnect()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isRu) "Изменить" else "Edit") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    enabled = enabled,
+                    onClick = {
+                        menuExpanded = false
+                        onEdit()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isRu) "Удалить" else "Delete",
+                            color = PharosTheme.colors.danger
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = PharosTheme.colors.danger
+                        )
+                    },
+                    enabled = enabled,
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    }
+                )
             }
-        },
-        onClick = { if (enabled) onConnect() }
-    )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1435,8 +1459,8 @@ private fun RemoteBrowserView(
     onRetry: () -> Unit
 ) {
     val isBusy = isLoading || isRefreshing
-    val headerSubtitle = remember(profile.protocol, profile.host, profile.port) {
-        "${protocolShortBadge(profile.protocol)} • ${profile.host}:${profile.port}"
+    val headerSubtitle = remember(profile.host, profile.port) {
+        "${profile.host}:${profile.port}"
     }
     val hasDeterminateProgress = isLoading && transferTotalBytes > 0L
     val targetFraction = if (hasDeterminateProgress) {
@@ -1484,7 +1508,10 @@ private fun RemoteBrowserView(
                     contentDescription = if (isRu) "Назад к списку серверов" else "Back to servers"
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = profile.label,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1497,6 +1524,11 @@ private fun RemoteBrowserView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
+                )
+                TransportSecurityBadge(
+                    protocol = profile.protocol,
+                    requireSmbEncryption = profile.requireSmbEncryption,
+                    isRu = isRu
                 )
             }
             IconButton(
@@ -1516,6 +1548,8 @@ private fun RemoteBrowserView(
 
         if (profile.protocol == RemoteProtocol.FTP) {
             PlaintextFtpWarningBanner(isRu = isRu)
+        } else if (profile.protocol == RemoteProtocol.SMB && !profile.requireSmbEncryption) {
+            SmbSigningOnlyNoticeBanner(isRu = isRu)
         }
 
         Surface(

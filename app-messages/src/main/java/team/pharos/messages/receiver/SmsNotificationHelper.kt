@@ -43,8 +43,8 @@ object SmsNotificationHelper {
 
     private const val MAIN_ACTIVITY_CLASS = "team.pharos.messages.MainActivity"
     private const val NOTIFICATION_ID_SMS_BASE = 410_000
-    private const val NOTIFICATION_ID_MMS_BASE = 420_000
-    private const val NOTIFICATION_ID_RANGE = 10_000
+    private const val NOTIFICATION_ID_MMS_BASE = 1_420_000
+    private const val NOTIFICATION_ID_RANGE = 1_000_000
 
     private const val MAX_OTP_SCAN_LENGTH = 4_096
     private const val MIN_OTP_LENGTH = 4
@@ -127,7 +127,7 @@ object SmsNotificationHelper {
         ensureChannel(appContext)
         if (!canPostNotifications(appContext)) return
 
-        val safeSender = sanitizeRecipient(sender).ifEmpty { sender.trim().take(MAX_RECIPIENT_LENGTH) }
+        val safeSender = sanitizeRecipient(sender)
         val safeBody = body.trim().take(MAX_MESSAGE_BODY_LENGTH)
         val validOtp = otpCode?.trim()?.takeIf(::isValidOtpCode)
         val notificationId = notificationIdForSms(threadId, messageId, safeSender)
@@ -302,12 +302,23 @@ object SmsNotificationHelper {
         if (trimmed.isEmpty() || trimmed.length > MAX_RECIPIENT_LENGTH) return ""
         val cleaned = buildString(trimmed.length) {
             for (ch in trimmed) {
-                if (ch < ' ' || ch == '\u007F' || ch in DISALLOWED_RECIPIENT_CHARS) return ""
+                if (isUnsafeRecipientChar(ch)) continue
                 append(ch)
             }
-        }
+        }.trim()
         return if (cleaned.any(Char::isLetterOrDigit)) cleaned else ""
     }
+
+    private fun isUnsafeRecipientChar(ch: Char): Boolean =
+        ch < ' ' ||
+            ch == '\u007F' ||
+            ch in '\u0080'..'\u009F' ||
+            ch in '\u200B'..'\u200F' ||
+            ch == '\u061C' ||
+            ch in '\u202A'..'\u202E' ||
+            ch in '\u2066'..'\u2069' ||
+            ch == '\uFEFF' ||
+            ch in DISALLOWED_RECIPIENT_CHARS
 
     internal fun extractSubscriptionId(intent: Intent): Int {
         val direct = intent.getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID)
@@ -483,6 +494,7 @@ object SmsNotificationHelper {
     ): PendingIntent {
         val intent = Intent(context, SmsActionReceiver::class.java).apply {
             action = SmsActionReceiver.ACTION_COPY_OTP
+            data = Uri.parse("pharos-msg://notify/otp/$notificationId/$threadId/$messageId")
             putExtra(EXTRA_OTP_CODE, otpCode)
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
             putExtra(EXTRA_MESSAGE_ID, messageId)
@@ -513,7 +525,8 @@ object SmsNotificationHelper {
 
         val intent = Intent(context, SmsActionReceiver::class.java).apply {
             action = SmsActionReceiver.ACTION_QUICK_REPLY
-            putExtra(EXTRA_SENDER, sender)
+            data = Uri.parse("pharos-msg://notify/reply/$notificationId/$threadId/$messageId")
+            if (sender.isNotEmpty()) putExtra(EXTRA_SENDER, sender)
             putExtra(EXTRA_SUBSCRIPTION_ID, subscriptionId)
             putExtra(EXTRA_MESSAGE_ID, messageId)
             putExtra(EXTRA_THREAD_ID, threadId)
@@ -548,6 +561,7 @@ object SmsNotificationHelper {
     ): PendingIntent {
         val intent = Intent(context, SmsActionReceiver::class.java).apply {
             action = SmsActionReceiver.ACTION_MARK_READ
+            data = Uri.parse("pharos-msg://notify/read/$notificationId/$threadId/$messageId")
             putExtra(EXTRA_MESSAGE_ID, messageId)
             putExtra(EXTRA_THREAD_ID, threadId)
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)

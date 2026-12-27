@@ -102,12 +102,74 @@ class PharosInteropRouterTest {
         assertEquals(international, PharosDeepLinkParser.parse(unified))
         assertEquals(international, PharosDeepLinkParser.parse(PharosDeepLinkParser.toAppUri(international)))
 
-        val dtmf = PharosInteropRouter.buildDialNumberLink("*100#,123;")
-        assertEquals(PharosDeepLink.DialNumber(phone = "*100#,123;"), dtmf)
-        assertEquals(dtmf, PharosDeepLinkParser.parse(PharosDeepLinkParser.toUnifiedUri(dtmf!!)))
+        val mmiStripped = PharosInteropRouter.buildDialNumberLink("*100#,123;")
+        assertEquals(PharosDeepLink.DialNumber(phone = "100123"), mmiStripped)
+        assertEquals(mmiStripped, PharosDeepLinkParser.parse(PharosDeepLinkParser.toUnifiedUri(mmiStripped!!)))
+
+        assertNull(PharosInteropRouter.buildDialNumberLink("*#*#,;"))
+        assertEquals(
+            PharosDeepLink.DialNumber(phone = "21+15550001234"),
+            PharosDeepLinkParser.parse("pharos://dialer/dial?phone=*21*%2B15550001234%23")
+        )
+        assertNull(PharosDeepLinkParser.parse("pharos://dialer/dial?phone=*#*#"))
+        assertNull(PharosDeepLinkParser.parse("pharos://dialer/dial?phone=,;"))
 
         val bounded = PharosInteropRouter.buildDialNumberLink("9".repeat(MAX_PARAM_LENGTH + 20))
         assertEquals(MAX_PARAM_LENGTH, bounded?.phone?.length)
+    }
+
+    @Test
+    fun parserRejectsBidiZeroWidthAndC1ControlChars() {
+        val adversarialUris = listOf(
+            "pharos://files/browse?path=invoice%E2%80%AEtxt.apk",
+            "pharos://notes/new?title=hi%E2%80%8Bworld",
+            "pharos://notes/new?title=hi%EF%BB%BFworld",
+            "pharos://contacts/new?name=a%C2%85b",
+            "pharos://contacts/new?name=a%C2%9Bb",
+            "pharos://messages/compose?body=a%E2%81%A6b%E2%81%A9",
+            "pharos://dialer/dial?phone=123%E2%80%8E456",
+            "pharos://notes/new?title=a\u2028b",
+            "pharos://notes/new?title=a\u2067b",
+            "pharos://notes/new?title=a\u061Cb"
+        )
+        for (uri in adversarialUris) {
+            assertNull("Expected rejection for '$uri'", PharosDeepLinkParser.parse(uri))
+        }
+
+        val dirty = "\u0080\u009F\u061C\u200B\u200F\u202A\u202E\u2066\u2069\uFEFF"
+        assertNull(PharosDeepLinkParser.sanitizeBoundedParam("  $dirty  "))
+        assertEquals("safe-text", PharosDeepLinkParser.sanitizeBoundedParam("safe${dirty}-text"))
+        assertNull(PharosInteropRouter.buildOpenFilesPathLink("invoice\u202Etxt.apk"))
+    }
+
+    @Test
+    fun smsBuildersSanitizeBidiC1AndBoundOversizedFields() {
+        val cleanedThread = PharosInteropRouter.buildOpenSmsThreadLink("  +7999\u202E0001\u0085\u200B  ")
+        assertEquals(PharosDeepLink.OpenSmsThread(phoneOrThreadId = "+79990001"), cleanedThread)
+
+        val boundedThread = PharosInteropRouter.buildOpenSmsThreadLink("x".repeat(MAX_PARAM_LENGTH + 50))
+        assertEquals(MAX_PARAM_LENGTH, boundedThread.phoneOrThreadId?.length)
+        assertNull(PharosInteropRouter.buildOpenSmsThreadLink(" \u202E\u0085\uFEFF ").phoneOrThreadId)
+
+        val oversizedCompose = PharosInteropRouter.buildComposeSmsLink(
+            phone = "+7\u202E999" + "1".repeat(MAX_PARAM_LENGTH),
+            body = "Я".repeat(200) + "\u200B\u009B"
+        )
+        assertEquals(MAX_PARAM_LENGTH, oversizedCompose.phone?.length)
+        assertEquals(200, oversizedCompose.body?.length)
+        assertTrue(oversizedCompose.phone?.none(PharosDeepLinkParser::isUnsafeControlOrBidiChar) == true)
+        assertTrue(oversizedCompose.body?.none(PharosDeepLinkParser::isUnsafeControlOrBidiChar) == true)
+
+        try {
+            PharosDeepLinkParser.toUnifiedUri(oversizedCompose)
+            fail("Expected IllegalArgumentException when encoded SMS URI exceeds MAX_URI_LENGTH")
+        } catch (_: IllegalArgumentException) {
+            // Expected; fallback still receives sanitized, bounded link fields.
+        }
+
+        val onlyUnsafe = PharosInteropRouter.buildComposeSmsLink(phone = "\u200B\u0085", body = "\u202A\u2069")
+        assertNull(onlyUnsafe.phone)
+        assertNull(onlyUnsafe.body)
     }
 
     @Test
@@ -136,10 +198,10 @@ class PharosInteropRouterTest {
         assertEquals(PharosDeepLink.OpenFilesPath(relativePath = null), root)
         assertEquals(root, PharosDeepLinkParser.parse(PharosDeepLinkParser.toUnifiedUri(root!!)))
 
-        val blankRoot = PharosInteropRouter.buildOpenFilesPathLink("  \n\u0000  ")
+        val blankRoot = PharosInteropRouter.buildOpenFilesPathLink("   ")
         assertEquals(PharosDeepLink.OpenFilesPath(relativePath = null), blankRoot)
 
-        val valid = PharosInteropRouter.buildOpenFilesPathLink("  Documents/2026/report.pdf\u0000  ")
+        val valid = PharosInteropRouter.buildOpenFilesPathLink("  Documents/2026/report.pdf  ")
         assertEquals(PharosDeepLink.OpenFilesPath(relativePath = "Documents/2026/report.pdf"), valid)
         val unified = PharosDeepLinkParser.toUnifiedUri(valid!!)
         assertTrue(unified.startsWith("pharos://files/browse?path="))
@@ -152,7 +214,9 @@ class PharosInteropRouterTest {
             "/etc/passwd",
             "docs\\secret",
             "C:secret",
-            "docs/CON.txt"
+            "docs/CON.txt",
+            "  \n\u0000  ",
+            "Documents/2026/report.pdf\u0000"
         )
         for (bad in rejectedPaths) {
             assertNull("Expected rejection for '$bad'", PharosInteropRouter.buildOpenFilesPathLink(bad))

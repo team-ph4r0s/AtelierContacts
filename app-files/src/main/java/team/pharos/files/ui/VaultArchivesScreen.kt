@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -58,6 +60,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,6 +89,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -101,6 +107,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import team.pharos.crypto.VaultCipherSuite
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosSectionHeader
@@ -120,10 +127,12 @@ import team.pharos.interop.PharosSuiteApp
 import team.pharos.interop.PharosSuiteApps
 
 private const val VAULT_EXTENSION = ".phvault"
+private const val CIPHER_LABEL_AES = "AES-256-GCM"
 private const val MAX_FORMATTER_CACHE_SIZE = 16
 private const val ACTION_DEBOUNCE_MS = 350L
 private const val EMPTY_STATE_GRACE_MS = 220L
 private val SurfaceBorderWidth = 0.5.dp
+private val SelectedBorderWidth = 1.dp
 private val modifiedDateFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
 private val IconPlateSize = 40.dp
 private val IconSize = 20.dp
@@ -136,14 +145,20 @@ private data class UnlockRequest(val entry: FileEntry, val action: UnlockAction)
 private data class InspectedVaultState(
     val archiveName: String,
     val entries: List<ArchiveEntryInfo>,
-    val ownerApps: List<PharosSuiteApp> = emptyList()
+    val ownerApps: List<PharosSuiteApp> = emptyList(),
+    val cipherSuite: VaultCipherSuite? = null
 )
 
 @Composable
 fun VaultArchivesScreen(
     vaultFiles: List<FileEntry>,
     workspaceFiles: List<FileEntry>,
-    onCreateVault: (sourcePaths: List<String>, archiveName: String, passphrase: CharArray) -> Unit,
+    onCreateVault: (
+        sourcePaths: List<String>,
+        archiveName: String,
+        passphrase: CharArray,
+        cipherSuite: VaultCipherSuite
+    ) -> Unit,
     onInspectVault: suspend (entry: FileEntry, passphrase: CharArray) -> Result<List<ArchiveEntryInfo>>,
     onExtractVault: (entry: FileEntry, passphrase: CharArray) -> Unit,
     onShareVault: (FileEntry) -> Unit,
@@ -291,7 +306,7 @@ fun VaultArchivesScreen(
             onValidationError = { haptics.warning() },
             onToggleSelectionHaptic = { haptics.tick() },
             onDismiss = { showCreateSheet = false },
-            onCreate = { paths, archiveName, passphrase ->
+            onCreate = { paths, archiveName, passphrase, cipherSuite ->
                 if (paths.isEmpty()) {
                     passphrase.fill('\u0000')
                     showCreateSheet = false
@@ -299,7 +314,7 @@ fun VaultArchivesScreen(
                 }
                 showCreateSheet = false
                 haptics.confirm()
-                onCreateVault(paths, archiveName, passphrase)
+                onCreateVault(paths, archiveName, passphrase, cipherSuite)
             }
         )
     }
@@ -345,7 +360,8 @@ fun VaultArchivesScreen(
                             inspectedVault = InspectedVaultState(
                                 archiveName = activeUnlock.entry.name,
                                 entries = inspection.entries,
-                                ownerApps = ownerApps
+                                ownerApps = ownerApps,
+                                cipherSuite = inspection.cipherSuite ?: activeUnlock.entry.cipherSuite
                             )
                         }.onFailure {
                             haptics.warning()
@@ -530,6 +546,10 @@ private fun VaultArchiveCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    entry.cipherSuite?.let { suite ->
+                        Spacer(Modifier.height(PharosSpacing.xxs))
+                        VaultCipherBadge(cipherSuite = suite)
+                    }
                 }
             }
             PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
@@ -643,12 +663,18 @@ private fun CreateVaultSheet(
     onValidationError: () -> Unit,
     onToggleSelectionHaptic: () -> Unit,
     onDismiss: () -> Unit,
-    onCreate: (sourcePaths: List<String>, archiveName: String, passphrase: CharArray) -> Unit
+    onCreate: (
+        sourcePaths: List<String>,
+        archiveName: String,
+        passphrase: CharArray,
+        cipherSuite: VaultCipherSuite
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedPaths by remember { mutableStateOf(emptySet<String>()) }
     var archiveName by remember { mutableStateOf("") }
+    var selectedCipherSuite by remember { mutableStateOf(VaultCipherSuite.AES_256_GCM) }
     var passphraseChars by remember { mutableStateOf(CharArray(0)) }
     var confirmChars by remember { mutableStateOf(CharArray(0)) }
     var passphraseVisible by remember { mutableStateOf(false) }
@@ -778,6 +804,19 @@ private fun CreateVaultSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+            item(key = "cipher_suite_selector", contentType = "cipher_suite_selector") {
+                Spacer(Modifier.height(PharosSpacing.xxs))
+                CipherSuiteSelector(
+                    selected = selectedCipherSuite,
+                    enabled = !submitted,
+                    onSelect = { suite ->
+                        if (!submitted && suite != selectedCipherSuite) {
+                            onToggleSelectionHaptic()
+                            selectedCipherSuite = suite
+                        }
+                    }
+                )
+            }
             item(key = "passphrase_field", contentType = "passphrase_field") {
                 PassphraseOutlinedField(
                     value = String(passphraseChars),
@@ -866,7 +905,7 @@ private fun CreateVaultSheet(
                             val chars = passphraseChars.copyOf()
                             val paths = selectedPaths.toList()
                             clearSecrets()
-                            onCreate(paths, ensureVaultExtension(trimmed), chars)
+                            onCreate(paths, ensureVaultExtension(trimmed), chars, selectedCipherSuite)
                         },
                         shape = RoundedCornerShape(PharosCornerRadius.control),
                         modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -1121,14 +1160,31 @@ private fun VaultContentsDialog(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (singleOwnerApp != null) {
-                    Text(
-                        text = stringResource(R.string.files_vault_owner_label, singleOwnerApp.displayName),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (state.cipherSuite != null || singleOwnerApp != null) {
+                    Spacer(Modifier.height(PharosSpacing.xxs))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                        itemVerticalAlignment = Alignment.CenterVertically
+                    ) {
+                        state.cipherSuite?.let { suite ->
+                            val badgeLabel = cipherSuiteBadgeLabel(suite)
+                            val cipherDesc = stringResource(R.string.files_vault_cipher_meta_label, badgeLabel)
+                            VaultCipherBadge(
+                                cipherSuite = suite,
+                                modifier = Modifier.semantics { contentDescription = cipherDesc }
+                            )
+                        }
+                        if (singleOwnerApp != null) {
+                            Text(
+                                text = stringResource(R.string.files_vault_owner_label, singleOwnerApp.displayName),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = PharosTheme.colors.accentInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -1293,6 +1349,146 @@ private fun DeleteVaultConfirmDialog(archiveName: String, onConfirm: () -> Unit,
             }
         }
     )
+}
+
+@Composable
+private fun cipherSuiteBadgeLabel(cipherSuite: VaultCipherSuite): String = when (cipherSuite) {
+    VaultCipherSuite.AES_256_GCM -> CIPHER_LABEL_AES
+    VaultCipherSuite.KUZNYECHIK_256 -> stringResource(R.string.files_vault_cipher_kuznyechik_badge)
+    VaultCipherSuite.CASCADE_AES_KUZNYECHIK -> stringResource(R.string.files_vault_cipher_cascade_badge)
+}
+
+@Composable
+private fun VaultCipherBadge(
+    cipherSuite: VaultCipherSuite,
+    modifier: Modifier = Modifier
+) {
+    val isCascade = cipherSuite == VaultCipherSuite.CASCADE_AES_KUZNYECHIK
+    val containerColor = if (isCascade) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle
+    val contentColor = when (cipherSuite) {
+        VaultCipherSuite.AES_256_GCM -> MaterialTheme.colorScheme.onSurfaceVariant
+        VaultCipherSuite.KUZNYECHIK_256 -> MaterialTheme.colorScheme.onSurface
+        VaultCipherSuite.CASCADE_AES_KUZNYECHIK -> PharosTheme.colors.accentInk
+    }
+    val borderColor = if (isCascade) {
+        PharosTheme.colors.accentInk.copy(alpha = 0.25f)
+    } else {
+        PharosTheme.colors.hairline
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        color = containerColor,
+        border = BorderStroke(SurfaceBorderWidth, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Text(
+            text = cipherSuiteBadgeLabel(cipherSuite),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun CipherSuiteSelector(
+    selected: VaultCipherSuite,
+    enabled: Boolean,
+    onSelect: (VaultCipherSuite) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val options = listOf(
+        Triple(
+            VaultCipherSuite.AES_256_GCM,
+            CIPHER_LABEL_AES,
+            stringResource(R.string.files_vault_cipher_aes_subtitle)
+        ),
+        Triple(
+            VaultCipherSuite.KUZNYECHIK_256,
+            stringResource(R.string.files_vault_cipher_kuznyechik_title),
+            stringResource(R.string.files_vault_cipher_kuznyechik_subtitle)
+        ),
+        Triple(
+            VaultCipherSuite.CASCADE_AES_KUZNYECHIK,
+            stringResource(R.string.files_vault_cipher_cascade_title, CIPHER_LABEL_AES),
+            stringResource(R.string.files_vault_cipher_cascade_subtitle, CIPHER_LABEL_AES)
+        )
+    )
+    Column(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        Text(
+            text = stringResource(R.string.files_vault_cipher_section_label),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        options.forEach { (suite, title, subtitle) ->
+            val isSelected = suite == selected
+            val containerColor = when {
+                isSelected -> PharosTheme.colors.accentSoft
+                PharosTheme.colors.isDark -> PharosTheme.colors.surfaceSubtle
+                else -> MaterialTheme.colorScheme.surface
+            }
+            val border = if (isSelected) {
+                BorderStroke(SelectedBorderWidth, PharosTheme.colors.accentInk)
+            } else {
+                BorderStroke(SurfaceBorderWidth, PharosTheme.colors.hairline)
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PharosCornerRadius.control))
+                    .selectable(
+                        selected = isSelected,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(suite) }
+                    ),
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                color = containerColor,
+                border = border,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = null,
+                        enabled = enabled,
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = PharosTheme.colors.accentInk,
+                            unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun isValidArchiveBaseName(rawName: String): Boolean =

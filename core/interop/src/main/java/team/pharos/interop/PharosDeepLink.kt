@@ -261,7 +261,7 @@ object PharosDeepLinkParser {
             }
             PharosSuiteApps.DIALER.id -> when (path) {
                 "dial" -> {
-                    val phone = params.optional("phone")?.takeIf { it.isNotBlank() } ?: return null
+                    val phone = sanitizeDialablePhone(params.optional("phone")) ?: return null
                     PharosDeepLink.DialNumber(phone = phone)
                 }
                 "recordings" -> PharosDeepLink.OpenRecordings(filterPhone = params.optional("phone"))
@@ -331,6 +331,20 @@ object PharosDeepLinkParser {
     internal fun sanitizeBoundedParam(raw: String?): String? {
         if (raw.isNullOrEmpty()) return null
         val cleaned = stripControlChars(raw).trim()
+        return clampBoundedParam(cleaned)
+    }
+
+    internal fun sanitizeDialablePhone(raw: String?): String? {
+        if (raw.isNullOrEmpty()) return null
+        val cleaned = buildString(raw.length) {
+            for (ch in raw) {
+                if (!isUnsafeControlOrBidiChar(ch) && !isDialControlChar(ch)) append(ch)
+            }
+        }.trim()
+        return clampBoundedParam(cleaned)
+    }
+
+    private fun clampBoundedParam(cleaned: String): String? {
         if (cleaned.isEmpty()) return null
         if (cleaned.length <= MAX_PARAM_LENGTH) return cleaned
         val end = if (Character.isHighSurrogate(cleaned[MAX_PARAM_LENGTH - 1])) {
@@ -343,9 +357,20 @@ object PharosDeepLinkParser {
 
     internal fun stripControlChars(text: String): String = buildString(text.length) {
         for (ch in text) {
-            if (ch !in '\u0000'..'\u001F' && ch != '\u007F') append(ch)
+            if (!isUnsafeControlOrBidiChar(ch)) append(ch)
         }
     }
+
+    fun isUnsafeControlOrBidiChar(ch: Char): Boolean =
+        ch.isISOControl() ||
+            ch == '\u061C' ||
+            ch in '\u200B'..'\u200F' ||
+            ch in '\u2028'..'\u202E' ||
+            ch in '\u2066'..'\u2069' ||
+            ch == '\uFEFF'
+
+    private fun isDialControlChar(ch: Char): Boolean =
+        ch == '*' || ch == '#' || ch == ',' || ch == ';'
 
     private data class OptionalLong(val value: Long?)
 
@@ -372,5 +397,5 @@ object PharosDeepLinkParser {
     }
 
     private fun hasControlChars(text: String): Boolean =
-        text.any { it in '\u0000'..'\u001F' || it == '\u007F' }
+        text.any(::isUnsafeControlOrBidiChar)
 }

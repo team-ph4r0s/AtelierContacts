@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Teal rounded background -->
+    <path
+        android:fillColor="#0B6B63"
+        android:pathData="M20,0H88A20,20 0 0,1 108,20V88A20,20 0 0,1 88,108H20A20,20 0 0,1 0,88V20A20,20 0 0,1 20,0Z" />
+    <!-- Shield silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,18L84,29V52C84,71.2 71.1,85.2 54,91C36.9,85.2 24,71.2 24,52V29L54,18Z" />
+    <!-- Inner teal shield recess -->
+    <path
+        android:fillColor="#0B6B63"
+        android:pathData="M54,24.5L78,33.3V52C78,67.5 67.6,79.1 54,84.1C40.4,79.1 30,67.5 30,52V33.3L54,24.5Z" />
+    <!-- Document page inside shield -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,38H59L66,45V69A2,2 0 0,1 64,71H43A2,2 0 0,1 41,69V40A2,2 0 0,1 43,38Z" />
+    <!-- Folded corner accent -->
+    <path
+        android:fillColor="#B2DFDB"
+        android:pathData="M59,38V45H66L59,38Z" />
+    <!-- Clean document lines -->
+    <path
+        android:fillColor="#0B6B63"
+        android:pathData="M46,51H61V53.5H46Z" />
+    <path
+        android:fillColor="#0B6B63"
+        android:pathData="M46,57H61V59.5H46Z" />
+    <path
+        android:fillColor="#0B6B63"
+        android:pathData="M46,63H56V65.5H46Z" />
+</vector>

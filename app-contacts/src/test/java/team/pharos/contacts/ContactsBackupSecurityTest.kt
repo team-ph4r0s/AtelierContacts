@@ -602,14 +602,14 @@ class ContactsBackupSecurityTest {
         )
 
         val cases = listOf(
-            Triple("download IOException", FakeRemoteStorage(downloadError = IOException(secretError)), SyncFailureReason.UNKNOWN),
+            Triple("download IOException", FakeRemoteStorage(downloadError = IOException(secretError)), SyncFailureReason.NETWORK_ERROR),
             Triple("garbage remote blob", FakeRemoteStorage(blob = "corrupt-bytes".toByteArray()), SyncFailureReason.AUTH_FAILED),
             Triple("wrong passphrase on valid remote", FakeRemoteStorage(blob = validRemoteBlob), SyncFailureReason.AUTH_FAILED),
             Triple("encrypted corrupt json", FakeRemoteStorage(blob = corruptJsonBlob), SyncFailureReason.CORRUPT_SNAPSHOT),
             Triple("tampered sha256", FakeRemoteStorage(blob = tamperedHashBlob), SyncFailureReason.CORRUPT_SNAPSHOT),
             Triple("appId mismatch", FakeRemoteStorage(blob = wrongAppBlob), SyncFailureReason.APP_MISMATCH),
             Triple("upload returns false", FakeRemoteStorage(blob = validRemoteBlob, uploadResult = false), SyncFailureReason.UPLOAD_FAILED),
-            Triple("upload IOException", FakeRemoteStorage(blob = validRemoteBlob, uploadError = IOException(secretError)), SyncFailureReason.UNKNOWN)
+            Triple("upload IOException", FakeRemoteStorage(blob = validRemoteBlob, uploadError = IOException(secretError)), SyncFailureReason.NETWORK_ERROR)
         )
 
         for ((label, storage, expectedReason) in cases) {

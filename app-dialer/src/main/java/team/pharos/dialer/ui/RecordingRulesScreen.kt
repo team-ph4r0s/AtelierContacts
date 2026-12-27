@@ -178,13 +178,18 @@ fun RecordingRulesScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     legalConsentAcknowledged: Boolean = false,
-    onAcknowledgeLegalConsent: () -> Unit = {}
+    onAcknowledgeLegalConsent: () -> Unit = {},
+    onAcknowledgeAndChangeMode: ((AutoRecordMode) -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
     val strings = remember(isRu) { recordingRulesStrings(isRu) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingMode by remember { mutableStateOf<AutoRecordMode?>(null) }
+    var pendingModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    var showLegalInfoDialog by rememberSaveable { mutableStateOf(false) }
+    val pendingMode = remember(pendingModeName) {
+        pendingModeName?.let { saved -> AutoRecordMode.entries.firstOrNull { it.name == saved } }
+    }
     val lastDeleteAtMs = remember { HashMap<Long, Long>() }
 
     LaunchedEffect(rules) {
@@ -259,18 +264,24 @@ fun RecordingRulesScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
             ) {
+                item(key = "legal_warning", contentType = "legal_warning") {
+                    RecordingLegalWarningCard(
+                        onClick = {
+                            haptics.tick()
+                            showLegalInfoDialog = true
+                        }
+                    )
+                }
+
                 item(key = "recording_rule_mode") {
                     RecordingRuleModeSection(
                         selectedMode = mode,
                         strings = strings,
                         onSelectMode = { nextMode ->
                             if (nextMode != mode) {
-                                if (mode == AutoRecordMode.OFF &&
-                                    nextMode != AutoRecordMode.OFF &&
-                                    !legalConsentAcknowledged
-                                ) {
+                                if (nextMode != AutoRecordMode.OFF && !legalConsentAcknowledged) {
                                     haptics.warning()
-                                    pendingMode = nextMode
+                                    pendingModeName = nextMode.name
                                 } else {
                                     haptics.tick()
                                     onModeChange(nextMode)
@@ -354,13 +365,30 @@ fun RecordingRulesScreen(
         RecordingLegalWarningDialog(
             requireConsent = true,
             onConfirm = {
-                pendingMode = null
+                pendingModeName = null
                 haptics.confirm()
-                onAcknowledgeLegalConsent()
-                onModeChange(targetPendingMode)
+                val atomicUpdate = onAcknowledgeAndChangeMode
+                if (atomicUpdate != null) {
+                    atomicUpdate(targetPendingMode)
+                } else {
+                    onAcknowledgeLegalConsent()
+                    onModeChange(targetPendingMode)
+                }
             },
             onDismiss = {
-                pendingMode = null
+                pendingModeName = null
+            }
+        )
+    } else if (showLegalInfoDialog) {
+        RecordingLegalWarningDialog(
+            requireConsent = !legalConsentAcknowledged,
+            onConfirm = {
+                showLegalInfoDialog = false
+                haptics.confirm()
+                onAcknowledgeLegalConsent()
+            },
+            onDismiss = {
+                showLegalInfoDialog = false
             }
         )
     }

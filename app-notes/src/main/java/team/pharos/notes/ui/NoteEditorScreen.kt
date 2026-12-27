@@ -1,5 +1,6 @@
 package team.pharos.notes.ui
 
+import android.content.ClipData
 import android.content.Intent
 import android.os.SystemClock
 import android.text.format.Formatter
@@ -80,7 +81,6 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Terminal
@@ -109,10 +109,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -156,15 +158,25 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.design.PharosAppAccent
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.interop.ArcaInstallStatus
+import team.pharos.interop.ArcaOpenResult
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.notes.R
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.CalloutKind
@@ -179,8 +191,10 @@ import team.pharos.notes.core.WikilinkParser
 import team.pharos.notes.core.normalizeLinkTag
 import team.pharos.notes.core.resolveWikilinkColorArgb
 import team.pharos.notes.crypto.LockedNoteCrypto
+import team.pharos.notes.media.DEFAULT_WAVEFORM_BAR_COUNT
 import team.pharos.notes.media.NoteAttachmentHelper
 import team.pharos.notes.media.VoiceMemoPlayer
+import team.pharos.notes.media.VoiceWaveformExtractor
 
 private val HairlineWidth = 0.5.dp
 private val TopBarHeight = 60.dp
@@ -198,6 +212,7 @@ private const val MAX_UNDO_HISTORY = 50
 private const val MAX_SAVEABLE_TEXT_CHARS = 120_000
 private const val SAVE_DEBOUNCE_MS = 450L
 private const val PIN_DEBOUNCE_MS = 350L
+private const val VOICE_PLAYBACK_POLL_MS = 50L
 private const val ATTACHMENT_VOICE_PREFIX = "attachments/"
 
 private data class NoteTintOption(
@@ -229,6 +244,11 @@ private enum class LockDialogMode {
     UNLOCK_REMOVE,
 }
 
+private enum class ArcaBlockDialogReason {
+    NOT_INSTALLED,
+    UNTRUSTED_SIGNATURE,
+}
+
 private class PreviewBlockCache {
     var source: String? = null
     var blocks: List<MarkdownBlock> = emptyList()
@@ -257,6 +277,8 @@ fun NoteEditorScreen(
     attachments: List<NoteAttachment> = emptyList(),
     hasAudioPermission: Boolean = false,
     onRequestAudioPermission: () -> Unit = {},
+    voiceRecordingLegalConsentAcknowledged: Boolean = false,
+    onAcknowledgeVoiceRecordingLegalConsent: () -> Unit = {},
     onPickPhoto: () -> Unit = {},
     onSaveSketch: (relativePath: String, sizeBytes: Long) -> Unit = { _, _ -> },
     onSaveVoiceMemo: (relativePath: String, sizeBytes: Long, durationMillis: Long) -> Unit = { _, _, _ -> },
@@ -271,6 +293,9 @@ fun NoteEditorScreen(
     onOpenOrCreateContact: (title: String, body: String, tags: List<String>) -> Unit = { _, _, _ -> },
     onOpenFiles: () -> Unit = {},
     linkColorState: NoteLinkColorState = NoteLinkColorState(),
+    openAttachmentsOnlyInArca: Boolean = true,
+    arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
+    onInstallArcaInSuite: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
@@ -463,8 +488,13 @@ fun NoteEditorScreen(
     var showTableSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var showSketchSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var showVoiceSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var showVoiceLegalDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var showRevisionsSheet by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var pendingDeleteAttachmentId by rememberSaveable(sessionKey) { mutableStateOf<Long?>(null) }
+    var arcaBlockDialogReasonName by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
+    val arcaBlockDialogReason = arcaBlockDialogReasonName?.let { name ->
+        ArcaBlockDialogReason.entries.firstOrNull { it.name == name }
+    }
     var lockDialogModeName by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
     val lockDialogMode = lockDialogModeName?.let { name ->
         LockDialogMode.entries.firstOrNull { it.name == name }
@@ -498,18 +528,93 @@ fun NoteEditorScreen(
         "Markdown formatting guide"
     }
     val haptics = rememberPharosHaptics()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mainScope = rememberCoroutineScope()
     val voicePlayer = remember { VoiceMemoPlayer() }
-    var playingAttachmentId by remember(sessionKey) { mutableStateOf<Long?>(null) }
+    var activeVoiceAttachmentId by remember(sessionKey) { mutableStateOf<Long?>(null) }
+    var isVoicePlaying by remember(sessionKey) { mutableStateOf(false) }
+    var isVoicePaused by remember(sessionKey) { mutableStateOf(false) }
+    var voicePositionMs by remember(sessionKey) { mutableIntStateOf(0) }
+    var voiceDurationMs by remember(sessionKey) { mutableLongStateOf(0L) }
+    var voicePlaybackSpeed by remember(sessionKey) { mutableFloatStateOf(VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED) }
+
+    val resetVoiceUiState: () -> Unit = {
+        activeVoiceAttachmentId = null
+        isVoicePlaying = false
+        isVoicePaused = false
+        voicePositionMs = 0
+        voiceDurationMs = 0L
+    }
+
+    val stopVoicePlayback: () -> Unit = {
+        voicePlayer.stop()
+        voicePlaybackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
+        resetVoiceUiState()
+    }
+
+    LaunchedEffect(isVoicePlaying, activeVoiceAttachmentId) {
+        if (!isVoicePlaying || activeVoiceAttachmentId == null) return@LaunchedEffect
+        while (isVoicePlaying && activeVoiceAttachmentId != null) {
+            if (!voicePlayer.isPlaying()) {
+                if (!voicePlayer.isPaused()) {
+                    resetVoiceUiState()
+                } else {
+                    isVoicePlaying = false
+                    isVoicePaused = true
+                }
+                break
+            }
+            voicePositionMs = voicePlayer.currentPositionMs()
+            val playerDuration = voicePlayer.durationMs().toLong()
+            if (playerDuration > 0L) {
+                voiceDurationMs = playerDuration
+            }
+            delay(VOICE_PLAYBACK_POLL_MS)
+        }
+    }
+
+    LaunchedEffect(isLocked) {
+        if (isLocked) {
+            showVoiceLegalDialog = false
+            showVoiceSheet = false
+            arcaBlockDialogReasonName = null
+            if (activeVoiceAttachmentId != null || isVoicePlaying || isVoicePaused) {
+                stopVoicePlayback()
+            }
+        }
+    }
+
+    LaunchedEffect(arcaStatus) {
+        if (arcaStatus is ArcaInstallStatus.InstalledOfficial) {
+            arcaBlockDialogReasonName = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, voicePlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                voicePlayer.release()
+                voicePlaybackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
+                resetVoiceUiState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     DisposableEffect(sessionKey) {
         onDispose {
-            playingAttachmentId = null
+            resetVoiceUiState()
             voicePlayer.release()
         }
     }
 
     val saveFirstHint = stringResource(R.string.notes_editor_save_first_hint)
     val attachmentOpenError = stringResource(R.string.notes_editor_attachment_open_error)
+    val voiceMissingFileError = stringResource(R.string.notes_voice_error_missing_file)
+    val voicePlaybackError = stringResource(R.string.notes_voice_error_playback)
     val shareAttachmentTitle = stringResource(R.string.notes_editor_attachment_share)
 
     val bodyText = bodyField.text
@@ -789,26 +894,151 @@ fun NoteEditorScreen(
         updateBodyField(TextFieldValue(text = updated, selection = TextRange(cursor)))
     }
 
-    fun handleAttachmentClick(attachment: NoteAttachment) {
-        val normalizedPath = attachment.relativePath.trim().removePrefix(ATTACHMENT_VOICE_PREFIX)
-        if (attachment.kind == AttachmentKind.VOICE) {
-            if (playingAttachmentId == attachment.id) {
-                haptics.tick()
-                voicePlayer.stop()
-                playingAttachmentId = null
-            } else {
-                val file = NoteAttachmentHelper.resolveContainedFile(context, normalizedPath)
-                val started = file != null && voicePlayer.play(file) {
-                    if (playingAttachmentId == attachment.id) {
-                        playingAttachmentId = null
-                    }
+    fun handleVoiceCompletion(attachmentId: Long) {
+        mainScope.launch(Dispatchers.Main.immediate) {
+            if (activeVoiceAttachmentId == attachmentId) {
+                isVoicePlaying = false
+                isVoicePaused = false
+                voicePositionMs = 0
+                activeVoiceAttachmentId = null
+                voiceDurationMs = 0L
+            }
+        }
+    }
+
+    fun handleVoicePlayPause(attachment: NoteAttachment) {
+        if (isLocked) return
+        val file = NoteAttachmentHelper.resolveContainedVoiceMemoFile(context, attachment.relativePath)
+        if (file == null || !file.isFile) {
+            haptics.warning()
+            if (activeVoiceAttachmentId == attachment.id) {
+                stopVoicePlayback()
+            }
+            onError(voiceMissingFileError)
+            return
+        }
+
+        if (activeVoiceAttachmentId == attachment.id && isVoicePlaying) {
+            haptics.tick()
+            voicePlayer.pause()
+            voicePositionMs = voicePlayer.currentPositionMs()
+            isVoicePlaying = false
+            isVoicePaused = true
+            return
+        }
+
+        val isResumingSame = activeVoiceAttachmentId == attachment.id && isVoicePaused
+        val started = voicePlayer.play(file) {
+            handleVoiceCompletion(attachment.id)
+        }
+        if (started) {
+            haptics.tick()
+            if (!isResumingSame) {
+                voicePositionMs = 0
+            }
+            activeVoiceAttachmentId = attachment.id
+            voiceDurationMs = maxOf(
+                attachment.durationMillis ?: 0L,
+                voicePlayer.durationMs().toLong(),
+            ).coerceAtLeast(0L)
+            isVoicePlaying = true
+            isVoicePaused = false
+        } else {
+            haptics.warning()
+            resetVoiceUiState()
+            onError(voicePlaybackError)
+        }
+    }
+
+    fun handleVoiceSeek(attachment: NoteAttachment, fraction: Float) {
+        if (isLocked) return
+        val file = NoteAttachmentHelper.resolveContainedVoiceMemoFile(context, attachment.relativePath)
+        if (file == null || !file.isFile) {
+            haptics.warning()
+            onError(voiceMissingFileError)
+            return
+        }
+        val knownDuration = if (activeVoiceAttachmentId == attachment.id) {
+            maxOf(attachment.durationMillis ?: 0L, voiceDurationMs, voicePlayer.durationMs().toLong())
+        } else {
+            attachment.durationMillis ?: 0L
+        }.coerceAtLeast(0L)
+        val targetMs = VoiceWaveformExtractor.positionMsForFraction(fraction, knownDuration)
+
+        if (activeVoiceAttachmentId == attachment.id && voicePlayer.activeFilePath() == file.absolutePath) {
+            val sought = voicePlayer.seekTo(targetMs)
+            if (sought) {
+                voicePositionMs = targetMs
+            }
+        } else {
+            val prepared = voicePlayer.prepareAndSeek(
+                file = file,
+                positionMs = targetMs,
+                autoPlay = false,
+            ) {
+                handleVoiceCompletion(attachment.id)
+            }
+            if (prepared) {
+                val playerDuration = voicePlayer.durationMs().toLong()
+                val effectiveDuration = maxOf(attachment.durationMillis ?: 0L, playerDuration).coerceAtLeast(0L)
+                activeVoiceAttachmentId = attachment.id
+                voiceDurationMs = effectiveDuration
+                val clampedTarget = VoiceWaveformExtractor.positionMsForFraction(fraction, effectiveDuration)
+                if (clampedTarget != targetMs) {
+                    voicePlayer.seekTo(clampedTarget)
                 }
-                if (started) {
-                    haptics.tick()
-                    playingAttachmentId = attachment.id
-                } else {
+                voicePositionMs = clampedTarget
+                isVoicePlaying = false
+                isVoicePaused = true
+            } else {
+                haptics.warning()
+                onError(voicePlaybackError)
+            }
+        }
+    }
+
+    fun handleVoiceCycleSpeed() {
+        if (isLocked) return
+        val nextSpeed = nextVoicePlaybackSpeed(voicePlaybackSpeed)
+        if (voicePlayer.setPlaybackSpeed(nextSpeed)) {
+            haptics.tick()
+            voicePlaybackSpeed = nextSpeed
+        }
+    }
+
+    fun handleAttachmentClick(attachment: NoteAttachment) {
+        if (isLocked) return
+        if (attachment.kind == AttachmentKind.VOICE) {
+            handleVoicePlayPause(attachment)
+            return
+        }
+
+        val normalizedPath = attachment.relativePath.trim().removePrefix(ATTACHMENT_VOICE_PREFIX)
+        val shouldRouteToArca = openAttachmentsOnlyInArca && (
+            attachment.kind == AttachmentKind.IMAGE ||
+                onPreviewAttachment == null
+            )
+        if (shouldRouteToArca) {
+            val uri = NoteAttachmentHelper.getShareableUri(context, normalizedPath)
+            if (uri == null) {
+                haptics.warning()
+                onError(attachmentOpenError)
+                return
+            }
+            val displayName = normalizedPath.substringAfterLast('/').takeIf { it.isNotBlank() }
+            when (ArcaSafeOpener.openInArca(context, uri, attachment.mimeType, displayName)) {
+                ArcaOpenResult.Opened -> haptics.tick()
+                ArcaOpenResult.ArcaNotInstalled -> {
                     haptics.warning()
-                    playingAttachmentId = null
+                    arcaBlockDialogReasonName = ArcaBlockDialogReason.NOT_INSTALLED.name
+                }
+                ArcaOpenResult.ArcaSignatureUntrusted -> {
+                    haptics.warning()
+                    arcaBlockDialogReasonName = ArcaBlockDialogReason.UNTRUSTED_SIGNATURE.name
+                }
+                ArcaOpenResult.InvalidUri,
+                ArcaOpenResult.LaunchFailed -> {
+                    haptics.warning()
                     onError(attachmentOpenError)
                 }
             }
@@ -829,6 +1059,7 @@ fun NoteEditorScreen(
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = attachment.mimeType.ifBlank { "*/*" }
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(shareAttachmentTitle, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
@@ -1003,17 +1234,80 @@ fun NoteEditorScreen(
                     }
                 )
 
-                if (attachments.isNotEmpty()) {
+                val voiceAttachments = remember(attachments) {
+                    attachments.filter { it.kind == AttachmentKind.VOICE }
+                }
+                val otherAttachments = remember(attachments) {
+                    attachments.filter { it.kind != AttachmentKind.VOICE }
+                }
+                if (otherAttachments.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
                     EditorAttachmentStrip(
-                        attachments = attachments,
-                        playingAttachmentId = playingAttachmentId,
+                        attachments = otherAttachments,
                         onAttachmentClick = ::handleAttachmentClick,
                         onRequestDelete = { attachment ->
                             haptics.warning()
                             pendingDeleteAttachmentId = attachment.id
                         },
                     )
+                }
+                if (voiceAttachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    ) {
+                        voiceAttachments.forEach { voiceAttachment ->
+                            key(voiceAttachment.id, voiceAttachment.relativePath) {
+                                val fallbackBars = remember(voiceAttachment.relativePath, voiceAttachment.sizeBytes) {
+                                    VoiceWaveformExtractor.fallbackEnvelope(
+                                        seed = "${voiceAttachment.relativePath}:${voiceAttachment.sizeBytes}",
+                                        barCount = DEFAULT_WAVEFORM_BAR_COUNT,
+                                    )
+                                }
+                                var waveformBars by remember(voiceAttachment.relativePath) {
+                                    mutableStateOf(fallbackBars)
+                                }
+                                LaunchedEffect(voiceAttachment.relativePath) {
+                                    val file = NoteAttachmentHelper.resolveContainedVoiceMemoFile(
+                                        context,
+                                        voiceAttachment.relativePath,
+                                    )
+                                    if (file != null && file.isFile) {
+                                        waveformBars = VoiceWaveformExtractor.extractWaveform(
+                                            file = file,
+                                            barCount = DEFAULT_WAVEFORM_BAR_COUNT,
+                                        )
+                                    }
+                                }
+                                val isCardActive = activeVoiceAttachmentId == voiceAttachment.id
+                                val cardDurationMs = if (isCardActive) {
+                                    maxOf(voiceAttachment.durationMillis ?: 0L, voiceDurationMs)
+                                } else {
+                                    voiceAttachment.durationMillis ?: 0L
+                                }
+                                VoiceMemoPlayerCard(
+                                    attachment = voiceAttachment,
+                                    waveformBars = waveformBars,
+                                    isActive = isCardActive,
+                                    isPlaying = isCardActive && isVoicePlaying,
+                                    positionMs = if (isCardActive) voicePositionMs else 0,
+                                    durationMs = cardDurationMs,
+                                    playbackSpeed = voicePlaybackSpeed,
+                                    enabled = !isLocked,
+                                    onPlayPause = { handleVoicePlayPause(voiceAttachment) },
+                                    onSeekFraction = { fraction -> handleVoiceSeek(voiceAttachment, fraction) },
+                                    onCycleSpeed = ::handleVoiceCycleSpeed,
+                                    onRequestDelete = {
+                                        if (!isLocked) {
+                                            haptics.warning()
+                                            pendingDeleteAttachmentId = voiceAttachment.id
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(PharosSpacing.md))
@@ -1115,7 +1409,18 @@ fun NoteEditorScreen(
                         onTable = { haptics.tick(); showTableSheet = true },
                         onPhoto = { requireSavedNoteOrHint(onPickPhoto) },
                         onSketch = { requireSavedNoteOrHint { showSketchSheet = true } },
-                        onVoice = { requireSavedNoteOrHint { showVoiceSheet = true } },
+                        onVoice = {
+                            requireSavedNoteOrHint {
+                                if (!isLocked) {
+                                    stopVoicePlayback()
+                                    if (!voiceRecordingLegalConsentAcknowledged) {
+                                        showVoiceLegalDialog = true
+                                    } else {
+                                        showVoiceSheet = true
+                                    }
+                                }
+                            }
+                        },
                         cheatSheetDesc = markdownCheatSheetDesc,
                         onOpenMarkdownCheatSheet = {
                             haptics.tick()
@@ -1314,7 +1619,22 @@ fun NoteEditorScreen(
         }
     }
 
-    if (showVoiceSheet && hasExistingNote) {
+    if (showVoiceLegalDialog && hasExistingNote && !isLocked) {
+        VoiceRecordingLegalDisclaimerDialog(
+            onAcknowledge = {
+                haptics.confirm()
+                showVoiceLegalDialog = false
+                onAcknowledgeVoiceRecordingLegalConsent()
+                showVoiceSheet = true
+            },
+            onDismiss = {
+                haptics.tick()
+                showVoiceLegalDialog = false
+            },
+        )
+    }
+
+    if (showVoiceSheet && hasExistingNote && !isLocked) {
         ModalBottomSheet(
             onDismissRequest = { showVoiceSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1368,9 +1688,8 @@ fun NoteEditorScreen(
                 TextButton(
                     onClick = {
                         haptics.warning()
-                        if (playingAttachmentId == target.id) {
-                            voicePlayer.stop()
-                            playingAttachmentId = null
+                        if (activeVoiceAttachmentId == target.id) {
+                            stopVoicePlayback()
                         }
                         pendingDeleteAttachmentId = null
                         onDeleteAttachment(target)
@@ -1389,6 +1708,90 @@ fun NoteEditorScreen(
             }
         )
     }
+
+    if (arcaBlockDialogReason != null && !isLocked) {
+        ArcaRequiredDialog(
+            reason = arcaBlockDialogReason,
+            onInstall = {
+                haptics.tick()
+                arcaBlockDialogReasonName = null
+                onInstallArcaInSuite()
+            },
+            onDismiss = {
+                haptics.tick()
+                arcaBlockDialogReasonName = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ArcaRequiredDialog(
+    reason: ArcaBlockDialogReason,
+    onInstall: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isUntrusted = reason == ArcaBlockDialogReason.UNTRUSTED_SIGNATURE
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = if (isUntrusted) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.danger
+                )
+            }
+        } else {
+            null
+        },
+        title = {
+            Text(
+                text = stringResource(
+                    if (isUntrusted) {
+                        R.string.notes_arca_dialog_title_untrusted
+                    } else {
+                        R.string.notes_arca_dialog_title_missing
+                    }
+                )
+            )
+        },
+        text = {
+            PharosPrivacyShield(enabled = true)
+            Text(
+                text = stringResource(
+                    if (isUntrusted) {
+                        R.string.notes_arca_dialog_body_untrusted
+                    } else {
+                        R.string.notes_arca_dialog_body_missing
+                    }
+                )
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onInstall) {
+                Text(
+                    text = stringResource(
+                        if (isUntrusted) {
+                            R.string.notes_arca_dialog_reinstall_cta
+                        } else {
+                            R.string.notes_arca_dialog_install_cta
+                        }
+                    ),
+                    color = if (isUntrusted) {
+                        PharosTheme.colors.danger
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.notes_arca_dialog_dismiss))
+            }
+        }
+    )
 }
 
 @Composable
@@ -2076,7 +2479,6 @@ private fun EditorBodyField(
 @Composable
 private fun EditorAttachmentStrip(
     attachments: List<NoteAttachment>,
-    playingAttachmentId: Long?,
     onAttachmentClick: (NoteAttachment) -> Unit,
     onRequestDelete: (NoteAttachment) -> Unit,
 ) {
@@ -2093,38 +2495,21 @@ private fun EditorAttachmentStrip(
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         attachments.forEach { attachment ->
-            val isPlaying = playingAttachmentId == attachment.id
             val fileName = remember(attachment.relativePath) {
                 attachment.relativePath.substringAfterLast('/')
             }
             val sizeLabel = remember(context, attachment.sizeBytes) {
                 Formatter.formatShortFileSize(context, attachment.sizeBytes)
             }
-            val metaLabel = remember(attachment.durationMillis, sizeLabel) {
-                val duration = attachment.durationMillis
-                if (duration != null && duration > 0L) {
-                    "${formatAttachmentDuration(duration)} · $sizeLabel"
-                } else {
-                    sizeLabel
-                }
-            }
             val leadingIcon = when (attachment.kind) {
                 AttachmentKind.IMAGE -> Icons.Rounded.Image
                 AttachmentKind.SKETCH -> Icons.Rounded.Brush
-                AttachmentKind.VOICE -> when {
-                    isPlaying -> Icons.Rounded.Stop
-                    else -> Icons.Rounded.PlayArrow
-                }
-            }
-            val leadingTint = if (isPlaying || attachment.kind == AttachmentKind.VOICE) {
-                PharosTheme.colors.accentInk
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+                AttachmentKind.VOICE -> Icons.Rounded.PlayArrow
             }
 
             Surface(
                 shape = RoundedCornerShape(PharosCornerRadius.control),
-                color = if (isPlaying) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle,
+                color = PharosTheme.colors.surfaceSubtle,
                 border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
                 modifier = Modifier
                     .clip(RoundedCornerShape(PharosCornerRadius.control))
@@ -2140,7 +2525,7 @@ private fun EditorAttachmentStrip(
                     Icon(
                         imageVector = leadingIcon,
                         contentDescription = null,
-                        tint = leadingTint,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                     Column(modifier = Modifier.widthIn(max = 180.dp)) {
@@ -2152,7 +2537,7 @@ private fun EditorAttachmentStrip(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = metaLabel,
+                            text = sizeLabel,
                             style = PharosTextStyles.tabularNumberCaption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -2181,13 +2566,6 @@ private fun EditorAttachmentStrip(
             }
         }
     }
-}
-
-private fun formatAttachmentDuration(durationMillis: Long): String {
-    val totalSeconds = (durationMillis.coerceAtLeast(0L) / 1000L)
-    val seconds = totalSeconds % 60L
-    val minutes = totalSeconds / 60L
-    return String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
 }
 
 @Composable

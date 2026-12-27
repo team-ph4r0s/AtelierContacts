@@ -6,11 +6,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -19,12 +23,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +62,7 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.files.R
+import team.pharos.interop.ArcaInstallStatus
 
 private val TrailingIconSize = 20.dp
 private val ExternalIconSize = 18.dp
@@ -59,6 +72,7 @@ private val SegmentedItemVerticalPadding = 6.dp
 
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 private const val SUPPORT_DOMAIN_PREFIX = "app."
+private const val STATUS_PILL_BG_ALPHA = 0.14f
 
 @Composable
 private fun rememberIsRussian(): Boolean {
@@ -121,10 +135,15 @@ fun FilesSettingsScreen(
     onCheckUpdateNow: () -> Unit = {},
     onOpenReleasesPage: () -> Unit = {},
     screenProtectionEnabled: Boolean = true,
-    onScreenProtectionChange: (Boolean) -> Unit = {}
+    onScreenProtectionChange: (Boolean) -> Unit = {},
+    openFilesOnlyInArca: Boolean = true,
+    onOpenFilesOnlyInArcaChange: (Boolean) -> Unit = {},
+    arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
+    onInstallArca: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
+    var showDisableArcaDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -180,6 +199,25 @@ fun FilesSettingsScreen(
             }
         )
 
+        // (2b) Safe file opening via Arca
+        ArcaOpeningSection(
+            arcaStatus = arcaStatus,
+            openFilesOnlyInArca = openFilesOnlyInArca,
+            onToggleArcaOnly = { enabled ->
+                if (enabled) {
+                    haptics.tick()
+                    onOpenFilesOnlyInArcaChange(true)
+                } else {
+                    haptics.warning()
+                    showDisableArcaDialog = true
+                }
+            },
+            onInstallArca = {
+                haptics.tick()
+                onInstallArca()
+            }
+        )
+
         // (3) Privacy & data + Updates
         PrivacyAndDataSection(
             isRu = isRu,
@@ -228,6 +266,17 @@ fun FilesSettingsScreen(
             onOpenAbout = {
                 haptics.tick()
                 onOpenAbout()
+            }
+        )
+    }
+
+    if (showDisableArcaDialog) {
+        DisableArcaOnlyDialog(
+            onKeepEnabled = { showDisableArcaDialog = false },
+            onConfirmDisable = {
+                showDisableArcaDialog = false
+                haptics.warning()
+                onOpenFilesOnlyInArcaChange(false)
             }
         )
     }
@@ -332,6 +381,175 @@ private fun FilesAndArchivesSection(
             onClick = onOpenVaultTab
         )
     }
+}
+
+@Composable
+private fun ArcaOpeningSection(
+    arcaStatus: ArcaInstallStatus,
+    openFilesOnlyInArca: Boolean,
+    onToggleArcaOnly: (Boolean) -> Unit,
+    onInstallArca: () -> Unit
+) {
+    val (statusLabel, statusDesc, statusColor) = when (arcaStatus) {
+        is ArcaInstallStatus.InstalledOfficial -> Triple(
+            if (arcaStatus.versionName.isNotBlank()) {
+                stringResource(R.string.files_settings_arca_status_installed_version, arcaStatus.versionName)
+            } else {
+                stringResource(R.string.files_settings_arca_status_installed)
+            },
+            stringResource(R.string.files_settings_arca_status_desc_official),
+            PharosTheme.colors.success
+        )
+
+        ArcaInstallStatus.NotInstalled -> Triple(
+            stringResource(R.string.files_settings_arca_status_not_installed),
+            stringResource(R.string.files_settings_arca_status_desc_missing),
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        is ArcaInstallStatus.InstalledUntrustedSignature -> Triple(
+            if (arcaStatus.versionName.isNotBlank()) {
+                stringResource(R.string.files_settings_arca_status_untrusted_version, arcaStatus.versionName)
+            } else {
+                stringResource(R.string.files_settings_arca_status_untrusted)
+            },
+            stringResource(R.string.files_settings_arca_status_desc_untrusted),
+            PharosTheme.colors.danger
+        )
+    }
+    val statusBgColor = when (arcaStatus) {
+        is ArcaInstallStatus.InstalledOfficial -> PharosTheme.colors.success.copy(alpha = STATUS_PILL_BG_ALPHA)
+        ArcaInstallStatus.NotInstalled -> PharosTheme.colors.surfaceSubtle
+        is ArcaInstallStatus.InstalledUntrustedSignature -> PharosTheme.colors.danger.copy(alpha = STATUS_PILL_BG_ALPHA)
+    }
+    val needsInstallAction = arcaStatus !is ArcaInstallStatus.InstalledOfficial
+
+    PharosGroupedSection(title = stringResource(R.string.files_settings_arca_section)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.files_settings_arca_status_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(PharosCornerRadius.pill),
+                color = statusBgColor,
+                contentColor = statusColor,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = statusColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 4.dp)
+                )
+            }
+            Text(
+                text = statusDesc,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (needsInstallAction) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(
+                    onClick = onInstallArca,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(ExternalIconSize)
+                    )
+                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    Text(
+                        text = stringResource(R.string.files_arca_dialog_install_cta),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+
+        SettingsToggleRow(
+            title = stringResource(R.string.files_settings_arca_only_toggle_title),
+            subtitle = stringResource(R.string.files_settings_arca_only_toggle_desc),
+            checked = openFilesOnlyInArca,
+            onCheckedChange = onToggleArcaOnly
+        )
+    }
+}
+
+@Composable
+private fun DisableArcaOnlyDialog(
+    onKeepEnabled: () -> Unit,
+    onConfirmDisable: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onKeepEnabled,
+        title = {
+            Text(
+                text = stringResource(R.string.files_settings_arca_disable_title),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.files_settings_arca_disable_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onKeepEnabled,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_settings_arca_disable_keep),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirmDisable,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_settings_arca_disable_confirm),
+                    color = PharosTheme.colors.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    )
 }
 
 @Composable

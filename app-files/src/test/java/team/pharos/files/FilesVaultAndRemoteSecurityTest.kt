@@ -22,6 +22,9 @@ import org.junit.rules.TemporaryFolder
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
 import team.pharos.files.core.ArchiveEngine
+import team.pharos.interop.PharosSuiteBackup
+import team.pharos.interop.PharosSuiteBackupCodec
+import team.pharos.interop.SuiteModuleSnapshot
 
 class FilesVaultAndRemoteSecurityTest {
 
@@ -474,6 +477,95 @@ class FilesVaultAndRemoteSecurityTest {
             "Found insecure TLS trust bypass patterns in app-files/src/standard/: $offenders",
             offenders.isEmpty()
         )
+    }
+
+    @Test
+    fun extractPhVaultRejectsPhste1SuiteBackupExplicitly() {
+        val payload = "suite-module-payload".toByteArray(Charsets.UTF_8)
+        val backup = PharosSuiteBackup(
+            createdAtEpochMillis = 1_735_500_000_000L,
+            suiteVersion = "2.1.0",
+            modules = listOf(
+                SuiteModuleSnapshot(
+                    appId = "notes",
+                    schemaVersion = 1,
+                    payload = payload,
+                    sha256Hex = PharosSuiteBackupCodec.sha256Hex(payload)
+                )
+            )
+        )
+        val passphrase = "suite-vault-passphrase".toCharArray()
+        val vaultBytes = PharosSuiteBackupCodec.encryptSuiteVault(backup, passphrase)
+        val vaultFile = File(tempFolder.root, "suite_backup.phvault").apply { writeBytes(vaultBytes) }
+
+        val inspection = ArchiveEngine.inspectPhVault(vaultFile, passphrase)
+        assertEquals(listOf("notes"), inspection.ownerAppIds)
+
+        val destDir = File(tempFolder.root, "suite_extract_dest")
+        try {
+            ArchiveEngine.extractPhVault(vaultFile, destDir, passphrase)
+            fail("Expected IllegalArgumentException when extracting PHSTE1 suite backup")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(
+                "Expected PHSTE1 rejection message, got: ${error.message}",
+                error.message.orEmpty().contains("PHSTE1")
+            )
+        }
+        assertFalse("extractPhVault must not create destDir for PHSTE1 vault", destDir.exists())
+        assertNoLeftoverTempEntries(tempFolder.root)
+    }
+
+    @Test
+    fun listTarRejectsSymlinkHardlinkAndSpecialEntries() {
+        val badTypes = listOf(
+            "symlink" to '2'.code.toByte(),
+            "hardlink" to '1'.code.toByte(),
+            "fifo" to '6'.code.toByte()
+        )
+        for ((label, typeFlag) in badTypes) {
+            val tarFile = File(tempFolder.root, "bad_$label.tar")
+            val header = ByteArray(512)
+            val nameBytes = "entry_$label".toByteArray(Charsets.UTF_8)
+            System.arraycopy(nameBytes, 0, header, 0, nameBytes.size)
+            val sizeStr = "00000000000\u0000".toByteArray(Charsets.US_ASCII)
+            System.arraycopy(sizeStr, 0, header, 124, 12)
+            header[156] = typeFlag
+            System.arraycopy("ustar\u0000".toByteArray(Charsets.US_ASCII), 0, header, 257, 6)
+            System.arraycopy("00".toByteArray(Charsets.US_ASCII), 0, header, 263, 2)
+            for (index in 148 until 156) header[index] = ' '.code.toByte()
+            val checksum = header.sumOf { (it.toInt() and 0xFF).toLong() }
+            val checksumStr = (checksum.toString(8).padStart(6, '0') + "\u0000 ").toByteArray(Charsets.US_ASCII)
+            System.arraycopy(checksumStr, 0, header, 148, 8)
+            tarFile.outputStream().use { out ->
+                out.write(header)
+                out.write(ByteArray(1024))
+            }
+            assertThrowsSecurity("listTar with $label entry") {
+                ArchiveEngine.listTar(tarFile)
+            }
+        }
+    }
+
+    @Test
+    fun extractZipIsStagedSoLaterFailureDoesNotModifyExistingDestination() {
+        val zipFile = File(tempFolder.root, "partial_fail.zip")
+        ZipOutputStream(zipFile.outputStream().buffered(), Charsets.UTF_8).use { zip ->
+            zip.putNextEntry(ZipEntry("safe/new_file.txt"))
+            zip.write("new-content".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("../escape.txt"))
+            zip.write("evil".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        val destDir = tempFolder.newFolder("staged_zip_dest")
+        val keepFile = File(destDir, "keep.txt").apply { writeText("existing", Charsets.UTF_8) }
+
+        assertThrowsSecurity("extractZip with late traversal entry") {
+            ArchiveEngine.extractZip(zipFile, destDir)
+        }
+        assertEquals("existing", keepFile.readText(Charsets.UTF_8))
+        assertFalse("Staged entry must not be committed on later failure", File(destDir, "safe/new_file.txt").exists())
+        assertNoLeftoverTempEntries(tempFolder.root)
     }
 
     private fun createMultiChunkVaultBytes(passphrase: CharArray): ByteArray {

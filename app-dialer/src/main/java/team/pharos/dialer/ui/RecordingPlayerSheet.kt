@@ -133,6 +133,7 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.dialer.R
 import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.recording.CallRecordingManager
 import team.pharos.dialer.recording.EncryptedRecordingStore
 import team.pharos.dialer.recording.RecordingFormat
 import team.pharos.dialer.recording.WaveformSampler
@@ -140,8 +141,8 @@ import team.pharos.dialer.recording.WaveformSampler
 private const val WAVEFORM_BAR_COUNT = 64
 private const val SKIP_INTERVAL_MS = 10_000L
 private const val POLL_INTERVAL_MS = 80L
-private const val SHARED_DIR_NAME = "shared"
-private const val SHARED_CLEANUP_AGE_MS = 3_600_000L
+private const val SHARED_DIR_NAME = EncryptedRecordingStore.SHARED_DIR_NAME
+private const val SHARED_CLEANUP_AGE_MS = 300_000L
 private const val IO_COPY_BUFFER_BYTES = 32 * 1024
 private const val MIN_BAR_FRACTION = 0.08f
 private const val BAR_GAP_RATIO = 0.36f
@@ -1560,14 +1561,13 @@ private suspend fun shareDecryptedRecording(
         coroutineContext.ensureActive()
         context.startActivity(chooser)
         handedOffToChooser = true
+        CallRecordingManager.getInstance(appContext).scheduleSharedCopyCleanup(shareFile)
     } finally {
         if (!handedOffToChooser) {
             val orphan = createdShareFile.getAndSet(null)
             if (orphan != null) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    if (orphan.exists()) {
-                        runCatching { orphan.delete() }
-                    }
+                    EncryptedRecordingStore.wipeFileBlocking(orphan)
                 }
             }
         }

@@ -187,7 +187,7 @@ class MainActivity : ComponentActivity() {
         val cleaned = buildString(minOf(raw.length, MAX_PHONE_LENGTH)) {
             for (ch in raw) {
                 if (length >= MAX_PHONE_LENGTH) break
-                if (ch >= ' ' && ch != '\u007F' && ch != ',' && ch != ';') {
+                if (ch >= ' ' && ch != '\u007F' && !isInvisibleBidiOrC1(ch) && ch != ',' && ch != ';') {
                     append(ch)
                 }
             }
@@ -201,11 +201,19 @@ class MainActivity : ComponentActivity() {
             for (ch in raw) {
                 if (length >= MAX_BODY_LENGTH) break
                 val allowedControl = ch == '\n' || ch == '\t'
-                if (allowedControl || (ch >= ' ' && ch != '\u007F')) {
+                if (allowedControl || (ch >= ' ' && ch != '\u007F' && !isInvisibleBidiOrC1(ch))) {
                     append(ch)
                 }
             }
         }.trimEnd()
         return cleaned.takeIf { it.isNotBlank() }
     }
+
+    private fun isInvisibleBidiOrC1(ch: Char): Boolean =
+        ch in '\u0080'..'\u009F' ||
+            ch in '\u200B'..'\u200F' ||
+            ch == '\u061C' ||
+            ch in '\u202A'..'\u202E' ||
+            ch in '\u2066'..'\u2069' ||
+            ch == '\uFEFF'
 }

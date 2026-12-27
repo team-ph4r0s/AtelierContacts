@@ -11,6 +11,7 @@ import team.pharos.design.components.PharosGuideItem
 import team.pharos.design.components.PharosGuideSection
 import team.pharos.design.components.PharosGuideTable
 import team.pharos.design.components.PharosHelpGuideScreen
+import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256_FORMATTED
 import team.pharos.suite.catalog.OFFICIAL_CERT_SHA256_FORMATTED
 
 @Composable
@@ -64,8 +65,8 @@ private fun editionsSectionRu() = PharosGuideSection(
                 headers = listOf("Свойство", "Offline", "Standard"),
                 rows = listOf(
                     listOf("Интернет", "Нет", "По запросу"),
-                    listOf("Синхронизация", "Выкл.", "По выбору"),
-                    listOf("Копии .phvault", "Да", "Да"),
+                    listOf("E2EE-синк", "Выкл.", "По выбору"),
+                    listOf("Копии", "Да", "Да"),
                     listOf("Обновления", "Через PharosSuite", "Через PharosSuite")
                 ),
                 caption = "Выбор по умолчанию для новых установок задаётся в «Настройках» PharosSuite."
@@ -163,14 +164,19 @@ private fun verificationSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "integrity_checks",
             title = "Двойная проверка подлинности",
-            body = "Каждый загруженный файл проходит две обязательные проверки: сверку контрольной суммы SHA-256 с опубликованным SHA256SUMS.txt " +
-                "и сравнение сертификата подписи APK с закреплённым ключом Pharos. Запросы разрешены только по HTTPS с узлов GitHub.",
-            keywords = listOf("sha-256", "sha256", "подпись", "сертификат", "отпечаток", "ключ", "безопасность", "https"),
+            body = "Каждый загруженный файл проходит две обязательные проверки: сверку контрольной суммы SHA-256 с опубликованным SHA256SUMS.txt или <файл>.sha256 " +
+                "и сравнение сертификата подписи APK с закреплённым ключом соответствующего приложения (Pharos или Arca). Запросы разрешены только по HTTPS с узлов GitHub.",
+            keywords = listOf("sha-256", "sha256", "подпись", "сертификат", "отпечаток", "ключ", "безопасность", "https", "arca"),
             codeExamples = listOf(
                 PharosGuideCodeExample(
-                    label = "Официальный SHA-256 сертификата подписи",
+                    label = "SHA-256 сертификата приложений Pharos",
                     code = OFFICIAL_CERT_SHA256_FORMATTED,
                     caption = "Тот же отпечаток указан в разделе «Настройки» → «Безопасность и приватность»."
+                ),
+                PharosGuideCodeExample(
+                    label = "SHA-256 сертификата Arca (только офлайн, 0 разрешений)",
+                    code = ARCA_OFFICIAL_CERT_SHA256_FORMATTED,
+                    caption = "Закреплён отдельно для пакета org.arca.viewer."
                 )
             ),
             callout = PharosGuideCallout(
@@ -191,14 +197,19 @@ private fun verificationSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "integrity_checks",
             title = "Two mandatory verification steps",
-            body = "Every downloaded APK is checked against the published SHA256SUMS.txt digest and verified to contain a single signing certificate " +
-                "matching the pinned Pharos release key. Connections are restricted to HTTPS on allowed GitHub hosts.",
-            keywords = listOf("sha-256", "sha256", "signature", "certificate", "fingerprint", "pinned key", "security", "https"),
+            body = "Every downloaded APK is checked against the published SHA256SUMS.txt or <file>.sha256 digest and verified to contain a single signing certificate " +
+                "matching the pinned release key for that app (Pharos or Arca). Connections are restricted to HTTPS on allowed GitHub hosts.",
+            keywords = listOf("sha-256", "sha256", "signature", "certificate", "fingerprint", "pinned key", "security", "https", "arca"),
             codeExamples = listOf(
                 PharosGuideCodeExample(
-                    label = "Official signing certificate SHA-256",
+                    label = "Pharos apps signing certificate SHA-256",
                     code = OFFICIAL_CERT_SHA256_FORMATTED,
                     caption = "The same fingerprint is always available under Settings → Security & privacy."
+                ),
+                PharosGuideCodeExample(
+                    label = "Arca signing certificate SHA-256 (offline only, 0 permissions)",
+                    code = ARCA_OFFICIAL_CERT_SHA256_FORMATTED,
+                    caption = "Pinned separately for org.arca.viewer."
                 )
             ),
             callout = PharosGuideCallout(

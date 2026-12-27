@@ -2,6 +2,9 @@ package team.pharos.crypto
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -485,5 +488,135 @@ class PharosVaultV2SecurityTest {
         }
         assertTrue(phrkRejected)
         assertEquals(smallChunkSize * 2, phrkCappedOut.size())
+    }
+
+    @Test fun wipableByteArrayOutputStreamZeroesOldBuffersOnResizeAndWipe() {
+        val stream = WipableByteArrayOutputStream(8)
+        val initialBuf = stream.bufferRefForTest()
+        val firstChunk = ByteArray(8) { index -> (0x41 + index).toByte() }
+        stream.write(firstChunk)
+        assertTrue(initialBuf.any { it != 0.toByte() })
+
+        // Force resize beyond initial capacity.
+        stream.write(ByteArray(32) { 0x5A })
+        val grownBuf = stream.bufferRefForTest()
+        assertTrue("Expected buffer reallocation on growth", grownBuf !== initialBuf)
+        assertTrue("Old buffer must be zeroed after growth", initialBuf.all { it == 0.toByte() })
+        assertTrue(grownBuf.any { it != 0.toByte() })
+
+        stream.wipe()
+        assertEquals(0, stream.size())
+        assertTrue("Current buffer must be zeroed on wipe", grownBuf.all { it == 0.toByte() })
+    }
+
+    @Test fun decryptStreamPropagatesIoExceptionInsteadOfDecryptionAuthException() {
+        val payload = "io-exception-propagation-test".toByteArray(Charsets.UTF_8)
+        val phar = PharosVaultStream.encryptBytes(payload, "io-pass".toCharArray(), smallChunkSize, fastIterations)
+
+        val failingInput = object : InputStream() {
+            private var offset = 0
+            override fun read(): Int {
+                if (offset >= 10) throw IOException("simulated read failure")
+                return phar[offset++].toInt() and 0xFF
+            }
+        }
+        val readPw = "io-pass".toCharArray()
+        var caughtReadIo = false
+        try {
+            PharosVaultStream.decryptStream(failingInput, ByteArrayOutputStream(), readPw)
+        } catch (_: IOException) {
+            caughtReadIo = true
+        }
+        assertTrue("Expected IOException to propagate on read error", caughtReadIo)
+        assertTrue(readPw.all { it == '\u0000' })
+
+        val failingOutput = object : OutputStream() {
+            override fun write(b: Int) {
+                throw IOException("simulated disk full")
+            }
+        }
+        val writePw = "io-pass".toCharArray()
+        var caughtWriteIo = false
+        try {
+            PharosVaultStream.decryptStream(ByteArrayInputStream(phar), failingOutput, writePw)
+        } catch (_: IOException) {
+            caughtWriteIo = true
+        }
+        assertTrue("Expected IOException to propagate on write error", caughtWriteIo)
+        assertTrue(writePw.all { it == '\u0000' })
+
+        val key = testMasterKey(0x61)
+        val phrk = encryptPhrk01(payload, key)
+        var caughtPhrkIo = false
+        try {
+            PharosVaultStream.decryptStreamWithKey(ByteArrayInputStream(phrk), failingOutput, key)
+        } catch (_: IOException) {
+            caughtPhrkIo = true
+        }
+        assertTrue("Expected IOException to propagate from decryptStreamWithKey", caughtPhrkIo)
+    }
+
+    @Test fun decryptStreamRejectsEmptyNonFinalChunkOnPhar02AndPhrk01() {
+        val password = "empty-chunk-pass".toCharArray()
+        val salt = ByteArray(CryptoVaultEngine.SALT_BYTES) { 0x12 }
+        val baseNonce = ByteArray(CryptoVaultEngine.IV_BYTES) { 0x34 }
+        val pharHeader = PharosVaultStream.buildHeader(fastIterations, smallChunkSize, salt, baseNonce)
+        val keyBytes = CryptoVaultEngine.deriveKeyPbkdf2(password.copyOf(), salt, fastIterations)
+        val pharForged = buildStreamWithEmptyNonFinalChunk(pharHeader, keyBytes, baseNonce)
+
+        var pharRejected = false
+        try {
+            PharosVaultStream.decryptBytes(pharForged, password.copyOf())
+        } catch (error: DecryptionAuthException) {
+            pharRejected = error.message?.contains("Empty non-final", ignoreCase = true) == true
+        }
+        assertTrue("Expected empty non-final PHAR02 chunk rejection", pharRejected)
+
+        val masterKey = testMasterKey(0x44)
+        val phrkHeader = PharosVaultStream.buildPhrk01Header(smallChunkSize, salt, baseNonce)
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(masterKey, "HmacSHA256"))
+        mac.update(salt)
+        mac.update("pharos-raw-v1".toByteArray(Charsets.US_ASCII))
+        mac.update(0x00.toByte())
+        val phrkSubkey = mac.doFinal()
+        val phrkForged = buildStreamWithEmptyNonFinalChunk(phrkHeader, phrkSubkey, baseNonce)
+
+        var phrkRejected = false
+        try {
+            decryptPhrk01(phrkForged, masterKey)
+        } catch (error: DecryptionAuthException) {
+            phrkRejected = error.message?.contains("Empty non-final", ignoreCase = true) == true
+        }
+        assertTrue("Expected empty non-final PHRK01 chunk rejection", phrkRejected)
+    }
+
+    private fun buildStreamWithEmptyNonFinalChunk(
+        header: ByteArray,
+        keyBytes: ByteArray,
+        baseNonce: ByteArray
+    ): ByteArray {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val keySpec = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+        val out = ByteArrayOutputStream()
+        out.write(header)
+
+        // Chunk 0: empty plaintext, isFinal = false.
+        val nonce0 = PharosVaultStream.deriveChunkNonce(baseNonce, 0L)
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec, javax.crypto.spec.GCMParameterSpec(128, nonce0))
+        cipher.updateAAD(PharosVaultStream.buildChunkAad(header, 0L, isFinal = false))
+        val ct0 = cipher.doFinal(ByteArray(0))
+        out.write(ByteBuffer.allocate(4).putInt(ct0.size).array())
+        out.write(ct0)
+
+        // Chunk 1: small final chunk.
+        val nonce1 = PharosVaultStream.deriveChunkNonce(baseNonce, 1L)
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec, javax.crypto.spec.GCMParameterSpec(128, nonce1))
+        cipher.updateAAD(PharosVaultStream.buildChunkAad(header, 1L, isFinal = true))
+        val ct1 = cipher.doFinal("end".toByteArray(Charsets.UTF_8))
+        out.write(ByteBuffer.allocate(4).putInt(ct1.size).array())
+        out.write(ct1)
+
+        return out.toByteArray()
     }
 }

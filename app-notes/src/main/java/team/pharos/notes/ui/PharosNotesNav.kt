@@ -140,6 +140,7 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTabContainer
+import team.pharos.interop.ArcaSafeOpener
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosInteropRouter
@@ -602,13 +603,37 @@ private fun PharosNotesAppImpl(
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
-    DisposableEffect(lifecycleOwner, context) {
+    val currentEditingNoteState by rememberUpdatedState(editingNote)
+    val currentPendingExportNoteState by rememberUpdatedState(pendingExportNote)
+    DisposableEffect(lifecycleOwner, context, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasAudioPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasAudioPermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    viewModel.refreshArcaStatus()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.clearAllUnlockedSessions()
+                    val active = currentEditingNoteState
+                    if (active?.isLocked == true || active?.hasEncryptedPayload == true) {
+                        editorPlaintext = ""
+                        latestEditorPlaintext = ""
+                        editingNote = null
+                        latestEditorNote = null
+                        showEditor = false
+                        editingNoteId = null
+                    }
+                    val pendingExport = currentPendingExportNoteState
+                    if (pendingExport?.isLocked == true || pendingExport?.hasEncryptedPayload == true) {
+                        pendingExportPlaintext = ""
+                        pendingExportNote = null
+                        pendingCleartextExportKindName = null
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -636,22 +661,24 @@ private fun PharosNotesAppImpl(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val snapshot = latestAllNotes
-        val totalUnlocked = snapshot.count { !it.isLocked && !it.hasEncryptedPayload }
-        val skippedLocked = snapshot.size - totalUnlocked
-        val exportedCount = totalUnlocked.coerceAtMost(NoteExportEngine.MAX_ZIP_NOTES)
-        val cappedSkipped = (totalUnlocked - exportedCount).coerceAtLeast(0)
         val appContext = context.applicationContext ?: context
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
+                    val zipResult = NoteExportEngine.exportZipWithStats(snapshot)
                     SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
-                        NoteExportEngine.exportZipBytes(snapshot)
+                        zipResult.bytes
                     }
+                    zipResult
                 }
             }
-            result.onSuccess {
+            result.onSuccess { zipResult ->
                 snackbarHostState.showSnackbar(
-                    formatZipExportSummary(exportedCount, skippedLocked, cappedSkipped)
+                    formatZipExportSummary(
+                        exportedCount = zipResult.exportedCount,
+                        skippedLockedCount = zipResult.skippedLockedCount + zipResult.skippedEncryptedCount,
+                        cappedSkippedCount = zipResult.skippedOverLimitCount,
+                    )
                 )
             }.onFailure {
                 snackbarHostState.showSnackbar(
@@ -1282,6 +1309,16 @@ private fun PharosNotesAppImpl(
                             onHapticsEnabledChange = onHapticsEnabledChange,
                             screenProtectionEnabled = screenProtectionEnabled,
                             onScreenProtectionChange = onScreenProtectionChange,
+                            openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
+                            arcaStatus = uiState.arcaStatus,
+                            onOpenAttachmentsOnlyInArcaChange = { enabled ->
+                                haptics.tick()
+                                viewModel.setOpenAttachmentsOnlyInArca(enabled)
+                            },
+                            onInstallArcaInSuite = {
+                                haptics.tick()
+                                ArcaSafeOpener.openInstallArcaInSuite(context)
+                            },
                             onOpenGraph = {
                                 haptics.tick()
                                 graphFocusNoteId = null
@@ -1425,6 +1462,8 @@ private fun PharosNotesAppImpl(
                 onRequestAudioPermission = {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                voiceRecordingLegalConsentAcknowledged = uiState.voiceRecordingLegalConsentAcknowledged,
+                onAcknowledgeVoiceRecordingLegalConsent = viewModel::acknowledgeVoiceRecordingLegalConsent,
                 onPickPhoto = {
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1499,6 +1538,12 @@ private fun PharosNotesAppImpl(
                     }
                 },
                 linkColorState = linkColorState,
+                openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
+                arcaStatus = uiState.arcaStatus,
+                onInstallArcaInSuite = {
+                    haptics.tick()
+                    ArcaSafeOpener.openInstallArcaInSuite(context)
+                },
                 onError = { message ->
                     scope.launch { snackbarHostState.showSnackbar(message) }
                 },

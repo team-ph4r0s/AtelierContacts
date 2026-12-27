@@ -98,6 +98,7 @@ import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.PharosDeepLink
 import team.pharos.messages.BuildConfig
 import team.pharos.messages.R
+import team.pharos.messages.core.MmsAttachmentItem
 import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.update.GitHubReleaseInfo
@@ -202,6 +203,7 @@ fun PharosMessagesApp(
     var showHelpGuide by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var pendingBackup by remember { mutableStateOf<PendingBackupRequest?>(null) }
+    var lastGuestAttachmentItem by remember { mutableStateOf<MmsAttachmentItem?>(null) }
 
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
     val latestThreads by rememberUpdatedState(uiState.threads)
@@ -242,6 +244,7 @@ fun PharosMessagesApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshEnvironmentAndThreads()
+                viewModel.refreshArcaStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -592,7 +595,8 @@ fun PharosMessagesApp(
                                 onHelpClick = {
                                     haptics.tick()
                                     showHelpGuide = true
-                                }
+                                },
+                                onInstallArca = viewModel::openInstallArcaInSuite
                             )
                         }
 
@@ -689,7 +693,11 @@ fun PharosMessagesApp(
                                 },
                                 onOpenReleasesPage = {
                                     openLinkWithFallback(PHAROS_MESSAGES_RELEASES_URL)
-                                }
+                                },
+                                openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
+                                arcaStatus = uiState.arcaStatus,
+                                onOpenAttachmentsOnlyInArcaChange = viewModel::setOpenAttachmentsOnlyInArca,
+                                onInstallArca = viewModel::openInstallArcaInSuite
                             )
                         }
                     }
@@ -817,7 +825,13 @@ fun PharosMessagesApp(
                         }
                     },
                     onCopyOtp = onCopyOtp,
-                    onShowMessage = showSnackbar
+                    onShowMessage = showSnackbar,
+                    onOpenAttachment = { attachment ->
+                        if (isMatchingLiveState) {
+                            lastGuestAttachmentItem = attachment
+                            viewModel.openMmsAttachment(attachment)
+                        }
+                    }
                 )
             }
 
@@ -869,6 +883,41 @@ fun PharosMessagesApp(
                         BackupPassphraseMode.EXPORT -> viewModel.exportEncryptedBackup(request.uri, passphraseChars)
                         BackupPassphraseMode.IMPORT -> viewModel.importEncryptedBackup(request.uri, passphraseChars)
                     }
+                }
+            )
+        }
+
+        val activeGuestReport = uiState.guestInspectionReport
+        if (activeGuestReport != null) {
+            val activeAttachment = lastGuestAttachmentItem
+            GuestAttachmentViewerDialog(
+                report = activeGuestReport,
+                attachment = activeAttachment,
+                arcaStatus = uiState.arcaStatus,
+                onOpenInArca = activeAttachment?.let { item ->
+                    {
+                        viewModel.dismissGuestReport()
+                        viewModel.openMmsAttachmentInArca(item)
+                    }
+                },
+                onInstallArca = viewModel::openInstallArcaInSuite,
+                onDismiss = viewModel::dismissGuestReport,
+                onNotify = showSnackbar
+            )
+        }
+
+        if (uiState.showArcaRequiredSheet) {
+            ArcaRequiredDialog(
+                untrustedSignature = uiState.arcaUntrustedSignature,
+                onInstallArca = viewModel::openInstallArcaInSuite,
+                onDismiss = viewModel::dismissArcaRequiredSheet,
+                onOpenSettings = {
+                    viewModel.dismissArcaRequiredSheet()
+                    viewModel.closeActiveThread()
+                    showNewMessage = false
+                    showHelpGuide = false
+                    showAuditLog = false
+                    activeTab = MessagesTab.SETTINGS
                 }
             )
         }

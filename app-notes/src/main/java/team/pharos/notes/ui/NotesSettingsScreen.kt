@@ -53,10 +53,12 @@ import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.PharosScreenProtectionRow
 import team.pharos.design.components.PharosUpdatesSettingsSection
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.interop.ArcaInstallStatus
 import team.pharos.notes.R
 
 private val TrailingIconSize = 20.dp
@@ -133,12 +135,18 @@ fun NotesSettingsScreen(
     onCheckUpdateNow: () -> Unit = {},
     onOpenReleasesPage: () -> Unit = {},
     screenProtectionEnabled: Boolean = true,
-    onScreenProtectionChange: (Boolean) -> Unit = {}
+    onScreenProtectionChange: (Boolean) -> Unit = {},
+    openAttachmentsOnlyInArca: Boolean = true,
+    arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
+    onOpenAttachmentsOnlyInArcaChange: (Boolean) -> Unit = {},
+    onInstallArcaInSuite: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
     val safeTrashedCount = trashedCount.coerceAtLeast(0)
     var showEmptyTrashConfirm by rememberSaveable { mutableStateOf(false) }
+    var showVoiceLegalNotice by rememberSaveable { mutableStateOf(false) }
+    var showDisableArcaOnlyConfirm by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -206,6 +214,21 @@ fun NotesSettingsScreen(
             isOfflineFlavor = isOfflineFlavor,
             screenProtectionEnabled = screenProtectionEnabled,
             onScreenProtectionChange = onScreenProtectionChange,
+            openAttachmentsOnlyInArca = openAttachmentsOnlyInArca,
+            arcaStatus = arcaStatus,
+            onArcaOnlyToggleRequest = { enabled ->
+                if (enabled) {
+                    haptics.tick()
+                    onOpenAttachmentsOnlyInArcaChange(true)
+                } else {
+                    haptics.warning()
+                    showDisableArcaOnlyConfirm = true
+                }
+            },
+            onInstallArcaInSuite = {
+                haptics.tick()
+                onInstallArcaInSuite()
+            },
             onOpenVaultBackup = {
                 haptics.tick()
                 onOpenVaultBackup()
@@ -217,6 +240,10 @@ fun NotesSettingsScreen(
             onOpenAuditLog = {
                 haptics.tick()
                 onOpenAuditLog()
+            },
+            onOpenVoiceLegalNotice = {
+                haptics.tick()
+                showVoiceLegalNotice = true
             }
         )
 
@@ -247,6 +274,29 @@ fun NotesSettingsScreen(
             onOpenAbout = {
                 haptics.tick()
                 onOpenAbout()
+            }
+        )
+    }
+
+    if (showVoiceLegalNotice) {
+        VoiceRecordingLegalNoticeDialog(
+            onDismiss = {
+                haptics.tick()
+                showVoiceLegalNotice = false
+            }
+        )
+    }
+
+    if (showDisableArcaOnlyConfirm) {
+        DisableArcaOnlyConfirmDialog(
+            onConfirm = {
+                haptics.warning()
+                showDisableArcaOnlyConfirm = false
+                onOpenAttachmentsOnlyInArcaChange(false)
+            },
+            onDismiss = {
+                haptics.tick()
+                showDisableArcaOnlyConfirm = false
             }
         )
     }
@@ -401,9 +451,14 @@ private fun PrivacyAndDataSection(
     isOfflineFlavor: Boolean,
     screenProtectionEnabled: Boolean,
     onScreenProtectionChange: (Boolean) -> Unit,
+    openAttachmentsOnlyInArca: Boolean,
+    arcaStatus: ArcaInstallStatus,
+    onArcaOnlyToggleRequest: (Boolean) -> Unit,
+    onInstallArcaInSuite: () -> Unit,
     onOpenVaultBackup: () -> Unit,
     onOpenCloudSync: () -> Unit,
-    onOpenAuditLog: () -> Unit
+    onOpenAuditLog: () -> Unit,
+    onOpenVoiceLegalNotice: () -> Unit
 ) {
     val cloudSyncSubtitle = if (isOfflineFlavor) {
         stringResource(R.string.notes_settings_cloud_sync_offline_desc)
@@ -436,6 +491,25 @@ private fun PrivacyAndDataSection(
         PharosScreenProtectionRow(
             enabled = screenProtectionEnabled,
             onCheckedChange = onScreenProtectionChange
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        ArcaStatusSettingsRow(
+            arcaStatus = arcaStatus,
+            onInstallClick = onInstallArcaInSuite
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        SettingsToggleRow(
+            title = stringResource(R.string.notes_arca_settings_only_title),
+            subtitle = stringResource(R.string.notes_arca_settings_only_desc),
+            checked = openAttachmentsOnlyInArca,
+            onCheckedChange = onArcaOnlyToggleRequest
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = stringResource(R.string.notes_voice_settings_title),
+            subtitle = stringResource(R.string.notes_voice_settings_subtitle),
+            trailing = { RowChevronIcon() },
+            onClick = onOpenVoiceLegalNotice
         )
     }
 }
@@ -499,6 +573,96 @@ private fun ProjectAndSupportSection(
             meta = "$versionName · ${shortEditionLabel(editionLabel)}"
         )
     }
+}
+
+@Composable
+private fun ArcaStatusSettingsRow(
+    arcaStatus: ArcaInstallStatus,
+    onInstallClick: () -> Unit
+) {
+    val subtitle = when (arcaStatus) {
+        is ArcaInstallStatus.InstalledOfficial ->
+            stringResource(R.string.notes_arca_settings_status_desc_installed)
+        ArcaInstallStatus.NotInstalled ->
+            stringResource(R.string.notes_arca_settings_status_desc_missing)
+        is ArcaInstallStatus.InstalledUntrustedSignature ->
+            stringResource(R.string.notes_arca_settings_status_desc_untrusted)
+    }
+    val meta = when (arcaStatus) {
+        is ArcaInstallStatus.InstalledOfficial -> {
+            val ver = arcaStatus.versionName.trim()
+            if (ver.isNotEmpty()) {
+                stringResource(R.string.notes_arca_settings_status_installed_version, ver)
+            } else {
+                stringResource(R.string.notes_arca_settings_status_installed)
+            }
+        }
+        ArcaInstallStatus.NotInstalled ->
+            stringResource(R.string.notes_arca_settings_status_not_installed)
+        is ArcaInstallStatus.InstalledUntrustedSignature ->
+            stringResource(R.string.notes_arca_settings_status_untrusted)
+    }
+    val needsAction = arcaStatus !is ArcaInstallStatus.InstalledOfficial
+    val isUntrusted = arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature
+
+    PharosListRow(
+        title = stringResource(R.string.notes_arca_settings_status_title),
+        subtitle = subtitle,
+        meta = meta,
+        trailing = if (needsAction) {
+            {
+                TextButton(onClick = onInstallClick) {
+                    Text(
+                        text = stringResource(
+                            if (isUntrusted) {
+                                R.string.notes_arca_settings_reinstall_action
+                            } else {
+                                R.string.notes_arca_settings_install_action
+                            }
+                        ),
+                        color = if (isUntrusted) {
+                            PharosTheme.colors.danger
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        onClick = if (needsAction) onInstallClick else null
+    )
+}
+
+@Composable
+private fun DisableArcaOnlyConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = stringResource(R.string.notes_arca_disable_confirm_title))
+        },
+        text = {
+            PharosPrivacyShield(enabled = true)
+            Text(text = stringResource(R.string.notes_arca_disable_confirm_body))
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text = stringResource(R.string.notes_arca_disable_confirm_action),
+                    color = PharosTheme.colors.danger
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.notes_list_cancel))
+            }
+        }
+    )
 }
 
 @Composable

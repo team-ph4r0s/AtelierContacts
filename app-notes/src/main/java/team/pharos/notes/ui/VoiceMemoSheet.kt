@@ -46,17 +46,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,36 +67,39 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.os.ConfigurationCompat
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
+import team.pharos.notes.media.DEFAULT_WAVEFORM_BAR_COUNT
 import team.pharos.notes.media.InlineVoiceMemoRecorder
 import team.pharos.notes.media.NoteAttachmentHelper
 import team.pharos.notes.media.RecordedVoiceMemo
 import team.pharos.notes.media.VoiceMemoPlayer
+import team.pharos.notes.media.VoiceWaveformExtractor
 
 private const val AMPLITUDE_BAR_COUNT = 32
 private const val AMPLITUDE_POLL_MS = 50L
-private const val PLAYBACK_POLL_MS = 60L
+private const val PLAYBACK_POLL_MS = 50L
 private const val ACTION_DEBOUNCE_MS = 350L
 private const val MIN_BAR_FRACTION = 0.08f
-private const val VOICE_DIR_PREFIX = "attachments/voice/"
-private const val ATTACHMENTS_PREFIX = "attachments/"
 private val WaveformHeight = 64.dp
 private val PrimaryControlSize = 72.dp
 private val SecondaryControlSize = 56.dp
@@ -115,8 +119,8 @@ private class VoiceMemoLifecycleTracker {
 }
 
 /**
- * Modal sheet body for recording (with pause/resume), previewing (with pause/resume and
- * read-only playback progress slider), discarding, and saving a local voice memo.
+ * Modal sheet body for recording (with pause/resume), previewing (with interactive waveform
+ * scrubbing and variable speed playback), discarding, and saving a local voice memo.
  *
  * Preview metadata survives configuration changes via [rememberSaveable], while hardware
  * recorder/player instances are always released on dispose.
@@ -131,11 +135,7 @@ fun VoiceMemoSheetContent(
 ) {
     val context = LocalContext.current
     val haptics = rememberPharosHaptics()
-    val configuration = LocalConfiguration.current
-    val isRussian = remember(configuration) {
-        val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
-        locale.language.equals("ru", ignoreCase = true)
-    }
+    val mainScope = rememberCoroutineScope()
 
     val recorder = remember(context) { InlineVoiceMemoRecorder(context) }
     val player = remember { VoiceMemoPlayer() }
@@ -171,9 +171,33 @@ fun VoiceMemoSheetContent(
     var isPlayingPreview by remember { mutableStateOf(false) }
     var isPreviewPaused by remember { mutableStateOf(false) }
     var playbackPositionMs by remember { mutableIntStateOf(0) }
+    var playbackSpeed by remember { mutableFloatStateOf(VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED) }
+    var previewWaveformBars by remember { mutableStateOf<List<Float>>(emptyList()) }
     var errorResId by remember { mutableStateOf<Int?>(null) }
     var lastActionElapsedMs by remember { mutableLongStateOf(0L) }
     var saveCommitted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(recordedMemo?.relativePath, recordedMemo?.waveformBars) {
+        val memo = recordedMemo ?: run {
+            previewWaveformBars = emptyList()
+            return@LaunchedEffect
+        }
+        if (memo.waveformBars.isNotEmpty()) {
+            previewWaveformBars = memo.waveformBars
+        } else {
+            previewWaveformBars = VoiceWaveformExtractor.fallbackEnvelope(
+                seed = "${memo.relativePath}:${memo.sizeBytes}",
+                barCount = DEFAULT_WAVEFORM_BAR_COUNT,
+            )
+            val file = resolveVoiceFileSafely(context, memo.relativePath)
+            if (file != null && file.isFile) {
+                previewWaveformBars = VoiceWaveformExtractor.extractWaveform(
+                    file = file,
+                    barCount = DEFAULT_WAVEFORM_BAR_COUNT,
+                )
+            }
+        }
+    }
 
     // Keep saveable fields cleared if a restored file vanished from disk.
     LaunchedEffect(restoredMemo) {
@@ -227,9 +251,48 @@ fun VoiceMemoSheetContent(
 
     LaunchedEffect(isPlayingPreview) {
         if (!isPlayingPreview) return@LaunchedEffect
-        while (isPlayingPreview && player.isPlaying()) {
+        while (isPlayingPreview) {
+            if (!player.isPlaying()) {
+                if (player.isPaused()) {
+                    isPlayingPreview = false
+                    isPreviewPaused = true
+                } else {
+                    isPlayingPreview = false
+                    isPreviewPaused = false
+                    playbackPositionMs = 0
+                }
+                break
+            }
             playbackPositionMs = player.currentPositionMs()
             delay(PLAYBACK_POLL_MS)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, recorder, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (phase == VoiceMemoPhase.RECORDING && recorder.pauseRecording()) {
+                    val activeSegment = if (recordingSegmentStartMs > 0L) {
+                        (SystemClock.elapsedRealtime() - recordingSegmentStartMs).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    accumulatedRecordingMs += activeSegment
+                    elapsedMillis = accumulatedRecordingMs.coerceAtLeast(0L)
+                    recordingSegmentStartMs = 0L
+                    phase = VoiceMemoPhase.RECORDING_PAUSED
+                }
+                if (isPlayingPreview) {
+                    player.pause()
+                    isPlayingPreview = false
+                    isPreviewPaused = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -258,9 +321,11 @@ fun VoiceMemoSheetContent(
     val handleDiscard: () -> Unit = {
         haptics.tick()
         player.stop()
+        playbackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
         isPlayingPreview = false
         isPreviewPaused = false
         playbackPositionMs = 0
+        previewWaveformBars = emptyList()
         recordedMemo?.let { memo ->
             deleteVoiceFileSafely(context, memo.relativePath)
         }
@@ -276,6 +341,7 @@ fun VoiceMemoSheetContent(
 
     val handleDismiss: () -> Unit = {
         player.stop()
+        playbackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
         isPlayingPreview = false
         isPreviewPaused = false
         if (phase == VoiceMemoPhase.RECORDING || phase == VoiceMemoPhase.RECORDING_PAUSED) {
@@ -289,13 +355,13 @@ fun VoiceMemoSheetContent(
         onDismiss()
     }
 
-    val pausedStatusLabel = if (isRussian) "Пауза" else "Paused"
-    val pauseRecordCd = if (isRussian) "Поставить запись на паузу" else "Pause recording"
-    val resumeRecordCd = if (isRussian) "Продолжить запись" else "Resume recording"
-    val pausePreviewLabel = if (isRussian) "Пауза" else "Pause"
-    val resumePreviewLabel = if (isRussian) "Продолжить" else "Resume"
-    val stopPreviewCd = if (isRussian) "Остановить воспроизведение" else "Stop playback"
-    val playbackProgressCd = if (isRussian) "Прогресс воспроизведения" else "Playback progress"
+    val pausedStatusLabel = stringResource(R.string.notes_voice_paused_status)
+    val pauseRecordCd = stringResource(R.string.notes_voice_pause_recording_cd)
+    val resumeRecordCd = stringResource(R.string.notes_voice_resume_recording_cd)
+    val pausePreviewLabel = stringResource(R.string.notes_voice_pause_preview)
+    val resumePreviewLabel = stringResource(R.string.notes_voice_resume_preview)
+    val stopPreviewCd = stringResource(R.string.notes_voice_stop_preview_cd)
+    val speedCd = stringResource(R.string.notes_voice_speed_cd, voiceSpeedLabel(playbackSpeed))
 
     Column(
         modifier = modifier
@@ -425,54 +491,120 @@ fun VoiceMemoSheetContent(
                     maxOf(
                         recordedMemo?.durationMillis ?: 0L,
                         player.durationMs().toLong(),
-                    ).coerceAtLeast(1L)
+                    ).coerceAtLeast(0L)
                 } else {
-                    1L
+                    0L
                 }
                 val playbackFraction = if (
-                    phase == VoiceMemoPhase.PREVIEW && (isPlayingPreview || isPreviewPaused)
+                    phase == VoiceMemoPhase.PREVIEW &&
+                    totalPreviewDurationMs > 0L &&
+                    (isPlayingPreview || isPreviewPaused)
                 ) {
-                    (playbackPositionMs.toFloat() / totalPreviewDurationMs.toFloat()).coerceIn(0f, 1f)
+                    VoiceWaveformExtractor.fractionForPositionMs(playbackPositionMs, totalPreviewDurationMs)
                 } else {
                     0f
                 }
 
-                AmplitudeStrip(
-                    bars = amplitudeBars,
-                    isRecording = phase == VoiceMemoPhase.RECORDING,
-                    playbackFraction = playbackFraction,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 if (phase == VoiceMemoPhase.PREVIEW && previewMemo != null) {
-                    Spacer(modifier = Modifier.height(PharosSpacing.sm))
-                    // Read-only progress slider: VoiceMemoPlayer exposes play/pause/stop/position
-                    // without seekTo(), so enabled = false avoids pretending to scrub.
-                    Slider(
-                        value = playbackFraction,
-                        onValueChange = {},
-                        enabled = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = playbackProgressCd },
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = formatElapsedTenths(
-                                if (isPlayingPreview || isPreviewPaused) playbackPositionMs.toLong() else 0L,
-                            ),
-                            style = PharosTextStyles.tabularNumberCaption,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = formatElapsedTenths(totalPreviewDurationMs),
-                            style = PharosTextStyles.tabularNumberCaption,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    val onPreviewComplete: () -> Unit = {
+                        mainScope.launch(Dispatchers.Main.immediate) {
+                            isPlayingPreview = false
+                            isPreviewPaused = false
+                            playbackPositionMs = 0
+                        }
                     }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(PharosCornerRadius.control),
+                        color = PharosTheme.colors.surfaceSubtle,
+                        border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+                        ) {
+                            InteractiveWaveformScrubber(
+                                bars = previewWaveformBars,
+                                progressFraction = playbackFraction,
+                                durationMs = totalPreviewDurationMs,
+                                showPlayhead = isPlayingPreview || isPreviewPaused || playbackFraction > 0f,
+                                onSeekFraction = { fraction ->
+                                    val file = resolveVoiceFileSafely(context, previewMemo.relativePath)
+                                    if (file == null || !file.isFile) {
+                                        haptics.warning()
+                                        errorResId = R.string.notes_voice_error_missing_file
+                                        return@InteractiveWaveformScrubber
+                                    }
+                                    errorResId = null
+                                    val targetMs = VoiceWaveformExtractor.positionMsForFraction(
+                                        fraction,
+                                        totalPreviewDurationMs,
+                                    )
+                                    if (player.activeFilePath() == file.absolutePath) {
+                                        if (player.seekTo(targetMs)) {
+                                            playbackPositionMs = targetMs
+                                        }
+                                    } else {
+                                        val prepared = player.prepareAndSeek(
+                                            file = file,
+                                            positionMs = targetMs,
+                                            autoPlay = false,
+                                            onCompleted = onPreviewComplete,
+                                        )
+                                        if (prepared) {
+                                            val resolvedDuration = maxOf(
+                                                totalPreviewDurationMs,
+                                                player.durationMs().toLong(),
+                                            )
+                                            playbackPositionMs = VoiceWaveformExtractor.positionMsForFraction(
+                                                fraction,
+                                                resolvedDuration,
+                                            )
+                                            isPlayingPreview = false
+                                            isPreviewPaused = true
+                                        } else {
+                                            haptics.warning()
+                                            errorResId = R.string.notes_voice_error_playback
+                                        }
+                                    }
+                                },
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${
+                                        VoiceWaveformExtractor.formatDurationMmSs(
+                                            if (isPlayingPreview || isPreviewPaused) playbackPositionMs.toLong() else 0L,
+                                        )
+                                    } / ${VoiceWaveformExtractor.formatDurationMmSs(totalPreviewDurationMs)}",
+                                    style = PharosTextStyles.tabularNumberCaption,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                VoiceSpeedChip(
+                                    speed = playbackSpeed,
+                                    contentDesc = speedCd,
+                                    onClick = {
+                                        val nextSpeed = nextVoicePlaybackSpeed(playbackSpeed)
+                                        if (player.setPlaybackSpeed(nextSpeed)) {
+                                            haptics.tick()
+                                            playbackSpeed = nextSpeed
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    AmplitudeStrip(
+                        bars = amplitudeBars,
+                        isRecording = phase == VoiceMemoPhase.RECORDING,
+                        playbackFraction = 0f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 errorResId?.let { resId ->
@@ -626,7 +758,7 @@ fun VoiceMemoSheetContent(
                         Spacer(modifier = Modifier.height(PharosSpacing.xs))
                         Text(
                             text = if (isPaused) {
-                                if (isRussian) "Пауза — продолжите или остановите" else "Paused — resume or stop"
+                                stringResource(R.string.notes_voice_paused_hint)
                             } else {
                                 stringResource(R.string.notes_voice_tap_to_stop)
                             },
@@ -655,9 +787,11 @@ fun VoiceMemoSheetContent(
                                         } else {
                                             val file = resolveVoiceFileSafely(context, memo.relativePath)
                                             val started = file != null && player.play(file) {
-                                                isPlayingPreview = false
-                                                isPreviewPaused = false
-                                                playbackPositionMs = 0
+                                                mainScope.launch(Dispatchers.Main.immediate) {
+                                                    isPlayingPreview = false
+                                                    isPreviewPaused = false
+                                                    playbackPositionMs = 0
+                                                }
                                             }
                                             if (started) {
                                                 haptics.tick()
@@ -703,6 +837,7 @@ fun VoiceMemoSheetContent(
                                         runGuarded {
                                             haptics.tick()
                                             player.stop()
+                                            playbackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
                                             isPlayingPreview = false
                                             isPreviewPaused = false
                                             playbackPositionMs = 0
@@ -752,6 +887,7 @@ fun VoiceMemoSheetContent(
                                         saveCommitted = true
                                         haptics.confirm()
                                         player.stop()
+                                        playbackSpeed = VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED
                                         isPlayingPreview = false
                                         isPreviewPaused = false
                                         lifecycleTracker.savedRelativePath = memoToSave.relativePath
@@ -991,10 +1127,7 @@ private fun formatElapsedTenths(durationMillis: Long): String {
 }
 
 private fun resolveVoiceFileSafely(context: Context, relativePath: String): File? {
-    val trimmed = relativePath.trim()
-    if (!trimmed.startsWith(VOICE_DIR_PREFIX)) return null
-    val helperRelative = trimmed.removePrefix(ATTACHMENTS_PREFIX)
-    return NoteAttachmentHelper.resolveContainedFile(context, helperRelative)
+    return NoteAttachmentHelper.resolveContainedVoiceMemoFile(context, relativePath.trim())
 }
 
 private fun deleteVoiceFileSafely(context: Context, relativePath: String) {

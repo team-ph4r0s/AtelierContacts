@@ -12,6 +12,7 @@ import javax.net.ssl.SSLException
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.network.NetworkAuditLogger
 import team.pharos.sync.network.PersistentNetworkAudit
+import team.pharos.sync.network.redactSensitiveUrlAndText
 
 /**
  * Zero-PII network audit bridge for PharosFiles `standard` remote transfers.
@@ -83,6 +84,20 @@ class RemoteAuditAdapter(
 
         // Kept aligned with PersistentNetworkAudit.sanitizeErrorNote forbidden tokens.
         private val FORBIDDEN_ERROR_SUBSTRINGS = listOf("bearer", "basic", "oauth")
+        private val FORBIDDEN_CUSTOM_ERROR_SUBSTRINGS = listOf(
+            "secret",
+            "token",
+            "password",
+            "passwd",
+            "pwd",
+            "cookie",
+            "api_key",
+            "apikey",
+            "credential",
+            "private_key",
+            "privatekey",
+            "passphrase"
+        )
 
         private val KNOWN_ERROR_CODES = setOf(
             "AUTH_FAILED",
@@ -192,6 +207,11 @@ class RemoteAuditAdapter(
         }
 
         /**
+         * Redacts URL userinfo, sensitive query parameters, and auth header schemes.
+         */
+        fun redactForAudit(raw: String): String = redactSensitiveUrlAndText(raw)
+
+        /**
          * Accepts only short safe protocol/category codes or exception simple names,
          * rejecting free-form text, credentials, paths, or oversized strings.
          */
@@ -204,6 +224,7 @@ class RemoteAuditAdapter(
 
             val upper = trimmed.uppercase(Locale.ROOT)
             if (upper in KNOWN_ERROR_CODES) return upper
+            if (FORBIDDEN_CUSTOM_ERROR_SUBSTRINGS.any { it in lower }) return null
             if (UPPER_CODE_REGEX.matches(trimmed)) return trimmed
             if (EXCEPTION_NAME_REGEX.matches(trimmed)) return trimmed
             return null
