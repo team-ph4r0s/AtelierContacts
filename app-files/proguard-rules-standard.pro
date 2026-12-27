@@ -68,3 +68,5 @@
 -dontwarn org.slf4j.impl.**
 -dontwarn org.ietf.jgss.**
 -dontwarn javax.security.auth.**
+-dontwarn javax.el.**
+-dontwarn javax.naming.**

@@ -114,7 +114,7 @@
 ./gradlew lintDebug
 ```
 
-Проверенные размеры подписанных релизных APK v2.0.0 и их контрольные суммы публикуются в файле `SHA256SUMS.txt` каждого релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Проверенные размеры подписанных релизных R8 APK v2.0.0: **`offline` (7 APK) — `16.56 MB`**, **`standard` (7 APK) — `18.35 MB`** (контрольные суммы публикуются в `SHA256SUMS.txt` каждого релиза). Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
 
@@ -220,7 +220,7 @@ Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`
 ./gradlew lintDebug
 ```
 
-Verified v2.0.0 signed APK sizes and checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Verified v2.0.0 signed R8 APK totals: **`offline` (7 APKs) — `16.56 MB`**, **`standard` (7 APKs) — `18.35 MB`** (full checksums are published in each release's `SHA256SUMS.txt`). Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Documentation
 
