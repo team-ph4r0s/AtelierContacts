@@ -130,7 +130,7 @@ object SuiteCatalog {
         pinnedCertSha256 = ARCA_OFFICIAL_CERT_SHA256,
         pinnedCertSha256Formatted = ARCA_OFFICIAL_CERT_SHA256_FORMATTED,
         summaryEn = "Isolated offline viewer for attachments and documents with zero permissions.",
-        summaryRu = "Изолированный офлайн-просмотрщик вложений и документов без разрешений.",
+        summaryRu = "Изолированный офлайн-просмотрщик вложений и документов.",
         highlightsEn = listOf(
             "Safe Rust parsers and an ephemeral zero-import Wasm sandbox",
             "Runs in an isolatedProcess with zero permissions and no network access",
