@@ -42,6 +42,43 @@
 | :---: | :--- |
 | <img src="docs/assets/icons/suite.png" width="96" height="96" alt="PharosSuite"> | Опциональный единый хаб и центр обновлений для всех приложений пакета из официальных релизов GitHub. Определяет установленные редакции (`standard` / `offline`), показывает историю изменений и загружает APK только по HTTPS с allowlist-хостов GitHub.<br><br>**Даже `offline`-версии приложений (без разрешения `INTERNET`) можно обновлять через `PharosSuite`**: перед передачей в системный установщик Android проверяются контрольная сумма SHA-256 из `SHA256SUMS.txt`, закреплённый отпечаток сертификата подписи (один подписант), отсутствие даунгрейда и отсутствие `INTERNET` в манифесте `offline`-APK. Само `offline`-приложение никогда не получает сетевых разрешений.<br><br>В каталог также включён отдельный офлайн-просмотрщик **[Arca](https://github.com/team-ph4r0s/arca)** (`org.arca.viewer`, 0 разрешений, только офлайн, проверка `.apk.sha256` и отдельный закреплённый сертификат подписи SHA-256; прямая ссылка `pharos-suite://app/arca`).<br><br>Прямая загрузка APK из GitHub Releases каждого отдельного приложения остаётся полностью доступной — установка `PharosSuite` необязательна.<br><br><a href="https://github.com/team-ph4r0s/PharosSuite/releases/latest/download/app-suite-standard-release.apk"><img src="https://img.shields.io/badge/PharosSuite_APK-0F4C81?style=flat-square" alt="PharosSuite APK"></a> <a href="https://github.com/team-ph4r0s/PharosSuite/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> |
 
+### Живые демо-сценарии (GIF)
+
+Записи экранов с основными рабочими сценариями Pharos Suite v2.1.0.
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="250"><img src="docs/screenshots/demo-suite-hub.gif" width="220" alt="PharosSuite: хаб, офлайн-обновления и карточка Arca"><br><sub><strong>PharosSuite</strong><br>Хаб, офлайн-обновления и карточка Arca в каталоге</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-contacts-notes.gif" width="220" alt="PharosContacts: перенос, настройки и передача в PharosNotes"><br><sub><strong>PharosContacts и PharosNotes</strong><br>Перенос и настройки контактов, передача в заметку</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-notes-voice.gif" width="220" alt="PharosNotes: настройки, светлая и тёмная темы, голосовые заметки и Arca"><br><sub><strong>PharosNotes</strong><br>Настройки, тёмная и светлая темы, голосовые заметки и Arca</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="250"><img src="docs/screenshots/demo-files-cipher.gif" width="220" alt="PharosFiles: выбор шифра для зашифрованного контейнера .phvault"><br><sub><strong>PharosFiles</strong><br>Выбор шифра <code>.phvault</code>: <code>AES-256-GCM</code>, «Кузнечик», «Каскад»</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-messages-arca.gif" width="220" alt="PharosMessages: изоляция MMS через Arca и резервный режим isolatedProcess"><br><sub><strong>PharosMessages</strong><br>Изоляция MMS через Arca и резервный <code>isolatedProcess</code></sub></td>
+  </tr>
+</table>
+
+</div>
+
+#### Ключевые экраны v2.1.0
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="265"><img src="docs/screenshots/suite-catalog.png" width="240" alt="PharosSuite: каталог приложений и Arca"><br><sub><strong>PharosSuite</strong><br>Каталог пакета и карточка Arca</sub></td>
+    <td align="center" width="265"><img src="docs/screenshots/files-cipher-selector.png" width="240" alt="PharosFiles: выбор шифра для контейнера .phvault"><br><sub><strong>PharosFiles</strong><br>Выбор шифра для <code>.phvault</code></sub></td>
+    <td align="center" width="265"><img src="docs/screenshots/messages-arca-settings.png" width="240" alt="PharosMessages: настройки безопасного открытия MMS через Arca"><br><sub><strong>PharosMessages</strong><br>Настройки Arca и <code>isolatedProcess</code></sub></td>
+  </tr>
+</table>
+
+</div>
+
 ### Приложения пакета
 
 #### <img src="docs/assets/icons/contacts.png" width="26" height="26" alt="PharosContacts"> PharosContacts (`:app-contacts` · `#1D5BD6`)
@@ -156,6 +193,43 @@ The suite is built by **3 developers** — [`@Johnny-Wickky`](https://github.com
 | Icon | Capabilities & Downloads |
 | :---: | :--- |
 | <img src="docs/assets/icons/suite.png" width="96" height="96" alt="PharosSuite"> | Optional unified GitHub hub and verified updater for every app in the suite. Detects installed editions (`standard` / `offline`), displays recent release changelogs, and downloads APKs over HTTPS strictly from allowlisted GitHub hosts.<br><br>**Even `offline` editions (without `INTERNET`) can still be updated through `PharosSuite`**: before handing an APK to the Android installer, `PharosSuite` verifies the SHA-256 checksum from `SHA256SUMS.txt`, the pinned single-signer release certificate, non-downgrade `versionCode`, and that `offline` APKs do not declare `INTERNET`. Installed `offline` apps never gain network permissions.<br><br>The catalog also includes the standalone offline viewer **[Arca](https://github.com/team-ph4r0s/arca)** (`org.arca.viewer`, 0 permissions, offline-only, `.apk.sha256` verification, separate pinned signing certificate SHA-256, and 1-tap deep link `pharos-suite://app/arca`).<br><br>Standalone downloads directly from each app's GitHub Releases always remain available and fully supported — `PharosSuite` is optional.<br><br><a href="https://github.com/team-ph4r0s/PharosSuite/releases/latest/download/app-suite-standard-release.apk"><img src="https://img.shields.io/badge/PharosSuite_APK-0F4C81?style=flat-square" alt="PharosSuite APK"></a> <a href="https://github.com/team-ph4r0s/PharosSuite/releases"><img src="https://img.shields.io/badge/All_Releases-475569?style=flat-square" alt="All Releases"></a> <a href="docs/EDITIONS.md"><img src="https://img.shields.io/badge/Standard_vs_Offline-64748B?style=flat-square" alt="Standard vs Offline"></a> |
+
+### Live workflow demos (GIF)
+
+Screen recordings of core Pharos Suite v2.1.0 workflows.
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="250"><img src="docs/screenshots/demo-suite-hub.gif" width="220" alt="PharosSuite hub, offline updates, and Arca catalog card"><br><sub><strong>PharosSuite</strong><br>Hub, offline updates, and Arca catalog card</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-contacts-notes.gif" width="220" alt="PharosContacts transfer, settings, and handoff to PharosNotes"><br><sub><strong>PharosContacts &amp; PharosNotes</strong><br>Transfer/settings and notes handoff</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-notes-voice.gif" width="220" alt="PharosNotes settings, dark and light themes, voice memo, and Arca"><br><sub><strong>PharosNotes</strong><br>Settings, dark/light themes, voice memo, and Arca</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="250"><img src="docs/screenshots/demo-files-cipher.gif" width="220" alt="PharosFiles encrypted .phvault cipher selection"><br><sub><strong>PharosFiles</strong><br>Encrypted <code>.phvault</code> cipher selection: <code>AES-256-GCM</code>, Kuznyechik, Cascade</sub></td>
+    <td align="center" width="250"><img src="docs/screenshots/demo-messages-arca.gif" width="220" alt="PharosMessages Arca-only MMS isolation and isolatedProcess fallback"><br><sub><strong>PharosMessages</strong><br>Arca-only MMS isolation and <code>isolatedProcess</code> fallback</sub></td>
+  </tr>
+</table>
+
+</div>
+
+#### Key v2.1.0 screens
+
+<div align="center">
+
+<table>
+  <tr>
+    <td align="center" width="265"><img src="docs/screenshots/suite-catalog.png" width="240" alt="PharosSuite app catalog and Arca"><br><sub><strong>PharosSuite</strong><br>Suite catalog and Arca card</sub></td>
+    <td align="center" width="265"><img src="docs/screenshots/files-cipher-selector.png" width="240" alt="PharosFiles .phvault cipher selector"><br><sub><strong>PharosFiles</strong><br><code>.phvault</code> cipher selector</sub></td>
+    <td align="center" width="265"><img src="docs/screenshots/messages-arca-settings.png" width="240" alt="PharosMessages Arca-only MMS settings"><br><sub><strong>PharosMessages</strong><br>Arca and <code>isolatedProcess</code> settings</sub></td>
+  </tr>
+</table>
+
+</div>
 
 ### Applications
 
