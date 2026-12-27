@@ -3,9 +3,9 @@
 All notable changes to the **Pharos Suite** ([`team-ph4r0s/PharosSuite`](https://github.com/team-ph4r0s/PharosSuite)) are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - Unreleased
+## [2.1.0] - 2026-12-27
 
-In-progress minor release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **13 Gradle modules** (5 shared `:core:*` libraries + 8 Android applications, **15 APKs**: 8 `standard` + 7 `offline`; final signed R8 APK sizes pending release verification). See [docs/EDITIONS.md](docs/EDITIONS.md) for the updated edition and verification model.
+Minor release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **13 Gradle modules** (5 shared `:core:*` libraries + 8 Android applications, **15 signed R8 APKs**: `offline` 7 APKs `16.81 MB`, `standard` 7 core APKs `18.61 MB`, `PharosSuite` hub `2.52 MB`; total `37.94 MB`). See [docs/EDITIONS.md](docs/EDITIONS.md) for the updated edition and verification model.
 
 ### Added
 
@@ -33,6 +33,7 @@ In-progress minor release expanding the [Pharos Suite](https://github.com/team-p
 
 ### Changed
 
+- **Compact launcher labels (`P*`)**: set `android:label="@string/launcher_name"` on `.MainActivity` across all 8 apps (`PSuite`, `PContacts`, `PDialer`, `PMessages`, `PCalendar`, `PNotes`, `PClock`, `PFiles`) so launcher icons do not truncate, while keeping full `Pharos*` names inside each app.
 - **Version bump across all 8 apps**: updated `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`, and `PharosSuite` to `versionCode 3` and `versionName 2.1.0`.
 - **PharosSuite UI polish (`:app-suite`)**: expanded app card summaries in `CatalogScreen` from `2` to `3` lines (`4` at large font scale) to prevent ellipsis truncation, and shortened Russian comparison-table row labels in `SuiteHelpGuideScreen` (`E2EE-синк`, `Копии`) to avoid mid-word wrapping.
 - **Monorepo module layout & documentation**: updated `README.md`, `docs/EDITIONS.md`, `docs/ARCHITECTURE.md`, `PRIVACY_POLICY.md`, `SECURITY_AUDIT.md`, and added bilingual `RELEASE_NOTES_v2.1.0.md` for 13 Gradle modules / 8 apps / 15 APKs and the `PharosSuite` hub/updater workflow.

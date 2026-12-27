@@ -123,7 +123,7 @@
 ./gradlew lintDebug
 ```
 
-Проверенные размеры подписанных релизных R8 APK v2.0.0 для 7 основных приложений: **`offline` (7 APK) — `16.56 MB`**, **`standard` (7 APK) — `18.35 MB`**. Итоговые размеры всех 15 APK v2.1.0 (включая `app-suite-standard-release.apk`) и их контрольные суммы публикуются в `SHA256SUMS.txt` релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Проверенные размеры подписанных релизных R8 APK v2.1.0 (15 APK): **`offline` (7 APK) — `16.81 MB`**, **`standard` (7 основных APK) — `18.61 MB`**, **`PharosSuite` (1 APK) — `2.52 MB`** (итого 15 APK — **`37.94 MB`**). Контрольные суммы публикуются в `SHA256SUMS.txt` каждого релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
 
@@ -238,7 +238,7 @@ Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`
 ./gradlew lintDebug
 ```
 
-Verified v2.0.0 signed R8 APK totals for the 7 core apps: **`offline` (7 APKs) — `16.56 MB`**, **`standard` (7 APKs) — `18.35 MB`**. Final v2.1.0 totals across all 15 APKs (including `app-suite-standard-release.apk`) and full checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Verified v2.1.0 signed R8 APK totals (15 APKs): **`offline` (7 APKs) — `16.81 MB`**, **`standard` (7 core APKs) — `18.61 MB`**, **`PharosSuite` (1 APK) — `2.52 MB`** (grand total 15 APKs — **`37.94 MB`**). Full checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Documentation
 

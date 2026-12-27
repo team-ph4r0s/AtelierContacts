@@ -1,6 +1,6 @@
 # Pharos Suite v2.1.0
 
-Release date: TBD | `versionCode 3` · `versionName 2.1.0` | `minSdk 26` · `targetSdk 36` · `compileSdk 36` | License: GPL-3.0-or-later (§7(b))
+Release date: 2026-12-27 | `versionCode 3` · `versionName 2.1.0` | `minSdk 26` · `targetSdk 36` · `compileSdk 36` | License: GPL-3.0-or-later (§7(b))
 
 [Русская версия](#русская-версия) · [English version](#english-version)
 
@@ -44,6 +44,7 @@ Release date: TBD | `versionCode 3` · `versionName 2.1.0` | `minSdk 26` · `tar
   - **Режим «только Arca» включён по умолчанию** в **`PharosMessages`** (все MMS-вложения через `cacheDir/mms_handoff/` с автоочисткой через 5 минут и лимитом 32 МиБ, без декодирования в основном процессе; добавлено уведомление об исключительности роли `ROLE_SMS`), **`PharosFiles`** и **`PharosNotes`** (для неголосовых файловых вложений; голосовые заметки остаются встроенными). Когда режим включён, **Arca необходимо установить** (через `PharosSuite` или GitHub Releases); при обнаружении неофициальной подписи выводится предупреждение.
   - **Опциональный резервный режим в `PharosMessages`:** при отключении «только Arca» вложения направляются в `GuestAttachmentSandboxService` (`android:isolatedProcess="true"`, `exported="false"`, без сети и постоянной записи) для базовой проверки сигнатур, скриптов/макросов, MIME/расширений и bidi-подмены, перекодирования безопасных изображений в PNG без EXIF (`<= 768 px / 512 КиБ`) и блокировки опасных или неподдерживаемых Office/PDF/ZIP. Ни резервный режим, ни сама песочница не заявляют неуязвимость к ошибкам ядра ОС.
 - **Улучшения интерфейса `PharosSuite`:** в `CatalogScreen` описание карточки увеличено с `2` до `3` строк (`4` при крупном шрифте), чтобы исключить обрезку `...`; в таблице сравнения редакций `SuiteHelpGuideScreen` сокращены подписи строк (`E2EE-синк`, `Копии`) для исключения переносов внутри слов.
+- **Компактные имена в лаунчере (`P*`):** на экране приложений отображаются короткие подписи `PSuite`, `PContacts`, `PDialer`, `PMessages`, `PCalendar`, `PNotes`, `PClock`, `PFiles` (`android:label="@string/launcher_name"` на `.MainActivity`), чтобы названия не обрезались; внутри самих приложений сохраняются полные имена `Pharos*`.
 - **Обновление версий:** все 8 приложений переведены на `versionCode 3` и `versionName 2.1.0`.
 
 ### Усиление безопасности (Wave 4–10)
@@ -57,18 +58,18 @@ Release date: TBD | `versionCode 3` · `versionName 2.1.0` | `minSdk 26` · `tar
 
 ### Размеры APK и проверка подлинности
 
-> Размеры APK: **TBD** — таблица будет заполнена точными проверенными значениями (в МБ) после финальной подписанной R8-сборки на шаге верификации релиза.
+Проверенные размеры подписанных релизных R8 APK (`versionCode 3`, `versionName 2.1.0`): **`offline` (7 APK) — `16.81 MB`**, **`standard` (7 основных APK) — `18.61 MB`**, **`PharosSuite` (1 APK) — `2.52 MB`** (`standard` все 8 APK — `21.13 MB`; итого 15 APK — **`37.94 MB`**).
 
 | Приложение | `standard` APK | `offline` APK |
 | --- | :---: | :---: |
-| **PharosSuite** (`app-suite-standard-release.apk`) | `TBD` | — |
-| **PharosContacts** (`app-contacts-*-release.apk`) | `TBD` | `TBD` |
-| **PharosDialer** (`app-dialer-*-release.apk`) | `TBD` | `TBD` |
-| **PharosMessages** (`app-messages-*-release.apk`) | `TBD` | `TBD` |
-| **PharosCalendar** (`app-calendar-*-release.apk`) | `TBD` | `TBD` |
-| **PharosNotes** (`app-notes-*-release.apk`) | `TBD` | `TBD` |
-| **PharosClock** (`app-clock-*-release.apk`) | `TBD` | `TBD` |
-| **PharosFiles** (`app-files-*-release.apk`) | `TBD` | `TBD` |
+| **PharosSuite** (`app-suite-standard-release.apk`) | `2.52 MB` | — |
+| **PharosContacts** (`app-contacts-*-release.apk`) | `2.59 MB` | `2.58 MB` |
+| **PharosDialer** (`app-dialer-*-release.apk`) | `2.48 MB` | `2.47 MB` |
+| **PharosMessages** (`app-messages-*-release.apk`) | `2.19 MB` | `2.17 MB` |
+| **PharosCalendar** (`app-calendar-*-release.apk`) | `2.58 MB` | `2.58 MB` |
+| **PharosNotes** (`app-notes-*-release.apk`) | `2.59 MB` | `2.59 MB` |
+| **PharosClock** (`app-clock-*-release.apk`) | `2.30 MB` | `2.30 MB` |
+| **PharosFiles** (`app-files-*-release.apk`) | `3.86 MB` | `2.12 MB` |
 
 1. Проверить контрольные суммы:
 
@@ -146,6 +147,7 @@ C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4
   - **Arca-only safe opening is ON by default** across **`PharosMessages`** (all MMS attachments staged in `cacheDir/mms_handoff/` with 5-minute auto-wipe and 32 MiB cap, zero untrusted decoding in the main process, plus `ROLE_SMS` exclusivity notice), **`PharosFiles`**, and **`PharosNotes`** (non-voice file attachments; voice memos remain inline). **Arca must be installed** (via `PharosSuite` or GitHub Releases) when Arca-only mode is enabled, and an explicit warning appears if an unofficial signature is detected.
   - **Optional fallback in `PharosMessages`:** disabling Arca-only mode routes attachments to `GuestAttachmentSandboxService` (`android:isolatedProcess="true"`, `exported="false"`, zero network, zero persistent writes) for basic magic-byte/script/macro/MIME/bidi inspection, safe EXIF-stripped PNG re-encode (`<= 768 px / 512 KiB`), and blocking of dangerous or unsupported Office/PDF/ZIP files. Neither the fallback nor the sandbox claims immunity to OS kernel bugs.
 - **PharosSuite UI polish:** expanded app card summaries in `CatalogScreen` from `2` to `3` lines (`4` at large font scale) to eliminate ellipsis truncation, and shortened Russian edition-comparison row labels in `SuiteHelpGuideScreen` (`E2EE-синк`, `Копии`) to prevent mid-word wrapping.
+- **Compact launcher labels (`P*`):** launcher icons use short labels `PSuite`, `PContacts`, `PDialer`, `PMessages`, `PCalendar`, `PNotes`, `PClock`, and `PFiles` (`android:label="@string/launcher_name"` on `.MainActivity`) so names fit cleanly without truncation, while full `Pharos*` names remain inside every app.
 - **Version bump:** updated all 8 applications to `versionCode 3` and `versionName 2.1.0`.
 
 ### Security hardening (Wave 4–10)
@@ -159,18 +161,18 @@ C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4
 
 ### APK sizes & verification
 
-> APK sizes: **TBD** — exact verified sizes (MB) will be filled in after the final signed R8 release build verification step.
+Verified signed R8 release APK sizes (`versionCode 3`, `versionName 2.1.0`): **`offline` (7 APKs) — `16.81 MB`**, **`standard` (7 core APKs) — `18.61 MB`**, **`PharosSuite` (1 APK) — `2.52 MB`** (all 8 `standard` APKs — `21.13 MB`; grand total 15 APKs — **`37.94 MB`**).
 
 | App | `standard` APK | `offline` APK |
 | --- | :---: | :---: |
-| **PharosSuite** (`app-suite-standard-release.apk`) | `TBD` | — |
-| **PharosContacts** (`app-contacts-*-release.apk`) | `TBD` | `TBD` |
-| **PharosDialer** (`app-dialer-*-release.apk`) | `TBD` | `TBD` |
-| **PharosMessages** (`app-messages-*-release.apk`) | `TBD` | `TBD` |
-| **PharosCalendar** (`app-calendar-*-release.apk`) | `TBD` | `TBD` |
-| **PharosNotes** (`app-notes-*-release.apk`) | `TBD` | `TBD` |
-| **PharosClock** (`app-clock-*-release.apk`) | `TBD` | `TBD` |
-| **PharosFiles** (`app-files-*-release.apk`) | `TBD` | `TBD` |
+| **PharosSuite** (`app-suite-standard-release.apk`) | `2.52 MB` | — |
+| **PharosContacts** (`app-contacts-*-release.apk`) | `2.59 MB` | `2.58 MB` |
+| **PharosDialer** (`app-dialer-*-release.apk`) | `2.48 MB` | `2.47 MB` |
+| **PharosMessages** (`app-messages-*-release.apk`) | `2.19 MB` | `2.17 MB` |
+| **PharosCalendar** (`app-calendar-*-release.apk`) | `2.58 MB` | `2.58 MB` |
+| **PharosNotes** (`app-notes-*-release.apk`) | `2.59 MB` | `2.59 MB` |
+| **PharosClock** (`app-clock-*-release.apk`) | `2.30 MB` | `2.30 MB` |
+| **PharosFiles** (`app-files-*-release.apk`) | `3.86 MB` | `2.12 MB` |
 
 1. Verify checksums:
 
