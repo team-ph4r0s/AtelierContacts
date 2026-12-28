@@ -20,7 +20,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -59,6 +62,7 @@ import team.pharos.messages.R
 
 private val TrailingIconSize = 20.dp
 private val ExternalIconSize = 18.dp
+private val StatusIconSize = 16.dp
 private val SegmentedTrackPadding = 3.dp
 private val SegmentedItemSpacing = 2.dp
 private val SegmentedItemVerticalPadding = 6.dp
@@ -198,6 +202,7 @@ fun MessagesSettingsScreen(
 
         // (2b) Safe attachment opening (Arca & guest sandbox)
         SafeAttachmentsSection(
+            isRu = isRu,
             arcaStatus = arcaStatus,
             openAttachmentsOnlyInArca = openAttachmentsOnlyInArca,
             onInstallArca = {
@@ -426,7 +431,8 @@ private fun PrivacyAndMessagingSection(
                 settingsText(isRu, "Назначить", "Set")
             },
             trailing = if (isDefaultSmsApp) null else ({ RowChevronIcon() }),
-            onClick = if (isDefaultSmsApp) null else onRequestDefaultSms
+            onClick = if (isDefaultSmsApp) null else onRequestDefaultSms,
+            subtitleMaxLines = 6
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -451,7 +457,8 @@ private fun PrivacyAndMessagingSection(
                 settingsText(isRu, "Выдать", "Grant")
             },
             trailing = if (hasAllCorePermissions) null else ({ RowChevronIcon() }),
-            onClick = if (hasAllCorePermissions) null else onRequestPermissions
+            onClick = if (hasAllCorePermissions) null else onRequestPermissions,
+            subtitleMaxLines = 6
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -463,7 +470,8 @@ private fun PrivacyAndMessagingSection(
                 "Blocks screenshots and recents previews"
             ),
             checked = flagSecureEnabled,
-            onCheckedChange = onFlagSecureChange
+            onCheckedChange = onFlagSecureChange,
+            subtitleMaxLines = 6
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -471,11 +479,12 @@ private fun PrivacyAndMessagingSection(
             title = settingsText(isRu, "Скрытие на экране блокировки", "Lock-screen redaction"),
             subtitle = settingsText(
                 isRu,
-                "Отправители, текст и коды скрыты (VISIBILITY_PRIVATE)",
-                "Senders, message text, and OTP codes are hidden (VISIBILITY_PRIVATE)"
+                "На заблокированном экране не видно отправителя и текста",
+                "Sender and text hidden on lock screen"
             ),
             meta = settingsText(isRu, "Всегда", "Always on"),
-            singleLineTitle = false
+            singleLineTitle = false,
+            subtitleMaxLines = 6
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -483,23 +492,26 @@ private fun PrivacyAndMessagingSection(
             title = settingsText(isRu, "Правила спама и карантин", "Local spam rules & quarantine"),
             subtitle = settingsText(
                 isRu,
-                "EXACT, PREFIX и KEYWORD локально на устройстве",
-                "EXACT, PREFIX, and KEYWORD rules on device"
+                "По номеру, началу номера или слову в тексте",
+                "By number, number prefix or word"
             ),
             meta = if (safeQuarantinedCount > 0) safeQuarantinedCount.toString() else null,
             trailing = { RowChevronIcon() },
-            onClick = onOpenBlocked
+            onClick = onOpenBlocked,
+            subtitleMaxLines = 6
         )
     }
 }
 
 @Composable
 private fun SafeAttachmentsSection(
+    isRu: Boolean,
     arcaStatus: ArcaInstallStatus,
     openAttachmentsOnlyInArca: Boolean,
     onInstallArca: () -> Unit,
     onToggleOpenOnlyInArca: (Boolean) -> Unit
 ) {
+    val isUntrustedArca = arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature
     val (statusSubtitle, statusMeta, metaColor) = when (arcaStatus) {
         is ArcaInstallStatus.InstalledOfficial -> Triple(
             if (arcaStatus.versionName.isNotBlank()) {
@@ -518,7 +530,7 @@ private fun SafeAttachmentsSection(
                 stringResource(R.string.settings_arca_status_untrusted_no_version)
             },
             stringResource(R.string.settings_arca_meta_blocked),
-            PharosTheme.colors.danger
+            PharosTheme.colors.warning
         )
 
         ArcaInstallStatus.NotInstalled -> Triple(
@@ -535,29 +547,66 @@ private fun SafeAttachmentsSection(
             title = stringResource(R.string.settings_arca_status_title),
             subtitle = statusSubtitle,
             trailing = {
-                Text(
-                    text = statusMeta,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = metaColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                ) {
+                    if (isUntrustedArca) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = metaColor,
+                            modifier = Modifier.size(StatusIconSize)
+                        )
+                    }
+                    Text(
+                        text = statusMeta,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = metaColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             },
-            singleLineTitle = false
+            singleLineTitle = false,
+            subtitleMaxLines = 6
         )
 
         if (arcaStatus !is ArcaInstallStatus.InstalledOfficial) {
-            PharosInsetDivider(startIndent = PharosSpacing.md)
-            PharosListRow(
-                title = stringResource(R.string.arca_install_via_suite),
-                titleColor = if (arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature) {
-                    PharosTheme.colors.danger
-                } else {
-                    PharosTheme.colors.accentInk
-                },
-                trailing = { RowChevronIcon() },
-                onClick = onInstallArca
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = PharosSpacing.md,
+                        end = PharosSpacing.md,
+                        top = PharosSpacing.xxs,
+                        bottom = PharosSpacing.sm
+                    )
+            ) {
+                FilledTonalButton(
+                    onClick = onInstallArca,
+                    shape = RoundedCornerShape(PharosCornerRadius.control),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                ) {
+                    Text(
+                        text = if (isUntrustedArca) {
+                            settingsText(isRu, "Переустановить Arca", "Reinstall Arca")
+                        } else {
+                            stringResource(R.string.arca_install_via_suite)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -565,7 +614,8 @@ private fun SafeAttachmentsSection(
             title = stringResource(R.string.settings_arca_only_title),
             subtitle = stringResource(R.string.settings_arca_only_desc),
             checked = openAttachmentsOnlyInArca,
-            onCheckedChange = onToggleOpenOnlyInArca
+            onCheckedChange = onToggleOpenOnlyInArca,
+            subtitleMaxLines = 6
         )
     }
 }
@@ -706,7 +756,8 @@ private fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null
+    subtitle: String? = null,
+    subtitleMaxLines: Int = 3
 ) {
     PharosListRow(
         title = title,
@@ -717,7 +768,8 @@ private fun SettingsToggleRow(
                 onCheckedChange = onCheckedChange
             )
         },
-        onClick = { onCheckedChange(!checked) }
+        onClick = { onCheckedChange(!checked) },
+        subtitleMaxLines = subtitleMaxLines
     )
 }
 

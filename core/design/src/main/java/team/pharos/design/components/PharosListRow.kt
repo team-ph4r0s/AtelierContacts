@@ -52,7 +52,8 @@ fun PharosListRow(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     titleColor: Color = Color.Unspecified,
-    singleLineTitle: Boolean = false
+    singleLineTitle: Boolean = false,
+    subtitleMaxLines: Int = 3
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val resolvedTitleColor = if (titleColor != Color.Unspecified) {
@@ -100,7 +101,7 @@ fun PharosListRow(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 5 else 3,
+                    maxLines = if (isLargeFontScale) maxOf(subtitleMaxLines, 5) else subtitleMaxLines.coerceAtLeast(1),
                     overflow = TextOverflow.Ellipsis
                 )
             }

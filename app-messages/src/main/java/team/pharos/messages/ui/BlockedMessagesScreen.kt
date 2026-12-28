@@ -39,11 +39,11 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
@@ -127,7 +127,7 @@ private data class RuleDialogState(
 )
 
 /**
- * Manages local SMS filter rules (`BLOCK` / `ALLOW` by exact, prefix, or keyword match)
+ * Manages local SMS filter rules (block or allow by number, number prefix, or word)
  * and quarantined incoming messages with restore and delete actions.
  */
 @Composable
@@ -197,7 +197,7 @@ fun BlockedMessagesScreen(
 
     val showClearAction = selectedTab == BlockedTab.QUARANTINE &&
         uiState.quarantinedMessages.isNotEmpty()
-    val showFab = selectedTab == BlockedTab.RULES
+    val showFab = selectedTab == BlockedTab.RULES && uiState.spamRules.isNotEmpty()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -327,8 +327,8 @@ fun BlockedMessagesScreen(
                                     ),
                                     description = blockedText(
                                         isRu,
-                                        en = "Add sender, prefix, or keyword rules to block unwanted messages or keep trusted senders allowed.",
-                                        ru = "Добавьте правила по отправителю, префиксу или ключевому слову, чтобы блокировать нежелательные SMS или разрешать доверенных."
+                                        en = "Filter messages by number, number prefix, or word to block unwanted SMS or always allow trusted senders.",
+                                        ru = "Фильтруйте сообщения по номеру, началу номера или слову в тексте, чтобы блокировать нежелательные SMS или разрешать доверенных."
                                     ),
                                     actionLabel = blockedText(
                                         isRu,
@@ -696,10 +696,18 @@ private fun DefaultSmsFilterBanner(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onRequestDefaultSms,
                 shape = ControlShape,
-                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                ),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = blockedText(
@@ -728,9 +736,9 @@ private fun SpamRuleCard(
     val isAllow = rule.action.equals(SpamRuleEntity.ACTION_ALLOW, ignoreCase = true)
     val actionTint = if (isAllow) PharosTheme.colors.success else PharosTheme.colors.danger
     val actionLabel = if (isAllow) {
-        blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
+        blockedText(isRu, en = "Allow", ru = "Разрешить")
     } else {
-        blockedText(isRu, en = "BLOCK", ru = "БЛОК")
+        blockedText(isRu, en = "Block", ru = "Блокировать")
     }
     val matchLabel = remember(rule.matchType, isRu) { formatMatchTypeLabel(rule.matchType, isRu) }
     val border = if (!PharosTheme.colors.isDark) {
@@ -1023,8 +1031,8 @@ private fun SpamRuleEditorDialog(
 
     val actionOptions = remember(isRu) {
         listOf(
-            SpamRuleEntity.ACTION_BLOCK to blockedText(isRu, en = "BLOCK", ru = "БЛОК"),
-            SpamRuleEntity.ACTION_ALLOW to blockedText(isRu, en = "ALLOW", ru = "РАЗРЕШИТЬ")
+            SpamRuleEntity.ACTION_BLOCK to blockedText(isRu, en = "Block", ru = "Блокировать"),
+            SpamRuleEntity.ACTION_ALLOW to blockedText(isRu, en = "Allow", ru = "Разрешить")
         )
     }
     val matchTypeOptions = remember(isRu) {
@@ -1071,7 +1079,7 @@ private fun SpamRuleEditorDialog(
                 )
 
                 Text(
-                    text = blockedText(isRu, en = "Match type", ru = "Тип совпадения"),
+                    text = blockedText(isRu, en = "Match by", ru = "Тип правила"),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1095,9 +1103,9 @@ private fun SpamRuleEditorDialog(
                     label = {
                         Text(
                             when (matchType) {
-                                SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "Keyword or phrase", ru = "Ключевое слово или фраза")
-                                SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "Sender or number prefix", ru = "Префикс отправителя")
-                                else -> blockedText(isRu, en = "Sender or number", ru = "Отправитель или номер")
+                                SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "Word or phrase in text", ru = "Слово или фраза в тексте")
+                                SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "Start of number or sender", ru = "Начало номера или отправителя")
+                                else -> blockedText(isRu, en = "Number or sender", ru = "Номер или отправитель")
                             }
                         )
                     },
@@ -1107,8 +1115,8 @@ private fun SpamRuleEditorDialog(
                             Text(
                                 blockedText(
                                     isRu,
-                                    en = "Enter a non-empty pattern",
-                                    ru = "Введите непустой шаблон"
+                                    en = "Enter a number, prefix, or word",
+                                    ru = "Введите номер, начало номера или слово"
                                 )
                             )
                         }
@@ -1220,9 +1228,9 @@ private fun OptionChipRow(
 
 private fun formatMatchTypeLabel(matchType: String, isRu: Boolean): String =
     when (matchType.uppercase(Locale.ROOT)) {
-        SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "PREFIX", ru = "ПРЕФИКС")
-        SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "KEYWORD", ru = "СЛОВО")
-        else -> blockedText(isRu, en = "EXACT", ru = "ТОЧНО")
+        SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "Number prefix", ru = "Начало номера")
+        SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "Word", ru = "Слово")
+        else -> blockedText(isRu, en = "Number", ru = "Номер")
     }
 
 private fun formatQuarantineTimestamp(

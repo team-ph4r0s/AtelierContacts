@@ -42,8 +42,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -117,10 +120,12 @@ import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.messages.R
 import team.pharos.messages.core.SmsCategory
 import team.pharos.messages.core.SmsThreadSummary
+import team.pharos.messages.data.SmsRepository
 
 private val ThreadAvatarSize = 44.dp
 private val RowSlotSpacing = 14.dp
@@ -182,6 +187,7 @@ fun ConversationsScreen(
     onCopyOtp: (String) -> Unit,
     onHelpClick: () -> Unit,
     onInstallArca: () -> Unit = {},
+    onOpenBlocked: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
@@ -201,6 +207,9 @@ fun ConversationsScreen(
     var lastBulkActionAt by remember { mutableLongStateOf(0L) }
 
     val isSelectionMode = uiState.selectedThreadIds.isNotEmpty()
+    val showsEmptyStateAction = uiState.hasReadSmsPermission &&
+        !(uiState.isLoading && uiState.filteredThreads.isEmpty()) &&
+        uiState.filteredThreads.isEmpty()
     val selectedThreads = remember(uiState.threads, uiState.selectedThreadIds) {
         if (uiState.selectedThreadIds.isEmpty()) {
             emptyList()
@@ -389,6 +398,7 @@ fun ConversationsScreen(
                 ) {
                     ArcaInboxBanner(
                         untrustedSignature = uiState.arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature,
+                        isRu = isRu,
                         onInstallArca = {
                             runNavGuarded {
                                 haptics.confirm()
@@ -433,6 +443,28 @@ fun ConversationsScreen(
                         onCategorySelect(category)
                     }
                 )
+
+                AnimatedVisibility(
+                    visible = uiState.quarantinedMessages.isNotEmpty() && !isSelectionMode,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    QuarantineShortcutBanner(
+                        quarantinedCount = uiState.quarantinedMessages.size,
+                        isRu = isRu,
+                        onClick = {
+                            runNavGuarded {
+                                haptics.tick()
+                                onOpenBlocked()
+                            }
+                        },
+                        modifier = Modifier.padding(
+                            start = PharosSpacing.screenHorizontal,
+                            end = PharosSpacing.screenHorizontal,
+                            bottom = PharosSpacing.xs
+                        )
+                    )
+                }
 
                 when {
                     uiState.isLoading && uiState.filteredThreads.isEmpty() -> {
@@ -526,7 +558,7 @@ fun ConversationsScreen(
             }
         }
 
-        if (uiState.hasReadSmsPermission && !isSelectionMode) {
+        if (uiState.hasReadSmsPermission && !isSelectionMode && !showsEmptyStateAction) {
             FloatingActionButton(
                 onClick = {
                     runNavGuarded {
@@ -752,12 +784,12 @@ private fun DefaultSmsBanner(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                FilledTonalButton(
+                Button(
                     onClick = onSetDefault,
                     shape = ActionShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = PharosTheme.colors.accentSoft,
-                        contentColor = PharosTheme.colors.accentInk
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
@@ -777,6 +809,7 @@ private fun DefaultSmsBanner(
 @Composable
 private fun ArcaInboxBanner(
     untrustedSignature: Boolean,
+    isRu: Boolean,
     onInstallArca: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -791,6 +824,11 @@ private fun ArcaInboxBanner(
         PharosTheme.colors.danger.copy(alpha = 0.35f)
     } else {
         PharosTheme.colors.hairline
+    }
+    val actionLabel = if (untrustedSignature) {
+        if (isRu) "Переустановить Arca" else "Reinstall Arca"
+    } else {
+        stringResource(R.string.arca_install_short)
     }
 
     Surface(
@@ -873,16 +911,111 @@ private fun ArcaInboxBanner(
                     .padding(end = PharosSpacing.xs),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(
+                FilledTonalButton(
                     onClick = onInstallArca,
+                    shape = ActionShape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
                     Text(
-                        text = stringResource(R.string.arca_install_short),
+                        text = actionLabel,
                         style = MaterialTheme.typography.labelLarge,
-                        color = accent
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuarantineShortcutBanner(
+    quarantinedCount: Int,
+    isRu: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val title = remember(quarantinedCount, isRu) {
+        formatQuarantineCountLabel(quarantinedCount, isRu)
+    }
+    val subtitle = if (isRu) "Отфильтрованные сообщения" else "Filtered messages"
+    val actionLabel = if (isRu) "Открыть" else "Review"
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .semantics(mergeDescendants = true) {},
+        shape = ActionShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(PharosTheme.colors.surfaceSubtle),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Block,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFeatureSettings = TABULAR_NUMBERS
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -962,7 +1095,7 @@ private fun ConversationsEmptyContent(
                     description = if (isRu) {
                         "По запросу «$trimmedQuery» переписок не нашлось. Попробуйте другой номер или слово."
                     } else {
-                        "No conversations match \"$trimmedQuery\". Try a different name, number, or keyword."
+                        "No conversations match \"$trimmedQuery\". Try a different name, number, or word."
                     },
                     actionLabel = if (isRu) "Сбросить поиск" else "Clear search",
                     onAction = onClearSearch
@@ -1057,10 +1190,34 @@ private fun ConversationThreadRow(
         label = "threadRowBackground"
     )
     val isUnread = thread.unreadCount > 0
-    val displayTitle = remember(thread.displayName, thread.address, isRu) {
+    val cleanDisplayName = remember(thread.displayName) {
         thread.displayName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: thread.address.trim().takeIf { it.isNotEmpty() }
-            ?: if (isRu) "Неизвестный" else "Unknown"
+    }
+    val formattedAddress = remember(thread.address) {
+        SmsRepository.formatDisplayAddress(thread.address)
+            .trim()
+            .ifEmpty { thread.address.trim() }
+    }
+    val secondaryAddress = remember(cleanDisplayName, formattedAddress, thread.address) {
+        if (cleanDisplayName == null || formattedAddress.isEmpty()) {
+            null
+        } else {
+            val rawTrimmed = thread.address.trim()
+            val nameKey = SmsRepository.canonicalAddressKey(cleanDisplayName)
+            val addressKey = SmsRepository.canonicalAddressKey(formattedAddress)
+            val duplicatesTitle = cleanDisplayName.equals(formattedAddress, ignoreCase = true) ||
+                cleanDisplayName.equals(rawTrimmed, ignoreCase = true) ||
+                (nameKey.isNotEmpty() && nameKey == addressKey)
+            if (duplicatesTitle) null else formattedAddress
+        }
+    }
+    val displayTitle = remember(cleanDisplayName, formattedAddress, secondaryAddress, isRu) {
+        when {
+            cleanDisplayName != null && secondaryAddress != null -> cleanDisplayName
+            formattedAddress.isNotEmpty() -> formattedAddress
+            cleanDisplayName != null -> cleanDisplayName
+            else -> if (isRu) "Неизвестный номер" else "Unknown sender"
+        }
     }
     val formattedTime = remember(thread.timestampMillis, dateFormatters, zone, today) {
         formatThreadTimestamp(thread.timestampMillis, dateFormatters, zone, today)
@@ -1091,7 +1248,7 @@ private fun ConversationThreadRow(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1100,7 +1257,8 @@ private fun ConversationThreadRow(
                 Text(
                     text = displayTitle,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium
+                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFeatureSettings = TABULAR_NUMBERS
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
@@ -1147,6 +1305,16 @@ private fun ConversationThreadRow(
                 }
             }
 
+            if (secondaryAddress != null) {
+                Text(
+                    text = secondaryAddress,
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1163,7 +1331,7 @@ private fun ConversationThreadRow(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 3,
+                    maxLines = if (secondaryAddress != null) 2 else 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1372,6 +1540,25 @@ private fun categoryLabel(category: SmsCategory, isRu: Boolean): String = when (
     SmsCategory.PERSONAL -> if (isRu) "Личные" else "Personal"
     SmsCategory.OTP -> if (isRu) "Коды" else "OTP"
     SmsCategory.ARCHIVED -> if (isRu) "Архив" else "Archived"
+}
+
+private fun formatQuarantineCountLabel(count: Int, isRu: Boolean): String {
+    if (!isRu) {
+        return if (count == 1) {
+            "1 message in quarantine"
+        } else {
+            "$count messages in quarantine"
+        }
+    }
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "сообщений"
+        mod10 == 1 -> "сообщение"
+        mod10 in 2..4 -> "сообщения"
+        else -> "сообщений"
+    }
+    return "В карантине $count $word"
 }
 
 private fun formatThreadTimestamp(

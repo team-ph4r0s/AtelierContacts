@@ -189,7 +189,7 @@
     <string name="blocked_add_rule_cd">Add filter rule</string>
     <string name="blocked_rule_dialog_add_title">Add filter rule</string>
     <string name="blocked_rule_dialog_edit_title">Edit filter rule</string>
-    <string name="blocked_rule_pattern_label">Number, sender, or keyword</string>
+    <string name="blocked_rule_pattern_label">Number, sender, or word</string>
     <string name="blocked_rule_pattern_hint">For example: +15551234567, +1800, or promo</string>
     <string name="blocked_rule_pattern_error">Enter a pattern to match</string>
     <string name="blocked_rule_note_label">Note (optional)</string>
@@ -198,13 +198,13 @@
     <string name="blocked_rule_action_block">Block</string>
     <string name="blocked_rule_action_allow">Allow</string>
     <string name="blocked_rule_type_label">Match type</string>
-    <string name="blocked_rule_type_exact">Exact</string>
-    <string name="blocked_rule_type_prefix">Prefix</string>
-    <string name="blocked_rule_type_keyword">Keyword</string>
+    <string name="blocked_rule_type_exact">Number</string>
+    <string name="blocked_rule_type_prefix">Number prefix</string>
+    <string name="blocked_rule_type_keyword">Word</string>
     <string name="blocked_rule_delete_title">Delete filter rule?</string>
     <string name="blocked_rule_delete_body">Remove rule \"%1$s\"?</string>
     <string name="blocked_rules_empty_title">No filter rules</string>
-    <string name="blocked_rules_empty_body">Create local block or allow rules by exact sender, prefix, or keyword.</string>
+    <string name="blocked_rules_empty_body">Create local block or allow rules by number, number prefix, or word.</string>
     <string name="blocked_quarantine_empty_title">Quarantine is empty</string>
     <string name="blocked_quarantine_empty_body">Incoming messages caught by your block rules will be held here for review.</string>
     <string name="blocked_quarantine_reason">Matched: %1$s</string>
@@ -235,10 +235,10 @@
     <string name="settings_default_sms_inactive">Tap to set PharosMessages as default</string>
     <string name="settings_permissions_title">SMS &amp; contacts permissions</string>
     <string name="settings_permissions_desc">Required to read, send, and match contacts</string>
-    <string name="settings_flag_secure_title">Screen privacy (FLAG_SECURE)</string>
+    <string name="settings_flag_secure_title">Screen protection</string>
     <string name="settings_flag_secure_desc">Block screenshots and recents thumbnails</string>
     <string name="settings_lock_screen_redaction_title">Hide content on lock screen</string>
-    <string name="settings_lock_screen_redaction_desc">Always show generic text when the screen is locked</string>
+    <string name="settings_lock_screen_redaction_desc">Sender and text hidden on lock screen</string>
     <string name="settings_blocked_spam_title">Blocked &amp; filters</string>
     <string name="settings_blocked_spam_desc">Local filter rules and quarantine</string>
 
@@ -295,7 +295,7 @@
     <string name="help_otp_title">One-time verification codes</string>
     <string name="help_otp_summary">4 to 8 digit codes are detected locally and offered as a quick copy chip, marked as sensitive on the clipboard.</string>
     <string name="help_spam_title">Local spam filtering</string>
-    <string name="help_spam_summary">Exact sender, prefix, and keyword rules run entirely on your device. Blocked messages go to Quarantine so you can review or restore them.</string>
+    <string name="help_spam_summary">Rules by number, number prefix, or word run entirely on your device. Blocked messages go to Quarantine so you can review or restore them.</string>
     <string name="help_links_title">Offline link safety checks</string>
     <string name="help_links_summary">Links are inspected on device for punycode, raw IP addresses, shorteners, plain HTTP, mixed scripts, and @ spoofing before opening.</string>
     <string name="help_dual_sim_title">Dual-SIM messaging</string>
@@ -305,7 +305,7 @@
     <string name="help_backup_title">Encrypted .phvault backups</string>
     <string name="help_backup_summary">Export and restore your messages and filter rules as a passphrase-encrypted local file. Keys never leave your device.</string>
     <string name="help_privacy_title">Lock-screen &amp; screen privacy</string>
-    <string name="help_privacy_summary">Notifications redact senders, text, and codes on the lock screen. FLAG_SECURE blocks screenshots and task-switcher previews.</string>
+    <string name="help_privacy_summary">Notifications hide senders, text, and codes on the lock screen. Screen protection blocks screenshots and recent-apps previews.</string>
 
     <!-- Notifications & lock-screen redaction -->
     <string name="notification_channel_incoming_name">Incoming messages</string>
@@ -322,69 +322,70 @@
     <!-- MMS attachments & Arca / Guest viewer -->
     <string name="attachment_unnamed_file">Attachment</string>
     <string name="attachment_open_in_arca">Open in Arca</string>
-    <string name="attachment_open_in_guest">Open in guest sandbox</string>
-    <string name="attachment_quarantine_label">Not rendered inline</string>
+    <string name="attachment_open_in_guest">Open with basic check</string>
+    <string name="attachment_quarantine_label">Preview disabled</string>
     <string name="attachment_cd_open">%1$s. %2$s</string>
 
     <string name="arca_required_title">Open attachments in Arca</string>
-    <string name="arca_required_body">MMS attachments and files are opened only through Arca so untrusted files are never parsed inside Messages. Arca uses Safe Rust parsers inside a zero-import Wasm sandbox and isolatedProcess with no permissions. Install Arca through PharosSuite to open this file.</string>
-    <string name="arca_untrusted_title">Unofficial Arca signature detected</string>
-    <string name="arca_untrusted_body">An app using package name org.arca.viewer is installed, but its signing certificate does not match the official Pharos release key. File handoff is blocked to prevent spoofing. Install the official build from PharosSuite.</string>
-    <string name="arca_threat_boundary_note">No app sandbox can guarantee immunity to Android OS or kernel bugs. Only open files you expect.</string>
+    <string name="arca_required_body">Attachments open in Arca so untrusted files aren\'t handled inside Messages. Arca opens files in an isolated viewer with no permissions. Install Arca via PharosSuite to view this file.</string>
+    <string name="arca_untrusted_title">Unofficial Arca version</string>
+    <string name="arca_untrusted_body">Arca wasn\'t installed from PharosSuite. Reinstall it to open attachments.</string>
+    <string name="arca_threat_boundary_note">No app can guarantee full protection from Android system flaws. Only open files you expect.</string>
     <string name="arca_install_via_suite">Install Arca via PharosSuite</string>
     <string name="arca_install_short">Install Arca</string>
+    <string name="arca_reinstall_short">Reinstall Arca</string>
     <string name="arca_open_in_arca">Open in Arca</string>
     <string name="arca_open_settings">Open Settings</string>
 
-    <string name="arca_disable_title">Allow basic guest inspection?</string>
-    <string name="arca_disable_body">Turning off Arca-only opening routes MMS attachments through Messages\' built-in guest mode (basic isolatedProcess checks and EXIF-stripped raster re-encoding) instead of Arca\'s full Safe Rust + Wasm sandbox. Office, PDF, archive, and suspicious files remain blocked from rendering here. Neither mode can guarantee immunity to OS kernel bugs.</string>
-    <string name="arca_disable_confirm">Allow guest mode</string>
+    <string name="arca_disable_title">Allow basic attachment check?</string>
+    <string name="arca_disable_body">Without Arca, attachments get a basic check inside an isolated viewer and photos are re-saved without camera metadata. Documents, PDFs, archives, and suspicious files still won\'t open directly in Messages. Neither mode guarantees full protection from Android system flaws.</string>
+    <string name="arca_disable_confirm">Allow basic check</string>
     <string name="arca_disable_keep_on">Keep Arca only</string>
 
-    <string name="guest_viewer_title">Guest inspection</string>
-    <string name="guest_inspecting_status">Inspecting attachment in isolated guest process…</string>
-    <string name="guest_isolated_badge">Isolated guest process (isolated_app)</string>
-    <string name="guest_isolated_fallback_warning">Isolated process execution was not confirmed by system firmware. Treat this result with extra caution.</string>
+    <string name="guest_viewer_title">Attachment check</string>
+    <string name="guest_inspecting_status">Checking attachment in isolated mode…</string>
+    <string name="guest_isolated_badge">Checked in an isolated process</string>
+    <string name="guest_isolated_fallback_warning">System could not confirm isolated mode. Treat this file with extra caution.</string>
     <string name="guest_verdict_safe_text">Plain text preview</string>
-    <string name="guest_verdict_safe_raster">Re-encoded image</string>
+    <string name="guest_verdict_safe_raster">Cleaned image</string>
     <string name="guest_verdict_suspicious">Suspicious file</string>
     <string name="guest_verdict_blocked">Blocked as dangerous</string>
     <string name="guest_verdict_use_arca">Open in Arca</string>
     <string name="guest_meta_file">File</string>
     <string name="guest_meta_detected_format">Detected format</string>
-    <string name="guest_meta_declared_mime">Declared MIME</string>
+    <string name="guest_meta_declared_mime">Declared type</string>
     <string name="guest_meta_size">Size</string>
     <string name="guest_meta_sha256">SHA-256</string>
     <string name="guest_copy_hash_cd">Copy full SHA-256 hash</string>
     <string name="guest_hash_copied">SHA-256 hash copied</string>
     <string name="guest_warnings_title">Findings</string>
     <string name="guest_preview_text_label">Sanitized text preview</string>
-    <string name="guest_preview_image_label">Safe raster preview</string>
-    <string name="guest_preview_exif_stripped">Re-encoded as PNG with EXIF metadata removed.</string>
+    <string name="guest_preview_image_label">Safe image preview</string>
+    <string name="guest_preview_exif_stripped">Saved as PNG with photo metadata removed.</string>
     <string name="guest_preview_image_failed">Could not display the re-encoded image preview.</string>
-    <string name="guest_blocked_explanation">This attachment matched high-risk signatures or filename spoofing checks and is blocked from rendering inside Messages.</string>
-    <string name="guest_suspicious_explanation">This file has mismatches or active markup indicators and is not rendered inside Messages. Use Arca if you need to inspect it safely.</string>
-    <string name="guest_unsupported_explanation">Documents, PDFs, archives, and unknown binary formats are not rendered inside Messages. Open this file in Arca for isolated Wasm viewing.</string>
-    <string name="guest_threat_boundary_note">Guest mode provides basic isolatedProcess inspection and EXIF-stripped raster re-encoding only. It does not replace Arca\'s Wasm sandbox and cannot guarantee immunity to OS kernel bugs.</string>
+    <string name="guest_blocked_explanation">This file looks dangerous or disguises its real file name and cannot be opened in Messages.</string>
+    <string name="guest_suspicious_explanation">This file\'s contents do not match its type or contain active scripts, so it won\'t open in Messages. Use Arca to inspect it safely.</string>
+    <string name="guest_unsupported_explanation">Documents, PDFs, archives, and unfamiliar files do not open inside Messages. Open this file in Arca instead.</string>
+    <string name="guest_threat_boundary_note">Without Arca, attachments get a basic check and photos are re-saved without metadata. It doesn\'t replace Arca and cannot guarantee full protection from Android system flaws.</string>
 
     <string name="conversations_arca_banner_title">Attachments open in Arca</string>
-    <string name="conversations_arca_banner_body">PharosMessages is your dedicated SMS/MMS inbox and sends attachments to Arca (0-permission Wasm sandbox). Install Arca via PharosSuite.</string>
-    <string name="conversations_arca_untrusted_banner_title">Unofficial Arca build detected</string>
-    <string name="conversations_arca_untrusted_banner_body">Handoff to org.arca.viewer is blocked because its signature does not match the official release. Reinstall via PharosSuite.</string>
+    <string name="conversations_arca_banner_body">PharosMessages opens attachments through Arca, an isolated viewer with no permissions. Install Arca from PharosSuite.</string>
+    <string name="conversations_arca_untrusted_banner_title">Unofficial Arca version</string>
+    <string name="conversations_arca_untrusted_banner_body">Arca wasn\'t installed from PharosSuite. Reinstall it to open attachments.</string>
     <string name="conversations_default_banner_exclusive_body">Reading works now. Set PharosMessages as default so SMS and MMS arrive only here, with local spam filtering and Arca attachment handoff.</string>
 
     <string name="settings_section_safe_attachments">Safe attachment opening</string>
     <string name="settings_arca_status_title">Arca viewer</string>
-    <string name="settings_arca_status_official">Official signature verified (v%1$s)</string>
-    <string name="settings_arca_status_official_no_version">Official signature verified</string>
-    <string name="settings_arca_status_not_installed">Not installed. Install via PharosSuite to view MMS attachments in Arca\'s Wasm sandbox.</string>
-    <string name="settings_arca_status_untrusted">Unofficial signature on org.arca.viewer (v%1$s). Handoff is blocked; reinstall via PharosSuite.</string>
-    <string name="settings_arca_status_untrusted_no_version">Unofficial signature on org.arca.viewer. Handoff is blocked; reinstall via PharosSuite.</string>
+    <string name="settings_arca_status_official">Official version installed (v%1$s)</string>
+    <string name="settings_arca_status_official_no_version">Official version installed</string>
+    <string name="settings_arca_status_not_installed">Arca isn\'t installed. Install it from PharosSuite to open attachments safely.</string>
+    <string name="settings_arca_status_untrusted">Arca (v%1$s) wasn\'t installed from PharosSuite. Reinstall it to open attachments.</string>
+    <string name="settings_arca_status_untrusted_no_version">Arca wasn\'t installed from PharosSuite. Reinstall it to open attachments.</string>
     <string name="settings_arca_meta_official">Official</string>
     <string name="settings_arca_meta_missing">Not installed</string>
     <string name="settings_arca_meta_blocked">Blocked</string>
     <string name="settings_arca_only_title">Open attachments only in Arca</string>
-    <string name="settings_arca_only_desc">On by default. Turning off routes attachments through basic guest isolatedProcess inspection instead of Arca\'s Wasm sandbox.</string>
+    <string name="settings_arca_only_desc">On by default. Without Arca, attachments get a basic check.</string>
     <string name="settings_default_sms_exclusive_active">Active default app — SMS and MMS arrive only in PharosMessages.</string>
     <string name="settings_default_sms_exclusive_inactive">Read-only mode. Set as default so SMS and MMS arrive only in PharosMessages.</string>
 </resources>

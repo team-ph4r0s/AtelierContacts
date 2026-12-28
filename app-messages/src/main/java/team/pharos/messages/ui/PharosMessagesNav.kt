@@ -79,7 +79,6 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SupportLinks
 import team.pharos.common.runCatchingCancellable
 import team.pharos.design.chrome.PharosNavItem
@@ -99,6 +98,8 @@ import team.pharos.interop.PharosDeepLink
 import team.pharos.messages.BuildConfig
 import team.pharos.messages.R
 import team.pharos.messages.core.MmsAttachmentItem
+import team.pharos.messages.core.SmsThreadSummary
+import team.pharos.messages.data.SmsRepository
 import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.update.GitHubReleaseInfo
@@ -265,10 +266,13 @@ fun PharosMessagesApp(
         viewModel.clearError()
     }
 
-    LaunchedEffect(pendingDeepLink) {
+    LaunchedEffect(pendingDeepLink, uiState.isLoading, uiState.threads) {
         val link = pendingDeepLink ?: return@LaunchedEffect
         when (link) {
             is PharosDeepLink.OpenSmsThread -> {
+                if (uiState.isLoading && uiState.threads.isEmpty()) {
+                    return@LaunchedEffect
+                }
                 showAuditLog = false
                 showHelpGuide = false
                 showAboutSheet = false
@@ -276,7 +280,7 @@ fun PharosMessagesApp(
                 activeTab = MessagesTab.CONVERSATIONS
                 val target = link.phoneOrThreadId?.trim()
                 if (!target.isNullOrEmpty()) {
-                    val matchedThread = findMatchingThread(latestThreads, target)
+                    val matchedThread = findMatchingThread(uiState.threads, target)
                     if (matchedThread != null) {
                         showNewMessage = false
                         viewModel.openThread(
@@ -479,26 +483,36 @@ fun PharosMessagesApp(
     }
 
     val hasActiveThread = uiState.activeThreadId != null || uiState.activeThreadAddress.isNotBlank()
+    val activeThreadSummary = remember(uiState.threads, uiState.activeThreadId, uiState.activeThreadAddress) {
+        findMatchingThreadByIdOrAddress(
+            threads = uiState.threads,
+            threadId = uiState.activeThreadId,
+            address = uiState.activeThreadAddress
+        )
+    }
     val activeThreadTarget = remember(
         hasActiveThread,
         uiState.activeThreadId,
         uiState.activeThreadAddress,
-        uiState.activeThreadDisplayName
+        uiState.activeThreadDisplayName,
+        activeThreadSummary
     ) {
         if (!hasActiveThread) {
             null
         } else {
-            val address = uiState.activeThreadAddress
-            val key = if (address.isNotBlank()) {
-                "addr:${address.lowercase(Locale.ROOT)}"
-            } else {
-                "id:${uiState.activeThreadId}"
+            val address = activeThreadSummary?.address?.takeIf { it.isNotBlank() }
+                ?: uiState.activeThreadAddress
+            val canonicalKey = canonicalSingleAddressKey(address)
+            val key = when {
+                canonicalKey.isNotEmpty() -> "addr:$canonicalKey"
+                address.isNotBlank() -> "addr:${address.lowercase(Locale.ROOT)}"
+                else -> "id:${activeThreadSummary?.threadId ?: uiState.activeThreadId}"
             }
             ActiveThreadOverlayTarget(
                 key = key,
-                threadId = uiState.activeThreadId,
+                threadId = activeThreadSummary?.threadId ?: uiState.activeThreadId,
                 address = address,
-                displayName = uiState.activeThreadDisplayName
+                displayName = uiState.activeThreadDisplayName ?: activeThreadSummary?.displayName
             )
         }
     }
@@ -510,14 +524,6 @@ fun PharosMessagesApp(
         else -> null
     }
     val hasOverlay = topOverlay != null
-    val activeThreadSummary = remember(uiState.threads, uiState.activeThreadId, uiState.activeThreadAddress) {
-        val activeId = uiState.activeThreadId
-        val activeAddress = uiState.activeThreadAddress
-        uiState.threads.firstOrNull { thread ->
-            (activeId != null && thread.threadId == activeId) ||
-                (activeAddress.isNotBlank() && thread.address.equals(activeAddress, ignoreCase = true))
-        }
-    }
 
     val closeNewMessage: () -> Unit = {
         showNewMessage = false
@@ -596,7 +602,8 @@ fun PharosMessagesApp(
                                     haptics.tick()
                                     showHelpGuide = true
                                 },
-                                onInstallArca = viewModel::openInstallArcaInSuite
+                                onInstallArca = viewModel::openInstallArcaInSuite,
+                                onOpenBlocked = { activeTab = MessagesTab.BLOCKED }
                             )
                         }
 
@@ -726,7 +733,18 @@ fun PharosMessagesApp(
                             body = body,
                             onSuccess = { threadId, cleanAddress ->
                                 closeNewMessage()
-                                if (threadId != null) {
+                                val matchedThread = findMatchingThreadByIdOrAddress(
+                                    threads = latestThreads,
+                                    threadId = threadId,
+                                    address = cleanAddress
+                                )
+                                if (matchedThread != null) {
+                                    viewModel.openThread(
+                                        threadId = matchedThread.threadId,
+                                        address = matchedThread.address,
+                                        displayName = matchedThread.displayName
+                                    )
+                                } else if (threadId != null) {
                                     viewModel.openThread(
                                         threadId = threadId,
                                         address = cleanAddress
@@ -746,11 +764,12 @@ fun PharosMessagesApp(
                 val detailSnapshot = remember(target.key) { arrayOf(uiState) }
                 val isMatchingLiveState =
                     (uiState.activeThreadId != null || uiState.activeThreadAddress.isNotBlank()) &&
-                        if (target.address.isNotBlank()) {
-                            uiState.activeThreadAddress.equals(target.address, ignoreCase = true)
-                        } else {
-                            uiState.activeThreadId == target.threadId
-                        }
+                        isSameActiveThreadTarget(
+                            target = target,
+                            activeThreadId = uiState.activeThreadId,
+                            activeThreadAddress = uiState.activeThreadAddress,
+                            activeThreadSummary = activeThreadSummary
+                        )
                 val detailUiState = if (isMatchingLiveState) {
                     detailSnapshot[0] = uiState
                     uiState
@@ -995,20 +1014,75 @@ private fun validateGitHubReleaseUrl(rawUrl: String): String? {
     return trimmed
 }
 
-private fun findMatchingThread(
-    threads: List<team.pharos.messages.core.SmsThreadSummary>,
+internal fun findMatchingThread(
+    threads: List<SmsThreadSummary>,
     target: String
-): team.pharos.messages.core.SmsThreadSummary? {
-    val targetThreadId = target.toLongOrNull()
-    if (targetThreadId != null) {
-        threads.firstOrNull { it.threadId == targetThreadId }?.let { return it }
+): SmsThreadSummary? {
+    val trimmed = target.trim()
+    if (trimmed.isEmpty()) return null
+    val targetThreadId = trimmed
+        .takeIf { it.all(Char::isDigit) }
+        ?.toLongOrNull()
+        ?.takeIf { it > 0L }
+    return findMatchingThreadByIdOrAddress(
+        threads = threads,
+        threadId = targetThreadId,
+        address = trimmed
+    )
+}
+
+internal fun findMatchingThreadByIdOrAddress(
+    threads: List<SmsThreadSummary>,
+    threadId: Long?,
+    address: String
+): SmsThreadSummary? {
+    if (threadId != null && threadId > 0L) {
+        threads.firstOrNull { thread ->
+            thread.threadId == threadId || threadId in thread.allThreadIds
+        }?.let { return it }
     }
-    val normalizedTarget = PhoneNormalizer.canonicalComparisonKey(target)
+    val trimmedAddress = address.trim()
+    if (trimmedAddress.isEmpty()) return null
+    threads.firstOrNull { thread ->
+        thread.address.equals(trimmedAddress, ignoreCase = true)
+    }?.let { return it }
+    val canonicalTarget = canonicalSingleAddressKey(trimmedAddress)
+    if (canonicalTarget.isEmpty()) return null
     return threads.firstOrNull { thread ->
-        thread.address.equals(target, ignoreCase = true) ||
-            (normalizedTarget != null &&
-                PhoneNormalizer.canonicalComparisonKey(thread.address) == normalizedTarget)
+        val canonicalThread = canonicalSingleAddressKey(thread.address)
+        canonicalThread.isNotEmpty() && canonicalThread == canonicalTarget
     }
+}
+
+private fun canonicalSingleAddressKey(address: String): String {
+    val trimmed = address.trim()
+    if (trimmed.isEmpty() || trimmed.contains(',') || trimmed.contains(';')) return ""
+    return SmsRepository.canonicalAddressKey(trimmed)
+}
+
+private fun isSameActiveThreadTarget(
+    target: ActiveThreadOverlayTarget,
+    activeThreadId: Long?,
+    activeThreadAddress: String,
+    activeThreadSummary: SmsThreadSummary?
+): Boolean {
+    if (target.address.isNotBlank() && activeThreadAddress.isNotBlank()) {
+        if (activeThreadAddress.equals(target.address, ignoreCase = true)) return true
+        val targetKey = canonicalSingleAddressKey(target.address)
+        val activeKey = canonicalSingleAddressKey(activeThreadAddress)
+        if (targetKey.isNotEmpty() && targetKey == activeKey) return true
+    }
+    val targetId = target.threadId
+    if (targetId != null && targetId > 0L && activeThreadId != null && activeThreadId > 0L) {
+        if (activeThreadId == targetId) return true
+        if (activeThreadSummary != null &&
+            targetId in activeThreadSummary.allThreadIds &&
+            activeThreadId in activeThreadSummary.allThreadIds
+        ) {
+            return true
+        }
+    }
+    return false
 }
 
 private fun requestDefaultSmsRole(

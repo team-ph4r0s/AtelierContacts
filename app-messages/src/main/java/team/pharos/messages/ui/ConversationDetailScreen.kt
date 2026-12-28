@@ -139,6 +139,7 @@ import team.pharos.messages.core.SmsEncoding
 import team.pharos.messages.core.SmsMessageItem
 import team.pharos.messages.core.SmsSegmentCalculator
 import team.pharos.messages.core.SmsSegmentInfo
+import team.pharos.messages.data.SmsRepository
 
 private val BubbleCornerLarge = 18.dp
 private val BubbleCornerTail = 4.dp
@@ -163,6 +164,7 @@ private const val RETRY_COOLDOWN_MS = 800L
 private const val EMPTY_STATE_GRACE_MS = 1_200L
 private const val MAX_CALENDAR_EVENT_TITLE_LENGTH = 80
 private const val MAX_NOTE_BODY_LENGTH = 1_000
+private const val TABULAR_NUMBERS = "tnum"
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 @Immutable
@@ -216,10 +218,53 @@ fun ConversationDetailScreen(
     val haptics = rememberPharosHaptics()
     val locale = remember(configuration) { Locale.getDefault() }
     val strings = rememberConversationStrings(locale)
-    val threadAddress = uiState.activeThreadAddress
-    val displayName = uiState.activeThreadDisplayName?.takeIf { it.isNotBlank() }
-    val threadTitle = displayName ?: threadAddress.ifBlank { strings.conversationFallbackTitle }
-    val showSubtitle = displayName != null && threadAddress.isNotBlank() && threadAddress != displayName
+    val activeThread = remember(uiState.threads, uiState.activeThreadId, uiState.activeThreadAddress) {
+        val activeId = uiState.activeThreadId
+        val activeAddressKey = SmsRepository.canonicalAddressKey(uiState.activeThreadAddress)
+        uiState.threads.firstOrNull { thread ->
+            (activeId != null && (thread.threadId == activeId || activeId in thread.allThreadIds)) ||
+                (activeAddressKey.isNotEmpty() && SmsRepository.canonicalAddressKey(thread.address) == activeAddressKey)
+        }
+    }
+    val threadAddress = remember(uiState.activeThreadAddress, activeThread?.address) {
+        uiState.activeThreadAddress.trim().ifEmpty {
+            activeThread?.address?.trim().orEmpty()
+        }
+    }
+    val formattedAddress = remember(threadAddress) {
+        if (threadAddress.isEmpty()) {
+            ""
+        } else {
+            SmsRepository.formatDisplayAddress(threadAddress).trim().ifEmpty { threadAddress }
+        }
+    }
+    val displayName = remember(uiState.activeThreadDisplayName, activeThread?.displayName) {
+        uiState.activeThreadDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: activeThread?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val distinctContactName = remember(displayName, threadAddress, formattedAddress) {
+        if (displayName == null) {
+            null
+        } else if (formattedAddress.isEmpty()) {
+            displayName
+        } else {
+            val nameKey = SmsRepository.canonicalAddressKey(displayName)
+            val addressKey = SmsRepository.canonicalAddressKey(formattedAddress)
+            val duplicatesAddress = displayName.equals(formattedAddress, ignoreCase = true) ||
+                displayName.equals(threadAddress, ignoreCase = true) ||
+                (nameKey.isNotEmpty() && nameKey == addressKey)
+            if (duplicatesAddress) null else displayName
+        }
+    }
+    val threadTitle = distinctContactName
+        ?: formattedAddress.takeIf { it.isNotEmpty() }
+        ?: displayName
+        ?: strings.conversationFallbackTitle
+    val threadSubtitle = if (distinctContactName != null && formattedAddress.isNotEmpty()) {
+        formattedAddress
+    } else {
+        null
+    }
 
     val saveAsNoteLabel = stringResource(R.string.detail_save_as_note_action)
     val createCalendarEventLabel = stringResource(R.string.detail_create_calendar_event_action)
@@ -227,15 +272,12 @@ fun ConversationDetailScreen(
     val notesNotInstalledMessage = stringResource(R.string.detail_notes_not_installed)
     val callActionLabel = stringResource(R.string.action_call)
     val openContactActionLabel = stringResource(
-        if (displayName != null) R.string.detail_contact_action else R.string.detail_add_contact_action
+        if (distinctContactName != null) R.string.detail_contact_action else R.string.detail_add_contact_action
     )
     val formatters = remember(locale) { cachedConversationFormatters(locale) }
     val zone = remember(configuration) { ZoneId.systemDefault() }
     val listState = rememberLazyListState()
 
-    val activeThread = remember(uiState.threads, uiState.activeThreadId) {
-        uiState.threads.firstOrNull { it.threadId == uiState.activeThreadId }
-    }
     val isPinned = activeThread?.isPinned == true
     val isMuted = activeThread?.isMuted == true
     val isArchived = activeThread?.isArchived == true
@@ -393,12 +435,13 @@ fun ConversationDetailScreen(
     ) {
         PharosTopBar(
             title = threadTitle,
-            subtitle = if (showSubtitle) threadAddress else null,
+            subtitle = threadSubtitle,
             onBack = onBack,
             backContentDescription = strings.back,
             showBottomHairline = true,
             titleContent = {
                 Row(
+                    modifier = Modifier.padding(vertical = PharosSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                 ) {
@@ -406,14 +449,16 @@ fun ConversationDetailScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = threadTitle,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (showSubtitle) {
+                        if (threadSubtitle != null) {
                             Text(
-                                text = threadAddress,
+                                text = threadSubtitle,
                                 style = PharosTextStyles.tabularNumberCaption,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -447,7 +492,7 @@ fun ConversationDetailScreen(
                     )
                 }
 
-                if (displayName != null && threadAddress.isNotBlank()) {
+                if (distinctContactName != null && threadAddress.isNotBlank()) {
                     IconButton(
                         onClick = {
                             runActionGuarded {
@@ -726,8 +771,8 @@ fun ConversationDetailScreen(
                                                 haptics.tick()
                                                 PharosInteropRouter.openOrCreateContact(
                                                     context,
-                                                    contactRef = if (displayName != null) threadAddress else null,
-                                                    name = displayName,
+                                                    contactRef = if (distinctContactName != null) threadAddress else null,
+                                                    name = distinctContactName,
                                                     phone = threadAddress
                                                 )
                                             }
@@ -768,7 +813,7 @@ fun ConversationDetailScreen(
     if (showBlockDialog) {
         ConfirmActionDialog(
             title = strings.blockConfirmTitle,
-            message = strings.blockConfirmBody(threadAddress.ifBlank { threadTitle }),
+            message = strings.blockConfirmBody(formattedAddress.ifEmpty { threadTitle }),
             confirmLabel = strings.blockSender,
             cancelLabel = strings.cancel,
             isDestructive = true,
@@ -2014,7 +2059,7 @@ private fun openExternalUrl(context: Context, rawUrl: String) {
 
 @Immutable
 private class ConversationStrings(private val isRu: Boolean) {
-    val conversationFallbackTitle: String = if (isRu) "Диалог" else "Conversation"
+    val conversationFallbackTitle: String = if (isRu) "Неизвестный номер" else "Unknown sender"
     val back: String = if (isRu) "Назад" else "Back"
     val call: String = if (isRu) "Позвонить" else "Call"
     val openContact: String = if (isRu) "Открыть контакт" else "Open contact"

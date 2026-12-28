@@ -95,6 +95,7 @@ import team.pharos.messages.core.SimSlotInfo
 import team.pharos.messages.core.SmsEncoding
 import team.pharos.messages.core.SmsSegmentCalculator
 import team.pharos.messages.core.SmsSegmentInfo
+import team.pharos.messages.data.SmsRepository
 
 private const val MAX_RECIPIENT_LENGTH = 128
 private const val MAX_MESSAGE_BODY_LENGTH = 4_000
@@ -330,6 +331,7 @@ fun NewMessageScreen(
                 ) {
                     ContactSuggestionsCard(
                         suggestions = uiState.contactSuggestions,
+                        isRu = isRu,
                         onScrollStart = {
                             focusManager.clearFocus()
                             keyboardController?.hide()
@@ -358,8 +360,8 @@ fun NewMessageScreen(
                         tint = PharosTheme.colors.warning,
                         text = newMsgText(
                             isRu,
-                            en = "Set Pharos Messages as your default SMS app to save sent messages to device history and enable incoming filters.",
-                            ru = "Назначьте Pharos Messages приложением SMS по умолчанию, чтобы сохранять отправленные в историю и фильтровать входящие."
+                            en = "Set PharosMessages as your default SMS app to save sent messages to device history and enable incoming filters.",
+                            ru = "Назначьте PharosMessages приложением SMS по умолчанию, чтобы сохранять отправленные в историю и фильтровать входящие."
                         )
                     )
                 }
@@ -515,7 +517,7 @@ private fun RecipientField(
         singleLine = true,
         textStyle = PharosTextStyles.tabularNumberBody,
         keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Phone,
+            keyboardType = KeyboardType.Text,
             imeAction = ImeAction.Next
         ),
         keyboardActions = KeyboardActions.Default,
@@ -543,6 +545,7 @@ private fun RecipientField(
 @Composable
 private fun ContactSuggestionsCard(
     suggestions: List<MessageContactSuggestion>,
+    isRu: Boolean,
     onScrollStart: () -> Unit,
     onSelect: (MessageContactSuggestion) -> Unit
 ) {
@@ -591,6 +594,38 @@ private fun ContactSuggestionsCard(
                 key = { _, pair -> pair.first },
                 contentType = { _, _ -> "contact_suggestion" }
             ) { index, (_, suggestion) ->
+                val formattedNumber = remember(suggestion.phoneNumber) {
+                    SmsRepository.formatDisplayAddress(suggestion.phoneNumber)
+                        .trim()
+                        .ifEmpty { suggestion.phoneNumber.trim() }
+                }
+                val cleanName = remember(suggestion.displayName) {
+                    suggestion.displayName.trim()
+                }
+                val distinctName = remember(cleanName, suggestion.phoneNumber, formattedNumber) {
+                    if (cleanName.isEmpty()) {
+                        null
+                    } else if (formattedNumber.isEmpty()) {
+                        cleanName
+                    } else {
+                        val nameKey = SmsRepository.canonicalAddressKey(cleanName)
+                        val numberKey = SmsRepository.canonicalAddressKey(formattedNumber)
+                        val duplicatesNumber = cleanName.equals(formattedNumber, ignoreCase = true) ||
+                            cleanName.equals(suggestion.phoneNumber.trim(), ignoreCase = true) ||
+                            (nameKey.isNotEmpty() && nameKey == numberKey)
+                        if (duplicatesNumber) null else cleanName
+                    }
+                }
+                val primaryLabel = distinctName
+                    ?: formattedNumber.takeIf { it.isNotEmpty() }
+                    ?: cleanName.takeIf { it.isNotEmpty() }
+                    ?: newMsgText(isRu, en = "Unknown sender", ru = "Неизвестный номер")
+                val secondaryNumber = if (distinctName != null && formattedNumber.isNotEmpty()) {
+                    formattedNumber
+                } else {
+                    null
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -600,7 +635,7 @@ private fun ContactSuggestionsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PharosAvatar(
-                        name = suggestion.displayName.ifBlank { suggestion.phoneNumber },
+                        name = primaryLabel,
                         size = SuggestionAvatarSize
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.sm))
@@ -609,19 +644,24 @@ private fun ContactSuggestionsCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = suggestion.displayName.ifBlank { suggestion.phoneNumber },
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = primaryLabel,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = suggestion.phoneNumber,
-                            style = PharosTextStyles.tabularNumberCaption,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (secondaryNumber != null) {
+                            Text(
+                                text = secondaryNumber,
+                                style = PharosTextStyles.tabularNumberBody,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
                 if (index < suggestions.lastIndex) {
