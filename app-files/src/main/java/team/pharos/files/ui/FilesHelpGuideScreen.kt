@@ -12,6 +12,8 @@ import team.pharos.design.components.PharosGuideSection
 import team.pharos.design.components.PharosGuideTable
 import team.pharos.design.components.PharosHelpGuideScreen
 
+internal const val HELP_TECHNICAL_DETAILS_SECTION_ID = "technical_details"
+
 @Composable
 fun FilesHelpGuideScreen(
     onBack: () -> Unit,
@@ -39,95 +41,121 @@ fun FilesHelpGuideScreen(
     )
 }
 
-private fun buildEnglishFilesGuideSections(): List<PharosGuideSection> = listOf(
-    workspaceAndFoldersSectionEn(),
+internal fun buildEnglishFilesGuideSections(): List<PharosGuideSection> = listOf(
+    storageAndFoldersSectionEn(),
     arcaSafeOpeningSectionEn(),
     vaultsAndArchivesSectionEn(),
-    vaultCiphersAndKeystoreSectionEn(),
+    networkStorageSectionEn(),
     checksumsSectionEn(),
-    remoteStorageSecuritySectionEn(),
-    sshKeysAndTofuSectionEn(),
-    privacyAndEditionsSectionEn()
+    privacyAndEditionsSectionEn(),
+    technicalDetailsSectionEn()
 )
 
-private fun buildRussianFilesGuideSections(): List<PharosGuideSection> = listOf(
-    workspaceAndFoldersSectionRu(),
+internal fun buildRussianFilesGuideSections(): List<PharosGuideSection> = listOf(
+    storageAndFoldersSectionRu(),
     arcaSafeOpeningSectionRu(),
     vaultsAndArchivesSectionRu(),
-    vaultCiphersAndKeystoreSectionRu(),
+    networkStorageSectionRu(),
     checksumsSectionRu(),
-    remoteStorageSecuritySectionRu(),
-    sshKeysAndTofuSectionRu(),
-    privacyAndEditionsSectionRu()
+    privacyAndEditionsSectionRu(),
+    technicalDetailsSectionRu()
 )
 
-private fun workspaceAndFoldersSectionEn() = PharosGuideSection(
-    id = "workspace_folders",
-    title = "Workspace",
-    summary = "Local workspace & linked folders: multi-tab browsing, sorting, hidden files, and why all-files permission is never requested",
+private fun storageAndFoldersSectionEn() = PharosGuideSection(
+    id = "storage_folders",
+    title = "Files & storage",
+    summary = "Phone storage, SD cards and USB drives, optional all-files access, tabs, Recents, and Trash",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "workspace_tabs",
-            title = "Managing files in tabs",
-            body = "The Files tab opens a private local workspace dedicated to PharosFiles. " +
-                "Open multiple folder tabs to jump between directories while copying, renaming, importing, or packaging items. " +
-                "You can switch between list and grid layouts, toggle hidden dot-files, and sort by name, date, or size.",
+            id = "all_files_access_and_fallback",
+            title = "All-files access, SD cards, and folder fallback",
+            body = "PharosFiles can optionally request access to all files on your device so you can browse phone storage, SD cards, and connected USB (OTG) drives directly in one place. " +
+                "If you prefer not to grant full access, the app still works gracefully: you can keep files in private app storage and link individual external folders through the Android system folder picker. " +
+                "You can grant or revoke full access anytime in Android settings.",
             keywords = listOf(
-                "workspace", "local", "files", "folders", "tabs", "copy", "move",
-                "rename", "delete", "import", "grid", "list", "sort", "hidden"
+                "permission", "all files", "storage", "phone storage", "sd card",
+                "usb", "otg", "external folder", "folder picker", "app storage", "saf", "fallback"
+            ),
+            callout = PharosGuideCallout(
+                title = "Your choice, no dead ends",
+                body = "Declining all-files access never blocks the app — app storage, external folders added via the system picker, vaults, and archives remain available.",
+                tone = PharosCalloutTone.INFO
             )
         ),
         PharosGuideItem(
-            id = "linked_folders_no_manage_storage",
-            title = "Linked folders & least-privilege access",
-            body = "PharosFiles intentionally does NOT request MANAGE_EXTERNAL_STORAGE (Android's all-files access permission). " +
-                "Instead, you explicitly choose external folders through the system folder picker. " +
-                "Access stays strictly limited to the folders you grant — the app cannot scan unrelated photos, downloads, or documents across your device.",
+            id = "tabs_recents_and_sorting",
+            title = "Tabs, Recents, and browsing tools",
+            body = "Open multiple folder tabs to jump between locations while copying, moving, renaming, or packing files. " +
+                "Use Recents to find newly modified photos, videos, audio, documents, archives, or APK files grouped by date. " +
+                "You can switch between list and grid layouts, toggle hidden dot-files, and sort by name, date, size, or type.",
             keywords = listOf(
-                "MANAGE_EXTERNAL_STORAGE", "permission", "all files", "storage",
-                "external folder", "linked folder", "picker", "least privilege", "security"
+                "files", "folders", "tabs", "recents", "photos", "videos", "audio", "documents",
+                "apk", "copy", "move", "rename", "import", "grid", "list", "sort", "hidden"
+            )
+        ),
+        PharosGuideItem(
+            id = "trash_recovery",
+            title = "Trash: restoring or permanently removing files",
+            body = "Deleted items from Trash-enabled folders can be reviewed in Trash before they are gone for good. " +
+                "Restore files back to their original folder with a tap, or empty Trash when you want to free up space permanently.",
+            keywords = listOf(
+                "trash", "bin", "delete", "restore", "recover", "empty trash", "permanent"
             ),
             callout = PharosGuideCallout(
-                title = "Why this protects your device",
-                body = "Skipping broad storage permission limits the blast radius of any file operation to your own workspace and the exact folders you select.",
-                tone = PharosCalloutTone.INFO
+                title = "Permanent deletion",
+                body = "Emptying Trash or choosing permanent deletion removes files immediately and cannot be undone.",
+                tone = PharosCalloutTone.CAUTION
             )
         )
     )
 )
 
-private fun workspaceAndFoldersSectionRu() = PharosGuideSection(
-    id = "workspace_folders",
-    title = "Папки",
-    summary = "Локальная рабочая область и внешние папки: вкладки, сортировка, скрытые файлы и без доступа ко всем файлам",
+private fun storageAndFoldersSectionRu() = PharosGuideSection(
+    id = "storage_folders",
+    title = "Файлы и память",
+    summary = "Память телефона, SD-карта и USB-накопители, доступ ко всем файлам, вкладки, «Недавние» и «Корзина»",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "workspace_tabs",
-            title = "Работа с файлами во вкладках",
-            body = "Вкладка «Файлы» открывает изолированную локальную рабочую область PharosFiles. " +
-                "Открывайте несколько вкладок для быстрого перехода между каталогами, копирования, переименования, импорта и создания архивов. " +
-                "Можно переключаться между списком и сеткой, показывать скрытые файлы с точкой в начале имени и сортировать по имени, дате или размеру.",
+            id = "all_files_access_and_fallback",
+            title = "Доступ ко всем файлам, SD-карты и выбор папок",
+            body = "PharosFiles может по вашему желанию запросить доступ ко всем файлам устройства, чтобы вы видели память телефона, SD-карту и подключённые USB-накопители (OTG) в одном месте. " +
+                "Если отказаться от полного доступа, приложение продолжает спокойно работать: доступны память приложения и отдельные внешние папки, выбранные через системный диалог Android. " +
+                "Выдать или отозвать доступ можно в любой момент в системных настройках.",
             keywords = listOf(
-                "рабочая область", "локально", "файлы", "папки", "вкладки", "копирование",
-                "перемещение", "переименование", "удаление", "импорт", "сетка", "список", "сортировка", "скрытые"
+                "разрешение", "доступ ко всем файлам", "память телефона", "sd-карта",
+                "usb", "otg", "флешка", "внешняя папка", "системный выбор", "память приложения", "saf"
+            ),
+            callout = PharosGuideCallout(
+                title = "Полный контроль над доступом",
+                body = "Отказ от доступа ко всем файлам не ограничивает запуск приложения — память приложения, вручную выбранные папки, хранилища и архивы остаются доступны.",
+                tone = PharosCalloutTone.INFO
             )
         ),
         PharosGuideItem(
-            id = "linked_folders_no_manage_storage",
-            title = "Внешние папки и минимальные разрешения",
-            body = "PharosFiles намеренно НЕ запрашивает разрешение MANAGE_EXTERNAL_STORAGE (доступ ко всем файлам устройства). " +
-                "Вместо этого вы сами выбираете нужные внешние папки через системный диалог Android. " +
-                "Доступ остаётся строго ограничен выбранными каталогами — приложение не видит остальные фотографии, загрузки и документы на телефоне.",
+            id = "tabs_recents_and_sorting",
+            title = "Вкладки, «Недавние» и просмотр папок",
+            body = "Открывайте несколько вкладок, чтобы быстро переходить между папками при копировании, переносе, переименовании и упаковке файлов. " +
+                "Раздел «Недавние» собирает недавно изменённые фото, видео, аудио, документы, архивы и APK с группировкой по датам. " +
+                "Можно переключать список и сетку, показывать скрытые файлы с точкой в начале имени и сортировать по имени, дате, размеру или типу.",
             keywords = listOf(
-                "MANAGE_EXTERNAL_STORAGE", "разрешение", "доступ ко всем файлам", "хранилище",
-                "внешняя папка", "системный выбор", "безопасность", "минимальные права"
+                "файлы", "папки", "вкладки", "недавние", "фото", "видео", "аудио", "документы",
+                "apk", "копирование", "перемещение", "переименование", "импорт", "сетка", "список", "сортировка", "скрытые"
+            )
+        ),
+        PharosGuideItem(
+            id = "trash_recovery",
+            title = "Корзина: восстановление и окончательное удаление",
+            body = "Удалённые файлы из поддерживаемых папок попадают в раздел «Корзина», где их можно проверить перед окончательным удалением. " +
+                "Файлы легко вернуть в исходную папку одним нажатием или очистить «Корзину», чтобы освободить память навсегда.",
+            keywords = listOf(
+                "корзина", "удаление", "восстановить", "вернуть", "очистить корзину", "безвозвратно"
             ),
             callout = PharosGuideCallout(
-                title = "Защита данных на устройстве",
-                body = "Отказ от полного доступа к памяти ограничивает работу приложения только вашей рабочей областью и явно выбранными папками.",
-                tone = PharosCalloutTone.INFO
+                title = "Безвозвратное удаление",
+                body = "Очистка «Корзины» и прямое удаление стирают файлы сразу без возможности восстановления.",
+                tone = PharosCalloutTone.CAUTION
             )
         )
     )
@@ -136,22 +164,22 @@ private fun workspaceAndFoldersSectionRu() = PharosGuideSection(
 private fun arcaSafeOpeningSectionEn() = PharosGuideSection(
     id = "arca_safe_opening",
     title = "Safe opening (Arca)",
-    summary = "Why unknown files open only through Arca's zero-import Wasm sandbox, how to install it via PharosSuite, and the optional toggle",
+    summary = "Opening unfamiliar files inside the isolated Arca viewer, installation via PharosSuite, and the optional switch",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "why_open_only_in_arca",
-            title = "Why opening files only via Arca protects your device",
-            body = "Documents from outside sources — PDFs, images, office files, or archives — can trigger memory or parser bugs in ordinary viewers. " +
-                "By default, PharosFiles hands documents strictly to Arca, which decodes and renders them using Safe Rust inside a zero-import WebAssembly (Wasm) sandbox with zero Android permissions and no network access. " +
-                "Before opening a file, PharosFiles also verifies Arca's signing certificate so unofficial copies cannot intercept your documents.",
+            title = "Why opening files through Arca protects your device",
+            body = "Documents from outside sources — PDFs, images, office files, or archives — can trigger bugs in ordinary viewers. " +
+                "By default, PharosFiles hands documents strictly to Arca, an isolated viewer with zero Android permissions and no internet access. " +
+                "Before opening a file, PharosFiles also verifies Arca's official signing certificate so unofficial copies cannot intercept your documents.",
             keywords = listOf(
-                "arca", "sandbox", "wasm", "webassembly", "rust", "safe rust",
-                "permissions", "zero permissions", "signature", "viewer", "pdf", "security", "safe opening"
+                "arca", "sandbox", "permissions", "zero permissions",
+                "signature", "viewer", "pdf", "security", "safe opening"
             ),
             callout = PharosGuideCallout(
                 title = "Contained by design",
-                body = "Even if a file is malformed or hostile, it stays isolated inside Arca's sandbox without access to your files, contacts, clipboard, or internet.",
+                body = "Even if a file is malformed or hostile, it stays isolated inside Arca without access to your files, contacts, clipboard, or internet.",
                 tone = PharosCalloutTone.INFO
             )
         ),
@@ -172,22 +200,22 @@ private fun arcaSafeOpeningSectionEn() = PharosGuideSection(
 private fun arcaSafeOpeningSectionRu() = PharosGuideSection(
     id = "arca_safe_opening",
     title = "Открытие через Arca",
-    summary = "Почему неизвестные файлы открываются только в песочнице Arca, как установить её через PharosSuite и как работает переключатель",
+    summary = "Просмотр незнакомых файлов в изолированном просмотрщике Arca, установка через PharosSuite и переключатель режима",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "why_open_only_in_arca",
-            title = "Зачем открывать файлы только через Arca",
-            body = "Документы из внешних источников — PDF, изображения, офисные файлы и архивы — могут вызывать ошибки разбора и уязвимости в обычных просмотрщиках. " +
-                "По умолчанию PharosFiles передаёт файлы только в Arca: просмотр выполняется на Safe Rust внутри изолированной песочницы WebAssembly (Wasm) без импортов, без разрешений Android и без доступа к сети. " +
-                "Перед передачей файла PharosFiles дополнительно проверяет подпись приложения, чтобы неофициальная сборка не могла перехватить документ.",
+            title = "Зачем открывать файлы через Arca",
+            body = "Документы из внешних источников — PDF, изображения, офисные файлы и архивы — могут вызывать сбои и уязвимости в обычных просмотрщиках. " +
+                "По умолчанию PharosFiles передаёт файлы только в Arca — изолированный просмотрщик без разрешений Android и без доступа к интернету. " +
+                "Перед передачей файла PharosFiles проверяет официальную подпись приложения, чтобы сторонняя сборка не могла перехватить документ.",
             keywords = listOf(
-                "arca", "песочница", "wasm", "webassembly", "rust", "safe rust",
-                "разрешения", "без разрешений", "подпись", "просмотрщик", "pdf", "безопасность"
+                "arca", "песочница", "разрешения", "без разрешений",
+                "подпись", "просмотрщик", "pdf", "безопасность"
             ),
             callout = PharosGuideCallout(
-                title = "Изоляция на уровне архитектуры",
-                body = "Даже повреждённый или вредоносный файл остаётся внутри песочницы Arca и не получает доступа к вашим файлам, контактам или интернету.",
+                title = "Изоляция по умолчанию",
+                body = "Даже повреждённый или вредоносный файл остаётся внутри Arca и не получает доступа к вашим файлам, контактам, буферу обмена или сети.",
                 tone = PharosCalloutTone.INFO
             )
         ),
@@ -207,16 +235,16 @@ private fun arcaSafeOpeningSectionRu() = PharosGuideSection(
 
 private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
     id = "vaults_archives",
-    title = "Vaults",
-    summary = "Create, inspect, and extract encrypted .phvault vaults, ZIP, and TAR archives with streaming safety",
+    title = "Vault & archives",
+    summary = "Encrypted .phvault vaults, plain cipher choices, ZIP and TAR archives, and safe extraction",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "vault_formats",
-            title = "Choosing between .phvault, ZIP, and TAR",
-            body = "Select one or more files or folders in the browser (or open the Vault tab) to package them into an archive. " +
-                "Use .phvault when you want strong passphrase-based encryption for sensitive files before sharing or backing them up. " +
-                "Use ZIP or TAR for ordinary unencrypted packaging and compatibility with other tools.",
+            title = "Encrypted Vault (.phvault) vs ZIP and TAR",
+            body = "Open the Vault tab (or select files and folders in Files) to pack items into an encrypted .phvault vault or an ordinary archive. " +
+                "Files inside a .phvault vault are encrypted on your device and unlock only with your passphrase. " +
+                "Use ZIP or TAR for ordinary unencrypted packaging and compatibility with other apps.",
             keywords = listOf(
                 "vault", "phvault", "archive", "zip", "tar", "encrypt",
                 "encrypted", "passphrase", "extract", "inspect", "compress", "backup"
@@ -231,8 +259,26 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
             )
         ),
         PharosGuideItem(
+            id = "vault_cipher_choices",
+            title = "Choosing an encryption option",
+            body = "When creating a .phvault vault, choose the protection level that fits your files. " +
+                "Keys are derived from your passphrase directly on your device, and PharosFiles automatically detects the chosen cipher when you open the archive. " +
+                "Full cryptographic details and version compatibility are listed in Technical details below.",
+            keywords = listOf(
+                "cipher", "algorithm", "aes", "kuznyechik", "gost", "cascade", "compatibility"
+            ),
+            table = PharosGuideTable(
+                headers = listOf("Option", "Summary"),
+                rows = listOf(
+                    listOf("AES", "Standard, fastest — recommended for everyday archives"),
+                    listOf("Kuznyechik", "GOST Russian standard — alternative national cipher"),
+                    listOf("Cascade (AES + Kuznyechik)", "Both ciphers layered — stronger, slower, for high-value backups")
+                )
+            )
+        ),
+        PharosGuideItem(
             id = "streaming_safety",
-            title = "Streaming safety & forgotten passphrases",
+            title = "Large files, safe extraction, and forgotten passphrases",
             body = "Archives are processed as streams directly on disk instead of loading everything into memory, which keeps large files responsive. " +
                 "During extraction, PharosFiles rejects entries that attempt to write outside the destination folder or expand beyond safe size limits.",
             keywords = listOf(
@@ -250,18 +296,18 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
 
 private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
     id = "vaults_archives",
-    title = "Хранилища",
-    summary = "Создание, просмотр и распаковка зашифрованных .phvault, архивов ZIP и TAR с потоковой безопасностью",
+    title = "Хранилище и архивы",
+    summary = "Зашифрованные архивы .phvault, выбор шифра простыми словами, ZIP и TAR, безопасная распаковка",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
             id = "vault_formats",
-            title = "Когда выбрать .phvault, ZIP или TAR",
-            body = "Выберите файлы или папки в проводнике (или откройте вкладку «Хранилище»), чтобы упаковать их в архив. " +
-                "Используйте .phvault для надёжного шифрования личных документов с вашей парольной фразой перед отправкой или резервным копированием. " +
+            title = "Хранилище (.phvault), ZIP и TAR",
+            body = "Откройте вкладку «Хранилище» (или выберите файлы и папки на вкладке «Файлы»), чтобы упаковать данные в зашифрованный сейф .phvault или обычный архив. " +
+                "Файлы в .phvault шифруются на устройстве и открываются только по вашей парольной фразе. " +
                 "Используйте ZIP или TAR для обычной упаковки без шифрования и совместимости с другими программами.",
             keywords = listOf(
-                "хранилище", "phvault", "архив", "zip", "tar", "шифрование",
+                "хранилище", "сейф", "phvault", "архив", "zip", "tar", "шифрование",
                 "зашифрованный", "пароль", "парольная фраза", "распаковка", "просмотр", "копия"
             ),
             table = PharosGuideTable(
@@ -274,8 +320,26 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
             )
         ),
         PharosGuideItem(
+            id = "vault_cipher_choices",
+            title = "Выбор шифра для .phvault",
+            body = "При создании архива .phvault можно выбрать один из трёх вариантов защиты. " +
+                "Ключи формируются из вашей парольной фразы прямо на устройстве, а при открытии нужный шифр определяется автоматически. " +
+                "Подробные криптографические параметры и совместимость версий вынесены в раздел «Технические подробности» ниже.",
+            keywords = listOf(
+                "шифр", "алгоритм", "aes", "кузнечик", "гост", "каскад", "совместимость"
+            ),
+            table = PharosGuideTable(
+                headers = listOf("Вариант", "Коротко"),
+                rows = listOf(
+                    listOf("AES", "Стандарт, самый быстрый — подходит для большинства задач"),
+                    listOf("Кузнечик", "Российский стандарт ГОСТ — альтернативный шифр"),
+                    listOf("Каскад (AES + Кузнечик)", "Оба шифра сразу — надёжнее, медленнее, для самых важных копий")
+                )
+            )
+        ),
+        PharosGuideItem(
             id = "streaming_safety",
-            title = "Потоковая безопасность и забытые пароли",
+            title = "Большие файлы, безопасная распаковка и забытый пароль",
             body = "Архивы обрабатываются потоком прямо с диска без загрузки всего содержимого в память, поэтому большие файлы не замедляют устройство. " +
                 "При распаковке PharosFiles блокирует записи, пытающиеся выйти за пределы целевой папки или превысить безопасные лимиты размера.",
             keywords = listOf(
@@ -291,117 +355,109 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
     )
 )
 
-private fun vaultCiphersAndKeystoreSectionEn() = PharosGuideSection(
-    id = "vault_ciphers_and_keystore",
-    title = "Archive ciphers & credentials",
-    summary = "Choosing AES-256-GCM, Kuznyechik, or Cascade for .phvault, v2.0.0 compatibility, and Android Keystore protection",
-    initiallyExpanded = false,
+private fun networkStorageSectionEn() = PharosGuideSection(
+    id = "network_storage",
+    title = "Network",
+    summary = "Connect via SFTP, FTPS, WebDAV, SMB 2/3, or optional FTP, plus SSH keys and server verification (Standard edition)",
+    initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "vault_cipher_choices",
-            title = "Comparing .phvault encryption algorithms",
-            body = "When creating a .phvault archive, you can choose between three authenticated encryption suites. " +
-                "All three derive keys from your passphrase on-device and detect the chosen cipher automatically when you open the archive. " +
-                "Archives created with AES-256-GCM keep the PHAR02 container format for backward compatibility with v2.0.0; " +
-                "Kuznyechik and Cascade use the PHAR03 header supported in this version and newer.",
+            id = "network_protocol_table",
+            title = "Network protocols (SFTP, FTPS, WebDAV, SMB, FTP)",
+            body = "The Network section is available exclusively in the Standard edition. " +
+                "The Offline edition removes all network permissions and hides Network completely. " +
+                "Whenever possible, choose an encrypted protocol with certificate or server-key verification.",
             keywords = listOf(
-                "cipher", "algorithm", "aes", "aes-256-gcm", "kuznyechik", "gost",
-                "34.12-2015", "cascade", "hkdf", "hmac", "phar02", "phar03", "v2.0.0", "compatibility"
+                "network", "remote", "sftp", "ftps", "explicit", "implicit", "webdav", "https",
+                "smb", "smb2", "smb3", "ftp", "plain ftp", "tls", "encrypted",
+                "standard", "offline", "comparison", "security", "server", "nas"
             ),
             table = PharosGuideTable(
-                headers = listOf("Algorithm", "How it works", "When to pick"),
+                headers = listOf("Protocol", "Protection", "Default"),
                 rows = listOf(
-                    listOf(
-                        "AES-256-GCM",
-                        "Hardware-accelerated AEAD (PHAR02)",
-                        "Everyday default, fastest on large archives, compatible with v2.0.0"
-                    ),
-                    listOf(
-                        "Kuznyechik (GOST R 34.12-2015)",
-                        "256-bit block cipher in CTR mode + HMAC-SHA256 (EtM, PHAR03)",
-                        "When GOST standard or an alternative cipher family is preferred"
-                    ),
-                    listOf(
-                        "Cascade: AES-256-GCM + Kuznyechik",
-                        "Two independent HKDF-SHA256 keys: inner Kuznyechik + EtM, outer AES-256-GCM (PHAR03)",
-                        "Maximum defense-in-depth for high-value backups"
-                    )
+                    listOf("SFTP", "Encrypted SSH; key or password + server key check", "Recommended"),
+                    listOf("FTPS", "Encrypted TLS; password + certificate check", "Enabled"),
+                    listOf("WebDAV (HTTPS)", "Encrypted TLS; password or token + certificate check", "Enabled"),
+                    listOf("SMB 2/3", "Signed and encrypted share; account login", "Enabled"),
+                    listOf("Plain FTP", "Unencrypted (cleartext)", "Disabled")
                 ),
-                caption = "Existing v2.0.0 and older .phvault archives continue to open as AES-256-GCM."
+                caption = "Plain FTP requires explicit opt-in."
+            ),
+            callout = PharosGuideCallout(
+                title = "Plain FTP warning",
+                body = "Plain FTP sends usernames, passwords, and file contents without encryption. It stays disabled by default and should only be enabled temporarily on a fully trusted isolated network.",
+                tone = PharosCalloutTone.CAUTION
             )
         ),
         PharosGuideItem(
-            id = "credential_keystore_protection",
-            title = "How remote passwords & SSH keys are stored",
-            body = "Saved remote storage passwords and SSH private keys are encrypted with a non-exportable AES-256-GCM key managed by Android Keystore before being written to device-private app storage. " +
-                "System backups and automatic device transfers are disabled for app data, so credentials are not copied to cloud backups. " +
-                "Passwords, passphrases, and private keys are never written to app logs or the Network audit log.",
+            id = "network_ssh_and_credentials",
+            title = "SSH keys, server verification, and saved passwords",
+            body = "For SFTP key login, generate or import a key pair on your device (Ed25519 is fast and compact for modern servers; RSA-4096 is available for legacy servers). " +
+                "Only the public key (.pub) is exported for your server's authorized_keys file — your private key stays protected inside encrypted app storage. " +
+                "On your first connection to an SFTP server, PharosFiles saves its key fingerprint and blocks future sessions if the server later presents a different key. " +
+                "Saved server passwords and SSH private keys are protected by device hardware encryption, excluded from system backups, and never written to app logs.",
             keywords = listOf(
-                "keystore", "android keystore", "password", "credentials", "ssh",
-                "private key", "backup", "logs", "security", "strongbox"
+                "ssh", "key", "ed25519", "rsa", "rsa-4096", "pub", "public key", "private key",
+                "authorized_keys", "tofu", "fingerprint", "mismatch", "password", "credentials", "backup"
             ),
             callout = PharosGuideCallout(
-                title = "Not included in backups or logs",
-                body = "Because keys stay bound to this device's Keystore and Android Auto Backup is disabled, saved server credentials must be entered again if you move to a new phone.",
-                tone = PharosCalloutTone.INFO
+                title = "Do not blindly replace a changed server key",
+                body = "Never overwrite a saved server key just to dismiss a warning. First verify the new fingerprint directly on your server or through a trusted administrator, and update it only if it matches.",
+                tone = PharosCalloutTone.CAUTION
             )
         )
     )
 )
 
-private fun vaultCiphersAndKeystoreSectionRu() = PharosGuideSection(
-    id = "vault_ciphers_and_keystore",
-    title = "Шифры и ключи доступа",
-    summary = "Выбор AES-256-GCM, Кузнечика или Каскада для .phvault, совместимость с v2.0.0 и защита в Android Keystore",
-    initiallyExpanded = false,
+private fun networkStorageSectionRu() = PharosGuideSection(
+    id = "network_storage",
+    title = "Сеть",
+    summary = "Подключение по SFTP, FTPS, WebDAV, SMB 2/3 и обычному FTP, SSH-ключи и проверка сервера (версия «Стандарт»)",
+    initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "vault_cipher_choices",
-            title = "Сравнение алгоритмов шифрования .phvault",
-            body = "При создании архива .phvault можно выбрать один из трёх алгоритмов с проверкой подлинности. " +
-                "Во всех вариантах ключи выводятся из парольной фразы локально на устройстве, а нужный шифр автоматически определяется по заголовку файла при открытии. " +
-                "Архивы AES-256-GCM сохраняют формат контейнера PHAR02 для обратной совместимости с v2.0.0; " +
-                "Кузнечик и Каскад используют заголовок PHAR03, поддерживаемый этой и более новыми версиями.",
+            id = "network_protocol_table",
+            title = "Сетевые протоколы (SFTP, FTPS, WebDAV, SMB, FTP)",
+            body = "Раздел «Сеть» доступен только в версии «Стандарт». " +
+                "Офлайн-версия полностью лишена сетевых разрешений и не показывает раздел «Сеть». " +
+                "Всегда отдавайте предпочтение зашифрованным протоколам с проверкой сертификата или ключа сервера.",
             keywords = listOf(
-                "шифр", "алгоритм", "aes", "aes-256-gcm", "кузнечик", "гост",
-                "34.12-2015", "каскад", "hkdf", "hmac", "phar02", "phar03", "v2.0.0", "совместимость"
+                "сеть", "удалённые", "sftp", "ftps", "explicit", "implicit", "webdav", "https",
+                "smb", "smb2", "smb3", "ftp", "обычный ftp", "tls", "шифрование",
+                "standard", "offline", "сравнение", "безопасность", "сервер", "nas"
             ),
             table = PharosGuideTable(
-                headers = listOf("Алгоритм", "Как устроен", "Когда выбрать"),
+                headers = listOf("Протокол", "Защита", "По умолчанию"),
                 rows = listOf(
-                    listOf(
-                        "AES-256-GCM",
-                        "Аппаратное AEAD-шифрование (PHAR02)",
-                        "Вариант по умолчанию: максимальная скорость и совместимость с v2.0.0"
-                    ),
-                    listOf(
-                        "Кузнечик (ГОСТ Р 34.12-2015)",
-                        "256-битный блочный шифр CTR + HMAC-SHA256 (EtM, PHAR03)",
-                        "Если нужен стандарт ГОСТ или альтернативное семейство шифров"
-                    ),
-                    listOf(
-                        "Каскад: AES-256-GCM + Кузнечик",
-                        "Два независимых ключа HKDF-SHA256: внутри Кузнечик + EtM, снаружи AES-256-GCM (PHAR03)",
-                        "Максимальная эшелонированная защита важных резервных копий"
-                    )
+                    listOf("SFTP", "Шифрование SSH; ключ или пароль + проверка ключа сервера", "Рекомендуется"),
+                    listOf("FTPS", "Шифрование TLS; пароль + проверка сертификата", "Включён"),
+                    listOf("WebDAV (HTTPS)", "Шифрование TLS; пароль или токен + проверка сертификата", "Включён"),
+                    listOf("SMB 2/3", "Подпись и шифрование сетевой папки; учётная запись", "Включён"),
+                    listOf("Обычный FTP", "Без шифрования (открытый текст)", "Отключён")
                 ),
-                caption = "Существующие архивы .phvault из v2.0.0 и более ранних версий открываются как AES-256-GCM."
+                caption = "Обычный FTP требует явного включения."
+            ),
+            callout = PharosGuideCallout(
+                title = "Предупреждение об обычном FTP",
+                body = "Обычный FTP передаёт логин, пароль и содержимое файлов без шифрования. Он отключён по умолчанию — включайте его вручную только в полностью доверенной изолированной сети.",
+                tone = PharosCalloutTone.CAUTION
             )
         ),
         PharosGuideItem(
-            id = "credential_keystore_protection",
-            title = "Как защищены пароли и SSH-ключи",
-            body = "Сохранённые пароли от удалённых серверов и закрытые SSH-ключи шифруются неизвлекаемым ключом AES-256-GCM из Android Keystore перед записью в закрытое хранилище приложения. " +
-                "Системное резервное копирование и автоматический перенос данных приложения отключены, поэтому учётные данные не попадают в облачные копии. " +
-                "Пароли, парольные фразы и закрытые ключи никогда не записываются в журналы работы или журнал сети.",
+            id = "network_ssh_and_credentials",
+            title = "SSH-ключи, проверка сервера и хранение паролей",
+            body = "Для входа по SFTP можно создать или импортировать пару ключей на устройстве (для современных серверов подходит Ed25519; для старых доступен RSA-4096). " +
+                "Для экспорта предназначен только открытый ключ (.pub) — именно его добавляют в authorized_keys на сервере; закрытый ключ остаётся внутри защищённого хранилища телефона. " +
+                "При первом подключении по SFTP PharosFiles запоминает отпечаток ключа сервера и блокирует вход, если позже сервер предъявит другой ключ. " +
+                "Сохранённые пароли серверов и закрытые SSH-ключи защищены средствами устройства, не попадают в облачные копии Android и не записываются в журналы.",
             keywords = listOf(
-                "keystore", "android keystore", "пароль", "учётные данные", "ssh",
-                "закрытый ключ", "резервная копия", "логи", "журнал", "безопасность"
+                "ssh", "ключ", "ed25519", "rsa", "rsa-4096", "pub", "открытый ключ", "закрытый ключ",
+                "authorized_keys", "tofu", "отпечаток", "несовпадение", "пароль", "учётные данные", "резервная копия"
             ),
             callout = PharosGuideCallout(
-                title = "Без попадания в бэкапы и логи",
-                body = "Ключи привязаны к Android Keystore конкретного устройства, а автокопирование Android отключено. При переезде на новый телефон доступы к серверам потребуется ввести заново.",
-                tone = PharosCalloutTone.INFO
+                title = "Не заменяйте ключ сервера вслепую",
+                body = "Не перезаписывайте сохранённый ключ только ради того, чтобы убрать предупреждение. Сначала сверьте новый отпечаток напрямую на сервере или через доверенный канал связи, и обновляйте ключ лишь при полном совпадении.",
+                tone = PharosCalloutTone.CAUTION
             )
         )
     )
@@ -457,188 +513,28 @@ private fun checksumsSectionRu() = PharosGuideSection(
     )
 )
 
-private fun remoteStorageSecuritySectionEn() = PharosGuideSection(
-    id = "remote_storage_security",
-    title = "Remote",
-    summary = "Remote storage security comparison: SFTP, FTPS, WebDAV HTTPS, SMB 2/3, and why plain FTP is disabled by default (standard edition only)",
-    initiallyExpanded = true,
-    items = listOf(
-        PharosGuideItem(
-            id = "remote_protocol_table",
-            title = "Comparing remote storage protocols",
-            body = "Remote storage is available exclusively in the standard edition. " +
-                "The offline edition has zero network permissions and hides the Remote tab completely. " +
-                "Whenever possible, choose an encrypted protocol with certificate or host-key verification.",
-            keywords = listOf(
-                "remote", "sftp", "ftps", "explicit", "implicit", "webdav", "https",
-                "smb", "smb2", "smb3", "ftp", "plain ftp", "tls", "encrypted",
-                "standard", "offline", "comparison", "security", "server", "nas"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Protocol", "Encryption & auth", "Default"),
-                rows = listOf(
-                    listOf("SFTP", "SSH; key or password + TOFU pin", "Recommended"),
-                    listOf("FTPS", "Explicit/Implicit TLS; password + cert check", "Enabled"),
-                    listOf("WebDAV HTTPS", "TLS; password + cert check", "Enabled"),
-                    listOf("SMB 2/3", "Signing + encryption; account login", "Enabled"),
-                    listOf("Plain FTP", "Unencrypted (cleartext)", "Disabled")
-                ),
-                caption = "Plain FTP requires explicit opt-in."
-            ),
-            callout = PharosGuideCallout(
-                title = "Plain FTP warning",
-                body = "Plain FTP sends usernames, passwords, and file contents without encryption. It stays disabled by default and should only be enabled temporarily on a fully trusted isolated network.",
-                tone = PharosCalloutTone.CAUTION
-            )
-        )
-    )
-)
-
-private fun remoteStorageSecuritySectionRu() = PharosGuideSection(
-    id = "remote_storage_security",
-    title = "Удалённые",
-    summary = "Сравнение безопасности удалённых хранилищ: SFTP, FTPS, WebDAV HTTPS, SMB 2/3 и обычный FTP (только версия standard)",
-    initiallyExpanded = true,
-    items = listOf(
-        PharosGuideItem(
-            id = "remote_protocol_table",
-            title = "Сравнение протоколов удалённого доступа",
-            body = "Удалённые хранилища доступны только в стандартной версии (standard). " +
-                "Офлайн-версия (offline) полностью лишена сетевых разрешений и не показывает вкладку «Удалённые». " +
-                "Всегда отдавайте предпочтение зашифрованным протоколам с проверкой сертификата или ключа сервера.",
-            keywords = listOf(
-                "удалённые", "sftp", "ftps", "explicit", "implicit", "webdav", "https",
-                "smb", "smb2", "smb3", "ftp", "обычный ftp", "tls", "шифрование",
-                "standard", "offline", "сравнение", "безопасность", "сервер", "nas"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Протокол", "Шифрование и вход", "По умолчанию"),
-                rows = listOf(
-                    listOf("SFTP", "SSH; ключ/пароль + TOFU-пин", "Рекомендуется"),
-                    listOf("FTPS", "Explicit/Implicit TLS; пароль + сертификат", "Включён"),
-                    listOf("WebDAV HTTPS", "TLS; пароль + сертификат", "Включён"),
-                    listOf("SMB 2/3", "Подпись + шифрование; учётная запись", "Включён"),
-                    listOf("Обычный FTP", "Без шифрования (открытый текст)", "Отключён")
-                ),
-                caption = "Обычный FTP требует явного включения."
-            ),
-            callout = PharosGuideCallout(
-                title = "Предупреждение об обычном FTP",
-                body = "Обычный FTP передаёт логин, пароль и содержимое файлов без шифрования. Он отключён по умолчанию — включайте его вручную только в полностью доверенной изолированной сети.",
-                tone = PharosCalloutTone.CAUTION
-            )
-        )
-    )
-)
-
-private fun sshKeysAndTofuSectionEn() = PharosGuideSection(
-    id = "ssh_keys_tofu",
-    title = "SSH keys",
-    summary = "TOFU host-key guide: Ed25519 vs RSA-4096, public-only (.pub) export, and handling mismatch warnings",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "ed25519_vs_rsa",
-            title = "Ed25519 vs RSA-4096 & .pub-only export",
-            body = "When configuring SFTP key authentication, you can generate or import a key pair on your device. " +
-                "Only the public key (.pub) is meant to be exported and placed in your server's authorized_keys file. " +
-                "Your private key stays protected inside encrypted app storage and is never exported in plain form.",
-            keywords = listOf(
-                "ssh", "key", "ed25519", "rsa", "rsa-4096", "pub", "public key",
-                "private key", "authorized_keys", "export", "sftp"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Key type", "Characteristics", "Recommendation"),
-                rows = listOf(
-                    listOf("Ed25519", "Compact, very fast; modern OpenSSH & NAS", "Default choice"),
-                    listOf("RSA-4096", "Larger, slower; older SSH servers without Ed25519", "Legacy servers only")
-                )
-            )
-        ),
-        PharosGuideItem(
-            id = "tofu_mismatch",
-            title = "What TOFU host-key mismatch warnings mean",
-            body = "TOFU (Trust On First Use) records your server's SSH host-key fingerprint the first time you connect, then checks every future session against that saved pin. " +
-                "If the server later presents a different key, PharosFiles blocks the connection immediately. " +
-                "A mismatch happens either after an intentional server rebuild/key rotation or during an interception attempt on the network.",
-            keywords = listOf(
-                "tofu", "pin", "pinning", "host key", "mismatch", "changed",
-                "fingerprint", "warning", "mitm", "interception", "blocked", "replace"
-            ),
-            callout = PharosGuideCallout(
-                title = "Do not blindly replace pins",
-                body = "Never overwrite a saved host-key pin just to make a warning disappear. First confirm the new fingerprint directly on your server or through a trusted administrator channel, then update the pin only if it matches.",
-                tone = PharosCalloutTone.CAUTION
-            )
-        )
-    )
-)
-
-private fun sshKeysAndTofuSectionRu() = PharosGuideSection(
-    id = "ssh_keys_tofu",
-    title = "SSH-ключи",
-    summary = "Проверка TOFU: Ed25519 и RSA-4096, экспорт только .pub и действия при смене ключа сервера",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "ed25519_vs_rsa",
-            title = "Ed25519 vs RSA-4096 и экспорт только .pub",
-            body = "Для входа по ключу SFTP можно создать или импортировать пару ключей на устройстве. " +
-                "Для экспорта предназначен только открытый ключ (.pub) — именно его нужно добавить в файл authorized_keys на сервере. " +
-                "Закрытый ключ хранится внутри защищённого хранилища приложения и не экспортируется.",
-            keywords = listOf(
-                "ssh", "ключ", "ed25519", "rsa", "rsa-4096", "pub", "открытый ключ",
-                "закрытый ключ", "authorized_keys", "экспорт", "sftp"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Тип ключа", "Особенности", "Рекомендация"),
-                rows = listOf(
-                    listOf("Ed25519", "Компактный, быстрый; современные OpenSSH и NAS", "По умолчанию"),
-                    listOf("RSA-4096", "Крупнее, медленнее; старые серверы без Ed25519", "Только для старых")
-                )
-            )
-        ),
-        PharosGuideItem(
-            id = "tofu_mismatch",
-            title = "Что означает несовпадение ключа сервера (TOFU)",
-            body = "TOFU (доверие при первом подключении) запоминает отпечаток ключа SSH-сервера при первом входе и сверяет с ним каждое следующее подключение. " +
-                "Если сервер позже предъявит другой ключ, PharosFiles сразу заблокирует соединение. " +
-                "Несовпадение возникает либо после переустановки сервера и плановой смены ключей, либо при попытке перехвата соединения в сети.",
-            keywords = listOf(
-                "tofu", "пин", "фиксация", "ключ сервера", "несовпадение", "изменился",
-                "отпечаток", "предупреждение", "перехват", "блокировка", "заменить"
-            ),
-            callout = PharosGuideCallout(
-                title = "Не заменяйте сохранённый ключ вслепую",
-                body = "Не перезаписывайте фиксацию ключа только ради того, чтобы убрать предупреждение. Сначала сверьте новый отпечаток напрямую на сервере или через доверенный канал связи, и обновляйте ключ лишь при полном совпадении.",
-                tone = PharosCalloutTone.CAUTION
-            )
-        )
-    )
-)
-
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy",
-    summary = "Privacy, offline vs standard editions, zero telemetry, and local Network log",
-    initiallyExpanded = true,
+    title = "Privacy & editions",
+    summary = "Offline vs Standard editions, zero telemetry, and the local Network log",
+    initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "editions_zero_telemetry",
-            title = "Offline vs standard edition",
-            body = "The offline edition removes network access completely: remote storage and release checks do not exist there. " +
-                "Local browsing, linked folders, encrypted .phvault vaults, ZIP/TAR archives, and SHA-256/SHA-512 checksums work identically in both editions. " +
-                "The standard edition adds optional remote storage connections and optional GitHub release checks.",
+            title = "Offline vs Standard edition",
+            body = "The Offline edition removes internet access completely: Network connections and release checks do not exist there. " +
+                "Phone storage, SD/OTG drives, external folders, Trash, encrypted .phvault vaults, ZIP/TAR archives, and SHA-256/SHA-512 checksums work identically in both editions. " +
+                "The Standard edition adds optional Network connections and optional GitHub release checks.",
             keywords = listOf(
                 "offline", "standard", "edition", "network", "internet",
-                "updates", "releases", "remote", "privacy"
+                "updates", "releases", "privacy"
             )
         ),
         PharosGuideItem(
             id = "network_log_and_no_telemetry",
             title = "Zero telemetry & Network log",
             body = "PharosFiles contains zero analytics, zero ads, zero trackers, and zero background profiling. " +
-                "Open Settings → Privacy & data → Network log to inspect outbound requests made by the app (such as release checks in the standard edition). " +
+                "Open Settings → Privacy & network → Network audit log to inspect outbound requests made by the app (such as release checks in the Standard edition). " +
                 "Passphrases, SSH keys, file contents, and credentials are never recorded in the log.",
             keywords = listOf(
                 "telemetry", "analytics", "ads", "trackers", "zero telemetry",
@@ -650,30 +546,112 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Приватность",
-    summary = "Приватность, офлайн- и стандартная версии, отсутствие телеметрии и локальный журнал сети",
-    initiallyExpanded = true,
+    title = "Приватность и издания",
+    summary = "Отличия версий «Офлайн» и «Стандарт», отсутствие слежки и локальный журнал сети",
+    initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "editions_zero_telemetry",
-            title = "Офлайн- и стандартная версии",
-            body = "Офлайн-версия (offline) полностью лишена доступа к сети: в ней отсутствуют удалённые хранилища и проверка обновлений. " +
-                "Локальные файлы, внешние папки, зашифрованные хранилища .phvault, архивы ZIP/TAR и контрольные суммы SHA-256/SHA-512 работают одинаково в обеих версиях. " +
-                "Стандартная версия (standard) добавляет подключение к удалённым хранилищам и необязательную проверку обновлений на GitHub.",
+            title = "Версии «Офлайн» и «Стандарт»",
+            body = "Офлайн-версия полностью лишена доступа к интернету: в ней отсутствуют сетевые подключения и проверка обновлений. " +
+                "Память телефона, SD-карты и USB-накопители, внешние папки, «Корзина», зашифрованные архивы .phvault, ZIP/TAR и контрольные суммы SHA-256/SHA-512 работают одинаково в обеих версиях. " +
+                "Версия «Стандарт» добавляет раздел «Сеть» и необязательную проверку обновлений на GitHub.",
             keywords = listOf(
-                "офлайн", "стандартная", "offline", "standard", "версия", "сеть",
-                "интернет", "обновления", "релизы", "удалённые", "приватность"
+                "офлайн", "стандарт", "стандартная", "offline", "standard", "версия", "сеть",
+                "интернет", "обновления", "релизы", "приватность"
             )
         ),
         PharosGuideItem(
             id = "network_log_and_no_telemetry",
             title = "Без телеметрии и журнал сети",
             body = "В PharosFiles нет аналитики, рекламы, трекеров и скрытого сбора данных. " +
-                "Откройте «Настройки» → «Приватность и данные» → «Журнал сети», чтобы просматривать исходящие запросы приложения (например, проверку релизов в стандартной версии). " +
+                "Откройте «Настройки» → «Приватность и сеть» → «Журнал сетевых запросов», чтобы просматривать исходящие запросы приложения (например, проверку релизов в версии «Стандарт»). " +
                 "Парольные фразы, SSH-ключи, содержимое файлов и учётные данные в журнал не попадают.",
             keywords = listOf(
                 "телеметрия", "аналитика", "реклама", "трекеры", "без телеметрии",
                 "журнал сети", "аудит", "запросы", "приватность", "локально"
+            )
+        )
+    )
+)
+
+private fun technicalDetailsSectionEn() = PharosGuideSection(
+    id = HELP_TECHNICAL_DETAILS_SECTION_ID,
+    title = "Technical details",
+    summary = "Optional cryptographic specs, Android Keystore, storage containment, and Arca verification",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "tech_vault_crypto",
+            title = "Vault cryptography & version compatibility",
+            body = "The AES option uses hardware-accelerated AES-256-GCM authenticated encryption and remains backward-compatible with v2.0.0 and older .phvault archives. " +
+                "Kuznyechik uses the 256-bit GOST R 34.12-2015 block cipher in CTR mode with HMAC-SHA256 authentication. " +
+                "Cascade derives two independent keys from your passphrase and layers inner Kuznyechik with HMAC-SHA256 inside outer AES-256-GCM. " +
+                "Kuznyechik and Cascade archives open in this version and newer; key derivation runs strictly on-device.",
+            keywords = listOf(
+                "aes-256-gcm", "kuznyechik", "gost", "34.12-2015", "ctr", "hmac", "sha256",
+                "cascade", "v2.0.0", "cryptography", "spec"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_keystore_and_tofu",
+            title = "Android Keystore & SSH host-key pinning",
+            body = "Saved server passwords and SSH private keys are encrypted with a non-exportable AES-256-GCM key managed by Android Keystore before being saved to private app storage. " +
+                "Android Auto Backup and automatic device transfers are disabled in the manifest, so saved credentials stay bound to this device and must be re-entered on a new phone. " +
+                "SFTP connections enforce Trust On First Use (TOFU) host-key pinning.",
+            keywords = listOf(
+                "keystore", "android keystore", "allowBackup", "tofu", "pinning", "ssh", "sftp"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_storage_and_arca",
+            title = "Storage boundaries & Arca viewer verification",
+            body = "When optional all-files access is granted, PharosFiles validates canonical file paths against each active storage root, blocks symlink escapes, and prevents deleting or renaming root directories. " +
+                "When declined, access remains scoped to private app storage and user-selected Storage Access Framework (SAF) folders. " +
+                "Arca renders untrusted files with Safe Rust inside a zero-import WebAssembly sandbox, and PharosFiles verifies its signing certificate digest before sharing temporary file URIs.",
+            keywords = listOf(
+                "saf", "canonical", "symlink", "containment", "wasm", "webassembly", "rust", "certificate"
+            )
+        )
+    )
+)
+
+private fun technicalDetailsSectionRu() = PharosGuideSection(
+    id = HELP_TECHNICAL_DETAILS_SECTION_ID,
+    title = "Технические подробности",
+    summary = "Параметры шифрования, Android Keystore, границы хранилищ и проверка подписи Arca",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "tech_vault_crypto",
+            title = "Криптография .phvault и совместимость версий",
+            body = "Вариант AES использует аппаратно ускоренное шифрование AES-256-GCM с проверкой подлинности и сохраняет обратную совместимость с архивами .phvault версии v2.0.0 и старше. " +
+                "«Кузнечик» применяет 256-битный блочный шифр ГОСТ Р 34.12-2015 в режиме CTR с проверкой целостности HMAC-SHA256. " +
+                "«Каскад» выводит из парольной фразы два независимых ключа и применяет два слоя: внутри «Кузнечик» с HMAC-SHA256, снаружи AES-256-GCM. " +
+                "Архивы «Кузнечик» и «Каскад» открываются в этой и более новых версиях; выработка ключей выполняется только на устройстве.",
+            keywords = listOf(
+                "aes-256-gcm", "кузнечик", "гост", "34.12-2015", "ctr", "hmac", "sha256",
+                "каскад", "v2.0.0", "криптография", "спецификация"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_keystore_and_tofu",
+            title = "Android Keystore и фиксация ключей SSH",
+            body = "Сохранённые пароли серверов и закрытые SSH-ключи шифруются неизвлекаемым ключом AES-256-GCM из Android Keystore перед записью в закрытое хранилище приложения. " +
+                "Автоматическое резервное копирование и перенос данных Android отключены в манифесте, поэтому учётные данные привязаны к текущему устройству и на новом телефоне вводятся заново. " +
+                "Подключения SFTP используют фиксацию ключа сервера при первом подключении (TOFU).",
+            keywords = listOf(
+                "keystore", "android keystore", "allowBackup", "tofu", "фиксация", "ssh", "sftp"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_storage_and_arca",
+            title = "Границы хранилищ и проверка просмотрщика Arca",
+            body = "При выданном доступе ко всем файлам PharosFiles проверяет канонические пути внутри каждого активного корня, блокирует выход через символические ссылки и запрещает удаление или переименование корневых папок. " +
+                "Без полного доступа работа ограничена памятью приложения и папками, выбранными через Storage Access Framework (SAF). " +
+                "Arca обрабатывает файлы парсерами на Safe Rust внутри песочницы WebAssembly без импортов, а PharosFiles сверяет отпечаток сертификата подписи перед передачей временной ссылки на файл.",
+            keywords = listOf(
+                "saf", "канонический путь", "символические ссылки", "изоляция", "wasm", "webassembly", "rust", "сертификат"
             )
         )
     )

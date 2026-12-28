@@ -31,6 +31,8 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.StorageRoot
+import team.pharos.files.core.StorageRootType
 import team.pharos.files.core.VaultInspectionResult
 
 const val PHAROS_FILES_PREFS_NAME = "pharos_files_prefs"
@@ -64,11 +66,12 @@ fun sortEntries(
 }
 
 /**
- * Local sandbox workspace repository for PharosFiles.
+ * Local multi-root file repository for PharosFiles.
  *
- * Every workspace operation resolves canonical paths and enforces strict
- * containment inside [workspaceRoot] so traversal segments and symlinks
- * cannot escape the app sandbox. No invasive broad-storage permission is used.
+ * Every filesystem operation resolves canonical paths and enforces strict
+ * per-root containment inside the registered allowed roots (always including
+ * [workspaceRoot], plus any granted device storage / SD / OTG directories) so
+ * traversal segments and symlinks cannot escape allowed boundaries.
  */
 class FilesRepository(
     context: Context,
@@ -82,6 +85,10 @@ class FilesRepository(
     @Volatile
     private var cachedWorkspaceRoot: File? = null
     private val initLock = Any()
+
+    @Volatile
+    private var extraAllowedRoots: List<File> = emptyList()
+    private val rootsLock = Any()
 
     val workspaceRoot: File
         get() = ensureWorkspaceInitialized()
@@ -108,8 +115,97 @@ class FilesRepository(
         }
     }
 
+    fun updateAllowedRoots(roots: Collection<File>) {
+        val sandbox = workspaceRoot
+        val validated = linkedMapOf<String, File>()
+        for (candidate in roots) {
+            val canonical = runCatchingCancellable {
+                if (candidate.path.isBlank()) return@runCatchingCancellable null
+                if (candidate.path.indexOf('\u0000') >= 0) return@runCatchingCancellable null
+                if (WorkspaceFileOps.hasParentTraversalSegment(candidate.path)) {
+                    return@runCatchingCancellable null
+                }
+                val resolved = candidate.canonicalFile
+                if (resolved.exists() && resolved.isDirectory && !WorkspaceFileOps.isSymbolicLink(resolved)) {
+                    resolved
+                } else {
+                    null
+                }
+            }.getOrNull() ?: continue
+            if (canonical.path != sandbox.path) {
+                validated.putIfAbsent(canonical.path, canonical)
+            }
+        }
+        synchronized(rootsLock) {
+            extraAllowedRoots = validated.values.toList()
+        }
+    }
+
+    fun getAllowedRootsSnapshot(): List<File> {
+        val sandbox = workspaceRoot
+        val extras = extraAllowedRoots
+        if (extras.isEmpty()) return listOf(sandbox)
+        return buildList(extras.size + 1) {
+            add(sandbox)
+            for (extra in extras) {
+                if (extra.path != sandbox.path) {
+                    add(extra)
+                }
+            }
+        }
+    }
+
+    fun getReadableRootsSnapshot(): List<File> =
+        getAllowedRootsSnapshot().filter { dir ->
+            runCatchingCancellable { dir.exists() && dir.isDirectory && dir.canRead() }
+                .getOrDefault(false)
+        }
+
+    fun resolveAllowedRoot(path: String): File {
+        return WorkspaceFileOps.resolveAllowedRoot(getAllowedRootsSnapshot(), File(path))
+    }
+
+    fun isWithinAllowedRoots(path: String): Boolean = isFileContained(File(path))
+
+    fun isWithinWorkspace(path: String): Boolean = try {
+        WorkspaceFileOps.ensureContained(workspaceRoot, File(path))
+        true
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IOException) {
+        false
+    }
+
     fun resolveContained(path: String): File {
-        return WorkspaceFileOps.ensureContained(workspaceRoot, File(path))
+        return WorkspaceFileOps.ensureContained(getAllowedRootsSnapshot(), File(path))
+    }
+
+    fun getEffectiveDefaultRoot(roots: List<StorageRoot>): String =
+        resolveEffectiveDefaultRoot(roots, workspaceRootPath)
+
+    fun listRecentFiles(
+        startRoots: List<File> = getReadableRootsSnapshot(),
+        limit: Int = DEFAULT_MAX_RECENT_RESULTS,
+        showHidden: Boolean = false
+    ): List<FileEntry> {
+        val allowedRoots = getAllowedRootsSnapshot()
+        val recentFiles = WorkspaceFileOps.walkRecentRegularFiles(
+            allowedRoots = allowedRoots,
+            startRoots = startRoots,
+            limit = limit,
+            showHidden = showHidden,
+            maxDepth = MAX_RECENT_DEPTH,
+            maxVisitedDirs = MAX_RECENT_VISITED_DIRS
+        )
+        return recentFiles
+            .asSequence()
+            .filter { file -> file.exists() && file.isFile }
+            .map(::toFileEntry)
+            .sortedWith(
+                compareByDescending<FileEntry> { it.lastModifiedMillis }
+                    .thenBy { it.name.lowercase(Locale.ROOT) }
+            )
+            .toList()
     }
 
     fun listDirectory(
@@ -118,7 +214,8 @@ class FilesRepository(
         sortBy: FileSortBy = FileSortBy.NAME,
         sortDir: FileSortDir = FileSortDir.ASC
     ): List<FileEntry> {
-        val directory = resolveContained(dirPath)
+        val roots = getAllowedRootsSnapshot()
+        val (owningRoot, directory) = WorkspaceFileOps.resolveContainedPair(roots, File(dirPath))
         if (!directory.exists() || !directory.isDirectory) {
             throw IOException("Directory does not exist")
         }
@@ -126,7 +223,7 @@ class FilesRepository(
         val entries = children
             .asSequence()
             .filter { child -> !WorkspaceFileOps.isSymbolicLink(child) }
-            .filter { child -> isFileContained(child) }
+            .filter { child -> WorkspaceFileOps.isFileContained(owningRoot, child) }
             .filter { child -> showHidden || !child.name.startsWith('.') }
             .map(::toFileEntry)
             .toList()
@@ -142,7 +239,8 @@ class FilesRepository(
         val normalized = query.trim().lowercase(Locale.ROOT)
         if (normalized.isEmpty() || maxResults <= 0) return emptyList()
 
-        val startDir = resolveContained(startDirPath)
+        val roots = getAllowedRootsSnapshot()
+        val (owningRoot, startDir) = WorkspaceFileOps.resolveContainedPair(roots, File(startDirPath))
         if (!startDir.exists() || !startDir.isDirectory) return emptyList()
 
         val results = mutableListOf<FileEntry>()
@@ -157,13 +255,13 @@ class FilesRepository(
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 if (WorkspaceFileOps.isSymbolicLink(child)) continue
-                if (!isFileContained(child)) continue
+                if (!WorkspaceFileOps.isFileContained(owningRoot, child)) continue
                 if (!showHidden && child.name.startsWith('.')) continue
                 if (child.name.lowercase(Locale.ROOT).contains(normalized)) {
                     results.add(toFileEntry(child))
                     if (results.size >= maxResults) break
                 }
-                if (child.isDirectory && depth < MAX_SEARCH_DEPTH) {
+                if (child.isDirectory && depth < MAX_SEARCH_DEPTH && visitedDirs.size < MAX_SEARCH_VISITED_DIRS) {
                     val canonicalChild = child.canonicalFile
                     if (visitedDirs.add(canonicalChild.path)) {
                         stack.addLast(canonicalChild to (depth + 1))
@@ -188,7 +286,7 @@ class FilesRepository(
             val children = dir.listFiles() ?: continue
             for (child in children) {
                 if (WorkspaceFileOps.isSymbolicLink(child)) continue
-                if (!isFileContained(child)) continue
+                if (!WorkspaceFileOps.isFileContained(root, child)) continue
                 if (!showHidden && child.name.startsWith('.')) continue
                 if (child.isDirectory) {
                     if (depth < MAX_SEARCH_DEPTH) {
@@ -206,12 +304,13 @@ class FilesRepository(
     }
 
     fun createFolder(parentDirPath: String, folderName: String): FileEntry {
-        val parentDir = resolveContained(parentDirPath)
+        val roots = getAllowedRootsSnapshot()
+        val (owningRoot, parentDir) = WorkspaceFileOps.resolveContainedPair(roots, File(parentDirPath))
         if (!parentDir.isDirectory) {
             throw IOException("Parent path is not a directory")
         }
         val safeName = validateEntryName(folderName)
-        val target = ensureContained(File(parentDir, safeName))
+        val target = WorkspaceFileOps.ensureContained(owningRoot, File(parentDir, safeName))
         if (target.exists()) {
             throw IOException("Folder already exists")
         }
@@ -222,16 +321,20 @@ class FilesRepository(
     }
 
     fun renameEntry(path: String, newName: String): FileEntry {
-        val source = resolveContained(path)
-        if (source == workspaceRoot) {
-            throw SecurityException("Cannot rename workspace root")
+        val roots = getAllowedRootsSnapshot()
+        val (owningRoot, source) = WorkspaceFileOps.resolveContainedPair(roots, File(path))
+        if (WorkspaceFileOps.isProtectedRoot(source, roots)) {
+            throw SecurityException("Cannot rename storage root")
         }
         if (!source.exists()) {
             throw IOException("Entry does not exist")
         }
-        val parentDir = ensureContained(source.parentFile ?: workspaceRoot)
+        val parentDir = WorkspaceFileOps.ensureContained(
+            owningRoot,
+            source.parentFile ?: throw SecurityException("Cannot rename storage root")
+        )
         val safeName = validateEntryName(newName)
-        val target = ensureContained(File(parentDir, safeName))
+        val target = WorkspaceFileOps.ensureContained(owningRoot, File(parentDir, safeName))
         if (target == source) {
             return toFileEntry(source)
         }
@@ -245,35 +348,43 @@ class FilesRepository(
     }
 
     fun copyEntries(sourcePaths: List<String>, targetDirPath: String): List<FileEntry> {
-        val targetDir = resolveContained(targetDirPath)
+        val roots = getAllowedRootsSnapshot()
+        val (targetRoot, targetDir) = WorkspaceFileOps.resolveContainedPair(roots, File(targetDirPath))
         if (!targetDir.isDirectory) {
             throw IOException("Target path is not a directory")
         }
         val copied = mutableListOf<FileEntry>()
         for (sourcePath in sourcePaths) {
-            val source = resolveContained(sourcePath)
-            if (source == workspaceRoot || !source.exists()) {
+            val source = WorkspaceFileOps.ensureContained(roots, File(sourcePath))
+            if (WorkspaceFileOps.isProtectedRoot(source, roots) || !source.exists()) {
                 throw IOException("Invalid source entry")
             }
             if (source.isDirectory && isSameOrDescendant(targetDir, source)) {
                 throw IOException("Cannot copy folder into itself")
             }
-            val destination = ensureContained(uniqueDestination(targetDir, source.name))
-            copyEntryAtomically(source, destination)
+            val destination = WorkspaceFileOps.ensureContained(
+                targetRoot,
+                uniqueDestination(targetDir, source.name)
+            )
+            copyEntryAtomically(roots, targetRoot, source, destination)
             copied.add(toFileEntry(destination))
         }
         return copied
     }
 
     fun moveEntries(sourcePaths: List<String>, targetDirPath: String): List<FileEntry> {
-        val targetDir = resolveContained(targetDirPath)
+        val roots = getAllowedRootsSnapshot()
+        val (targetRoot, targetDir) = WorkspaceFileOps.resolveContainedPair(roots, File(targetDirPath))
         if (!targetDir.isDirectory) {
             throw IOException("Target path is not a directory")
         }
         val moved = mutableListOf<FileEntry>()
         for (sourcePath in sourcePaths) {
-            val source = resolveContained(sourcePath)
-            if (source == workspaceRoot || !source.exists()) {
+            val source = WorkspaceFileOps.ensureContained(roots, File(sourcePath))
+            if (WorkspaceFileOps.isProtectedRoot(source, roots)) {
+                throw SecurityException("Cannot move storage root")
+            }
+            if (!source.exists()) {
                 throw IOException("Invalid source entry")
             }
             if (source.parentFile?.canonicalFile == targetDir) {
@@ -283,10 +394,13 @@ class FilesRepository(
             if (source.isDirectory && isSameOrDescendant(targetDir, source)) {
                 throw IOException("Cannot move folder into itself")
             }
-            val destination = ensureContained(uniqueDestination(targetDir, source.name))
+            val destination = WorkspaceFileOps.ensureContained(
+                targetRoot,
+                uniqueDestination(targetDir, source.name)
+            )
             if (!WorkspaceFileOps.moveNoReplace(source, destination)) {
-                copyEntryAtomically(source, destination)
-                if (!deleteRecursivelyContained(source)) {
+                copyEntryAtomically(roots, targetRoot, source, destination)
+                if (!WorkspaceFileOps.deleteRecursivelyContained(roots, source)) {
                     throw IOException("Moved copy created, but source could not be removed")
                 }
             }
@@ -297,14 +411,14 @@ class FilesRepository(
 
     fun deleteEntries(paths: List<String>): Int {
         var deletedCount = 0
-        val root = workspaceRoot
+        val roots = getAllowedRootsSnapshot()
         for (path in paths) {
-            val target = WorkspaceFileOps.resolveNoFollowContained(root, path)
-            if (target == root) {
-                throw SecurityException("Cannot delete workspace root")
+            val target = WorkspaceFileOps.resolveNoFollowContained(roots, path)
+            if (WorkspaceFileOps.isProtectedRoot(target, roots)) {
+                throw SecurityException("Cannot delete storage root")
             }
             if (!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
-            if (deleteRecursivelyContained(target)) {
+            if (WorkspaceFileOps.deleteRecursivelyContained(roots, target)) {
                 deletedCount++
             }
         }
@@ -680,10 +794,10 @@ class FilesRepository(
     }
 
     private fun ensureContained(file: File): File =
-        WorkspaceFileOps.ensureContained(workspaceRoot, file)
+        WorkspaceFileOps.ensureContained(getAllowedRootsSnapshot(), file)
 
     private fun isFileContained(file: File): Boolean =
-        WorkspaceFileOps.isFileContained(workspaceRoot, file)
+        WorkspaceFileOps.isFileContained(getAllowedRootsSnapshot(), file)
 
     private fun isSameOrDescendant(candidate: File, ancestor: File): Boolean {
         val candidatePath = candidate.canonicalPath
@@ -717,32 +831,44 @@ class FilesRepository(
         throw IOException("Too many files with the same name")
     }
 
-    private fun createTempSibling(destination: File): File {
-        val parent = ensureContained(destination.parentFile ?: workspaceRoot)
-        return ensureContained(File(parent, "$TEMP_FILE_PREFIX${UUID.randomUUID()}"))
+    private fun createTempSibling(destination: File, targetRoot: File? = null): File {
+        val roots = if (targetRoot != null) listOf(targetRoot) else getAllowedRootsSnapshot()
+        val parent = WorkspaceFileOps.ensureContained(
+            roots,
+            destination.parentFile ?: workspaceRoot
+        )
+        return WorkspaceFileOps.ensureContained(
+            roots,
+            File(parent, "$TEMP_FILE_PREFIX${UUID.randomUUID()}")
+        )
     }
 
-    private fun copyEntryAtomically(source: File, destination: File) {
-        val safeDestination = ensureContained(destination)
+    private fun copyEntryAtomically(
+        allowedRoots: Collection<File>,
+        targetRoot: File,
+        source: File,
+        destination: File
+    ) {
+        val safeDestination = WorkspaceFileOps.ensureContained(targetRoot, destination)
         if (source.isDirectory) {
-            val stagingDir = createTempSibling(safeDestination)
+            val stagingDir = createTempSibling(safeDestination, targetRoot)
             var moved = false
             try {
                 if (!stagingDir.mkdir()) {
                     throw IOException("Unable to create temporary staging directory")
                 }
-                copyDirectoryContents(source, stagingDir)
+                copyDirectoryContents(allowedRoots, source, stagingDir)
                 if (!WorkspaceFileOps.moveNoReplace(stagingDir, safeDestination)) {
                     throw IOException("Unable to finalize copied directory")
                 }
                 moved = true
             } finally {
                 if (!moved && stagingDir.exists()) {
-                    deleteRecursivelyContained(stagingDir)
+                    WorkspaceFileOps.deleteRecursivelyContained(allowedRoots, stagingDir)
                 }
             }
         } else {
-            val tempFile = createTempSibling(safeDestination)
+            val tempFile = createTempSibling(safeDestination, targetRoot)
             var moved = false
             try {
                 copyFileVerified(source, tempFile)
@@ -758,16 +884,16 @@ class FilesRepository(
         }
     }
 
-    private fun copyDirectoryContents(sourceDir: File, stagingDir: File) {
-        WorkspaceFileOps.copyDirectoryContents(workspaceRoot, sourceDir, stagingDir)
+    private fun copyDirectoryContents(
+        allowedRoots: Collection<File>,
+        sourceDir: File,
+        stagingDir: File
+    ) {
+        WorkspaceFileOps.copyDirectoryContents(allowedRoots, sourceDir, stagingDir)
     }
 
     private fun copyFileVerified(source: File, destination: File) {
         WorkspaceFileOps.copyFileVerified(source, destination)
-    }
-
-    private fun deleteRecursivelyContained(target: File): Boolean {
-        return WorkspaceFileOps.deleteRecursivelyContained(workspaceRoot, target)
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatchingCancellable {
@@ -843,12 +969,18 @@ class FilesRepository(
         if (lower.endsWith(EXT_ZIP)) return MIME_ZIP
         val ext = extensionOf(fileName)
         if (ext.isEmpty()) return MIME_OCTET_STREAM
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: MIME_OCTET_STREAM
+        val fromMap = try {
+            MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext)
+        } catch (_: RuntimeException) {
+            null
+        }
+        return fromMap ?: MIME_OCTET_STREAM
     }
 
     companion object {
         const val WORKSPACE_DIR_NAME = "workspace"
         const val DEFAULT_MAX_SEARCH_RESULTS = 200
+        const val DEFAULT_MAX_RECENT_RESULTS = 200
         const val DEFAULT_MAX_IMPORT_BYTES = 128L * 1024L * 1024L
         const val DEFAULT_TEXT_EXCERPT_MAX_CHARS = 256
         const val KEY_OPEN_FILES_ONLY_IN_ARCA = "open_files_only_in_arca"
@@ -856,6 +988,9 @@ class FilesRepository(
         private const val UTF8_MAX_BYTES_PER_CHAR = 4
 
         private const val MAX_SEARCH_DEPTH = 12
+        private const val MAX_SEARCH_VISITED_DIRS = 5000
+        private const val MAX_RECENT_DEPTH = WorkspaceFileOps.DEFAULT_MAX_RECENT_DEPTH
+        private const val MAX_RECENT_VISITED_DIRS = WorkspaceFileOps.DEFAULT_MAX_RECENT_VISITED_DIRS
         private const val MAX_COLLISION_ATTEMPTS = 999
         private const val KEY_SAF_ROOTS = "pref_saf_roots"
         private const val JSON_URI = "uri"
@@ -878,6 +1013,39 @@ class FilesRepository(
         private const val MIME_PHVAULT = "application/x-pharos-vault"
 
         private val STARTER_FOLDERS = listOf("Documents", "Archives", "Vaults")
+
+        internal fun resolveEffectiveDefaultRoot(
+            roots: List<StorageRoot>,
+            fallbackRootPath: String
+        ): String {
+            val candidate = roots.firstOrNull { it.type == StorageRootType.INTERNAL && it.isPrimary }
+                ?: roots.firstOrNull { it.type == StorageRootType.INTERNAL }
+            if (candidate != null && candidate.rootPath.isNotBlank()) {
+                val resolved = runCatchingCancellable {
+                    val raw = File(candidate.rootPath)
+                    if (raw.path.indexOf('\u0000') >= 0 ||
+                        WorkspaceFileOps.hasParentTraversalSegment(raw.path)
+                    ) {
+                        null
+                    } else {
+                        val canonical = raw.canonicalFile
+                        if (canonical.exists() &&
+                            canonical.isDirectory &&
+                            canonical.canRead() &&
+                            !WorkspaceFileOps.isSymbolicLink(canonical)
+                        ) {
+                            canonical.canonicalPath
+                        } else {
+                            null
+                        }
+                    }
+                }.getOrNull()
+                if (resolved != null) {
+                    return resolved
+                }
+            }
+            return fallbackRootPath
+        }
     }
 }
 

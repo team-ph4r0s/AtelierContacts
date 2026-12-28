@@ -5,7 +5,10 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
+import team.pharos.files.core.RecentMediaFilter
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.StorageAccessStatus
+import team.pharos.files.core.StorageRoot
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.sync.network.NetworkAuditEntry
 
@@ -32,7 +35,15 @@ data class FilesUiState(
     val vaultFiles: List<FileEntry> = emptyList(),
     val auditEntries: List<NetworkAuditEntry> = emptyList(),
     val isBusy: Boolean = false,
-    val pendingSnackbarMessage: String? = null
+    val pendingSnackbarMessage: String? = null,
+    val storageAccessStatus: StorageAccessStatus = StorageAccessStatus.SAF_OR_SANDBOX_ONLY,
+    val storageRoots: List<StorageRoot> = emptyList(),
+    val activeRootId: String = "sandbox",
+    val recentFiles: List<FileEntry> = emptyList(),
+    val recentFilter: RecentMediaFilter = RecentMediaFilter.ALL,
+    val allFilesOnboardingDismissed: Boolean = false,
+    val showTrashView: Boolean = false,
+    val isDrawerOpen: Boolean = false
 ) {
     val selectionCount: Int
         get() = selectedPaths.size

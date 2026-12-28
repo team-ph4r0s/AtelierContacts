@@ -21,7 +21,7 @@
            - android.permission.INTERNET
            - android.permission.ACCESS_NETWORK_STATE
            - android.permission.USE_EXACT_ALARM
-           - android.permission.MANAGE_EXTERNAL_STORAGE
+           - android.permission.MANAGE_EXTERNAL_STORAGE (except app-files)
       3. The app-files offline APK contains zero entries or DEX references for
          jsch, smbj, bcprov, org.bouncycastle, com.jcraft.jsch, or
          com.hierynomus.smbj.
@@ -107,6 +107,11 @@ $ForbiddenOfflinePermissions = @(
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.USE_EXACT_ALARM',
     'android.permission.MANAGE_EXTERNAL_STORAGE'
+)
+$FilesForbiddenOfflinePermissions = @(
+    'android.permission.INTERNET',
+    'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.USE_EXACT_ALARM'
 )
 
 $ForbiddenFilesOfflineEntryPattern = '(?i)(?:jsch|smbj|bcprov|org[./]bouncycastle|com[./]jcraft[./]jsch|com[./]hierynomus[./]smbj)'
@@ -453,8 +458,13 @@ function Test-OfflineApkPermissions {
     foreach ($apk in $OfflineApks) {
         $permLines = @(Invoke-Aapt2DumpPermissions -Aapt2Path $Aapt2Path -ApkPath $apk.FullPath)
         $apkHits = New-Object System.Collections.Generic.List[string]
+        $effectiveForbidden = if ($apk.App -eq 'app-files') {
+            $FilesForbiddenOfflinePermissions
+        } else {
+            $ForbiddenOfflinePermissions
+        }
 
-        foreach ($forbidden in $ForbiddenOfflinePermissions) {
+        foreach ($forbidden in $effectiveForbidden) {
             $pattern = '(?<![A-Za-z0-9_.])' + [regex]::Escape($forbidden) + '(?![A-Za-z0-9_.])'
             foreach ($line in $permLines) {
                 if ($line -match $pattern) {

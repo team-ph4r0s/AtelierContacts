@@ -36,8 +36,11 @@ class FilesManifestAndComplianceTest {
         )
 
         val declaredPermissions = collectUsesPermissions(document)
+        assertTrue(
+            "Expected optional MANAGE_EXTERNAL_STORAGE declaration in app-files main manifest",
+            "android.permission.MANAGE_EXTERNAL_STORAGE" in declaredPermissions
+        )
         val forbiddenPermissions = setOf(
-            "android.permission.MANAGE_EXTERNAL_STORAGE",
             "android.permission.USE_EXACT_ALARM",
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE"

@@ -8,7 +8,10 @@
     <string name="files_nav_browse">Файлы</string>
     <string name="files_nav_search">Поиск</string>
     <string name="files_nav_vault">Хранилище</string>
+    <string name="files_nav_network">Сеть</string>
     <string name="files_nav_settings">Настройки</string>
+    <string name="files_network_title">Сеть</string>
+    <string name="files_network_upload">Загрузить в сеть</string>
     <string name="files_snackbar_copied">Скопировано</string>
     <string name="files_snackbar_link_copied">Ссылка скопирована</string>
     <string name="files_share_chooser_title">Поделиться файлом</string>
@@ -19,7 +22,7 @@
     <string name="files_search_placeholder">Поиск файлов и папок</string>
     <string name="files_search_clear_cd">Очистить поиск</string>
     <string name="files_search_idle_title">Поиск по локальным файлам</string>
-    <string name="files_search_idle_desc">Введите имя файла или папки для поиска по рабочей области и вложенным папкам.</string>
+    <string name="files_search_idle_desc">Введите имя файла или папки для поиска в памяти и вложенных папках.</string>
     <string name="files_search_empty_title">Ничего не найдено</string>
     <string name="files_search_empty_desc">По запросу «%1$s» совпадений нет.</string>
     <string name="files_search_results_count">Результаты (%1$d)</string>
@@ -133,7 +136,7 @@
     <string name="files_vault_spec_kdf_label">Формирование ключа</string>
     <string name="files_vault_summary_body">Упаковывайте важные файлы в локальные шифрованные архивы .phvault. Ключи не покидают устройство.</string>
     <string name="files_vault_empty_title">Шифрованных архивов пока нет</string>
-    <string name="files_vault_empty_desc">Создайте архив .phvault из файлов рабочей области, чтобы защитить их парольной фразой.</string>
+    <string name="files_vault_empty_desc">Создайте сейф: файлы в нём шифруются и открываются по паролю или отпечатку</string>
     <string name="files_vault_create_button">Новый шифрованный архив</string>
     <string name="files_vault_list_header">Архивы (%1$d)</string>
     <string name="files_vault_date_unknown">Дата неизвестна</string>
@@ -174,12 +177,12 @@
     <string name="files_vault_error_passphrase_short">Парольная фраза должна содержать не менее %1$d символов</string>
     <string name="files_vault_error_passphrase_mismatch">Парольные фразы не совпадают</string>
     <string name="files_vault_cipher_section_label">Алгоритм шифрования</string>
-    <string name="files_vault_cipher_aes_subtitle">Аппаратное AEAD-шифрование. Самый быстрый вариант, совместим с v2.0.0.</string>
+    <string name="files_vault_cipher_aes_subtitle">Стандарт, самый быстрый</string>
     <string name="files_vault_cipher_kuznyechik_title">Кузнечик (ГОСТ Р 34.12-2015)</string>
-    <string name="files_vault_cipher_kuznyechik_subtitle">256-битный блочный шифр в режиме CTR с проверкой HMAC-SHA256 (EtM).</string>
+    <string name="files_vault_cipher_kuznyechik_subtitle">Российский стандарт ГОСТ</string>
     <string name="files_vault_cipher_kuznyechik_badge">Кузнечик-256</string>
     <string name="files_vault_cipher_cascade_title">Каскад: %1$s + Кузнечик</string>
-    <string name="files_vault_cipher_cascade_subtitle">Два независимых ключа HKDF-SHA256: внутри Кузнечик + EtM, снаружи %1$s.</string>
+    <string name="files_vault_cipher_cascade_subtitle">Оба шифра сразу — надёжнее, медленнее</string>
     <string name="files_vault_cipher_cascade_badge">AES + Кузнечик</string>
     <string name="files_vault_cipher_meta_label">Алгоритм: %1$s</string>
 
@@ -230,4 +233,56 @@
     <string name="files_settings_about_license_desc">GPL-3.0, исходный код и сведения о проекте</string>
     <string name="files_settings_edition">Издание</string>
     <string name="files_settings_version">Версия</string>
+
+    <!-- Storage & drawer -->
+    <string name="files_storage_section_title">Хранилище</string>
+    <string name="files_storage_internal">Память телефона</string>
+    <string name="files_storage_sd_card">SD-карта</string>
+    <string name="files_storage_otg">USB-накопитель</string>
+    <string name="files_storage_sandbox">Память приложения</string>
+    <string name="files_storage_space_summary">Свободно %1$s из %2$s</string>
+    <string name="files_drawer_open_cd">Открыть меню хранилищ</string>
+    <string name="files_drawer_close_cd">Закрыть меню хранилищ</string>
+    <string name="files_drawer_places_section">Разделы</string>
+
+    <!-- All files access -->
+    <string name="files_all_access_title">Показывать все файлы телефона</string>
+    <string name="files_all_access_desc">Открывайте память телефона, SD-карты и USB-накопители прямо в PharosFiles. Без этого разрешения останутся доступны память приложения и выбор отдельных папок.</string>
+    <string name="files_all_access_grant">Разрешить доступ</string>
+    <string name="files_all_access_dismiss">Позже</string>
+    <string name="files_all_access_granted">Доступ ко всем файлам разрешён</string>
+    <string name="files_all_access_settings_title">Доступ ко всем файлам</string>
+    <string name="files_all_access_settings_desc">Показывать память телефона, SD-карты и USB-накопители</string>
+    <string name="files_all_access_limited_hint">Сейчас показана только память приложения. Разрешите доступ ко всем файлам или добавьте папку вручную.</string>
+    <string name="files_all_access_open_settings_failed">Не удалось открыть настройки доступа к файлам</string>
+
+    <!-- Recents -->
+    <string name="files_recents_title">Недавние</string>
+    <string name="files_recents_group_today">Сегодня</string>
+    <string name="files_recents_group_yesterday">Вчера</string>
+    <string name="files_recents_group_this_week">На этой неделе</string>
+    <string name="files_recents_group_earlier">Ранее</string>
+    <string name="files_recents_filter_all">Все</string>
+    <string name="files_recents_filter_images">Фото</string>
+    <string name="files_recents_filter_videos">Видео</string>
+    <string name="files_recents_filter_audio">Аудио</string>
+    <string name="files_recents_filter_documents">Документы</string>
+    <string name="files_recents_filter_archives">Архивы</string>
+    <string name="files_recents_filter_apk">APK</string>
+    <string name="files_recents_empty_title">Недавних файлов нет</string>
+    <string name="files_recents_empty_desc">Новые и недавно изменённые файлы появятся здесь.</string>
+    <string name="files_recents_filter_empty_desc">В этой категории пока нет недавних файлов.</string>
+
+    <!-- Trash -->
+    <string name="files_trash_title">Корзина</string>
+    <string name="files_trash_empty_title">Корзина пуста</string>
+    <string name="files_trash_empty_desc">Удалённые файлы хранятся здесь, пока вы не восстановите их или не очистите корзину.</string>
+    <string name="files_trash_action_restore">Восстановить</string>
+    <string name="files_trash_action_empty">Очистить корзину</string>
+    <string name="files_trash_action_delete_forever">Удалить навсегда</string>
+    <string name="files_trash_move_to_trash">Переместить в корзину</string>
+    <string name="files_trash_empty_confirm_title">Очистить корзину?</string>
+    <string name="files_trash_empty_confirm_body">Все файлы в корзине будут удалены без возможности восстановления.</string>
+    <string name="files_trash_restored">Восстановлено</string>
+    <string name="files_trash_emptied">Корзина очищена</string>
 </resources>

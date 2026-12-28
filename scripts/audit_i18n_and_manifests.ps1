@@ -7,8 +7,8 @@
 .DESCRIPTION
     Audits EN (values) vs RU (values-ru) strings.xml and plurals.xml,
     validates R.string.* / R.plurals.* references in src/main Kotlin/Java code,
-    enforces zero INTERNET, USE_EXACT_ALARM, and MANAGE_EXTERNAL_STORAGE in all src/main/AndroidManifest.xml
-    files, lists permissions in src/standard/AndroidManifest.xml, and scans
+    enforces zero INTERNET and USE_EXACT_ALARM in all src/main/AndroidManifest.xml
+    files (and zero MANAGE_EXTERNAL_STORAGE outside app-files), lists permissions in src/standard/AndroidManifest.xml, and scans
     res/values*/strings.xml for leftover brand/AI terms (report-only).
 
     Uses pure ASCII script source and explicit UTF-8 file I/O so it works
@@ -55,6 +55,10 @@ $ForbiddenMainPermissions = @(
     'android.permission.INTERNET',
     'android.permission.USE_EXACT_ALARM',
     'android.permission.MANAGE_EXTERNAL_STORAGE'
+)
+$FilesForbiddenMainPermissions = @(
+    'android.permission.INTERNET',
+    'android.permission.USE_EXACT_ALARM'
 )
 
 $BrandWordsPattern = '(?i)\b(claude|anthropic|codex|openai|chatgpt|gemini|atelier)\b'
@@ -560,8 +564,13 @@ foreach ($mod in $Modules) {
     if ($null -ne $mainManifest.Error) {
         $d.ParseErrors.Add("src/main/AndroidManifest.xml: $($mainManifest.Error)")
     }
+    $effectiveForbidden = if ($mod -eq 'app-files') {
+        $FilesForbiddenMainPermissions
+    } else {
+        $ForbiddenMainPermissions
+    }
     foreach ($perm in $mainManifest.Permissions) {
-        if ($ForbiddenMainPermissions -contains $perm) {
+        if ($effectiveForbidden -contains $perm) {
             $d.ManifestBad.Add("src/main/AndroidManifest.xml: FORBIDDEN $perm")
         }
     }

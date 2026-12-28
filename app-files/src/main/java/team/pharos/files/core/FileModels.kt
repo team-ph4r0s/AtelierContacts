@@ -35,7 +35,8 @@ data class FileEntry(
 data class FileTab(
     val id: String,
     val title: String,
-    val directoryPath: String
+    val directoryPath: String,
+    val rootId: String = "sandbox"
 )
 
 data class SafRootBookmark(

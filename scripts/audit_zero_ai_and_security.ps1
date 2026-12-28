@@ -8,7 +8,7 @@
       [BLOCKING 1] Zero AI-tool traces in tracked text files.
       [BLOCKING 2] Zero tracked sensitive files (signing/, local.properties, .env*, keys).
       [BLOCKING 3] Zero credential/secret patterns in tracked text files.
-      [BLOCKING 4] Zero forbidden permissions in src/main/AndroidManifest.xml files.
+      [BLOCKING 4] Zero forbidden permissions in src/main/AndroidManifest.xml files (MANAGE_EXTERNAL_STORAGE permitted exclusively in app-files).
       [BLOCKING 5] Zero AI-tool or Co-Authored-By traces in git log --all.
       [BLOCKING 6] Zero local path leaks (.gemini, antigravity/brain, hardcoded Windows user paths).
       [BLOCKING 7] android:allowBackup="false" in every app's src/main/AndroidManifest.xml.
@@ -107,6 +107,7 @@ $ExpectedAppModules = @(
 
 $MainManifestRegex = [regex]::new('(^|/)src/main/AndroidManifest\.xml$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $ForbiddenPermRegex = [regex]::new('android\.permission\.INTERNET|USE_EXACT_ALARM|MANAGE_EXTERNAL_STORAGE', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$FilesForbiddenPermRegex = [regex]::new('android\.permission\.INTERNET|USE_EXACT_ALARM', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $AllowBackupFalseRegex = [regex]::new('android:allowBackup\s*=\s*"false"', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $AllowBackupAttrRegex = [regex]::new('android:allowBackup\s*=\s*"([^"]*)"', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $UsesCleartextFalseRegex = [regex]::new('android:usesCleartextTraffic\s*=\s*"false"', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
@@ -128,6 +129,7 @@ $AllowedAtelierRegex = [regex]::new('(?:github\.com/)?team-ph4r0s/(?:AtelierCont
 
 $AndroidXmlNamespace = 'http://schemas.android.com/apk/res/android'
 $MessagesManifestRelPath = 'app-messages/src/main/AndroidManifest.xml'
+$FilesManifestRelPath = 'app-files/src/main/AndroidManifest.xml'
 $MessagesDefaultPackage = 'team.pharos.messages'
 $SandboxServiceFqcn = 'team.pharos.messages.sandbox.GuestAttachmentSandboxService'
 
@@ -442,6 +444,7 @@ function Invoke-Audit {
         $scannedTextCount++
         $fullText = $lines -join "`n"
         $isMainManifest = $MainManifestRegex.IsMatch($relPath)
+        $isFilesMainManifest = [string]::Equals($relPath, $FilesManifestRelPath, [System.StringComparison]::OrdinalIgnoreCase)
         $isFilePathsXml = $FilePathsXmlRegex.IsMatch($relPath)
         $isJvmSource = $JvmSourceRegex.IsMatch($relPath)
         $isDataExtractionRules = $DataExtractionRulesRegex.IsMatch($relPath)
@@ -539,8 +542,10 @@ function Invoke-Audit {
             }
 
             # Check 4: Forbidden permissions in src/main/AndroidManifest.xml
+            # MANAGE_EXTERNAL_STORAGE is permitted exclusively in app-files/src/main/AndroidManifest.xml.
             if ($isMainManifest) {
-                $permMatch = $ForbiddenPermRegex.Match($line)
+                $effectivePermRegex = if ($isFilesMainManifest) { $FilesForbiddenPermRegex } else { $ForbiddenPermRegex }
+                $permMatch = $effectivePermRegex.Match($line)
                 if ($permMatch.Success) {
                     $manifestHits.Add(("{0}:{1} [{2}]" -f $relPath, $lineNo, $permMatch.Value))
                 }
