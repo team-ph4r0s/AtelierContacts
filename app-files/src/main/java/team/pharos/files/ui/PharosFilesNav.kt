@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -329,6 +330,7 @@ private fun PharosFilesAppImpl(
         uploadToRemoteFile = null
         arcaBlockDialog = null
         pendingUpdateRelease = null
+        viewModel.dismissQuickPreview()
         viewModel.setDrawerOpen(false)
     }
 
@@ -598,6 +600,19 @@ private fun PharosFilesAppImpl(
                 context = context,
                 viewModel = viewModel,
                 entry = entry,
+                chooserTitle = shareChooserTitle,
+                failedMessage = shareFailedMessage,
+                onError = showInfoMessage
+            )
+        }
+    }
+
+    val onShareEntries: (List<FileEntry>) -> Unit = { entries ->
+        scope.launch {
+            shareFileEntries(
+                context = context,
+                viewModel = viewModel,
+                entries = entries,
                 chooserTitle = shareChooserTitle,
                 failedMessage = shareFailedMessage,
                 onError = showInfoMessage
@@ -970,7 +985,16 @@ private fun PharosFilesAppImpl(
                                         }
                                     },
                                     showNetworkCategory = remoteBridge.isSupported,
-                                    onOpenDrawer = openDrawer
+                                    onOpenDrawer = openDrawer,
+                                    onCancelTransfer = viewModel::cancelTransferTask,
+                                    onDismissTransfer = viewModel::dismissTransferTask,
+                                    onRestoreTrash = viewModel::restoreFromTrash,
+                                    onDeleteTrashPermanently = viewModel::deleteFromTrashPermanently,
+                                    onEmptyTrash = viewModel::emptyTrash,
+                                    onMoveToTrash = viewModel::moveSelectedToTrash,
+                                    onOpenQuickPreview = viewModel::openQuickPreview,
+                                    onDismissQuickPreview = viewModel::dismissQuickPreview,
+                                    onShareEntries = onShareEntries
                                 )
                             }
 
@@ -1664,6 +1688,56 @@ private suspend fun shareFileEntry(
         }
         val chooserIntent = Intent.createChooser(sendIntent, chooserTitle).apply {
             clipData = rawClip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooserIntent)
+    }.isSuccess
+    if (!launched) {
+        onError(failedMessage)
+    }
+}
+
+private suspend fun shareFileEntries(
+    context: Context,
+    viewModel: FilesViewModel,
+    entries: List<FileEntry>,
+    chooserTitle: String,
+    failedMessage: String,
+    onError: (String) -> Unit
+) {
+    val files = entries.filter { !it.isDirectory }
+    if (files.isEmpty()) return
+    if (files.size == 1) {
+        shareFileEntry(
+            context = context,
+            viewModel = viewModel,
+            entry = files.first(),
+            chooserTitle = chooserTitle,
+            failedMessage = failedMessage,
+            onError = onError
+        )
+        return
+    }
+    val uris = ArrayList<Uri>(files.size)
+    for (entry in files) {
+        val uri = viewModel.getShareableUri(entry) ?: continue
+        uris.add(uri)
+    }
+    if (uris.isEmpty()) return
+    val launched = runCatching {
+        val clip = ClipData.newRawUri(files.first().name, uris.first()).apply {
+            for (index in 1 until uris.size) {
+                addItem(ClipData.Item(uris[index]))
+            }
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = DEFAULT_MIME_TYPE
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooserIntent = Intent.createChooser(sendIntent, chooserTitle).apply {
+            clipData = clip
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(chooserIntent)

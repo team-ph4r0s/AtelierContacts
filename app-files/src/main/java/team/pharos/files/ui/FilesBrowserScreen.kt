@@ -22,8 +22,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -183,6 +181,7 @@ import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
 import team.pharos.files.core.RecentMediaFilter
 import team.pharos.files.core.StorageRoot
+import team.pharos.files.data.TrashEntry
 
 private val HairlineWidth = 0.5.dp
 private val SelectedBorderWidth = 1.5.dp
@@ -306,7 +305,16 @@ fun FilesBrowserScreen(
     onOpenVault: () -> Unit = {},
     onOpenNetwork: () -> Unit = {},
     showNetworkCategory: Boolean = true,
-    onOpenDrawer: () -> Unit = {}
+    onOpenDrawer: () -> Unit = {},
+    onCancelTransfer: (String) -> Unit = {},
+    onDismissTransfer: (String) -> Unit = {},
+    onRestoreTrash: (TrashEntry) -> Unit = {},
+    onDeleteTrashPermanently: (TrashEntry) -> Unit = {},
+    onEmptyTrash: () -> Unit = {},
+    onMoveToTrash: ((List<String>) -> Unit)? = null,
+    onOpenQuickPreview: (FileEntry?) -> Unit = {},
+    onDismissQuickPreview: () -> Unit = {},
+    onShareEntries: ((List<FileEntry>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -412,6 +420,8 @@ fun FilesBrowserScreen(
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var archiveTargets by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var archiveInitialFormat by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var multiPropertiesTargets by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var extractVaultTarget by remember { mutableStateOf<FileEntry?>(null) }
     var pendingTransferEncoded by rememberSaveable { mutableStateOf("") }
     var pendingTransferIsMove by rememberSaveable { mutableStateOf(false) }
@@ -424,10 +434,21 @@ fun FilesBrowserScreen(
     }
 
     val openEntryAction: (FileEntry) -> Unit = { entry ->
+        val previewKind = if (entry.isDirectory) {
+            QuickPreviewKind.UNSUPPORTED
+        } else {
+            classifyQuickPreviewKind(entry.name, entry.mimeType)
+        }
         when {
             entry.isDirectory -> runActionGuarded {
                 onShowRecentsChange(false)
                 onNavigateTo(entry.path)
+            }
+            previewKind == QuickPreviewKind.TEXT || previewKind == QuickPreviewKind.IMAGE -> {
+                runActionGuarded {
+                    haptics.tick()
+                    onOpenQuickPreview(entry)
+                }
             }
             uiState.openFilesOnlyInArca &&
                 !isEncryptedVault(entry.name) &&
@@ -472,13 +493,23 @@ fun FilesBrowserScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (uiState.showTrashView) {
-                TrashEmptyView(
+            AnimatedVisibility(visible = uiState.transferTasks.isNotEmpty()) {
+                FilesTransferBanner(
+                    tasks = uiState.transferTasks,
                     isRu = isRu,
-                    onCloseTrash = {
-                        haptics.tick()
-                        onCloseTrash()
-                    },
+                    onCancelTask = onCancelTransfer,
+                    onDismissTask = onDismissTransfer
+                )
+            }
+
+            if (uiState.showTrashView) {
+                FilesTrashScreen(
+                    entries = uiState.trashEntries,
+                    isRu = isRu,
+                    onRestore = onRestoreTrash,
+                    onDeletePermanently = onDeleteTrashPermanently,
+                    onEmptyTrash = onEmptyTrash,
+                    onBack = onCloseTrash,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -564,15 +595,9 @@ fun FilesBrowserScreen(
                         label = "browser_toolbar_mode"
                     ) { selecting ->
                         if (selecting) {
-                            SelectionActionBar(
-                                selectedCount = uiState.selectedPaths.size,
+                            SelectionModeTopStrip(
                                 isAllSelected = uiState.isAllSelected,
-                                isBusy = uiState.isBusy,
                                 isRu = isRu,
-                                onClearSelection = {
-                                    haptics.tick()
-                                    onClearSelection()
-                                },
                                 onToggleSelectAll = {
                                     haptics.tick()
                                     if (uiState.isAllSelected) {
@@ -581,38 +606,6 @@ fun FilesBrowserScreen(
                                         uiState.currentEntries
                                             .filter { it.path !in uiState.selectedPaths }
                                             .forEach { onToggleSelection(it.path) }
-                                    }
-                                },
-                                onCopySelected = {
-                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                                        runActionGuarded {
-                                            haptics.tick()
-                                            startPendingTransfer(selectedEntries.map { it.path }, false)
-                                        }
-                                    }
-                                },
-                                onMoveSelected = {
-                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                                        runActionGuarded {
-                                            haptics.tick()
-                                            startPendingTransfer(selectedEntries.map { it.path }, true)
-                                        }
-                                    }
-                                },
-                                onArchiveSelected = {
-                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                                        runActionGuarded {
-                                            haptics.tick()
-                                            archiveTargets = selectedEntries
-                                        }
-                                    }
-                                },
-                                onDeleteSelected = {
-                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                                        runActionGuarded {
-                                            haptics.tick()
-                                            deleteTargets = selectedEntries
-                                        }
                                     }
                                 }
                             )
@@ -819,6 +812,80 @@ fun FilesBrowserScreen(
                             }
                         }
                     }
+
+                    AnimatedVisibility(visible = isSelectionMode) {
+                        FilesMultiSelectActionBar(
+                            selectedCount = uiState.selectedPaths.size,
+                            isRu = isRu,
+                            onCopy = {
+                                if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                    runActionGuarded {
+                                        startPendingTransfer(selectedEntries.map { it.path }, false)
+                                    }
+                                }
+                            },
+                            onMove = {
+                                if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                    runActionGuarded {
+                                        startPendingTransfer(selectedEntries.map { it.path }, true)
+                                    }
+                                }
+                            },
+                            onArchive = {
+                                if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                    runActionGuarded {
+                                        archiveInitialFormat = ArchiveFormat.ZIP
+                                        archiveTargets = selectedEntries
+                                    }
+                                }
+                            },
+                            onVault = {
+                                if (!uiState.isBusy) {
+                                    runActionGuarded {
+                                        if (selectedEntries.isNotEmpty()) {
+                                            archiveInitialFormat = ArchiveFormat.PHVAULT
+                                            archiveTargets = selectedEntries
+                                        } else {
+                                            onOpenVault()
+                                        }
+                                    }
+                                }
+                            },
+                            onShare = {
+                                runActionGuarded {
+                                    val shareableFiles = selectedEntries.filter { !it.isDirectory }
+                                    when {
+                                        shareableFiles.isEmpty() -> onShowMessage(
+                                            if (isRu) {
+                                                "Выберите файл, чтобы поделиться"
+                                            } else {
+                                                "Select a file to share"
+                                            }
+                                        )
+                                        shareableFiles.size == 1 -> onShareEntry(shareableFiles.first())
+                                        onShareEntries != null -> onShareEntries(shareableFiles)
+                                        else -> onShareEntry(shareableFiles.first())
+                                    }
+                                }
+                            },
+                            onTrash = {
+                                if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                    runActionGuarded {
+                                        deleteTargets = selectedEntries
+                                    }
+                                }
+                            },
+                            onProperties = {
+                                runActionGuarded {
+                                    when {
+                                        selectedEntries.size == 1 -> sheetEntry = selectedEntries.first()
+                                        selectedEntries.size > 1 -> multiPropertiesTargets = selectedEntries
+                                    }
+                                }
+                            },
+                            onClear = onClearSelection
+                        )
+                    }
                 }
             }
         }
@@ -967,6 +1034,7 @@ fun FilesBrowserScreen(
                     if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
                     sheetActionDispatched = true
                     sheetEntry = null
+                    archiveInitialFormat = ArchiveFormat.ZIP
                     archiveTargets = listOf(entry)
                 },
                 onExtract = {
@@ -1010,6 +1078,22 @@ fun FilesBrowserScreen(
         }
     }
 
+    uiState.previewEntry?.let { previewTarget ->
+        FilesQuickPreviewSheet(
+            entry = previewTarget,
+            isRu = isRu,
+            onOpenInArca = { target ->
+                onDismissQuickPreview()
+                onOpenInArca?.invoke(target)
+            },
+            onShare = { target ->
+                onDismissQuickPreview()
+                onShareEntry(target)
+            },
+            onDismiss = onDismissQuickPreview
+        )
+    }
+
     if (showNewFolderDialog) {
         NameEntryDialog(
             title = stringResource(R.string.files_dialog_new_folder_title),
@@ -1047,6 +1131,7 @@ fun FilesBrowserScreen(
     if (deleteTargets.isNotEmpty()) {
         DeleteConfirmDialog(
             entries = deleteTargets,
+            isRu = isRu,
             isBusy = uiState.isBusy,
             onDismiss = { deleteTargets = emptyList() },
             onConfirm = {
@@ -1054,14 +1139,28 @@ fun FilesBrowserScreen(
                 if (confirmed.isEmpty()) return@DeleteConfirmDialog
                 deleteTargets = emptyList()
                 haptics.warning()
-                onDeleteEntries(confirmed)
+                if (onMoveToTrash != null) {
+                    onMoveToTrash(confirmed.map { it.path })
+                } else {
+                    onDeleteEntries(confirmed)
+                }
             }
+        )
+    }
+
+    if (multiPropertiesTargets.isNotEmpty()) {
+        MultiSelectionPropertiesDialog(
+            entries = multiPropertiesTargets,
+            locale = locale,
+            isRu = isRu,
+            onDismiss = { multiPropertiesTargets = emptyList() }
         )
     }
 
     if (archiveTargets.isNotEmpty()) {
         CreateArchiveDialog(
             entries = archiveTargets,
+            initialFormat = archiveInitialFormat,
             isBusy = uiState.isBusy,
             onValidationError = { haptics.warning() },
             onTogglePassphraseVisibility = { haptics.tick() },
@@ -1719,180 +1818,135 @@ private fun CreateEntrySheetContent(
 }
 
 @Composable
-private fun TrashEmptyView(
-    isRu: Boolean,
-    onCloseTrash: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        PharosEmptyState(
-            icon = Icons.Outlined.DeleteOutline,
-            title = stringResource(R.string.files_trash_empty_title),
-            description = stringResource(R.string.files_trash_empty_desc),
-            actionLabel = if (isRu) "Вернуться к файлам" else "Back to files",
-            onAction = onCloseTrash
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SelectionActionBar(
-    selectedCount: Int,
+private fun SelectionModeTopStrip(
     isAllSelected: Boolean,
-    isBusy: Boolean,
     isRu: Boolean,
-    onClearSelection: () -> Unit,
-    onToggleSelectAll: () -> Unit,
-    onCopySelected: () -> Unit,
-    onMoveSelected: () -> Unit,
-    onArchiveSelected: () -> Unit,
-    onDeleteSelected: () -> Unit
+    onToggleSelectAll: () -> Unit
 ) {
-    val selectAllCd = if (isAllSelected) {
-        stringResource(R.string.files_selection_clear_cd)
-    } else if (isRu) {
-        "Выбрать все"
+    val toggleLabel = if (isAllSelected) {
+        if (isRu) "Снять все" else "Deselect all"
     } else {
-        "Select all"
+        if (isRu) "Выбрать все" else "Select all"
+    }
+    val statusLabel = if (isAllSelected) {
+        if (isRu) "Выбраны все элементы" else "All items selected"
+    } else {
+        if (isRu) "Режим выбора" else "Selection mode"
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(PharosTheme.colors.accentSoft)
-            .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
+            .heightIn(min = PharosSpacing.minTouchTarget)
+            .padding(start = PharosSpacing.screenHorizontal, end = PharosSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = PharosSpacing.minTouchTarget),
-            verticalAlignment = Alignment.CenterVertically
+        Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+            color = PharosTheme.colors.accentInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = onToggleSelectAll,
+            colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
+            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
         ) {
-            IconButton(
-                onClick = onClearSelection,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.files_selection_clear_cd),
-                    tint = PharosTheme.colors.accentInk
-                )
-            }
-
-            Text(
-                text = stringResource(R.string.files_selected_count, selectedCount),
-                style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.SemiBold),
-                color = PharosTheme.colors.accentInk,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+            Icon(
+                imageVector = Icons.Rounded.SelectAll,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
             )
-
-            IconButton(
-                onClick = onToggleSelectAll,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SelectAll,
-                    contentDescription = selectAllCd,
-                    tint = PharosTheme.colors.accentInk
-                )
-            }
-        }
-
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PharosSpacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
-        ) {
-            TextButton(
-                onClick = onCopySelected,
-                enabled = !isBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (isRu) "Копировать" else "Copy",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            TextButton(
-                onClick = onMoveSelected,
-                enabled = !isBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (isRu) "Переместить" else "Move",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            TextButton(
-                onClick = onArchiveSelected,
-                enabled = !isBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Archive,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = stringResource(R.string.files_action_archive),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            TextButton(
-                onClick = onDeleteSelected,
-                enabled = !isBusy,
-                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.danger),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = stringResource(R.string.files_action_delete),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = toggleLabel,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
+}
+
+@Composable
+private fun MultiSelectionPropertiesDialog(
+    entries: List<FileEntry>,
+    locale: Locale,
+    isRu: Boolean,
+    onDismiss: () -> Unit
+) {
+    val folderCount = remember(entries) { entries.count { it.isDirectory } }
+    val fileCount = entries.size - folderCount
+    val totalFileBytes = remember(entries) {
+        entries.asSequence()
+            .filterNot { it.isDirectory }
+            .sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    }
+    val formattedSize = remember(totalFileBytes, locale) {
+        SafFileHelper.formatFileSize(totalFileBytes, locale)
+    }
+    val breakdownText = remember(fileCount, folderCount, isRu) {
+        if (isRu) {
+            "Файлов: $fileCount · Папок: $folderCount"
+        } else {
+            "Files: $fileCount · Folders: $folderCount"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (isRu) "Свойства (${entries.size})" else "Properties (${entries.size})",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
+                Text(
+                    text = breakdownText,
+                    style = PharosTextStyles.tabularNumberBody,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (fileCount > 0) {
+                    Text(
+                        text = if (isRu) {
+                            "Размер файлов: $formattedSize"
+                        } else {
+                            "Total file size: $formattedSize"
+                        },
+                        style = PharosTextStyles.tabularNumberBody,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = if (isRu) {
+                        "Для вычисления контрольных сумм SHA-256 и SHA-512 выберите один файл."
+                    } else {
+                        "Select a single file to compute SHA-256 and SHA-512 checksums."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = if (isRu) "Закрыть" else "Close",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2362,7 +2416,7 @@ private fun FilePropertiesSheetContent(
 
             SheetActionRow(
                 icon = Icons.Outlined.DeleteOutline,
-                label = stringResource(R.string.files_action_delete),
+                label = stringResource(R.string.files_trash_move_to_trash),
                 tint = PharosTheme.colors.danger,
                 onClick = onDelete
             )
@@ -2618,16 +2672,31 @@ private fun NameEntryDialog(
 @Composable
 private fun DeleteConfirmDialog(
     entries: List<FileEntry>,
+    isRu: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     isBusy: Boolean = false
 ) {
     var submitted by remember(entries) { mutableStateOf(false) }
     val title = if (entries.size == 1) {
-        stringResource(R.string.files_dialog_delete_single_title, entries.first().name)
+        if (isRu) {
+            "Переместить «${entries.first().name}» в корзину?"
+        } else {
+            "Move \"${entries.first().name}\" to Trash?"
+        }
     } else {
-        stringResource(R.string.files_dialog_delete_title, entries.size)
+        if (isRu) {
+            "Переместить выбранные объекты (${entries.size}) в корзину?"
+        } else {
+            "Move ${entries.size} items to Trash?"
+        }
     }
+    val body = if (isRu) {
+        "Можно восстановить в течение 30 дней. После этого объекты удаляются автоматически."
+    } else {
+        "Can be restored within 30 days. After that, items are removed automatically."
+    }
+    val confirmLabel = if (isRu) "В корзину" else "Move to Trash"
 
     AlertDialog(
         onDismissRequest = { if (!isBusy && !submitted) onDismiss() },
@@ -2640,7 +2709,7 @@ private fun DeleteConfirmDialog(
         },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(text = stringResource(R.string.files_dialog_delete_body))
+                Text(text = body)
             }
         },
         dismissButton = {
@@ -2668,7 +2737,7 @@ private fun DeleteConfirmDialog(
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
-                    text = stringResource(R.string.files_action_delete),
+                    text = confirmLabel,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2684,7 +2753,8 @@ private fun CreateArchiveDialog(
     onValidationError: () -> Unit,
     onTogglePassphraseVisibility: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, format: ArchiveFormat, passphrase: CharArray?) -> Unit
+    onConfirm: (name: String, format: ArchiveFormat, passphrase: CharArray?) -> Unit,
+    initialFormat: ArchiveFormat = ArchiveFormat.ZIP
 ) {
     val defaultBase = if (entries.size == 1) {
         val first = entries.first()
@@ -2697,7 +2767,7 @@ private fun CreateArchiveDialog(
         stringResource(R.string.files_dialog_archive_default_name)
     }
     var archiveName by remember(defaultBase) { mutableStateOf(defaultBase) }
-    var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var format by remember(initialFormat) { mutableStateOf(initialFormat) }
     var passphraseChars by remember { mutableStateOf(CharArray(0)) }
     var confirmChars by remember { mutableStateOf(CharArray(0)) }
     var showPassphrase by remember { mutableStateOf(false) }

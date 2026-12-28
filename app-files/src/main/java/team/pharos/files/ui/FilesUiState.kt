@@ -5,10 +5,12 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
+import team.pharos.files.core.FileTransferTask
 import team.pharos.files.core.RecentMediaFilter
 import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.core.StorageAccessStatus
 import team.pharos.files.core.StorageRoot
+import team.pharos.files.data.TrashEntry
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.sync.network.NetworkAuditEntry
 
@@ -43,7 +45,10 @@ data class FilesUiState(
     val recentFilter: RecentMediaFilter = RecentMediaFilter.ALL,
     val allFilesOnboardingDismissed: Boolean = false,
     val showTrashView: Boolean = false,
-    val isDrawerOpen: Boolean = false
+    val isDrawerOpen: Boolean = false,
+    val transferTasks: List<FileTransferTask> = emptyList(),
+    val trashEntries: List<TrashEntry> = emptyList(),
+    val previewEntry: FileEntry? = null
 ) {
     val selectionCount: Int
         get() = selectedPaths.size

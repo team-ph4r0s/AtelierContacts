@@ -9,11 +9,13 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,15 +36,19 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
+import team.pharos.files.core.FileTransferQueue
 import team.pharos.files.core.RecentMediaFilter
 import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.core.StorageAccessStatus
 import team.pharos.files.core.StorageRoot
 import team.pharos.files.core.StorageRootType
+import team.pharos.files.core.TransferKind
 import team.pharos.files.core.VaultInspectionResult
 import team.pharos.files.data.DeviceStorageVolumeProvider
 import team.pharos.files.data.FilesRepository
+import team.pharos.files.data.FilesTrashManager
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
+import team.pharos.files.data.TrashEntry
 import team.pharos.files.data.sortEntries
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.interop.ArcaSafeOpener
@@ -58,15 +64,19 @@ private const val KEY_SORT_DIR = "pref_sort_dir"
 private const val KEY_ALL_FILES_ONBOARDING_DISMISSED = "pref_all_files_onboarding_dismissed"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val AUDIT_LIMIT = 200
+private const val TRASH_DIR_NAME = ".pharos_trash"
 
 class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PHAROS_FILES_PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = FilesRepository(appContext, prefs)
+    private val transferQueue = FileTransferQueue(viewModelScope)
+    private val trashManager = FilesTrashManager(File(appContext.filesDir, TRASH_DIR_NAME))
     private val syncDao = SyncDatabase.getInstance(appContext).syncDao()
     private val networkAuditLogger = PersistentNetworkAudit.getOrCreate(appContext)
     private val fileActionGuard = IdempotentActionGuard()
     private val keyedActionGuard = KeyedActionGuard<String>()
+    private val activeTrashEntryIds = ConcurrentHashMap.newKeySet<String>()
     private val activeBusyCount = AtomicInteger(0)
 
     private val initialSortBy = readSortBy()
@@ -108,12 +118,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var arcaStatusJob: Job? = null
     private var storageAccessJob: Job? = null
     private var recentFilesJob: Job? = null
+    private var trashRefreshJob: Job? = null
     private var hasInitializedStorageRoots = false
 
     private val isRu: Boolean
         get() = Locale.getDefault().language == "ru"
 
     init {
+        observeTransferTasks()
+        initializeTrash()
         refreshStorageAccess()
         observeAuditLog()
         refreshArcaStatus()
@@ -337,10 +350,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             val nextTab = if (show) PharosFilesTab.BROWSE else state.activeTab
             val nextDrawerOpen = if (show) false else state.isDrawerOpen
             val nextSelected = if (show) emptySet() else state.selectedPaths
+            val nextPreview = if (show) null else state.previewEntry
             if (state.showTrashView == show &&
                 state.activeTab == nextTab &&
                 state.isDrawerOpen == nextDrawerOpen &&
-                state.selectedPaths == nextSelected
+                state.selectedPaths == nextSelected &&
+                state.previewEntry == nextPreview
             ) {
                 state
             } else {
@@ -348,7 +363,227 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     activeTab = nextTab,
                     showTrashView = show,
                     isDrawerOpen = nextDrawerOpen,
-                    selectedPaths = nextSelected
+                    selectedPaths = nextSelected,
+                    previewEntry = nextPreview
+                )
+            }
+        }
+        if (show) {
+            refreshTrash()
+        }
+    }
+
+    fun cancelTransferTask(id: String) {
+        transferQueue.cancel(id)
+    }
+
+    fun dismissTransferTask(id: String) {
+        transferQueue.dismiss(id)
+    }
+
+    fun openQuickPreview(entry: FileEntry?) {
+        _uiState.update { state ->
+            if (state.previewEntry == entry) {
+                state
+            } else {
+                state.copy(previewEntry = entry)
+            }
+        }
+    }
+
+    fun dismissQuickPreview() {
+        _uiState.update { state ->
+            if (state.previewEntry == null) {
+                state
+            } else {
+                state.copy(previewEntry = null)
+            }
+        }
+    }
+
+    fun refreshTrash() {
+        trashRefreshJob?.cancel()
+        trashRefreshJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    trashManager.listTrash()
+                }
+            }.onSuccess { entries ->
+                _uiState.update { state ->
+                    if (state.trashEntries == entries) {
+                        state
+                    } else {
+                        state.copy(trashEntries = entries)
+                    }
+                }
+            }
+        }
+    }
+
+    fun moveSelectedToTrash(paths: List<String>) {
+        val uniquePaths = paths.filter { it.isNotBlank() }.distinct()
+        if (uniquePaths.isEmpty()) return
+        val pathSet = uniquePaths.toHashSet()
+        _uiState.update { state ->
+            val nextSelected = if (state.selectedPaths.isEmpty()) {
+                state.selectedPaths
+            } else {
+                state.selectedPaths - pathSet
+            }
+            val nextPreview = state.previewEntry?.takeUnless { it.path in pathSet }
+            if (nextSelected == state.selectedPaths && nextPreview == state.previewEntry) {
+                state
+            } else {
+                state.copy(selectedPaths = nextSelected, previewEntry = nextPreview)
+            }
+        }
+        val title = if (uniquePaths.size == 1) {
+            val name = File(uniquePaths.first()).name.ifBlank { msg("объект", "item") }
+            msg("В корзину: $name", "Move to Trash: $name")
+        } else {
+            msg(
+                "В корзину: ${uniquePaths.size} ${countItemsRu(uniquePaths.size)}",
+                "Move to Trash: ${uniquePaths.size} ${countItemsEn(uniquePaths.size)}"
+            )
+        }
+        val initialTotal = if (uniquePaths.size > 1) uniquePaths.size else 0
+        transferQueue.enqueue(
+            kind = TransferKind.TRASH,
+            title = title,
+            totalItems = initialTotal,
+            isCancellable = true
+        ) { reporter ->
+            var movedCount = 0
+            try {
+                withContext(Dispatchers.IO) {
+                    val allowedRoots = repository.getAllowedRootsSnapshot()
+                    for (path in uniquePaths) {
+                        coroutineContext.ensureActive()
+                        if (uniquePaths.size > 1) {
+                            reporter.reportProgress(completedItems = movedCount, totalItems = uniquePaths.size)
+                        }
+                        trashManager.moveToTrash(File(path), allowedRoots)
+                        movedCount++
+                        reporter.reportProgress(completedItems = movedCount, totalItems = uniquePaths.size)
+                    }
+                }
+                showMessage(
+                    if (movedCount == 1) {
+                        msg(
+                            "Перемещено в корзину (хранится 30 дней)",
+                            "Moved to Trash (kept for 30 days)"
+                        )
+                    } else {
+                        msg(
+                            "В корзине: $movedCount ${countItemsRu(movedCount)}",
+                            "Moved $movedCount ${countItemsEn(movedCount)} to Trash"
+                        )
+                    }
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось переместить в корзину", "Could not move to Trash"))
+                )
+                throw error
+            } finally {
+                if (movedCount > 0) {
+                    refreshCurrent()
+                    refreshRecentFiles()
+                    refreshTrash()
+                }
+            }
+        }
+    }
+
+    fun restoreFromTrash(entry: TrashEntry) {
+        if (!viewModelScope.isActive) return
+        if (!activeTrashEntryIds.add(entry.id)) return
+        val title = msg("Восстановление: ${entry.originalName}", "Restoring: ${entry.originalName}")
+        transferQueue.enqueue(
+            kind = TransferKind.RESTORE,
+            title = title,
+            totalItems = 0,
+            isCancellable = true
+        ) { reporter ->
+            try {
+                val restored = withContext(Dispatchers.IO) {
+                    coroutineContext.ensureActive()
+                    val allowedRoots = repository.getAllowedRootsSnapshot()
+                    val fallbackDir = repository.ensureWorkspaceInitialized()
+                    trashManager.restoreFromTrash(entry.id, allowedRoots, fallbackDir)
+                }
+                reporter.reportProgress(completedItems = 1, totalItems = 1)
+                showMessage(
+                    msg("Восстановлено: «${restored.name}»", "Restored \"${restored.name}\"")
+                )
+                refreshTrash()
+                refreshCurrent()
+                refreshRecentFiles()
+            } catch (error: CancellationException) {
+                refreshTrash()
+                throw error
+            } catch (error: Exception) {
+                refreshTrash()
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось восстановить объект", "Could not restore item"))
+                )
+                throw error
+            } finally {
+                activeTrashEntryIds.remove(entry.id)
+            }
+        }
+    }
+
+    fun deleteFromTrashPermanently(entry: TrashEntry) {
+        if (!viewModelScope.isActive) return
+        if (!activeTrashEntryIds.add(entry.id)) return
+        val title = msg("Удаление: ${entry.originalName}", "Deleting: ${entry.originalName}")
+        transferQueue.enqueue(
+            kind = TransferKind.DELETE,
+            title = title,
+            totalItems = 0,
+            isCancellable = false
+        ) { reporter ->
+            try {
+                val deleted = withContext(Dispatchers.IO) {
+                    trashManager.deletePermanently(entry.id)
+                }
+                reporter.reportProgress(completedItems = 1, totalItems = 1)
+                refreshTrash()
+                if (deleted) {
+                    showMessage(
+                        msg("Удалено навсегда: «${entry.originalName}»", "Deleted permanently: \"${entry.originalName}\"")
+                    )
+                }
+            } catch (error: CancellationException) {
+                refreshTrash()
+                throw error
+            } catch (error: Exception) {
+                refreshTrash()
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось удалить объект", "Could not delete item"))
+                )
+                throw error
+            } finally {
+                activeTrashEntryIds.remove(entry.id)
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val result = runGuardedBusy("trash_empty", exclusive = true) {
+                trashManager.emptyTrash()
+            } ?: return@launch
+            result.onSuccess {
+                refreshTrash()
+                showMessage(msg("Корзина очищена", "Trash emptied"))
+            }.onFailure { error ->
+                refreshTrash()
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось очистить корзину", "Could not empty Trash"))
                 )
             }
         }
@@ -359,7 +594,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 activeTab = tab,
                 isDrawerOpen = false,
-                showTrashView = if (tab == PharosFilesTab.BROWSE) state.showTrashView else false
+                showTrashView = if (tab == PharosFilesTab.BROWSE) state.showTrashView else false,
+                previewEntry = if (tab == PharosFilesTab.BROWSE) state.previewEntry else null
             )
         }
         if (tab == PharosFilesTab.VAULT) {
@@ -800,39 +1036,117 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun copyEntries(sourcePaths: List<String>, targetDirPath: String) {
-        if (sourcePaths.isEmpty()) return
-        val key = "copy:${targetDirPath}:${sourcePaths.sorted().joinToString("\u0000")}"
-        runBusyAction(
-            actionKey = key,
-            fallbackError = msg("Не удалось скопировать файлы", "Could not copy items"),
-            clearSelectionOnSuccess = true,
-            action = {
-                val copied = repository.copyEntries(sourcePaths, targetDirPath)
-                val count = copied.size
-                msg(
-                    "Скопировано: $count ${countItemsRu(count)}",
-                    "Copied $count ${countItemsEn(count)}"
+        val uniquePaths = sourcePaths.filter { it.isNotBlank() }.distinct()
+        if (uniquePaths.isEmpty() || targetDirPath.isBlank()) return
+        val title = if (uniquePaths.size == 1) {
+            val name = File(uniquePaths.first()).name.ifBlank { msg("объект", "item") }
+            msg("Копирование: $name", "Copying: $name")
+        } else {
+            msg(
+                "Копирование: ${uniquePaths.size} ${countItemsRu(uniquePaths.size)}",
+                "Copying: ${uniquePaths.size} ${countItemsEn(uniquePaths.size)}"
+            )
+        }
+        val initialTotal = if (uniquePaths.size > 1) uniquePaths.size else 0
+        transferQueue.enqueue(
+            kind = TransferKind.COPY,
+            title = title,
+            totalItems = initialTotal,
+            isCancellable = true
+        ) { reporter ->
+            var copiedCount = 0
+            try {
+                withContext(Dispatchers.IO) {
+                    for (path in uniquePaths) {
+                        coroutineContext.ensureActive()
+                        if (uniquePaths.size > 1) {
+                            reporter.reportProgress(completedItems = copiedCount, totalItems = uniquePaths.size)
+                        }
+                        val copied = repository.copyEntries(listOf(path), targetDirPath)
+                        copiedCount += copied.size
+                        reporter.reportProgress(completedItems = copiedCount, totalItems = uniquePaths.size)
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        selectedPaths = emptySet(),
+                        pendingSnackbarMessage = msg(
+                            "Скопировано: $copiedCount ${countItemsRu(copiedCount)}",
+                            "Copied $copiedCount ${countItemsEn(copiedCount)}"
+                        )
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось скопировать файлы", "Could not copy items"))
                 )
+                throw error
+            } finally {
+                if (copiedCount > 0) {
+                    refreshCurrent()
+                    refreshRecentFiles()
+                }
             }
-        )
+        }
     }
 
     fun moveEntries(sourcePaths: List<String>, targetDirPath: String) {
-        if (sourcePaths.isEmpty()) return
-        val key = "move:${targetDirPath}:${sourcePaths.sorted().joinToString("\u0000")}"
-        runBusyAction(
-            actionKey = key,
-            fallbackError = msg("Не удалось переместить файлы", "Could not move items"),
-            clearSelectionOnSuccess = true,
-            action = {
-                val moved = repository.moveEntries(sourcePaths, targetDirPath)
-                val count = moved.size
-                msg(
-                    "Перемещено: $count ${countItemsRu(count)}",
-                    "Moved $count ${countItemsEn(count)}"
+        val uniquePaths = sourcePaths.filter { it.isNotBlank() }.distinct()
+        if (uniquePaths.isEmpty() || targetDirPath.isBlank()) return
+        val title = if (uniquePaths.size == 1) {
+            val name = File(uniquePaths.first()).name.ifBlank { msg("объект", "item") }
+            msg("Перемещение: $name", "Moving: $name")
+        } else {
+            msg(
+                "Перемещение: ${uniquePaths.size} ${countItemsRu(uniquePaths.size)}",
+                "Moving: ${uniquePaths.size} ${countItemsEn(uniquePaths.size)}"
+            )
+        }
+        val initialTotal = if (uniquePaths.size > 1) uniquePaths.size else 0
+        transferQueue.enqueue(
+            kind = TransferKind.MOVE,
+            title = title,
+            totalItems = initialTotal,
+            isCancellable = true
+        ) { reporter ->
+            var movedCount = 0
+            try {
+                withContext(Dispatchers.IO) {
+                    for (path in uniquePaths) {
+                        coroutineContext.ensureActive()
+                        if (uniquePaths.size > 1) {
+                            reporter.reportProgress(completedItems = movedCount, totalItems = uniquePaths.size)
+                        }
+                        val moved = repository.moveEntries(listOf(path), targetDirPath)
+                        movedCount += moved.size
+                        reporter.reportProgress(completedItems = movedCount, totalItems = uniquePaths.size)
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        selectedPaths = emptySet(),
+                        pendingSnackbarMessage = msg(
+                            "Перемещено: $movedCount ${countItemsRu(movedCount)}",
+                            "Moved $movedCount ${countItemsEn(movedCount)}"
+                        )
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось переместить файлы", "Could not move items"))
                 )
+                throw error
+            } finally {
+                if (movedCount > 0) {
+                    refreshCurrent()
+                    refreshRecentFiles()
+                }
             }
-        )
+        }
     }
 
     fun deleteSelected() {
@@ -889,80 +1203,121 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
+        val uniquePaths = paths.filter { it.isNotBlank() }.distinct()
+        if (uniquePaths.isEmpty() || !viewModelScope.isActive) {
+            secretCopy?.fill('\u0000')
+            return
+        }
         val dirPath = _uiState.value.currentDirectoryPath
-        val actionKey = "archive_create:$dirPath:${archiveName.trim()}:${format.name}:${cipherSuite.name}"
-        viewModelScope.launch {
+        val kind = if (format == ArchiveFormat.PHVAULT) TransferKind.VAULT else TransferKind.ARCHIVE
+        val trimmedName = archiveName.trim()
+        val title = if (format == ArchiveFormat.PHVAULT) {
+            if (trimmedName.isNotEmpty()) {
+                msg("Шифрование сейфа: $trimmedName", "Encrypting vault: $trimmedName")
+            } else {
+                msg("Шифрование сейфа", "Encrypting vault")
+            }
+        } else {
+            if (trimmedName.isNotEmpty()) {
+                msg("Создание архива: $trimmedName", "Creating archive: $trimmedName")
+            } else {
+                msg("Создание архива", "Creating archive")
+            }
+        }
+        _uiState.update { state ->
+            if (state.selectedPaths.isEmpty()) state else state.copy(selectedPaths = emptySet())
+        }
+        transferQueue.enqueue(
+            kind = kind,
+            title = title,
+            totalItems = 0,
+            isCancellable = true
+        ) { reporter ->
             try {
-                val result = runGuardedBusy(actionKey, exclusive = true) {
+                val created = withContext(Dispatchers.IO) {
+                    coroutineContext.ensureActive()
                     repository.createArchive(
-                        sourcePaths = paths,
+                        sourcePaths = uniquePaths,
                         targetDirPath = dirPath,
                         archiveName = archiveName,
                         format = format,
                         passphrase = secretCopy,
                         cipherSuite = cipherSuite
                     )
-                } ?: return@launch
-                result.onSuccess { created ->
-                    _uiState.update { state ->
-                        state.copy(
-                            selectedPaths = emptySet(),
-                            pendingSnackbarMessage = msg(
-                                "Архив «${created.name}» создан",
-                                "Archive \"${created.name}\" created"
-                            )
+                }
+                reporter.reportProgress(completedItems = 1, totalItems = 1)
+                _uiState.update { state ->
+                    state.copy(
+                        selectedPaths = emptySet(),
+                        pendingSnackbarMessage = msg(
+                            "Архив «${created.name}» создан",
+                            "Archive \"${created.name}\" created"
                         )
-                    }
-                    refreshCurrent()
-                    refreshRecentFiles()
-                }.onFailure { error ->
-                    showMessage(
-                        userErrorMessage(error, msg("Не удалось создать архив", "Could not create archive"))
                     )
                 }
+                refreshCurrent()
+                refreshRecentFiles()
+                if (format == ArchiveFormat.PHVAULT) {
+                    refreshVaultFiles()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось создать архив", "Could not create archive"))
+                )
+                throw error
             } finally {
                 secretCopy?.fill('\u0000')
             }
-        }.invokeOnCompletion {
-            secretCopy?.fill('\u0000')
         }
     }
 
     fun extractArchive(file: FileEntry, passphrase: CharArray? = null) {
         val secretCopy = passphrase?.copyOf()
         passphrase?.fill('\u0000')
-        val actionKey = "archive_extract:${file.path}"
-        viewModelScope.launch {
+        if (!viewModelScope.isActive) {
+            secretCopy?.fill('\u0000')
+            return
+        }
+        val title = msg("Распаковка: ${file.name}", "Extracting: ${file.name}")
+        transferQueue.enqueue(
+            kind = TransferKind.EXTRACT,
+            title = title,
+            totalItems = 0,
+            isCancellable = true
+        ) { reporter ->
             try {
-                val result = runGuardedBusy(actionKey, exclusive = true) {
+                val count = withContext(Dispatchers.IO) {
+                    coroutineContext.ensureActive()
                     repository.extractArchive(
                         archivePath = file.path,
                         destDirPath = null,
                         passphrase = secretCopy
                     )
-                } ?: return@launch
-                result.onSuccess { count ->
-                    showMessage(
-                        msg(
-                            "Распаковано: $count ${countItemsRu(count)}",
-                            "Extracted $count ${countItemsEn(count)}"
-                        )
-                    )
-                    refreshCurrent()
-                    refreshRecentFiles()
-                }.onFailure { error ->
-                    showMessage(
-                        userErrorMessage(
-                            error,
-                            msg("Не удалось распаковать архив", "Could not extract archive")
-                        )
-                    )
                 }
+                reporter.reportProgress(completedItems = 1, totalItems = 1)
+                showMessage(
+                    msg(
+                        "Распаковано: $count ${countItemsRu(count)}",
+                        "Extracted $count ${countItemsEn(count)}"
+                    )
+                )
+                refreshCurrent()
+                refreshRecentFiles()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showMessage(
+                    userErrorMessage(
+                        error,
+                        msg("Не удалось распаковать архив", "Could not extract archive")
+                    )
+                )
+                throw error
             } finally {
                 secretCopy?.fill('\u0000')
             }
-        }.invokeOnCompletion {
-            secretCopy?.fill('\u0000')
         }
     }
 
@@ -1378,6 +1733,39 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(vaultFiles = vaults)
                     } else {
                         state
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeTransferTasks() {
+        viewModelScope.launch {
+            transferQueue.tasks.collect { tasks ->
+                _uiState.update { state ->
+                    if (state.transferTasks == tasks) {
+                        state
+                    } else {
+                        state.copy(transferTasks = tasks)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun initializeTrash() {
+        viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    trashManager.purgeExpired()
+                    trashManager.listTrash()
+                }
+            }.onSuccess { entries ->
+                _uiState.update { state ->
+                    if (state.trashEntries == entries) {
+                        state
+                    } else {
+                        state.copy(trashEntries = entries)
                     }
                 }
             }
