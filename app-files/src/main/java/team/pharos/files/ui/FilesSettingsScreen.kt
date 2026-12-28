@@ -25,7 +25,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -62,6 +63,7 @@ import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.files.R
+import team.pharos.files.core.StorageAccessStatus
 import team.pharos.interop.ArcaInstallStatus
 
 private val TrailingIconSize = 20.dp
@@ -139,7 +141,9 @@ fun FilesSettingsScreen(
     openFilesOnlyInArca: Boolean = true,
     onOpenFilesOnlyInArcaChange: (Boolean) -> Unit = {},
     arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
-    onInstallArca: () -> Unit = {}
+    onInstallArca: () -> Unit = {},
+    storageAccessStatus: StorageAccessStatus = StorageAccessStatus.SAF_OR_SANDBOX_ONLY,
+    onRequestAllFilesAccess: () -> Unit = {}
 ) {
     val haptics = rememberPharosHaptics()
     val isRu = rememberIsRussian()
@@ -187,6 +191,11 @@ fun FilesSettingsScreen(
             onUseGridViewChange = { enabled ->
                 haptics.tick()
                 onUseGridViewChange(enabled)
+            },
+            storageAccessStatus = storageAccessStatus,
+            onRequestAllFilesAccess = {
+                haptics.tick()
+                onRequestAllFilesAccess()
             },
             safRootsCount = safRootsCount,
             onAddSafFolder = {
@@ -335,11 +344,28 @@ private fun FilesAndArchivesSection(
     onShowHiddenFilesChange: (Boolean) -> Unit,
     useGridView: Boolean,
     onUseGridViewChange: (Boolean) -> Unit,
+    storageAccessStatus: StorageAccessStatus,
+    onRequestAllFilesAccess: () -> Unit,
     safRootsCount: Int,
     onAddSafFolder: () -> Unit,
     onOpenVaultTab: () -> Unit
 ) {
     val safeRootsCount = safRootsCount.coerceAtLeast(0)
+    val hasAllFilesAccess = storageAccessStatus == StorageAccessStatus.ALL_FILES_GRANTED ||
+        storageAccessStatus == StorageAccessStatus.LEGACY_STORAGE_GRANTED
+    val storageAccessSubtitle = if (hasAllFilesAccess) {
+        settingsText(
+            isRu,
+            "Разрешён. Показаны память телефона, SD-карты и USB-накопители.",
+            "Granted. Phone storage, SD cards, and USB drives are shown."
+        )
+    } else {
+        settingsText(
+            isRu,
+            "Только папки SAF и память приложения. Нажмите, чтобы открыть доступ ко всем файлам.",
+            "SAF folders and app storage only. Tap to allow access to all files."
+        )
+    }
 
     PharosGroupedSection(
         title = settingsText(isRu, "Файлы, папки и архивы", "Files, folders & archives")
@@ -347,6 +373,7 @@ private fun FilesAndArchivesSection(
         SettingsToggleRow(
             title = stringResource(R.string.files_settings_show_hidden),
             subtitle = stringResource(R.string.files_settings_show_hidden_desc),
+            subtitleMaxLines = 6,
             checked = showHiddenFiles,
             onCheckedChange = onShowHiddenFilesChange
         )
@@ -354,8 +381,17 @@ private fun FilesAndArchivesSection(
         SettingsToggleRow(
             title = stringResource(R.string.files_settings_grid_view),
             subtitle = stringResource(R.string.files_settings_grid_view_desc),
+            subtitleMaxLines = 6,
             checked = useGridView,
             onCheckedChange = onUseGridViewChange
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.md)
+        PharosListRow(
+            title = stringResource(R.string.files_all_access_settings_title),
+            subtitle = storageAccessSubtitle,
+            subtitleMaxLines = 6,
+            trailing = { RowChevronIcon() },
+            onClick = onRequestAllFilesAccess
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -365,6 +401,7 @@ private fun FilesAndArchivesSection(
                 "Выберите папки через системный диалог без полного доступа к памяти",
                 "Pick specific folders via the system picker without all-files access"
             ),
+            subtitleMaxLines = 6,
             meta = safeRootsCount.toString(),
             trailing = { RowChevronIcon() },
             onClick = onAddSafFolder
@@ -377,6 +414,7 @@ private fun FilesAndArchivesSection(
                 "Зашифрованные архивы .phvault, ZIP и TAR",
                 "Encrypted .phvault vaults, ZIP, and TAR archives"
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenVaultTab
         )
@@ -464,12 +502,18 @@ private fun ArcaOpeningSection(
             Text(
                 text = statusDesc,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis
             )
             if (needsInstallAction) {
                 Spacer(modifier = Modifier.height(2.dp))
-                Button(
+                FilledTonalButton(
                     onClick = onInstallArca,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = PharosTheme.colors.accentSoft,
+                        contentColor = PharosTheme.colors.accentInk
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -495,6 +539,7 @@ private fun ArcaOpeningSection(
         SettingsToggleRow(
             title = stringResource(R.string.files_settings_arca_only_toggle_title),
             subtitle = stringResource(R.string.files_settings_arca_only_toggle_desc),
+            subtitleMaxLines = 6,
             checked = openFilesOnlyInArca,
             onCheckedChange = onToggleArcaOnly
         )
@@ -578,6 +623,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = settingsText(isRu, "Журнал сети", "Network log"),
             subtitle = auditSubtitle,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -655,11 +701,13 @@ private fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null
+    subtitle: String? = null,
+    subtitleMaxLines: Int = 3
 ) {
     PharosListRow(
         title = title,
         subtitle = subtitle,
+        subtitleMaxLines = subtitleMaxLines,
         trailing = {
             Switch(
                 checked = checked,

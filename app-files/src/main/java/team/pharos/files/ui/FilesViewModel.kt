@@ -34,8 +34,13 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
+import team.pharos.files.core.RecentMediaFilter
 import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.StorageAccessStatus
+import team.pharos.files.core.StorageRoot
+import team.pharos.files.core.StorageRootType
 import team.pharos.files.core.VaultInspectionResult
+import team.pharos.files.data.DeviceStorageVolumeProvider
 import team.pharos.files.data.FilesRepository
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
 import team.pharos.files.data.sortEntries
@@ -50,6 +55,7 @@ private const val KEY_USE_GRID_VIEW = "pref_use_grid_view"
 private const val KEY_SHOW_HIDDEN_FILES = "pref_show_hidden_files"
 private const val KEY_SORT_BY = "pref_sort_by"
 private const val KEY_SORT_DIR = "pref_sort_dir"
+private const val KEY_ALL_FILES_ONBOARDING_DISMISSED = "pref_all_files_onboarding_dismissed"
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val AUDIT_LIMIT = 200
 
@@ -68,10 +74,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val initialGridView = prefs.getBoolean(KEY_USE_GRID_VIEW, false)
     private val initialShowHidden = prefs.getBoolean(KEY_SHOW_HIDDEN_FILES, false)
     private val initialOpenFilesOnlyInArca = repository.isOpenFilesOnlyInArca()
+    private val initialAllFilesOnboardingDismissed =
+        prefs.getBoolean(KEY_ALL_FILES_ONBOARDING_DISMISSED, false)
     private val initialTab = FileTab(
         id = UUID.randomUUID().toString(),
         title = msg("Файлы", "Files"),
-        directoryPath = ""
+        directoryPath = "",
+        rootId = DeviceStorageVolumeProvider.ROOT_ID_SANDBOX
     )
 
     private val _uiState = MutableStateFlow(
@@ -84,7 +93,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             sortDir = initialSortDir,
             useGridView = initialGridView,
             showHiddenFiles = initialShowHidden,
-            openFilesOnlyInArca = initialOpenFilesOnlyInArca
+            openFilesOnlyInArca = initialOpenFilesOnlyInArca,
+            allFilesOnboardingDismissed = initialAllFilesOnboardingDismissed
         )
     )
     val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
@@ -96,26 +106,271 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var sortJob: Job? = null
     private var auditJob: Job? = null
     private var arcaStatusJob: Job? = null
+    private var storageAccessJob: Job? = null
+    private var recentFilesJob: Job? = null
+    private var hasInitializedStorageRoots = false
 
     private val isRu: Boolean
         get() = Locale.getDefault().language == "ru"
 
     init {
-        refreshCurrent()
+        refreshStorageAccess()
         observeAuditLog()
         refreshArcaStatus()
     }
 
+    fun refreshStorageAccess() {
+        val snapshot = _uiState.value
+        val languageRu = isRu
+        storageAccessJob?.cancel()
+        storageAccessJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val sandboxRoot = repository.workspaceRoot
+                    val sandboxPath = sandboxRoot.canonicalPath
+                    val accessStatus = DeviceStorageVolumeProvider.checkStorageAccess(appContext)
+                    val roots = DeviceStorageVolumeProvider.listStorageRoots(
+                        context = appContext,
+                        sandboxRoot = sandboxRoot,
+                        isRu = languageRu
+                    )
+                    val allowedRootFiles = roots
+                        .filter { root ->
+                            root.type != StorageRootType.SAF &&
+                                root.type != StorageRootType.REMOTE &&
+                                root.type != StorageRootType.VAULT
+                        }
+                        .map { File(it.rootPath) }
+                    repository.updateAllowedRoots(allowedRootFiles)
+                    val effectiveDefaultPath = repository.getEffectiveDefaultRoot(roots)
+                    val onboardingDismissed = prefs.getBoolean(
+                        KEY_ALL_FILES_ONBOARDING_DISMISSED,
+                        false
+                    )
+                    val currentDirValid = snapshot.currentDirectoryPath.isNotBlank() &&
+                        isReadableContainedDirectory(snapshot.currentDirectoryPath)
+                    val invalidTabPaths = buildSet {
+                        for (tab in snapshot.tabs) {
+                            if (tab.directoryPath.isNotBlank() &&
+                                !isReadableContainedDirectory(tab.directoryPath)
+                            ) {
+                                add(tab.directoryPath)
+                            }
+                        }
+                    }
+                    StorageAccessRefreshResult(
+                        sandboxRootPath = sandboxPath,
+                        accessStatus = accessStatus,
+                        storageRoots = roots,
+                        effectiveDefaultPath = effectiveDefaultPath,
+                        onboardingDismissed = onboardingDismissed,
+                        currentDirValid = currentDirValid,
+                        invalidTabPaths = invalidTabPaths
+                    )
+                }
+            }.onSuccess { result ->
+                applyStorageAccessRefresh(result, snapshot.currentDirectoryPath)
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                if (!hasInitializedStorageRoots) {
+                    refreshCurrent()
+                }
+            }
+        }
+    }
+
+    fun selectStorageRoot(root: StorageRoot) {
+        if (root.type == StorageRootType.VAULT) {
+            _uiState.update { state ->
+                state.copy(
+                    activeTab = PharosFilesTab.VAULT,
+                    isDrawerOpen = false,
+                    showTrashView = false
+                )
+            }
+            refreshVaultFiles()
+            return
+        }
+        if (root.type == StorageRootType.SAF ||
+            root.type == StorageRootType.REMOTE ||
+            root.rootPath.isBlank()
+        ) {
+            setDrawerOpen(false)
+            return
+        }
+        navigateJob?.cancel()
+        sortJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                isDrawerOpen = false,
+                showTrashView = false
+            )
+        }
+        navigateJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val resolved = repository.resolveContained(root.rootPath)
+                    if (resolved.isDirectory && resolved.canRead()) resolved.canonicalPath else null
+                }
+            }.onSuccess { safeDir ->
+                if (safeDir == null) {
+                    showMessage(msg("Хранилище недоступно", "Storage is unavailable"))
+                    return@onSuccess
+                }
+                applyNavigatedDirectory(
+                    safeDir = safeDir,
+                    explicitRootId = root.id,
+                    explicitTitle = root.label.takeIf { it.isNotBlank() },
+                    switchToBrowseTab = true
+                )
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(error, msg("Не удалось открыть хранилище", "Could not open storage"))
+                )
+            }
+        }
+    }
+
+    fun dismissAllFilesOnboarding() {
+        prefs.edit { putBoolean(KEY_ALL_FILES_ONBOARDING_DISMISSED, true) }
+        _uiState.update { state ->
+            if (state.allFilesOnboardingDismissed) {
+                state
+            } else {
+                state.copy(allFilesOnboardingDismissed = true)
+            }
+        }
+    }
+
+    fun setRecentFilter(filter: RecentMediaFilter) {
+        _uiState.update { state ->
+            if (state.recentFilter == filter) {
+                state
+            } else {
+                state.copy(recentFilter = filter)
+            }
+        }
+    }
+
+    fun refreshRecentFiles() {
+        val showHidden = _uiState.value.showHiddenFiles
+        recentFilesJob?.cancel()
+        recentFilesJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    repository.ensureWorkspaceInitialized()
+                    repository.listRecentFiles(showHidden = showHidden)
+                }
+            }.onSuccess { recents ->
+                _uiState.update { state ->
+                    if (state.showHiddenFiles == showHidden) {
+                        state.copy(recentFiles = recents)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    fun openCategoryDirectory(filter: RecentMediaFilter) {
+        val stateSnapshot = _uiState.value
+        val candidates = publicFolderCandidatesFor(filter)
+        val internalRoot = stateSnapshot.storageRoots.firstOrNull {
+            it.type == StorageRootType.INTERNAL && it.isPrimary
+        } ?: stateSnapshot.storageRoots.firstOrNull {
+            it.type == StorageRootType.INTERNAL
+        }
+
+        if (internalRoot == null || candidates.isEmpty()) {
+            switchToRecentsWithFilter(filter)
+            return
+        }
+
+        navigateJob?.cancel()
+        sortJob?.cancel()
+        navigateJob = viewModelScope.launch {
+            val accessibleFolder = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    candidates.firstNotNullOfOrNull { folderName ->
+                        val candidate = File(internalRoot.rootPath, folderName)
+                        val resolved = runCatchingCancellable {
+                            repository.resolveContained(candidate.path)
+                        }.getOrNull()
+                        if (resolved != null &&
+                            resolved.exists() &&
+                            resolved.isDirectory &&
+                            resolved.canRead()
+                        ) {
+                            resolved.canonicalPath
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.getOrNull()
+
+            if (accessibleFolder != null) {
+                applyNavigatedDirectory(
+                    safeDir = accessibleFolder,
+                    explicitRootId = internalRoot.id,
+                    switchToBrowseTab = true
+                )
+            } else {
+                switchToRecentsWithFilter(filter)
+            }
+        }
+    }
+
+    fun setDrawerOpen(open: Boolean) {
+        _uiState.update { state ->
+            if (state.isDrawerOpen == open) {
+                state
+            } else {
+                state.copy(isDrawerOpen = open)
+            }
+        }
+    }
+
+    fun setShowTrashView(show: Boolean) {
+        _uiState.update { state ->
+            val nextTab = if (show) PharosFilesTab.BROWSE else state.activeTab
+            val nextDrawerOpen = if (show) false else state.isDrawerOpen
+            val nextSelected = if (show) emptySet() else state.selectedPaths
+            if (state.showTrashView == show &&
+                state.activeTab == nextTab &&
+                state.isDrawerOpen == nextDrawerOpen &&
+                state.selectedPaths == nextSelected
+            ) {
+                state
+            } else {
+                state.copy(
+                    activeTab = nextTab,
+                    showTrashView = show,
+                    isDrawerOpen = nextDrawerOpen,
+                    selectedPaths = nextSelected
+                )
+            }
+        }
+    }
+
     fun setActiveTab(tab: PharosFilesTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update { state ->
+            state.copy(
+                activeTab = tab,
+                isDrawerOpen = false,
+                showTrashView = if (tab == PharosFilesTab.BROWSE) state.showTrashView else false
+            )
+        }
         if (tab == PharosFilesTab.VAULT) {
             refreshVaultFiles()
         }
     }
 
     fun openTab(directoryPath: String? = null) {
-        val rootPath = _uiState.value.workspaceRootPath
-        val targetPath = directoryPath ?: rootPath
+        val stateSnapshot = _uiState.value
+        val activeRootPath = resolveActiveRootPath(stateSnapshot)
+        val targetPath = directoryPath ?: activeRootPath
         navigateJob?.cancel()
         sortJob?.cancel()
         navigateJob = viewModelScope.launch {
@@ -125,15 +380,25 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     val resolvedTarget = targetPath.ifBlank { initializedRoot }
                     repository.resolveContained(resolvedTarget).canonicalPath
                 }
-            }.getOrDefault(rootPath)
-            val newTab = buildTab(safePath)
+            }.getOrDefault(activeRootPath)
             _uiState.update { state ->
+                val resolvedRootId = findOwningStorageRoot(safePath, state.storageRoots)?.id
+                    ?: state.activeRootId
+                val newTab = buildTab(
+                    directoryPath = safePath,
+                    rootId = resolvedRootId,
+                    storageRoots = state.storageRoots,
+                    workspaceRootPath = state.workspaceRootPath
+                )
                 val nextTabs = state.tabs + newTab
                 state.copy(
                     tabs = nextTabs,
                     activeTabIndex = nextTabs.lastIndex,
+                    activeRootId = resolvedRootId,
                     currentDirectoryPath = safePath,
-                    selectedPaths = emptySet()
+                    selectedPaths = emptySet(),
+                    showTrashView = false,
+                    isDrawerOpen = false
                 )
             }
             refreshCurrent()
@@ -146,11 +411,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val target = state.tabs[index]
         navigateJob?.cancel()
         sortJob?.cancel()
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val targetRootId = findOwningStorageRoot(target.directoryPath, current.storageRoots)?.id
+                ?: target.rootId.ifBlank { current.activeRootId }
+            current.copy(
                 activeTabIndex = index,
+                activeRootId = targetRootId,
                 currentDirectoryPath = target.directoryPath,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                showTrashView = false
             )
         }
         refreshCurrent()
@@ -165,15 +434,20 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             state.activeTabIndex == index -> index.coerceAtMost(nextTabs.lastIndex)
             else -> state.activeTabIndex
         }
-        val nextDir = nextTabs[nextIndex].directoryPath
+        val nextTab = nextTabs[nextIndex]
+        val nextDir = nextTab.directoryPath
         navigateJob?.cancel()
         sortJob?.cancel()
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val nextRootId = findOwningStorageRoot(nextDir, current.storageRoots)?.id
+                ?: nextTab.rootId.ifBlank { current.activeRootId }
+            current.copy(
                 tabs = nextTabs,
                 activeTabIndex = nextIndex,
+                activeRootId = nextRootId,
                 currentDirectoryPath = nextDir,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                showTrashView = false
             )
         }
         refreshCurrent()
@@ -202,15 +476,21 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateUp(): Boolean {
         val state = _uiState.value
-        val rootPath = state.workspaceRootPath
-        if (state.currentDirectoryPath == rootPath) return false
-        val parentPath = File(state.currentDirectoryPath).parent ?: return false
+        val currentDir = state.currentDirectoryPath
+        if (currentDir.isBlank()) return false
+        val owningRootPath = resolveOwningRootPath(state, currentDir)
+        if (owningRootPath.isNotBlank() &&
+            normalizePath(currentDir) == normalizePath(owningRootPath)
+        ) {
+            return false
+        }
+        val parentPath = File(currentDir).parent ?: return false
         navigateJob?.cancel()
         sortJob?.cancel()
         navigateJob = viewModelScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    val canonicalRoot = File(rootPath).canonicalPath
+                    val canonicalRoot = repository.resolveAllowedRoot(currentDir).canonicalPath
                     val canonicalParent = File(parentPath).canonicalPath
                     val safeParent = if (
                         canonicalParent == canonicalRoot ||
@@ -238,7 +518,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCurrent() {
         val snapshot = _uiState.value
-        val requestedDirPath = snapshot.currentDirectoryPath.ifBlank { snapshot.workspaceRootPath }
+        val requestedDirPath = snapshot.currentDirectoryPath.ifBlank { resolveActiveRootPath(snapshot) }
         refreshJob?.cancel()
         vaultRefreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -271,8 +551,22 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     val effectiveRoot = state.workspaceRootPath.ifBlank { refreshed.rootPath }
                     val effectiveCurrent = state.currentDirectoryPath.ifBlank { refreshed.dirPath }
                     val hydratedTabs = if (state.tabs.any { it.directoryPath.isBlank() }) {
+                        val hydratedRootId = findOwningStorageRoot(refreshed.dirPath, state.storageRoots)?.id
+                            ?: state.activeRootId
                         state.tabs.map { tab ->
-                            if (tab.directoryPath.isBlank()) tab.copy(directoryPath = refreshed.rootPath) else tab
+                            if (tab.directoryPath.isBlank()) {
+                                tab.copy(
+                                    title = tabTitleFor(
+                                        directoryPath = refreshed.dirPath,
+                                        storageRoots = state.storageRoots,
+                                        workspaceRootPath = effectiveRoot
+                                    ),
+                                    directoryPath = refreshed.dirPath,
+                                    rootId = hydratedRootId
+                                )
+                            } else {
+                                tab
+                            }
                         }
                     } else {
                         state.tabs
@@ -379,6 +673,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         sortJob?.cancel()
         _uiState.update { it.copy(showHiddenFiles = enabled) }
         refreshCurrent()
+        refreshRecentFiles()
         val query = _uiState.value.searchQuery
         if (query.isNotBlank()) {
             onSearchQueryChange(query)
@@ -421,15 +716,51 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(searchResults = emptyList()) }
             return
         }
-        val showHidden = _uiState.value.showHiddenFiles
+        val stateSnapshot = _uiState.value
+        val showHidden = stateSnapshot.showHiddenFiles
+        val activeRootPath = resolveActiveRootPath(stateSnapshot)
         searchJob = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
-                    repository.searchRecursive(
-                        query = query,
-                        showHidden = showHidden
-                    )
+                    val readableRoots = repository.getReadableRootsSnapshot()
+                    val orderedRoots = buildList {
+                        if (activeRootPath.isNotBlank()) {
+                            val activeDir = runCatchingCancellable {
+                                repository.resolveContained(activeRootPath)
+                            }.getOrNull()
+                            if (activeDir != null && activeDir.isDirectory && activeDir.canRead()) {
+                                add(activeDir)
+                            }
+                        }
+                        for (root in readableRoots) {
+                            if (none { it.canonicalPath == root.canonicalPath }) {
+                                add(root)
+                            }
+                        }
+                    }
+                    if (orderedRoots.isEmpty()) {
+                        repository.searchRecursive(
+                            query = query,
+                            showHidden = showHidden
+                        )
+                    } else {
+                        val combined = LinkedHashMap<String, FileEntry>()
+                        for (root in orderedRoots) {
+                            val remaining = FilesRepository.DEFAULT_MAX_SEARCH_RESULTS - combined.size
+                            if (remaining <= 0) break
+                            val hits = repository.searchRecursive(
+                                query = query,
+                                startDirPath = root.canonicalPath,
+                                showHidden = showHidden,
+                                maxResults = remaining
+                            )
+                            for (hit in hits) {
+                                combined.putIfAbsent(hit.path, hit)
+                            }
+                        }
+                        sortEntries(combined.values.toList(), FileSortBy.NAME, FileSortDir.ASC)
+                    }
                 }
             }.onSuccess { results ->
                 _uiState.update { state ->
@@ -583,6 +914,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     refreshCurrent()
+                    refreshRecentFiles()
                 }.onFailure { error ->
                     showMessage(
                         userErrorMessage(error, msg("Не удалось создать архив", "Could not create archive"))
@@ -617,6 +949,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     refreshCurrent()
+                    refreshRecentFiles()
                 }.onFailure { error ->
                     showMessage(
                         userErrorMessage(
@@ -747,19 +1080,285 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingSnackbarMessage = null) }
     }
 
-    private fun applyNavigatedDirectory(safeDir: String) {
+    private fun applyStorageAccessRefresh(
+        result: StorageAccessRefreshResult,
+        snapshotCurrentDir: String
+    ) {
+        var shouldReloadDirectory = false
+        var shouldReloadRecents = false
+        val isFirstLoad = !hasInitializedStorageRoots
+        hasInitializedStorageRoots = true
+
         _uiState.update { state ->
+            shouldReloadDirectory = false
+            shouldReloadRecents = false
+            val previousStatus = state.storageAccessStatus
+            val previousRootPaths = state.storageRoots.map { normalizePath(it.rootPath) }
+            val newRootPaths = result.storageRoots.map { normalizePath(it.rootPath) }
+            val rootsChanged = previousRootPaths != newRootPaths
+
+            val hadFullAccess = previousStatus != StorageAccessStatus.SAF_OR_SANDBOX_ONLY
+            val hasFullAccess = result.accessStatus != StorageAccessStatus.SAF_OR_SANDBOX_ONLY
+            val gainedFullAccess = !hadFullAccess && hasFullAccess
+
+            val currentDirNormalized = normalizePath(state.currentDirectoryPath)
+            val sandboxNormalized = normalizePath(result.sandboxRootPath)
+            val isSittingOnSandboxRoot = currentDirNormalized.isEmpty() ||
+                (currentDirNormalized == sandboxNormalized &&
+                    state.activeRootId == DeviceStorageVolumeProvider.ROOT_ID_SANDBOX)
+
+            val defaultRoot = findOwningStorageRoot(result.effectiveDefaultPath, result.storageRoots)
+                ?: result.storageRoots.firstOrNull {
+                    it.id == DeviceStorageVolumeProvider.ROOT_ID_SANDBOX
+                }
+            val defaultRootId = defaultRoot?.id ?: DeviceStorageVolumeProvider.ROOT_ID_SANDBOX
+            val defaultTitle = tabTitleFor(
+                directoryPath = result.effectiveDefaultPath,
+                storageRoots = result.storageRoots,
+                workspaceRootPath = result.sandboxRootPath
+            )
+            val onboardingDismissed = state.allFilesOnboardingDismissed || result.onboardingDismissed
+
+            val currentDirInvalidated = !isFirstLoad &&
+                state.currentDirectoryPath.isNotBlank() &&
+                state.currentDirectoryPath == snapshotCurrentDir &&
+                !result.currentDirValid
+
+            val shouldSwitchToDefaultRoot = isFirstLoad ||
+                state.currentDirectoryPath.isBlank() ||
+                (gainedFullAccess && isSittingOnSandboxRoot) ||
+                currentDirInvalidated
+
+            if (shouldSwitchToDefaultRoot) {
+                shouldReloadDirectory = true
+                shouldReloadRecents = true
+                val updatedTabs = state.tabs.mapIndexed { idx, tab ->
+                    val shouldReplaceTab = idx == state.activeTabIndex ||
+                        tab.directoryPath.isBlank() ||
+                        tab.directoryPath in result.invalidTabPaths
+                    if (shouldReplaceTab) {
+                        tab.copy(
+                            title = defaultTitle,
+                            directoryPath = result.effectiveDefaultPath,
+                            rootId = defaultRootId
+                        )
+                    } else {
+                        tab
+                    }
+                }
+                state.copy(
+                    tabs = updatedTabs,
+                    workspaceRootPath = result.sandboxRootPath,
+                    currentDirectoryPath = result.effectiveDefaultPath,
+                    selectedPaths = if (currentDirNormalized != normalizePath(result.effectiveDefaultPath)) {
+                        emptySet()
+                    } else {
+                        state.selectedPaths
+                    },
+                    storageAccessStatus = result.accessStatus,
+                    storageRoots = result.storageRoots,
+                    activeRootId = defaultRootId,
+                    allFilesOnboardingDismissed = onboardingDismissed
+                )
+            } else {
+                if (gainedFullAccess || rootsChanged) {
+                    shouldReloadRecents = true
+                }
+                val owningRoot = findOwningStorageRoot(state.currentDirectoryPath, result.storageRoots)
+                val resolvedActiveRootId = owningRoot?.id
+                    ?: result.storageRoots.firstOrNull { it.id == state.activeRootId }?.id
+                    ?: defaultRootId
+                val sanitizedTabs = state.tabs.map { tab ->
+                    if (tab.directoryPath in result.invalidTabPaths) {
+                        tab.copy(
+                            title = defaultTitle,
+                            directoryPath = result.effectiveDefaultPath,
+                            rootId = defaultRootId
+                        )
+                    } else {
+                        val updatedTitle = tabTitleFor(
+                            directoryPath = tab.directoryPath,
+                            storageRoots = result.storageRoots,
+                            workspaceRootPath = result.sandboxRootPath
+                        )
+                        val updatedRootId = findOwningStorageRoot(tab.directoryPath, result.storageRoots)?.id
+                            ?: tab.rootId
+                        if (tab.title != updatedTitle || tab.rootId != updatedRootId) {
+                            tab.copy(title = updatedTitle, rootId = updatedRootId)
+                        } else {
+                            tab
+                        }
+                    }
+                }
+                state.copy(
+                    tabs = sanitizedTabs,
+                    workspaceRootPath = result.sandboxRootPath,
+                    storageAccessStatus = result.accessStatus,
+                    storageRoots = result.storageRoots,
+                    activeRootId = resolvedActiveRootId,
+                    allFilesOnboardingDismissed = onboardingDismissed
+                )
+            }
+        }
+
+        if (shouldReloadDirectory) {
+            refreshCurrent()
+        }
+        if (shouldReloadRecents) {
+            refreshRecentFiles()
+        }
+    }
+
+    private fun switchToRecentsWithFilter(filter: RecentMediaFilter) {
+        var needsDirectoryRefresh = false
+        var needsRecentsRefresh = false
+        _uiState.update { state ->
+            needsDirectoryRefresh = false
+            needsRecentsRefresh = state.recentFiles.isEmpty()
+            val targetRoot = state.storageRoots.firstOrNull { it.id == state.activeRootId }
+                ?: state.storageRoots.firstOrNull {
+                    it.type == StorageRootType.INTERNAL && it.isPrimary
+                }
+                ?: state.storageRoots.firstOrNull()
+            val targetRootPath = targetRoot?.rootPath?.takeIf { it.isNotBlank() }
+                ?: state.workspaceRootPath
+            val targetRootId = targetRoot?.id ?: state.activeRootId
+            val atTargetRoot = targetRootPath.isBlank() ||
+                normalizePath(state.currentDirectoryPath) == normalizePath(targetRootPath)
+
+            if (atTargetRoot) {
+                state.copy(
+                    activeTab = PharosFilesTab.BROWSE,
+                    recentFilter = filter,
+                    showTrashView = false,
+                    isDrawerOpen = false
+                )
+            } else {
+                needsDirectoryRefresh = true
+                val targetTitle = targetRoot?.label?.takeIf { it.isNotBlank() }
+                    ?: tabTitleFor(targetRootPath, state.storageRoots, state.workspaceRootPath)
+                val updatedTabs = state.tabs.mapIndexed { idx, tab ->
+                    if (idx == state.activeTabIndex) {
+                        tab.copy(
+                            title = targetTitle,
+                            directoryPath = targetRootPath,
+                            rootId = targetRootId
+                        )
+                    } else {
+                        tab
+                    }
+                }
+                state.copy(
+                    activeTab = PharosFilesTab.BROWSE,
+                    tabs = updatedTabs,
+                    activeRootId = targetRootId,
+                    currentDirectoryPath = targetRootPath,
+                    selectedPaths = emptySet(),
+                    recentFilter = filter,
+                    showTrashView = false,
+                    isDrawerOpen = false
+                )
+            }
+        }
+        if (needsDirectoryRefresh) {
+            refreshCurrent()
+        }
+        if (needsRecentsRefresh) {
+            refreshRecentFiles()
+        }
+    }
+
+    private fun isReadableContainedDirectory(path: String): Boolean =
+        runCatchingCancellable {
+            val resolved = repository.resolveContained(path)
+            resolved.exists() && resolved.isDirectory && resolved.canRead()
+        }.getOrDefault(false)
+
+    private fun publicFolderCandidatesFor(filter: RecentMediaFilter): List<String> = when (filter) {
+        RecentMediaFilter.ALL -> listOf("Download", "Downloads")
+        RecentMediaFilter.IMAGES -> listOf("DCIM", "Pictures")
+        RecentMediaFilter.VIDEOS -> listOf("Movies")
+        RecentMediaFilter.AUDIO -> listOf("Music")
+        RecentMediaFilter.DOCUMENTS -> listOf("Documents")
+        RecentMediaFilter.ARCHIVES -> emptyList()
+        RecentMediaFilter.APK -> emptyList()
+    }
+
+    private fun resolveActiveRootPath(state: FilesUiState): String {
+        val activeRoot = state.storageRoots.firstOrNull { it.id == state.activeRootId }
+        if (activeRoot != null && activeRoot.rootPath.isNotBlank()) {
+            return activeRoot.rootPath
+        }
+        val owningRoot = findOwningStorageRoot(state.currentDirectoryPath, state.storageRoots)
+        if (owningRoot != null && owningRoot.rootPath.isNotBlank()) {
+            return owningRoot.rootPath
+        }
+        return state.workspaceRootPath
+    }
+
+    private fun resolveOwningRootPath(state: FilesUiState, directoryPath: String): String {
+        val owningRoot = findOwningStorageRoot(directoryPath, state.storageRoots)
+        if (owningRoot != null && owningRoot.rootPath.isNotBlank()) {
+            return owningRoot.rootPath
+        }
+        return resolveActiveRootPath(state)
+    }
+
+    private fun findOwningStorageRoot(
+        path: String,
+        roots: List<StorageRoot>
+    ): StorageRoot? {
+        val normalizedPath = normalizePath(path)
+        if (normalizedPath.isEmpty()) return null
+        return roots
+            .asSequence()
+            .filter { it.rootPath.isNotBlank() }
+            .filter { root ->
+                val normalizedRoot = normalizePath(root.rootPath)
+                normalizedPath == normalizedRoot ||
+                    normalizedPath.startsWith(normalizedRoot + File.separator)
+            }
+            .maxByOrNull { normalizePath(it.rootPath).length }
+    }
+
+    private fun normalizePath(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutTrailing = trimmed.trimEnd('/', '\\')
+        return if (withoutTrailing.isEmpty()) File.separator else withoutTrailing
+    }
+
+    private fun applyNavigatedDirectory(
+        safeDir: String,
+        explicitRootId: String? = null,
+        explicitTitle: String? = null,
+        switchToBrowseTab: Boolean = false
+    ) {
+        _uiState.update { state ->
+            val resolvedRootId = explicitRootId
+                ?: findOwningStorageRoot(safeDir, state.storageRoots)?.id
+                ?: state.activeRootId
+            val resolvedTitle = explicitTitle
+                ?: tabTitleFor(safeDir, state.storageRoots, state.workspaceRootPath)
             val updatedTabs = state.tabs.mapIndexed { idx, tab ->
                 if (idx == state.activeTabIndex) {
-                    tab.copy(title = tabTitleFor(safeDir), directoryPath = safeDir)
+                    tab.copy(
+                        title = resolvedTitle,
+                        directoryPath = safeDir,
+                        rootId = resolvedRootId
+                    )
                 } else {
                     tab
                 }
             }
             state.copy(
+                activeTab = if (switchToBrowseTab) PharosFilesTab.BROWSE else state.activeTab,
                 tabs = updatedTabs,
+                activeRootId = resolvedRootId,
                 currentDirectoryPath = safeDir,
-                selectedPaths = emptySet()
+                selectedPaths = emptySet(),
+                showTrashView = false,
+                isDrawerOpen = false
             )
         }
         refreshCurrent()
@@ -826,6 +1425,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshCurrent()
+                refreshRecentFiles()
             }.onFailure { error ->
                 showMessage(userErrorMessage(error, fallbackError))
             }
@@ -896,19 +1496,35 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         return FileSortDir.entries.firstOrNull { it.name == raw } ?: FileSortDir.ASC
     }
 
-    private fun buildTab(directoryPath: String): FileTab = FileTab(
+    private fun buildTab(
+        directoryPath: String,
+        rootId: String = _uiState.value.activeRootId,
+        storageRoots: List<StorageRoot> = _uiState.value.storageRoots,
+        workspaceRootPath: String = _uiState.value.workspaceRootPath
+    ): FileTab = FileTab(
         id = UUID.randomUUID().toString(),
-        title = tabTitleFor(directoryPath),
-        directoryPath = directoryPath
+        title = tabTitleFor(directoryPath, storageRoots, workspaceRootPath),
+        directoryPath = directoryPath,
+        rootId = rootId
     )
 
-    private fun tabTitleFor(directoryPath: String): String {
-        val rootPath = _uiState.value.workspaceRootPath
-        return if (directoryPath.isBlank() || directoryPath == rootPath) {
-            msg("Файлы", "Files")
-        } else {
-            File(directoryPath).name.ifBlank { msg("Файлы", "Files") }
+    private fun tabTitleFor(
+        directoryPath: String,
+        storageRoots: List<StorageRoot> = _uiState.value.storageRoots,
+        workspaceRootPath: String = _uiState.value.workspaceRootPath
+    ): String {
+        if (directoryPath.isBlank()) {
+            return msg("Файлы", "Files")
         }
+        val normalized = normalizePath(directoryPath)
+        val matchingRoot = storageRoots.firstOrNull { normalizePath(it.rootPath) == normalized }
+        if (matchingRoot != null) {
+            return matchingRoot.label.ifBlank { msg("Файлы", "Files") }
+        }
+        if (workspaceRootPath.isNotBlank() && normalized == normalizePath(workspaceRootPath)) {
+            return msg("Память приложения", "App storage")
+        }
+        return File(directoryPath).name.ifBlank { msg("Файлы", "Files") }
     }
 
     private fun showMessage(message: String) {
@@ -917,6 +1533,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun msg(ru: String, en: String): String = if (isRu) ru else en
 }
+
+private data class StorageAccessRefreshResult(
+    val sandboxRootPath: String,
+    val accessStatus: StorageAccessStatus,
+    val storageRoots: List<StorageRoot>,
+    val effectiveDefaultPath: String,
+    val onboardingDismissed: Boolean,
+    val currentDirValid: Boolean,
+    val invalidTabPaths: Set<String>
+)
 
 private data class RefreshIoResult(
     val rootPath: String,

@@ -11,6 +11,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -50,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Archive
@@ -71,6 +74,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
@@ -82,9 +86,11 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -96,6 +102,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,6 +123,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,18 +181,17 @@ import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
-import team.pharos.files.core.SafRootBookmark
+import team.pharos.files.core.RecentMediaFilter
+import team.pharos.files.core.StorageRoot
 
 private val HairlineWidth = 0.5.dp
 private val SelectedBorderWidth = 1.5.dp
 private val IconPlateSize = 40.dp
 private val GridIconPlateSize = 44.dp
 private val FileIconSize = 20.dp
-private val SmallIconSize = 16.dp
 private val TinyIconSize = 14.dp
 private val ListBottomPadding = 88.dp
-private val TabPillHeight = 36.dp
-private val BookmarkChipHeight = 32.dp
+private val TabPillHeight = 32.dp
 private val SpinnerSize = 18.dp
 private const val MAX_FILE_NAME_LENGTH = 120
 private const val HIDDEN_ITEM_ALPHA = 0.68f
@@ -274,8 +283,6 @@ fun FilesBrowserScreen(
     onDeleteEntries: (List<FileEntry>) -> Unit,
     onShareEntry: (FileEntry) -> Unit,
     onImportFile: () -> Unit,
-    onAddSafFolder: () -> Unit,
-    onOpenSafFolder: (SafRootBookmark) -> Unit,
     onCreateArchive: (paths: List<String>, name: String, format: ArchiveFormat, passphrase: CharArray?) -> Unit,
     onExtractArchive: (entry: FileEntry, passphrase: CharArray?) -> Unit,
     onComputeChecksums: suspend (FileEntry) -> Result<ChecksumResult>,
@@ -283,7 +290,23 @@ fun FilesBrowserScreen(
     modifier: Modifier = Modifier,
     onUploadToRemote: ((FileEntry) -> Unit)? = null,
     onOpenInPharosApp: ((FileEntry) -> Unit)? = null,
-    onOpenInArca: ((FileEntry) -> Unit)? = null
+    onOpenInArca: ((FileEntry) -> Unit)? = null,
+    onToggleShowHidden: () -> Unit = {},
+    onCopyEntries: (sourcePaths: List<String>, targetDirPath: String) -> Unit = { _, _ -> },
+    onMoveEntries: (sourcePaths: List<String>, targetDirPath: String) -> Unit = { _, _ -> },
+    showRecentsAtRoot: Boolean = true,
+    onShowRecentsChange: (Boolean) -> Unit = {},
+    onRequestAllFilesAccess: () -> Unit = {},
+    onDismissAllFilesOnboarding: () -> Unit = {},
+    onSelectStorageRoot: (StorageRoot) -> Unit = {},
+    onSelectRecentFilter: (RecentMediaFilter) -> Unit = {},
+    onOpenCategory: (RecentMediaFilter) -> Unit = {},
+    onOpenTrash: () -> Unit = {},
+    onCloseTrash: () -> Unit = {},
+    onOpenVault: () -> Unit = {},
+    onOpenNetwork: () -> Unit = {},
+    showNetworkCategory: Boolean = true,
+    onOpenDrawer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -304,9 +327,29 @@ fun FilesBrowserScreen(
         uiState.currentEntries.filter { it.path in uiState.selectedPaths }
     }
     val isSelectionMode = uiState.selectedPaths.isNotEmpty()
-    val canNavigateUp = remember(uiState.workspaceRootPath, uiState.currentDirectoryPath) {
-        canNavigateUpFrom(uiState.workspaceRootPath, uiState.currentDirectoryPath)
+    val activeRoot = remember(
+        uiState.storageRoots,
+        uiState.activeRootId,
+        uiState.currentDirectoryPath
+    ) {
+        resolveBrowserStorageRoot(
+            storageRoots = uiState.storageRoots,
+            activeRootId = uiState.activeRootId,
+            currentDirectoryPath = uiState.currentDirectoryPath
+        )
     }
+    val effectiveRootPath = activeRoot?.rootPath?.takeIf { it.isNotBlank() }
+        ?: uiState.workspaceRootPath
+    val fallbackRootLabel = stringResource(R.string.files_breadcrumb_root)
+    val effectiveRootLabel = activeRoot?.label?.takeIf { it.isNotBlank() } ?: fallbackRootLabel
+    val canNavigateUp = remember(effectiveRootPath, uiState.currentDirectoryPath) {
+        canNavigateUpFrom(effectiveRootPath, uiState.currentDirectoryPath)
+    }
+    val isAtRoot = !canNavigateUp
+    val showingRecentsHub = !uiState.showTrashView &&
+        isAtRoot &&
+        showRecentsAtRoot &&
+        !isSelectionMode
 
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
@@ -364,304 +407,476 @@ fun FilesBrowserScreen(
     var sheetEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sheetActionDispatched by remember(sheetEntry?.path) { mutableStateOf(false) }
     var checksumState by remember(sheetEntry?.path) { mutableStateOf<ChecksumState>(ChecksumState.Idle) }
+    var showCreateSheet by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var archiveTargets by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var extractVaultTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var pendingTransferEncoded by rememberSaveable { mutableStateOf("") }
+    var pendingTransferIsMove by rememberSaveable { mutableStateOf(false) }
+    val pendingTransferPaths = remember(pendingTransferEncoded) {
+        if (pendingTransferEncoded.isEmpty()) {
+            emptyList()
+        } else {
+            pendingTransferEncoded.split('\u0000').filter { it.isNotEmpty() }
+        }
+    }
 
-    Column(
+    val openEntryAction: (FileEntry) -> Unit = { entry ->
+        when {
+            entry.isDirectory -> runActionGuarded {
+                onShowRecentsChange(false)
+                onNavigateTo(entry.path)
+            }
+            uiState.openFilesOnlyInArca &&
+                !isEncryptedVault(entry.name) &&
+                onOpenInArca != null -> {
+                runActionGuarded {
+                    haptics.tick()
+                    onOpenInArca(entry)
+                }
+            }
+            else -> runActionGuarded { sheetEntry = entry }
+        }
+    }
+
+    val startPendingTransfer: (List<String>, Boolean) -> Unit = { paths, isMove ->
+        val validPaths = paths.filter { it.isNotEmpty() }
+        if (validPaths.isNotEmpty()) {
+            pendingTransferEncoded = validPaths.joinToString("\u0000")
+            pendingTransferIsMove = isMove
+            onClearSelection()
+            onShowRecentsChange(false)
+            onShowMessage(
+                if (isMove) {
+                    if (isRu) {
+                        "Откройте папку и нажмите «Вставить сюда»"
+                    } else {
+                        "Open destination folder and tap Paste here"
+                    }
+                } else {
+                    if (isRu) {
+                        "Готово к вставке — откройте папку назначения"
+                    } else {
+                        "Ready to paste — open destination folder"
+                    }
+                }
+            )
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (uiState.tabs.isNotEmpty()) {
-            BrowserTabStrip(
-                tabs = uiState.tabs,
-                activeTabIndex = uiState.activeTabIndex,
-                onSwitchTab = { index ->
-                    runActionGuarded {
-                        haptics.tick()
-                        onSwitchTab(index)
-                    }
-                },
-                onAddTab = {
-                    runActionGuarded {
-                        haptics.tick()
-                        onAddTab()
-                    }
-                },
-                onCloseTab = { index ->
-                    runActionGuarded {
-                        haptics.tick()
-                        onCloseTab(index)
-                    }
-                }
-            )
-            HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
-        }
-
-        BreadcrumbBar(
-            workspaceRootPath = uiState.workspaceRootPath,
-            currentDirectoryPath = uiState.currentDirectoryPath,
-            canNavigateUp = canNavigateUp,
-            onNavigateUp = { runActionGuarded { onNavigateUp() } },
-            onNavigateTo = { path -> runActionGuarded { onNavigateTo(path) } }
-        )
-
-        SafBookmarksRow(
-            safRoots = uiState.safRoots,
-            onOpenSafFolder = onOpenSafFolder,
-            onAddSafFolder = onAddSafFolder
-        )
-
-        HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
-
-        AnimatedContent(
-            targetState = isSelectionMode,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "browser_toolbar_mode"
-        ) { selecting ->
-            if (selecting) {
-                SelectionActionBar(
-                    selectedCount = uiState.selectedPaths.size,
-                    isAllSelected = uiState.isAllSelected,
-                    isBusy = uiState.isBusy,
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (uiState.showTrashView) {
+                TrashEmptyView(
                     isRu = isRu,
-                    onClearSelection = {
+                    onCloseTrash = {
                         haptics.tick()
-                        onClearSelection()
+                        onCloseTrash()
                     },
-                    onToggleSelectAll = {
-                        haptics.tick()
-                        if (uiState.isAllSelected) {
-                            onClearSelection()
-                        } else {
-                            uiState.currentEntries
-                                .filter { it.path !in uiState.selectedPaths }
-                                .forEach { onToggleSelection(it.path) }
-                        }
-                    },
-                    onArchiveSelected = {
-                        if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                            runActionGuarded {
-                                haptics.tick()
-                                archiveTargets = selectedEntries
-                            }
-                        }
-                    },
-                    onDeleteSelected = {
-                        if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
-                            runActionGuarded {
-                                haptics.tick()
-                                deleteTargets = selectedEntries
-                            }
-                        }
-                    }
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                 )
             } else {
-                BrowserToolbar(
-                    useGridView = uiState.useGridView,
-                    sortBy = uiState.sortBy,
-                    sortDir = uiState.sortDir,
-                    isBusy = uiState.isBusy,
-                    onToggleGridView = {
-                        haptics.tick()
-                        onToggleGridView()
-                    },
-                    onSortChange = { by, dir ->
-                        haptics.tick()
-                        onSortChange(by, dir)
-                    },
-                    onRefresh = { runActionGuarded { onRefresh() } },
-                    onNewFolder = { if (!uiState.isBusy) runActionGuarded { showNewFolderDialog = true } },
-                    onImportFile = { if (!uiState.isBusy) runActionGuarded { onImportFile() } }
+                if (isAtRoot && !isSelectionMode) {
+                    RootModeSwitchBar(
+                        showRecents = showRecentsAtRoot,
+                        isRu = isRu,
+                        onSelectRecents = {
+                            if (!showRecentsAtRoot) {
+                                haptics.tick()
+                                onShowRecentsChange(true)
+                            }
+                        },
+                        onSelectFolders = {
+                            if (showRecentsAtRoot) {
+                                haptics.tick()
+                                onShowRecentsChange(false)
+                            }
+                        }
+                    )
+                    HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
+                }
+
+                if (showingRecentsHub) {
+                    FilesRecentsHub(
+                        storageAccessStatus = uiState.storageAccessStatus,
+                        allFilesOnboardingDismissed = uiState.allFilesOnboardingDismissed,
+                        storageRoots = uiState.storageRoots,
+                        activeRootId = uiState.activeRootId,
+                        recentFiles = uiState.recentFiles,
+                        recentFilter = uiState.recentFilter,
+                        isRu = isRu,
+                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onDismissOnboarding = onDismissAllFilesOnboarding,
+                        onSelectRoot = { root ->
+                            onShowRecentsChange(false)
+                            onSelectStorageRoot(root)
+                        },
+                        onFilterSelect = onSelectRecentFilter,
+                        onEntryClick = openEntryAction,
+                        onOpenCategory = onOpenCategory,
+                        onOpenTrash = onOpenTrash,
+                        onOpenVault = onOpenVault,
+                        onOpenNetwork = onOpenNetwork,
+                        onOpenDownloads = { onOpenCategory(RecentMediaFilter.ALL) },
+                        showNetworkCategory = showNetworkCategory,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                } else {
+                    InlineTabsAndBreadcrumbBar(
+                        tabs = uiState.tabs,
+                        activeTabIndex = uiState.activeTabIndex,
+                        rootPath = effectiveRootPath,
+                        rootLabel = effectiveRootLabel,
+                        currentDirectoryPath = uiState.currentDirectoryPath,
+                        canNavigateUp = canNavigateUp,
+                        onSwitchTab = { index ->
+                            runActionGuarded {
+                                haptics.tick()
+                                onSwitchTab(index)
+                            }
+                        },
+                        onCloseTab = { index ->
+                            runActionGuarded {
+                                haptics.tick()
+                                onCloseTab(index)
+                            }
+                        },
+                        onNavigateUp = { runActionGuarded { onNavigateUp() } },
+                        onNavigateTo = { path -> runActionGuarded { onNavigateTo(path) } },
+                        onOpenDrawer = onOpenDrawer
+                    )
+
+                    HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
+
+                    AnimatedContent(
+                        targetState = isSelectionMode,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "browser_toolbar_mode"
+                    ) { selecting ->
+                        if (selecting) {
+                            SelectionActionBar(
+                                selectedCount = uiState.selectedPaths.size,
+                                isAllSelected = uiState.isAllSelected,
+                                isBusy = uiState.isBusy,
+                                isRu = isRu,
+                                onClearSelection = {
+                                    haptics.tick()
+                                    onClearSelection()
+                                },
+                                onToggleSelectAll = {
+                                    haptics.tick()
+                                    if (uiState.isAllSelected) {
+                                        onClearSelection()
+                                    } else {
+                                        uiState.currentEntries
+                                            .filter { it.path !in uiState.selectedPaths }
+                                            .forEach { onToggleSelection(it.path) }
+                                    }
+                                },
+                                onCopySelected = {
+                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            startPendingTransfer(selectedEntries.map { it.path }, false)
+                                        }
+                                    }
+                                },
+                                onMoveSelected = {
+                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            startPendingTransfer(selectedEntries.map { it.path }, true)
+                                        }
+                                    }
+                                },
+                                onArchiveSelected = {
+                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            archiveTargets = selectedEntries
+                                        }
+                                    }
+                                },
+                                onDeleteSelected = {
+                                    if (!uiState.isBusy && selectedEntries.isNotEmpty()) {
+                                        runActionGuarded {
+                                            haptics.tick()
+                                            deleteTargets = selectedEntries
+                                        }
+                                    }
+                                }
+                            )
+                        } else {
+                            BrowserToolbar(
+                                useGridView = uiState.useGridView,
+                                showHiddenFiles = uiState.showHiddenFiles,
+                                sortBy = uiState.sortBy,
+                                sortDir = uiState.sortDir,
+                                isBusy = uiState.isBusy,
+                                isRu = isRu,
+                                onToggleGridView = {
+                                    haptics.tick()
+                                    onToggleGridView()
+                                },
+                                onSortChange = { by, dir ->
+                                    haptics.tick()
+                                    onSortChange(by, dir)
+                                },
+                                onToggleShowHidden = {
+                                    haptics.tick()
+                                    onToggleShowHidden()
+                                },
+                                onAddTab = {
+                                    runActionGuarded {
+                                        haptics.tick()
+                                        onAddTab()
+                                    }
+                                },
+                                onRefresh = { runActionGuarded { onRefresh() } }
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = pendingTransferPaths.isNotEmpty()) {
+                        PendingTransferBar(
+                            itemCount = pendingTransferPaths.size,
+                            isMove = pendingTransferIsMove,
+                            isBusy = uiState.isBusy,
+                            isRu = isRu,
+                            onPasteHere = {
+                                val targetDir = uiState.currentDirectoryPath
+                                val sources = pendingTransferPaths
+                                if (!uiState.isBusy && targetDir.isNotBlank() && sources.isNotEmpty()) {
+                                    runActionGuarded {
+                                        haptics.confirm()
+                                        val moveMode = pendingTransferIsMove
+                                        pendingTransferEncoded = ""
+                                        if (moveMode) {
+                                            onMoveEntries(sources, targetDir)
+                                        } else {
+                                            onCopyEntries(sources, targetDir)
+                                        }
+                                    }
+                                }
+                            },
+                            onCancel = {
+                                haptics.tick()
+                                pendingTransferEncoded = ""
+                            }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = uiState.isBusy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = PharosTheme.colors.surfaceSubtle
+                        )
+                    }
+                    if (!uiState.isBusy) {
+                        HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
+                    }
+
+                    AnimatedContent(
+                        targetState = viewMode,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(durationMillis = VIEW_MODE_FADE_IN_MS))
+                                .togetherWith(fadeOut(animationSpec = tween(durationMillis = VIEW_MODE_FADE_OUT_MS)))
+                        },
+                        label = "browser_entries_mode",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) { mode ->
+                        when (mode) {
+                            BrowserViewMode.WAITING -> {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+
+                            BrowserViewMode.EMPTY -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(dismissKeyboardConnection)
+                                        .verticalScroll(rememberScrollState()),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    PharosEmptyState(
+                                        icon = Icons.Outlined.FolderOpen,
+                                        title = stringResource(R.string.files_empty_title),
+                                        description = stringResource(R.string.files_empty_description)
+                                    )
+                                }
+                            }
+
+                            BrowserViewMode.GRID -> {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Fixed(2),
+                                    contentPadding = PaddingValues(
+                                        start = PharosSpacing.screenHorizontal,
+                                        end = PharosSpacing.screenHorizontal,
+                                        top = PharosSpacing.sm,
+                                        bottom = ListBottomPadding
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+                                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(dismissKeyboardConnection)
+                                        .graphicsLayer {
+                                            alpha = folderAlpha.value
+                                            translationX = folderOffsetPx.value
+                                        }
+                                ) {
+                                    gridItems(
+                                        items = uiState.currentEntries,
+                                        key = { it.path },
+                                        contentType = { entry -> if (entry.isDirectory) "folder_grid" else "file_grid" }
+                                    ) { entry ->
+                                        val isSelected = entry.path in uiState.selectedPaths
+                                        FileGridCard(
+                                            entry = entry,
+                                            isSelected = isSelected,
+                                            isSelectionMode = isSelectionMode,
+                                            locale = locale,
+                                            dateFormatters = dateFormatters,
+                                            modifier = Modifier.animateItem(),
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    haptics.tick()
+                                                    onToggleSelection(entry.path)
+                                                } else {
+                                                    openEntryAction(entry)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptics.tick()
+                                                onToggleSelection(entry.path)
+                                            },
+                                            onMoreClick = { runActionGuarded { sheetEntry = entry } }
+                                        )
+                                    }
+                                }
+                            }
+
+                            BrowserViewMode.LIST -> {
+                                LazyColumn(
+                                    state = listState,
+                                    contentPadding = PaddingValues(bottom = ListBottomPadding),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(dismissKeyboardConnection)
+                                        .graphicsLayer {
+                                            alpha = folderAlpha.value
+                                            translationX = folderOffsetPx.value
+                                        }
+                                ) {
+                                    items(
+                                        items = uiState.currentEntries,
+                                        key = { it.path },
+                                        contentType = { entry -> if (entry.isDirectory) "folder_row" else "file_row" }
+                                    ) { entry ->
+                                        val isSelected = entry.path in uiState.selectedPaths
+                                        Column(modifier = Modifier.animateItem()) {
+                                            FileListRow(
+                                                entry = entry,
+                                                isSelected = isSelected,
+                                                isSelectionMode = isSelectionMode,
+                                                locale = locale,
+                                                dateFormatters = dateFormatters,
+                                                onClick = {
+                                                    if (isSelectionMode) {
+                                                        haptics.tick()
+                                                        onToggleSelection(entry.path)
+                                                    } else {
+                                                        openEntryAction(entry)
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    haptics.tick()
+                                                    onToggleSelection(entry.path)
+                                                },
+                                                onMoreClick = { runActionGuarded { sheetEntry = entry } }
+                                            )
+                                            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !isSelectionMode && !uiState.showTrashView,
+            enter = fadeIn() + scaleIn(initialScale = 0.88f),
+            exit = fadeOut() + scaleOut(targetScale = 0.88f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(PharosSpacing.md)
+        ) {
+            FloatingActionButton(
+                onClick = {
+                    if (!uiState.isBusy) {
+                        runActionGuarded {
+                            haptics.tick()
+                            showCreateSheet = true
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(PharosCornerRadius.surface),
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 4.dp
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = if (isRu) "Создать или импортировать" else "Create or import"
                 )
             }
         }
+    }
 
-        AnimatedVisibility(visible = uiState.isBusy) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = PharosTheme.colors.surfaceSubtle
+    if (showCreateSheet) {
+        val createSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCreateSheet = false },
+            sheetState = createSheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            CreateEntrySheetContent(
+                onNewFolder = {
+                    showCreateSheet = false
+                    haptics.tick()
+                    onShowRecentsChange(false)
+                    showNewFolderDialog = true
+                },
+                onImportFile = {
+                    showCreateSheet = false
+                    haptics.tick()
+                    onShowRecentsChange(false)
+                    onImportFile()
+                }
             )
-        }
-        if (!uiState.isBusy) {
-            HorizontalDivider(thickness = HairlineWidth, color = PharosTheme.colors.hairline)
-        }
-
-        AnimatedContent(
-            targetState = viewMode,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(durationMillis = VIEW_MODE_FADE_IN_MS))
-                    .togetherWith(fadeOut(animationSpec = tween(durationMillis = VIEW_MODE_FADE_OUT_MS)))
-            },
-            label = "browser_entries_mode",
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) { mode ->
-            when (mode) {
-                BrowserViewMode.WAITING -> {
-                    Box(modifier = Modifier.fillMaxSize())
-                }
-
-                BrowserViewMode.EMPTY -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(dismissKeyboardConnection)
-                            .verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        PharosEmptyState(
-                            icon = Icons.Outlined.FolderOpen,
-                            title = stringResource(R.string.files_empty_title),
-                            description = stringResource(R.string.files_empty_description),
-                            actionLabel = stringResource(R.string.files_import_file),
-                            onAction = { if (!uiState.isBusy) runActionGuarded { onImportFile() } }
-                        )
-                        TextButton(
-                            onClick = { if (!uiState.isBusy) runActionGuarded { showNewFolderDialog = true } },
-                            enabled = !uiState.isBusy,
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CreateNewFolder,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                            Text(
-                                text = stringResource(R.string.files_new_folder),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    }
-                }
-
-                BrowserViewMode.GRID -> {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(2),
-                        contentPadding = PaddingValues(
-                            start = PharosSpacing.screenHorizontal,
-                            end = PharosSpacing.screenHorizontal,
-                            top = PharosSpacing.sm,
-                            bottom = ListBottomPadding
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(dismissKeyboardConnection)
-                            .graphicsLayer {
-                                alpha = folderAlpha.value
-                                translationX = folderOffsetPx.value
-                            }
-                    ) {
-                        gridItems(
-                            items = uiState.currentEntries,
-                            key = { it.path },
-                            contentType = { entry -> if (entry.isDirectory) "folder_grid" else "file_grid" }
-                        ) { entry ->
-                            val isSelected = entry.path in uiState.selectedPaths
-                            FileGridCard(
-                                entry = entry,
-                                isSelected = isSelected,
-                                isSelectionMode = isSelectionMode,
-                                locale = locale,
-                                dateFormatters = dateFormatters,
-                                modifier = Modifier.animateItem(),
-                                onClick = {
-                                    if (isSelectionMode) {
-                                        haptics.tick()
-                                        onToggleSelection(entry.path)
-                                    } else if (entry.isDirectory) {
-                                        runActionGuarded { onNavigateTo(entry.path) }
-                                    } else if (
-                                        uiState.openFilesOnlyInArca &&
-                                        !isEncryptedVault(entry.name) &&
-                                        onOpenInArca != null
-                                    ) {
-                                        runActionGuarded {
-                                            haptics.tick()
-                                            onOpenInArca(entry)
-                                        }
-                                    } else {
-                                        runActionGuarded { sheetEntry = entry }
-                                    }
-                                },
-                                onLongClick = {
-                                    haptics.tick()
-                                    onToggleSelection(entry.path)
-                                },
-                                onMoreClick = { runActionGuarded { sheetEntry = entry } }
-                            )
-                        }
-                    }
-                }
-
-                BrowserViewMode.LIST -> {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = ListBottomPadding),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(dismissKeyboardConnection)
-                            .graphicsLayer {
-                                alpha = folderAlpha.value
-                                translationX = folderOffsetPx.value
-                            }
-                    ) {
-                        items(
-                            items = uiState.currentEntries,
-                            key = { it.path },
-                            contentType = { entry -> if (entry.isDirectory) "folder_row" else "file_row" }
-                        ) { entry ->
-                            val isSelected = entry.path in uiState.selectedPaths
-                            Column(modifier = Modifier.animateItem()) {
-                                FileListRow(
-                                    entry = entry,
-                                    isSelected = isSelected,
-                                    isSelectionMode = isSelectionMode,
-                                    locale = locale,
-                                    dateFormatters = dateFormatters,
-                                    onClick = {
-                                        if (isSelectionMode) {
-                                            haptics.tick()
-                                            onToggleSelection(entry.path)
-                                        } else if (entry.isDirectory) {
-                                            runActionGuarded { onNavigateTo(entry.path) }
-                                        } else if (
-                                            uiState.openFilesOnlyInArca &&
-                                            !isEncryptedVault(entry.name) &&
-                                            onOpenInArca != null
-                                        ) {
-                                            runActionGuarded {
-                                                haptics.tick()
-                                                onOpenInArca(entry)
-                                            }
-                                        } else {
-                                            runActionGuarded { sheetEntry = entry }
-                                        }
-                                    },
-                                    onLongClick = {
-                                        haptics.tick()
-                                        onToggleSelection(entry.path)
-                                    },
-                                    onMoreClick = { runActionGuarded { sheetEntry = entry } }
-                                )
-                                PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -674,7 +889,7 @@ fun FilesBrowserScreen(
         ) {
             FilePropertiesSheetContent(
                 entry = entry,
-                workspaceRootPath = uiState.workspaceRootPath,
+                workspaceRootPath = effectiveRootPath,
                 locale = locale,
                 isRu = isRu,
                 dateFormatters = dateFormatters,
@@ -683,6 +898,7 @@ fun FilesBrowserScreen(
                     if (sheetActionDispatched) return@FilePropertiesSheetContent
                     sheetActionDispatched = true
                     sheetEntry = null
+                    onShowRecentsChange(false)
                     onNavigateTo(entry.path)
                 },
                 onShare = {
@@ -726,6 +942,20 @@ fun FilesBrowserScreen(
                     }
                 } else {
                     null
+                },
+                onCopy = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
+                    sheetEntry = null
+                    haptics.tick()
+                    startPendingTransfer(listOf(entry.path), false)
+                },
+                onMove = {
+                    if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
+                    sheetActionDispatched = true
+                    sheetEntry = null
+                    haptics.tick()
+                    startPendingTransfer(listOf(entry.path), true)
                 },
                 onRename = {
                     if (sheetActionDispatched || uiState.isBusy) return@FilePropertiesSheetContent
@@ -866,196 +1096,239 @@ fun FilesBrowserScreen(
 }
 
 @Composable
-private fun BrowserTabStrip(
-    tabs: List<FileTab>,
-    activeTabIndex: Int,
-    onSwitchTab: (Int) -> Unit,
-    onAddTab: () -> Unit,
-    onCloseTab: (Int) -> Unit
+private fun RootModeSwitchBar(
+    showRecents: Boolean,
+    isRu: Boolean,
+    onSelectRecents: () -> Unit,
+    onSelectFolders: () -> Unit
 ) {
-    val canClose = tabs.size > 1
-    val listState = rememberLazyListState()
-    LaunchedEffect(activeTabIndex, tabs.size) {
-        if (activeTabIndex in tabs.indices) {
-            listState.animateScrollToItem(activeTabIndex)
-        }
-    }
-
-    LazyRow(
-        state = listState,
-        contentPadding = PaddingValues(
-            horizontal = PharosSpacing.screenHorizontal,
-            vertical = PharosSpacing.xs
-        ),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
+    val recentsLabel = stringResource(R.string.files_recents_title)
+    val foldersLabel = if (isRu) "Обзор папок" else "Browse folders"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = PharosSpacing.screenHorizontal,
+                vertical = PharosSpacing.xs
+            )
+            .selectableGroup()
+            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        itemsIndexed(
-            items = tabs,
-            key = { _, tab -> tab.id },
-            contentType = { _, _ -> "tab_pill" }
-        ) { index, tab ->
-            val isActive = index == activeTabIndex
-            val closeCd = stringResource(R.string.files_tab_close_cd, tab.title)
-            val containerColor = if (isActive) {
-                PharosTheme.colors.accentSoft
-            } else {
-                PharosTheme.colors.surfaceSubtle
-            }
-            val contentColor = if (isActive) {
-                PharosTheme.colors.accentInk
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            val border = if (!isActive && !PharosTheme.colors.isDark) {
-                BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
-            } else {
-                null
-            }
-
-            Box(
-                modifier = Modifier
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .semantics { selected = isActive }
-                    .clip(RoundedCornerShape(PharosCornerRadius.pill))
-                    .clickable(role = Role.Tab) { onSwitchTab(index) },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(PharosCornerRadius.pill),
-                    color = containerColor,
-                    contentColor = contentColor,
-                    border = border,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                    modifier = Modifier.heightIn(min = TabPillHeight)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(
-                            start = PharosSpacing.sm,
-                            end = if (canClose) PharosSpacing.xxs else PharosSpacing.sm
-                        )
-                    ) {
-                        Text(
-                            text = tab.title,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        if (canClose) {
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClick = { onCloseTab(index) }
-                                    )
-                                    .semantics { contentDescription = closeCd },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(TinyIconSize)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "add_tab_button", contentType = "add_tab_button") {
-            val addTabCd = stringResource(R.string.files_tab_add_cd)
-            Box(
-                modifier = Modifier
-                    .size(PharosSpacing.minTouchTarget)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onAddTab)
-                    .semantics { contentDescription = addTabCd },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = PharosTheme.colors.surfaceSubtle,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                    modifier = Modifier.size(TabPillHeight)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
+        RootModeSegment(
+            label = recentsLabel,
+            icon = Icons.Rounded.Schedule,
+            selected = showRecents,
+            onClick = onSelectRecents,
+            modifier = Modifier.weight(1f)
+        )
+        RootModeSegment(
+            label = foldersLabel,
+            icon = Icons.Rounded.Folder,
+            selected = !showRecents,
+            onClick = onSelectFolders,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
 @Composable
-private fun BreadcrumbBar(
-    workspaceRootPath: String,
+private fun RootModeSegment(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (selected) PharosTheme.colors.accentSoft else Color.Transparent
+    val contentColor = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .heightIn(min = PharosSpacing.minTouchTarget)
+            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .background(containerColor)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun InlineTabsAndBreadcrumbBar(
+    tabs: List<FileTab>,
+    activeTabIndex: Int,
+    rootPath: String,
+    rootLabel: String,
     currentDirectoryPath: String,
     canNavigateUp: Boolean,
+    onSwitchTab: (Int) -> Unit,
+    onCloseTab: (Int) -> Unit,
     onNavigateUp: () -> Unit,
-    onNavigateTo: (String) -> Unit
+    onNavigateTo: (String) -> Unit,
+    onOpenDrawer: () -> Unit
 ) {
-    val rootLabel = stringResource(R.string.files_breadcrumb_root)
-    val segments = remember(workspaceRootPath, currentDirectoryPath, rootLabel) {
-        buildBreadcrumbSegments(workspaceRootPath, currentDirectoryPath, rootLabel)
+    val showTabs = tabs.size > 1
+    val segments = remember(rootPath, currentDirectoryPath, rootLabel) {
+        buildBreadcrumbSegments(rootPath, currentDirectoryPath, rootLabel)
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(segments.size, currentDirectoryPath) {
-        if (segments.isNotEmpty()) {
-            listState.animateScrollToItem(segments.lastIndex)
+    LaunchedEffect(segments.size, currentDirectoryPath, showTabs, tabs.size) {
+        val totalItems = (if (showTabs) tabs.size + 1 else 0) + segments.size
+        if (totalItems > 0) {
+            listState.animateScrollToItem(totalItems - 1)
         }
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PharosSpacing.xs),
+            .padding(
+                start = if (canNavigateUp) PharosSpacing.xxs else PharosSpacing.sm,
+                end = PharosSpacing.xs
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onNavigateUp,
-            enabled = canNavigateUp,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowUpward,
-                contentDescription = stringResource(R.string.files_navigate_up_cd),
-                tint = if (canNavigateUp) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                },
-                modifier = Modifier.size(18.dp)
-            )
+        if (canNavigateUp) {
+            IconButton(
+                onClick = onNavigateUp,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = stringResource(R.string.files_navigate_up_cd),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         LazyRow(
             state = listState,
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             contentPadding = PaddingValues(end = PharosSpacing.sm),
             modifier = Modifier.weight(1f)
         ) {
+            if (showTabs) {
+                itemsIndexed(
+                    items = tabs,
+                    key = { _, tab -> "tab_${tab.id}" },
+                    contentType = { _, _ -> "inline_tab_pill" }
+                ) { index, tab ->
+                    val isActive = index == activeTabIndex
+                    val closeCd = stringResource(R.string.files_tab_close_cd, tab.title)
+                    val containerColor = if (isActive) {
+                        PharosTheme.colors.accentSoft
+                    } else {
+                        PharosTheme.colors.surfaceSubtle
+                    }
+                    val contentColor = if (isActive) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val border = if (!isActive && !PharosTheme.colors.isDark) {
+                        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
+                    } else {
+                        null
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = PharosSpacing.minTouchTarget)
+                            .semantics { selected = isActive }
+                            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                            .clickable(role = Role.Tab) { onSwitchTab(index) }
+                            .padding(end = PharosSpacing.xxs),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(PharosCornerRadius.pill),
+                            color = containerColor,
+                            contentColor = contentColor,
+                            border = border,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.heightIn(min = TabPillHeight)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = PharosSpacing.sm, end = PharosSpacing.xxs)
+                            ) {
+                                Text(
+                                    text = tab.title,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClick = { onCloseTab(index) }
+                                        )
+                                        .semantics { contentDescription = closeCd },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(TinyIconSize)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "tabs_breadcrumb_sep", contentType = "inline_sep") {
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = PharosSpacing.xxs)
+                            .width(1.dp)
+                            .height(20.dp)
+                            .background(PharosTheme.colors.hairline)
+                    )
+                }
+            }
+
             itemsIndexed(
                 items = segments,
-                key = { idx, seg -> "${idx}_${seg.path}" },
+                key = { idx, seg -> "bc_${idx}_${seg.path}" },
                 contentType = { _, _ -> "breadcrumb_segment" }
             ) { index, segment ->
                 val isLast = index == segments.lastIndex
+                val isClickableRootOnly = segments.size == 1 && index == 0
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.animateItem()
@@ -1075,7 +1348,13 @@ private fun BreadcrumbBar(
                         modifier = Modifier
                             .heightIn(min = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                            .clickable(enabled = !isLast) { onNavigateTo(segment.path) }
+                            .clickable(enabled = !isLast || isClickableRootOnly) {
+                                if (isClickableRootOnly) {
+                                    onOpenDrawer()
+                                } else {
+                                    onNavigateTo(segment.path)
+                                }
+                            }
                             .padding(horizontal = 6.dp, vertical = 12.dp)
                     )
                     if (!isLast) {
@@ -1093,119 +1372,21 @@ private fun BreadcrumbBar(
 }
 
 @Composable
-private fun SafBookmarksRow(
-    safRoots: List<SafRootBookmark>,
-    onOpenSafFolder: (SafRootBookmark) -> Unit,
-    onAddSafFolder: () -> Unit
-) {
-    val addCd = stringResource(R.string.files_saf_add_folder_cd)
-    LazyRow(
-        contentPadding = PaddingValues(
-            start = PharosSpacing.screenHorizontal,
-            end = PharosSpacing.screenHorizontal,
-            bottom = PharosSpacing.xs
-        ),
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        items(
-            items = safRoots,
-            key = { it.uriString },
-            contentType = { "saf_bookmark" }
-        ) { bookmark ->
-            Box(
-                modifier = Modifier
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(role = Role.Button) { onOpenSafFolder(bookmark) },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(PharosCornerRadius.chip),
-                    color = PharosTheme.colors.surfaceSubtle,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = if (!PharosTheme.colors.isDark) {
-                        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.heightIn(min = BookmarkChipHeight)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = PharosSpacing.xs)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FolderOpen,
-                            contentDescription = null,
-                            tint = PharosTheme.colors.accentInk,
-                            modifier = Modifier.size(SmallIconSize)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = bookmark.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "add_saf_folder", contentType = "add_saf_folder") {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .clickable(role = Role.Button, onClick = onAddSafFolder)
-                    .semantics { contentDescription = addCd },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(PharosCornerRadius.chip),
-                    color = Color.Transparent,
-                    contentColor = PharosTheme.colors.accentInk,
-                    border = BorderStroke(HairlineWidth, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.heightIn(min = BookmarkChipHeight)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = PharosSpacing.xs)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(SmallIconSize)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.files_saf_add_folder),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun BrowserToolbar(
     useGridView: Boolean,
+    showHiddenFiles: Boolean,
     sortBy: FileSortBy,
     sortDir: FileSortDir,
     isBusy: Boolean,
+    isRu: Boolean,
     onToggleGridView: () -> Unit,
     onSortChange: (FileSortBy, FileSortDir) -> Unit,
-    onRefresh: () -> Unit,
-    onNewFolder: () -> Unit,
-    onImportFile: () -> Unit
+    onToggleShowHidden: () -> Unit,
+    onAddTab: () -> Unit,
+    onRefresh: () -> Unit
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -1335,32 +1516,227 @@ private fun BrowserToolbar(
             }
         }
 
-        IconButton(onClick = onRefresh, enabled = !isBusy) {
+        Box {
+            IconButton(
+                onClick = { moreMenuExpanded = true },
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = if (isRu) "Дополнительные действия" else "More options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = moreMenuExpanded,
+                onDismissRequest = { moreMenuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.files_settings_show_hidden),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showHiddenFiles) {
+                                Icons.Rounded.Visibility
+                            } else {
+                                Icons.Rounded.VisibilityOff
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = if (showHiddenFiles) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = PharosTheme.colors.accentInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        moreMenuExpanded = false
+                        onToggleShowHidden()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.files_tab_add_cd),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Tab,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        moreMenuExpanded = false
+                        onAddTab()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.files_refresh_cd),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    enabled = !isBusy,
+                    onClick = {
+                        moreMenuExpanded = false
+                        onRefresh()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingTransferBar(
+    itemCount: Int,
+    isMove: Boolean,
+    isBusy: Boolean,
+    isRu: Boolean,
+    onPasteHere: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val label = if (isMove) {
+        if (isRu) "Перемещение: $itemCount" else "Moving: $itemCount"
+    } else {
+        if (isRu) "Копирование: $itemCount" else "Copying: $itemCount"
+    }
+    val pasteLabel = if (isRu) "Вставить сюда" else "Paste here"
+    val cancelCd = stringResource(R.string.files_dialog_cancel)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(PharosTheme.colors.accentSoft)
+            .padding(start = PharosSpacing.md, end = PharosSpacing.xxs, top = PharosSpacing.xxs, bottom = PharosSpacing.xxs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (isMove) {
+                Icons.AutoMirrored.Rounded.DriveFileMove
+            } else {
+                Icons.Rounded.ContentCopy
+            },
+            contentDescription = null,
+            tint = PharosTheme.colors.accentInk,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(PharosSpacing.xs))
+        Text(
+            text = label,
+            style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
+            color = PharosTheme.colors.accentInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        FilledTonalButton(
+            onClick = onPasteHere,
+            enabled = !isBusy,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = PharosTheme.colors.accentInk
+            ),
+            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+        ) {
             Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = stringResource(R.string.files_refresh_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                imageVector = Icons.Rounded.ContentPaste,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = pasteLabel,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-
-        IconButton(onClick = onNewFolder, enabled = !isBusy) {
+        IconButton(
+            onClick = onCancel,
+            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+        ) {
             Icon(
-                imageVector = Icons.Outlined.CreateNewFolder,
-                contentDescription = stringResource(R.string.files_new_folder),
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
-        IconButton(onClick = onImportFile, enabled = !isBusy) {
-            Icon(
-                imageVector = Icons.Outlined.UploadFile,
-                contentDescription = stringResource(R.string.files_import_file),
+                imageVector = Icons.Rounded.Close,
+                contentDescription = cancelCd,
                 tint = PharosTheme.colors.accentInk,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun CreateEntrySheetContent(
+    onNewFolder: () -> Unit,
+    onImportFile: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = PharosSpacing.xl)
+    ) {
+        SheetActionRow(
+            icon = Icons.Outlined.CreateNewFolder,
+            label = stringResource(R.string.files_new_folder),
+            onClick = onNewFolder
+        )
+        PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+        SheetActionRow(
+            icon = Icons.Outlined.UploadFile,
+            label = stringResource(R.string.files_import_file),
+            onClick = onImportFile
+        )
+    }
+}
+
+@Composable
+private fun TrashEmptyView(
+    isRu: Boolean,
+    onCloseTrash: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        PharosEmptyState(
+            icon = Icons.Outlined.DeleteOutline,
+            title = stringResource(R.string.files_trash_empty_title),
+            description = stringResource(R.string.files_trash_empty_desc),
+            actionLabel = if (isRu) "Вернуться к файлам" else "Back to files",
+            onAction = onCloseTrash
+        )
     }
 }
 
@@ -1373,6 +1749,8 @@ private fun SelectionActionBar(
     isRu: Boolean,
     onClearSelection: () -> Unit,
     onToggleSelectAll: () -> Unit,
+    onCopySelected: () -> Unit,
+    onMoveSelected: () -> Unit,
     onArchiveSelected: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
@@ -1434,6 +1812,46 @@ private fun SelectionActionBar(
                 .padding(horizontal = PharosSpacing.xs),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
         ) {
+            TextButton(
+                onClick = onCopySelected,
+                enabled = !isBusy,
+                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (isRu) "Копировать" else "Copy",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            TextButton(
+                onClick = onMoveSelected,
+                enabled = !isBusy,
+                colors = ButtonDefaults.textButtonColors(contentColor = PharosTheme.colors.accentInk),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (isRu) "Переместить" else "Move",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             TextButton(
                 onClick = onArchiveSelected,
                 enabled = !isBusy,
@@ -1735,6 +2153,8 @@ private fun FilePropertiesSheetContent(
     onOpenInArca: (() -> Unit)?,
     onOpenInPharosApp: (() -> Unit)?,
     onUploadToRemote: (() -> Unit)?,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onRename: () -> Unit,
     onArchive: () -> Unit,
     onExtract: () -> Unit,
@@ -1896,7 +2316,7 @@ private fun FilePropertiesSheetContent(
                 if (onUploadToRemote != null) {
                     SheetActionRow(
                         icon = Icons.Outlined.CloudUpload,
-                        label = if (isRu) "Загрузить на сервер" else "Upload to remote",
+                        label = stringResource(R.string.files_network_upload),
                         onClick = onUploadToRemote
                     )
                     PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
@@ -1911,6 +2331,20 @@ private fun FilePropertiesSheetContent(
                 )
                 PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
             }
+
+            SheetActionRow(
+                icon = Icons.Rounded.ContentCopy,
+                label = if (isRu) "Копировать" else "Copy",
+                onClick = onCopy
+            )
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+
+            SheetActionRow(
+                icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                label = if (isRu) "Переместить" else "Move",
+                onClick = onMove
+            )
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
 
             SheetActionRow(
                 icon = Icons.Outlined.Edit,
@@ -2893,6 +3327,27 @@ private fun formatFullDateTime(epochMillis: Long, formatters: FileDateFormatters
     return formatters.fullDateTimeFormatter.format(
         Instant.ofEpochMilli(epochMillis).atZone(formatters.zone)
     )
+}
+
+private fun resolveBrowserStorageRoot(
+    storageRoots: List<StorageRoot>,
+    activeRootId: String,
+    currentDirectoryPath: String
+): StorageRoot? {
+    val normalizedDir = normalizePath(currentDirectoryPath)
+    if (normalizedDir.isNotEmpty()) {
+        val byPath = storageRoots
+            .asSequence()
+            .filter { it.rootPath.isNotBlank() }
+            .filter { root ->
+                val normalizedRoot = normalizePath(root.rootPath)
+                normalizedDir == normalizedRoot || normalizedDir.startsWith("$normalizedRoot/")
+            }
+            .maxByOrNull { normalizePath(it.rootPath).length }
+        if (byPath != null) return byPath
+    }
+    return storageRoots.firstOrNull { it.id == activeRootId }
+        ?: storageRoots.firstOrNull()
 }
 
 private fun normalizePath(raw: String): String =
