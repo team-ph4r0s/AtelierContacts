@@ -33,6 +33,8 @@ class MmsDeliverReceiver : BroadcastReceiver() {
             )
         } catch (_: RuntimeException) {
             // Never crash WAP push deliver broadcast.
+        } finally {
+            runCatching { MessagesChangeBus.notifyChanged() }
         }
     }
 

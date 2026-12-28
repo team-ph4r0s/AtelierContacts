@@ -143,14 +143,21 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 rules = domainRules
             )
             if (verdict is SpamVerdict.Blocked) {
-                runBlocking {
-                    repository.saveQuarantinedMessage(
-                        sender = message.sender,
-                        body = message.body,
-                        receivedAtMillis = message.timestampMillis,
-                        matchedRuleLabel = verdict.reason,
-                        simSubscriptionId = message.subscriptionId
-                    )
+                val saved = runBlocking {
+                    runCatchingCancellable {
+                        repository.saveQuarantinedMessage(
+                            sender = message.sender,
+                            body = message.body,
+                            receivedAtMillis = message.timestampMillis,
+                            matchedRuleLabel = verdict.reason,
+                            simSubscriptionId = message.subscriptionId
+                        )
+                    }.isSuccess
+                }
+                if (saved) {
+                    notifySmsStorageChanged(context)
+                } else {
+                    runCatching { MessagesChangeBus.notifyChanged() }
                 }
                 continue
             }
@@ -160,12 +167,18 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             } else {
                 null
             }
+            if (insertedUri != null) {
+                notifySmsStorageChanged(context)
+            }
             val metadata = runBlocking {
                 runCatchingCancellable {
                     dao.getThreadMetadata(SmsRepository.canonicalAddressKey(message.sender))
                 }.getOrNull()
             }
             if (metadata?.isMuted == true) {
+                if (insertedUri == null) {
+                    runCatching { MessagesChangeBus.notifyChanged() }
+                }
                 continue
             }
 
@@ -191,6 +204,16 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 redactOnLockScreen = true,
                 otpCode = otpCode
             )
+            if (insertedUri == null) {
+                runCatching { MessagesChangeBus.notifyChanged() }
+            }
+        }
+    }
+
+    private fun notifySmsStorageChanged(context: Context) {
+        runCatching { MessagesChangeBus.notifyChanged() }
+        runCatching {
+            context.contentResolver.notifyChange(Telephony.Sms.CONTENT_URI, null)
         }
     }
 
@@ -213,10 +236,11 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         context: Context,
         message: IncomingSmsPayload
     ): Uri? {
+        val receivedAtMillis = System.currentTimeMillis()
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, message.sender)
             put(Telephony.Sms.BODY, message.body)
-            put(Telephony.Sms.DATE, message.timestampMillis)
+            put(Telephony.Sms.DATE, receivedAtMillis)
             put(Telephony.Sms.DATE_SENT, message.timestampMillis)
             put(Telephony.Sms.READ, 0)
             put(Telephony.Sms.SEEN, 0)

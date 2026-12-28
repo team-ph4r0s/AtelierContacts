@@ -3,7 +3,10 @@ package team.pharos.messages.ui
 import android.app.Application
 import android.content.ContentValues
 import android.content.Context
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telephony.SmsManager
@@ -28,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.runCatchingCancellable
 import team.pharos.interop.ArcaOpenResult
 import team.pharos.interop.ArcaSafeOpener
@@ -42,6 +46,7 @@ import team.pharos.messages.core.SmsDirection
 import team.pharos.messages.core.SmsMessageItem
 import team.pharos.messages.core.SmsSegmentCalculator
 import team.pharos.messages.core.SmsThreadSummary
+import team.pharos.messages.core.mergeDuplicateThreads
 import team.pharos.messages.data.PharosMessagesDatabase
 import team.pharos.messages.data.QuarantinedMessageEntity
 import team.pharos.messages.data.RawMessageRecord
@@ -49,6 +54,7 @@ import team.pharos.messages.data.SimInfo
 import team.pharos.messages.data.SmsRepository
 import team.pharos.messages.data.SpamRuleEntity
 import team.pharos.messages.data.ThreadMetadataEntity
+import team.pharos.messages.receiver.MessagesChangeBus
 import team.pharos.messages.sandbox.GuestAttachmentInspector
 import team.pharos.messages.sync.DeletedMessagesTombstones
 import team.pharos.messages.sync.MessageBackupRecord
@@ -86,8 +92,13 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     private var metadataByAddressKey: Map<String, ThreadMetadataEntity> = emptyMap()
 
     private var refreshJob: Job? = null
+    private var liveRefreshJob: Job? = null
     private var filterJob: Job? = null
     private var contactSuggestionsJob: Job? = null
+    private var smsContentObserver: ContentObserver? = null
+    private var contactsContentObserver: ContentObserver? = null
+    @Volatile
+    private var activeThreadIds: List<Long> = emptyList()
     private val filterGeneration = AtomicLong(0L)
     private val contactSuggestionsGeneration = AtomicLong(0L)
 
@@ -102,9 +113,23 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     init {
         observeRoomStreams()
+        observeLiveChanges()
         refreshEnvironmentAndThreads()
         refreshSyncSetupState()
         refreshArcaStatus()
+    }
+
+    override fun onCleared() {
+        liveRefreshJob?.cancel()
+        runCatching {
+            smsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
+        }
+        runCatching {
+            contactsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
+        }
+        smsContentObserver = null
+        contactsContentObserver = null
+        super.onCleared()
     }
 
     fun refreshEnvironmentAndThreads() {
@@ -119,9 +144,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 val hasReadContacts = repository.hasReadContactsPermission()
 
                 if (!hasReadContacts) {
-                    synchronized(contactCacheLock) {
-                        contactNameCache.clear()
-                    }
+                    clearContactNameCache()
                 }
 
                 val simSlots = loadSimSlots()
@@ -166,12 +189,40 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 _uiState.value.selectedSubscriptionId
             )
 
+            val activeSnapshot = _uiState.value
+            val matchedActive = if (activeSnapshot.activeThreadId != null ||
+                activeSnapshot.activeThreadAddress.isNotBlank()
+            ) {
+                findThreadSummary(
+                    threadId = activeSnapshot.activeThreadId,
+                    address = activeSnapshot.activeThreadAddress,
+                    threads = enrichedThreads,
+                )
+            } else {
+                null
+            }
+            if (matchedActive != null) {
+                activeThreadIds = matchedActive.allThreadIds
+            }
+
             var needsRefilter = false
             _uiState.update { state ->
                 val filtersUnchanged = state.selectedCategory == targetCategory &&
                     state.searchQuery == targetQuery
                 if (!filtersUnchanged) {
                     needsRefilter = true
+                }
+                val activeUnchanged = state.activeThreadId == activeSnapshot.activeThreadId &&
+                    state.activeThreadAddress == activeSnapshot.activeThreadAddress
+                val syncedActiveId = if (activeUnchanged && matchedActive != null) {
+                    matchedActive.threadId
+                } else {
+                    state.activeThreadId
+                }
+                val syncedActiveDisplayName = when {
+                    !envSnapshot.hasReadContacts -> null
+                    activeUnchanged && matchedActive != null -> matchedActive.displayName
+                    else -> state.activeThreadDisplayName
                 }
                 state.copy(
                     isLoading = false,
@@ -184,6 +235,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     threads = enrichedThreads,
                     filteredThreads = if (filtersUnchanged) filteredThreads else state.filteredThreads,
                     selectedThreadIds = state.selectedThreadIds.intersect(activeIds),
+                    activeThreadId = syncedActiveId,
+                    activeThreadDisplayName = syncedActiveDisplayName,
                 )
             }
             if (needsRefilter) {
@@ -269,8 +322,21 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun markThreadRead(threadId: Long) {
+        if (threadId <= 0L || !repository.isDefaultSmsApp()) return
+        val targetIds = resolveThreadIdsFor(threadId)
+        if (targetIds.isEmpty()) return
+        viewModelScope.launch {
+            val updated = repository.markThreadsRead(targetIds)
+            if (updated > 0) {
+                refreshThreadsOnly()
+            }
+        }
+    }
+
     fun markSelectedRead() {
-        val selectedIds = _uiState.value.selectedThreadIds
+        val snapshot = _uiState.value
+        val selectedIds = snapshot.selectedThreadIds
         if (selectedIds.isEmpty()) return
         if (!repository.isDefaultSmsApp()) {
             _uiState.update {
@@ -284,11 +350,9 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        val targetIds = collectAllThreadIds(selectedIds, snapshot.threads)
         viewModelScope.launch {
-            var updated = 0
-            for (threadId in selectedIds) {
-                updated += repository.markThreadRead(threadId)
-            }
+            val updated = repository.markThreadsRead(targetIds)
             _uiState.update {
                 it.copy(
                     selectedThreadIds = emptySet(),
@@ -304,7 +368,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun deleteSelectedThreads() {
-        val selectedIds = _uiState.value.selectedThreadIds
+        val snapshot = _uiState.value
+        val selectedIds = snapshot.selectedThreadIds
         if (selectedIds.isEmpty()) return
         if (!repository.isDefaultSmsApp()) {
             _uiState.update {
@@ -318,13 +383,17 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        val targetIds = collectAllThreadIds(selectedIds, snapshot.threads)
+        val targetIdSet = targetIds.toHashSet()
         viewModelScope.launch {
-            var deletedRows = 0
-            for (threadId in selectedIds) {
-                deletedRows += repository.deleteThread(threadId)
-            }
+            val deletedRows = repository.deleteThreads(targetIds)
+            var clearedActive = false
             _uiState.update { state ->
-                val clearActive = state.activeThreadId in selectedIds
+                val clearActive = state.activeThreadId != null &&
+                    (state.activeThreadId in selectedIds || state.activeThreadId in targetIdSet)
+                if (clearActive) {
+                    clearedActive = true
+                }
                 state.copy(
                     selectedThreadIds = emptySet(),
                     activeThreadId = if (clearActive) null else state.activeThreadId,
@@ -338,17 +407,39 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     },
                 )
             }
+            if (clearedActive) {
+                activeThreadIds = emptyList()
+            }
             refreshEnvironmentAndThreads()
         }
     }
 
     fun openThread(threadId: Long, address: String, displayName: String? = null) {
         val cleanAddress = address.trim()
+        val matchedSummary = findThreadSummary(
+            threadId = threadId.takeIf { it > 0L },
+            address = cleanAddress,
+        )
+        val resolvedPrimaryId = matchedSummary?.threadId ?: threadId.takeIf { it > 0L }
+        val resolvedThreadIds = resolveThreadIdsFor(
+            threadId = resolvedPrimaryId ?: threadId,
+            address = cleanAddress,
+        )
+        val targetAddress = matchedSummary?.address?.takeIf { it.isNotBlank() }
+            ?: if (cleanAddress.isNotEmpty()) {
+                repository.formatDisplayAddress(cleanAddress).ifBlank { cleanAddress }
+            } else {
+                ""
+            }
+        val initialDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedSummary?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+
+        activeThreadIds = resolvedThreadIds
         _uiState.update {
             it.copy(
-                activeThreadId = threadId.takeIf { id -> id > 0L },
-                activeThreadAddress = cleanAddress,
-                activeThreadDisplayName = displayName,
+                activeThreadId = resolvedPrimaryId,
+                activeThreadAddress = targetAddress,
+                activeThreadDisplayName = initialDisplayName,
                 activeMessages = emptyList(),
                 activeComposerText = "",
                 activeSegmentInfo = SmsSegmentCalculator.calculate(""),
@@ -356,13 +447,13 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             )
         }
         viewModelScope.launch {
-            val resolvedName = displayName ?: if (repository.hasReadContactsPermission() && cleanAddress.isNotEmpty()) {
-                resolveCachedContactName(cleanAddress)
+            val resolvedName = initialDisplayName ?: if (repository.hasReadContactsPermission() && targetAddress.isNotEmpty()) {
+                resolveCachedContactName(targetAddress)
             } else {
                 null
             }
-            val draft = if (cleanAddress.isNotEmpty()) repository.getDraft(cleanAddress) else null
-            if (draft != null && _uiState.value.activeThreadAddress == cleanAddress) {
+            val draft = if (targetAddress.isNotEmpty()) repository.getDraft(targetAddress) else null
+            if (draft != null && _uiState.value.activeThreadAddress == targetAddress) {
                 _uiState.update { state ->
                     val nextSubId = if (draft.simSubscriptionId >= 0 &&
                         state.simSlots.any { slot -> slot.subscriptionId == draft.simSubscriptionId }
@@ -378,14 +469,15 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                         selectedSubscriptionId = nextSubId,
                     )
                 }
-            } else if (_uiState.value.activeThreadAddress == cleanAddress) {
+            } else if (_uiState.value.activeThreadAddress == targetAddress) {
                 _uiState.update { it.copy(activeThreadDisplayName = resolvedName) }
             }
 
-            if (threadId > 0L && repository.hasReadSmsPermission()) {
-                refreshActiveThreadMessages(threadId)
+            val primaryId = resolvedPrimaryId ?: resolvedThreadIds.firstOrNull()
+            if (primaryId != null && resolvedThreadIds.isNotEmpty() && repository.hasReadSmsPermission()) {
+                refreshActiveThreadMessages(primaryId)
                 if (repository.isDefaultSmsApp()) {
-                    val marked = repository.markThreadRead(threadId)
+                    val marked = repository.markThreadsRead(resolvedThreadIds)
                     if (marked > 0) {
                         refreshThreadsOnly()
                     }
@@ -400,6 +492,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         if (address.isNotBlank()) {
             saveDraft(address, body)
         }
+        activeThreadIds = emptyList()
         _uiState.update {
             it.copy(
                 activeThreadId = null,
@@ -443,10 +536,14 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             sendGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 val subId = snapshot.selectedSubscriptionId
-                val result = repository.sendSms(recipient, body, subId)
+                val sendRecipient = normalizeSendRecipient(recipient)
+                val result = repository.sendSms(sendRecipient, body, subId)
                 result.onSuccess {
                     repository.deleteDraft(recipient)
-                    val resolvedThreadId = resolveOrFindThreadId(snapshot.activeThreadId, recipient)
+                    val resolvedThreadId = resolveOrFindThreadId(snapshot.activeThreadId, sendRecipient)
+                    if (resolvedThreadId != null && resolvedThreadId !in activeThreadIds) {
+                        activeThreadIds = (activeThreadIds + resolvedThreadId).distinct()
+                    }
                     _uiState.update { state ->
                         state.copy(
                             isBusy = false,
@@ -457,8 +554,9 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     refreshThreadsOnly()
-                    if (resolvedThreadId != null && repository.hasReadSmsPermission()) {
-                        refreshActiveThreadMessages(resolvedThreadId)
+                    val activeId = _uiState.value.activeThreadId ?: resolvedThreadId
+                    if (activeId != null && repository.hasReadSmsPermission()) {
+                        refreshActiveThreadMessages(activeId)
                     }
                 }.onFailure { error ->
                     _uiState.update {
@@ -484,7 +582,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             sendGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 val subId = message.subscriptionId ?: _uiState.value.selectedSubscriptionId
-                val result = repository.sendSms(recipient, body, subId)
+                val sendRecipient = normalizeSendRecipient(recipient)
+                val result = repository.sendSms(sendRecipient, body, subId)
                 result.onSuccess {
                     if (message.id > 0L && repository.isDefaultSmsApp()) {
                         repository.deleteMessage(message.id)
@@ -538,7 +637,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             sendGuard.runOrSkip {
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 val subId = _uiState.value.selectedSubscriptionId
-                val result = repository.sendSms(cleanRecipient, body, subId)
+                val sendRecipient = normalizeSendRecipient(cleanRecipient)
+                val result = repository.sendSms(sendRecipient, body, subId)
                 result.onSuccess {
                     repository.deleteDraft(cleanRecipient)
                     val refreshedThreads = if (repository.hasReadSmsPermission()) {
@@ -551,7 +651,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                         refreshedThreads
                             .firstOrNull { SmsRepository.canonicalAddressKey(it.address) == targetKey }
                             ?.threadId
-                    } ?: resolveOrFindThreadId(null, cleanRecipient)
+                    } ?: resolveOrFindThreadId(null, sendRecipient)
 
                     val querySnapshot = _uiState.value
                     val targetCategory = querySnapshot.selectedCategory
@@ -623,6 +723,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         contactSuggestionsJob?.cancel()
         val generation = contactSuggestionsGeneration.incrementAndGet()
         if (!repository.hasReadContactsPermission()) {
+            clearContactNameCache()
             _uiState.update { it.copy(contactSuggestions = emptyList()) }
             return
         }
@@ -698,22 +799,38 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        val snapshot = _uiState.value
+        val mergedIds = LinkedHashSet<Long>()
+        resolveThreadIdsFor(threadId = threadId, threads = snapshot.threads).filterTo(mergedIds) { it > 0L }
+        if (snapshot.activeThreadId == threadId || threadId in activeThreadIds) {
+            activeThreadIds.filterTo(mergedIds) { it > 0L }
+        }
+        val targetIds = mergedIds.toList()
+        val targetIdSet = mergedIds.toSet()
         viewModelScope.launch {
-            val deleted = repository.deleteThread(threadId)
+            val deleted = repository.deleteThreads(targetIds)
+            var clearedActive = false
             _uiState.update { state ->
-                val clearActive = state.activeThreadId == threadId
+                val clearActive = state.activeThreadId != null &&
+                    (state.activeThreadId == threadId || state.activeThreadId in targetIdSet)
+                if (clearActive) {
+                    clearedActive = true
+                }
                 state.copy(
                     activeThreadId = if (clearActive) null else state.activeThreadId,
                     activeThreadAddress = if (clearActive) "" else state.activeThreadAddress,
                     activeThreadDisplayName = if (clearActive) null else state.activeThreadDisplayName,
                     activeMessages = if (clearActive) emptyList() else state.activeMessages,
-                    selectedThreadIds = state.selectedThreadIds - threadId,
+                    selectedThreadIds = state.selectedThreadIds - targetIdSet,
                     noticeMessage = if (deleted > 0) {
                         localized("Диалог удалён", "Conversation deleted")
                     } else {
                         null
                     },
                 )
+            }
+            if (clearedActive) {
+                activeThreadIds = emptyList()
             }
             refreshThreadsOnly()
         }
@@ -1283,6 +1400,72 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     // --- Internal observers & loaders ---
 
+    private fun observeLiveChanges() {
+        registerContentObservers()
+        viewModelScope.launch {
+            MessagesChangeBus.changes.collect {
+                scheduleLiveRefresh(clearContactCache = false)
+            }
+        }
+    }
+
+    private fun registerContentObservers() {
+        runCatching {
+            val handler = Handler(Looper.getMainLooper())
+            val smsObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    scheduleLiveRefresh(clearContactCache = false)
+                }
+
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    scheduleLiveRefresh(clearContactCache = false)
+                }
+            }
+            val contactsObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    scheduleLiveRefresh(clearContactCache = true)
+                }
+
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    scheduleLiveRefresh(clearContactCache = true)
+                }
+            }
+            val resolver = appContext.contentResolver
+            var smsRegistered = false
+            runCatching {
+                resolver.registerContentObserver(Uri.parse(MMS_SMS_CONTENT_URI_STRING), true, smsObserver)
+                smsRegistered = true
+            }
+            runCatching {
+                resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
+                smsRegistered = true
+            }
+            if (smsRegistered) {
+                smsContentObserver = smsObserver
+            }
+            runCatching {
+                resolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver)
+                contactsContentObserver = contactsObserver
+            }
+        }
+    }
+
+    private fun scheduleLiveRefresh(clearContactCache: Boolean) {
+        if (clearContactCache) {
+            clearContactNameCache()
+        }
+        liveRefreshJob?.cancel()
+        liveRefreshJob = viewModelScope.launch {
+            delay(LIVE_REFRESH_DEBOUNCE_MS)
+            if (!repository.hasReadSmsPermission()) return@launch
+            refreshThreadsOnly()
+            val activeId = _uiState.value.activeThreadId
+            if (activeId != null) {
+                refreshActiveThreadMessages(activeId)
+            }
+        }
+    }
+
     private fun observeRoomStreams() {
         viewModelScope.launch {
             repository.observeSpamRules()
@@ -1402,17 +1585,39 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun refreshThreadsOnly() {
         if (!repository.hasReadSmsPermission()) return
-        val enriched = loadEnrichedThreads(metadataByAddressKey, repository.hasReadContactsPermission())
+        val canReadContacts = repository.hasReadContactsPermission()
+        val enriched = loadEnrichedThreads(metadataByAddressKey, canReadContacts)
         val querySnapshot = _uiState.value
         val targetCategory = querySnapshot.selectedCategory
         val targetQuery = querySnapshot.searchQuery
         val computedFiltered = withContext(Dispatchers.Default) {
-            filterAndSortThreads(
+            val activeIds = enriched.mapTo(HashSet(enriched.size)) { it.threadId }
+            val filtered = filterAndSortThreads(
                 threads = enriched,
                 category = targetCategory,
                 query = targetQuery,
             )
+            activeIds to filtered
         }
+        val activeIds = computedFiltered.first
+        val filteredThreads = computedFiltered.second
+
+        val activeSnapshot = _uiState.value
+        val matchedActive = if (activeSnapshot.activeThreadId != null ||
+            activeSnapshot.activeThreadAddress.isNotBlank()
+        ) {
+            findThreadSummary(
+                threadId = activeSnapshot.activeThreadId,
+                address = activeSnapshot.activeThreadAddress,
+                threads = enriched,
+            )
+        } else {
+            null
+        }
+        if (matchedActive != null) {
+            activeThreadIds = matchedActive.allThreadIds
+        }
+
         var needsRefilter = false
         _uiState.update { state ->
             val filtersUnchanged = state.selectedCategory == targetCategory &&
@@ -1420,9 +1625,25 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             if (!filtersUnchanged) {
                 needsRefilter = true
             }
+            val activeUnchanged = state.activeThreadId == activeSnapshot.activeThreadId &&
+                state.activeThreadAddress == activeSnapshot.activeThreadAddress
+            val syncedActiveId = if (activeUnchanged && matchedActive != null) {
+                matchedActive.threadId
+            } else {
+                state.activeThreadId
+            }
+            val syncedActiveDisplayName = when {
+                !canReadContacts -> null
+                activeUnchanged && matchedActive != null -> matchedActive.displayName
+                else -> state.activeThreadDisplayName
+            }
             state.copy(
+                hasReadContactsPermission = canReadContacts,
                 threads = enriched,
-                filteredThreads = if (filtersUnchanged) computedFiltered else state.filteredThreads,
+                filteredThreads = if (filtersUnchanged) filteredThreads else state.filteredThreads,
+                selectedThreadIds = state.selectedThreadIds.intersect(activeIds),
+                activeThreadId = syncedActiveId,
+                activeThreadDisplayName = syncedActiveDisplayName,
             )
         }
         if (needsRefilter) {
@@ -1433,11 +1654,28 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun refreshActiveThreadMessages(threadId: Long) {
-        val rawMessages = repository.loadMessagesForThread(threadId)
+        val currentState = _uiState.value
+        val idsToLoad = LinkedHashSet<Long>()
+        if (currentState.activeThreadId == threadId || threadId in activeThreadIds) {
+            activeThreadIds.filterTo(idsToLoad) { it > 0L }
+        }
+        resolveThreadIdsFor(
+            threadId = threadId,
+            address = currentState.activeThreadAddress,
+            threads = currentState.threads,
+        ).filterTo(idsToLoad) { it > 0L }
+        if (idsToLoad.isEmpty()) return
+
+        val orderedIds = idsToLoad.toList()
+        if (currentState.activeThreadId == threadId) {
+            activeThreadIds = orderedIds
+        }
+        val rawMessages = repository.loadMessagesForThreads(orderedIds)
         val mapped = withContext(Dispatchers.Default) {
             rawMessages.map { it.toUiItem() }
         }
-        if (_uiState.value.activeThreadId == threadId) {
+        val latestActiveId = _uiState.value.activeThreadId
+        if (latestActiveId == threadId || (latestActiveId != null && latestActiveId in idsToLoad)) {
             _uiState.update { it.copy(activeMessages = mapped) }
         }
     }
@@ -1447,18 +1685,43 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         canReadContacts: Boolean,
     ): List<SmsThreadSummary> {
         val rawThreads = repository.loadThreads()
+        if (rawThreads.isEmpty()) return emptyList()
+
+        val batchNames = if (canReadContacts) {
+            val resolved = repository.resolveContactNamesBatch(rawThreads.map { it.address })
+            synchronized(contactCacheLock) {
+                for (raw in rawThreads) {
+                    val key = raw.addressKey.ifBlank { SmsRepository.canonicalAddressKey(raw.address) }
+                    if (key.isEmpty()) continue
+                    val cleanName = resolved[key]?.trim().orEmpty()
+                    if (cleanName.isNotEmpty()) {
+                        putContactCacheLocked(key, cleanName)
+                    } else {
+                        contactNameCache.remove(key)
+                    }
+                }
+            }
+            resolved
+        } else {
+            clearContactNameCache()
+            emptyMap()
+        }
+
         return withContext(Dispatchers.Default) {
-            rawThreads.map { raw ->
+            val summaries = rawThreads.map { raw ->
                 currentCoroutineContext().ensureActive()
-                val meta = metadataMap[raw.addressKey]
-                val displayName = if (canReadContacts && raw.address.isNotEmpty()) {
-                    resolveCachedContactName(raw.address)
+                val key = raw.addressKey.ifBlank { SmsRepository.canonicalAddressKey(raw.address) }
+                val meta = metadataMap[key]
+                val displayName = if (canReadContacts && key.isNotEmpty()) {
+                    batchNames[key]?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
                     null
                 }
+                val formattedAddress = repository.formatDisplayAddress(raw.address)
+                    .ifBlank { raw.address.trim() }
                 SmsThreadSummary(
                     threadId = raw.threadId,
-                    address = raw.address,
+                    address = formattedAddress,
                     displayName = displayName,
                     snippet = raw.snippet,
                     timestampMillis = raw.timestampMillis,
@@ -1471,26 +1734,104 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     subscriptionId = raw.simSubscriptionId.takeIf { it >= 0 },
                 )
             }
+            mergeDuplicateThreads(summaries, SmsRepository::canonicalAddressKey)
         }
     }
 
     private suspend fun resolveCachedContactName(address: String): String? {
+        if (!repository.hasReadContactsPermission()) {
+            clearContactNameCache()
+            return null
+        }
         val key = SmsRepository.canonicalAddressKey(address)
         if (key.isEmpty()) return null
         synchronized(contactCacheLock) {
-            contactNameCache[key]
+            contactNameCache[key]?.takeIf { it.isNotBlank() }
         }?.let { cached ->
-            return cached.takeIf { it.isNotEmpty() }
+            return cached
         }
-        val resolved = repository.resolveContactName(address).orEmpty()
+        val resolved = repository.resolveContactName(address)?.trim().orEmpty()
         synchronized(contactCacheLock) {
-            if (contactNameCache.size >= MAX_CONTACT_CACHE_SIZE) {
-                val oldestKey = contactNameCache.entries.firstOrNull()?.key
-                if (oldestKey != null) contactNameCache.remove(oldestKey)
+            if (resolved.isNotEmpty()) {
+                putContactCacheLocked(key, resolved)
+            } else {
+                contactNameCache.remove(key)
             }
-            contactNameCache[key] = resolved
         }
         return resolved.takeIf { it.isNotEmpty() }
+    }
+
+    private fun clearContactNameCache() {
+        synchronized(contactCacheLock) {
+            contactNameCache.clear()
+        }
+    }
+
+    private fun putContactCacheLocked(key: String, name: String) {
+        if (key.isEmpty() || name.isEmpty()) return
+        if (key !in contactNameCache && contactNameCache.size >= MAX_CONTACT_CACHE_SIZE) {
+            val oldestKey = contactNameCache.entries.firstOrNull()?.key
+            if (oldestKey != null) contactNameCache.remove(oldestKey)
+        }
+        contactNameCache[key] = name
+    }
+
+    private fun findThreadSummary(
+        threadId: Long?,
+        address: String = "",
+        threads: List<SmsThreadSummary> = _uiState.value.threads,
+    ): SmsThreadSummary? {
+        if (threadId != null && threadId > 0L) {
+            threads.firstOrNull { it.threadId == threadId || threadId in it.allThreadIds }
+                ?.let { return it }
+        }
+        val trimmedAddress = address.trim()
+        if (trimmedAddress.isNotEmpty() && !trimmedAddress.contains(',') && !trimmedAddress.contains(';')) {
+            val key = SmsRepository.canonicalAddressKey(trimmedAddress)
+            if (key.isNotEmpty()) {
+                threads.firstOrNull { thread ->
+                    !thread.address.contains(',') &&
+                        !thread.address.contains(';') &&
+                        SmsRepository.canonicalAddressKey(thread.address) == key
+                }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun resolveThreadIdsFor(
+        threadId: Long,
+        address: String = "",
+        threads: List<SmsThreadSummary> = _uiState.value.threads,
+    ): List<Long> {
+        val matched = findThreadSummary(
+            threadId = threadId.takeIf { it > 0L },
+            address = address,
+            threads = threads,
+        )
+        val ids = LinkedHashSet<Long>()
+        matched?.allThreadIds?.filterTo(ids) { it > 0L }
+        if (threadId > 0L) {
+            ids.add(threadId)
+        }
+        return ids.toList()
+    }
+
+    private fun collectAllThreadIds(
+        selectedIds: Collection<Long>,
+        threads: List<SmsThreadSummary>,
+    ): List<Long> {
+        val ids = LinkedHashSet<Long>()
+        for (threadId in selectedIds) {
+            resolveThreadIdsFor(threadId = threadId, threads = threads).filterTo(ids) { it > 0L }
+        }
+        return ids.toList()
+    }
+
+    private fun normalizeSendRecipient(recipient: String): String {
+        val trimmed = recipient.trim()
+        if (trimmed.isEmpty() || trimmed.contains(',') || trimmed.contains(';')) return trimmed
+        return PhoneNormalizer.canonicalDialString(trimmed).ifEmpty { trimmed }
     }
 
     private fun loadSimSlots(): List<SimSlotInfo> {
@@ -1905,6 +2246,8 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         private const val PREFS_NAME = "pharos_messages_prefs"
         private const val KEY_FLAG_SECURE = "pref_flag_secure"
         private const val FLAVOR_OFFLINE = "offline"
+        private const val MMS_SMS_CONTENT_URI_STRING = "content://mms-sms/"
+        private const val LIVE_REFRESH_DEBOUNCE_MS = 300L
         private const val SEARCH_DEBOUNCE_MS = 200L
         private const val MAX_CONTACT_SUGGESTIONS = 20
         private const val MAX_CONTACT_CACHE_SIZE = 500
@@ -1934,11 +2277,29 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             val matched = if (normalizedQuery.isEmpty()) {
                 byCategory
             } else {
+                val isNumericQuery = normalizedQuery.none { it.isLetter() }
+                val queryDigits = if (isNumericQuery) PhoneNormalizer.searchableDigits(normalizedQuery) else ""
+                val queryAltRuDigits = when {
+                    queryDigits.startsWith("8") && queryDigits.length >= 2 -> "7${queryDigits.drop(1)}"
+                    queryDigits.startsWith("7") && queryDigits.length >= 2 -> "8${queryDigits.drop(1)}"
+                    else -> ""
+                }
+                val queryCanonical = if (isNumericQuery) {
+                    PhoneNormalizer.canonicalComparisonKey(normalizedQuery)
+                } else {
+                    null
+                }
                 byCategory.filter { thread ->
                     thread.displayName?.lowercase(Locale.ROOT)?.contains(normalizedQuery) == true ||
                         thread.address.lowercase(Locale.ROOT).contains(normalizedQuery) ||
                         thread.snippet.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                        thread.lastOtpCode?.contains(normalizedQuery) == true
+                        thread.lastOtpCode?.contains(normalizedQuery) == true ||
+                        (queryDigits.isNotEmpty() && matchesPhoneSearch(
+                            address = thread.address,
+                            queryDigits = queryDigits,
+                            queryAltRuDigits = queryAltRuDigits,
+                            queryCanonical = queryCanonical,
+                        ))
                 }
             }
             return matched.sortedWith(
@@ -1946,6 +2307,19 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     .thenByDescending { it.timestampMillis }
                     .thenByDescending { it.threadId }
             )
+        }
+
+        private fun matchesPhoneSearch(
+            address: String,
+            queryDigits: String,
+            queryAltRuDigits: String,
+            queryCanonical: String?,
+        ): Boolean {
+            val addressDigits = PhoneNormalizer.searchableDigits(address)
+            if (addressDigits.isEmpty()) return false
+            if (addressDigits.contains(queryDigits)) return true
+            if (queryAltRuDigits.isNotEmpty() && addressDigits.contains(queryAltRuDigits)) return true
+            return queryCanonical != null && SmsRepository.canonicalAddressKey(address) == queryCanonical
         }
 
         private fun escapeLikePattern(raw: String): String =

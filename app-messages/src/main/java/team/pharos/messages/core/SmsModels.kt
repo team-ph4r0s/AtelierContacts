@@ -92,7 +92,102 @@ data class SmsThreadSummary(
     val isMuted: Boolean = false,
     val lastOtpCode: String? = null,
     val subscriptionId: Int? = null,
-)
+    val mergedThreadIds: List<Long> = emptyList(),
+) {
+    val allThreadIds: List<Long>
+        get() = if (mergedThreadIds.isNotEmpty()) mergedThreadIds else listOf(threadId)
+}
+
+private sealed class ThreadGroupKey {
+    data class Canonical(val key: String) : ThreadGroupKey()
+    data class Separate(val threadId: Long, val fallbackIndex: Int) : ThreadGroupKey()
+}
+
+private val THREAD_SUMMARY_NEWEST_FIRST: Comparator<SmsThreadSummary> =
+    compareByDescending<SmsThreadSummary> { it.timestampMillis }
+        .thenByDescending { it.threadId }
+
+/**
+ * Merges duplicate conversation threads that resolve to the same non-blank canonical address key
+ * (for example `+79991234567` and `89991234567`), returning threads ordered newest-first.
+ */
+fun mergeDuplicateThreads(
+    threads: List<SmsThreadSummary>,
+    canonicalKeyOf: (String) -> String,
+): List<SmsThreadSummary> {
+    if (threads.isEmpty()) return emptyList()
+
+    val grouped = LinkedHashMap<ThreadGroupKey, MutableList<SmsThreadSummary>>(threads.size)
+    threads.forEachIndexed { index, thread ->
+        val key = groupKeyFor(thread, index, canonicalKeyOf)
+        grouped.getOrPut(key) { ArrayList(2) }.add(thread)
+    }
+
+    return grouped.values
+        .map { group -> mergeThreadGroup(group) }
+        .sortedWith(THREAD_SUMMARY_NEWEST_FIRST)
+}
+
+private fun groupKeyFor(
+    thread: SmsThreadSummary,
+    index: Int,
+    canonicalKeyOf: (String) -> String,
+): ThreadGroupKey {
+    val address = thread.address
+    if (address.isBlank() || address.contains(',') || address.contains(';')) {
+        return ThreadGroupKey.Separate(
+            threadId = thread.threadId,
+            fallbackIndex = if (thread.threadId > 0L) -1 else index,
+        )
+    }
+    val canonicalKey = canonicalKeyOf(address).trim()
+    if (canonicalKey.isEmpty()) {
+        return ThreadGroupKey.Separate(
+            threadId = thread.threadId,
+            fallbackIndex = if (thread.threadId > 0L) -1 else index,
+        )
+    }
+    return ThreadGroupKey.Canonical(canonicalKey)
+}
+
+private fun mergeThreadGroup(group: List<SmsThreadSummary>): SmsThreadSummary {
+    if (group.size == 1) return group[0]
+
+    val sortedGroup = group.sortedWith(THREAD_SUMMARY_NEWEST_FIRST)
+    val newest = sortedGroup.first()
+    val preferredDisplayName = sortedGroup.firstNotNullOfOrNull { thread ->
+        thread.displayName?.takeIf { it.isNotBlank() }
+    }
+    val preferredAddress = sortedGroup
+        .asSequence()
+        .map { it.address }
+        .filter { it.isNotBlank() }
+        .maxByOrNull { it.trim().length }
+        ?: newest.address
+    val totalUnread = sortedGroup
+        .sumOf { it.unreadCount.coerceAtLeast(0).toLong() }
+        .coerceAtMost(Int.MAX_VALUE.toLong())
+        .toInt()
+    val totalMessages = sortedGroup
+        .sumOf { it.messageCount.coerceAtLeast(0).toLong() }
+        .coerceAtMost(Int.MAX_VALUE.toLong())
+        .toInt()
+    val mergedIds = sortedGroup
+        .flatMap { it.allThreadIds }
+        .filter { it > 0L }
+        .distinct()
+
+    return newest.copy(
+        address = preferredAddress,
+        displayName = preferredDisplayName,
+        unreadCount = totalUnread,
+        messageCount = totalMessages,
+        isPinned = sortedGroup.any { it.isPinned },
+        isArchived = sortedGroup.all { it.isArchived },
+        isMuted = sortedGroup.any { it.isMuted },
+        mergedThreadIds = mergedIds,
+    )
+}
 
 data class MmsAttachmentItem(
     val partId: Long,
