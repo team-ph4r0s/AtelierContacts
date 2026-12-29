@@ -16,15 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,10 @@ private const val TEMPLATE_ID_CHECKLIST = "checklist"
 private const val TEMPLATE_ID_READING = "reading_notes"
 private const val TEMPLATE_ID_ADR = "tech_adr"
 
+private const val GROUP_ID_EVERYDAY = "everyday_group"
+private const val GROUP_ID_WORK = "work_group"
+private const val CONTENT_TYPE_TEMPLATE_GROUP = "template_group"
+
 private val IconPlateShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val IconPlateSize = 40.dp
 private val TemplateIconSize = 20.dp
@@ -72,6 +78,12 @@ private val TemplateRowDividerIndent = 68.dp
 private val TemplateRowMinHeight = 68.dp
 private const val ACTION_COOLDOWN_MS = 450L
 
+private val FENCE_LINE_REGEX = Regex("""^(`{3,}|~{3,})(.*)$""")
+private val HEADING_LINE_REGEX = Regex("""^#{1,6}\s+\S""")
+private val CHECKLIST_LINE_REGEX = Regex("""^\s*[-*+]\s+\[[ xX]](?:\s|$)""")
+private val BULLET_LINE_REGEX = Regex("""^\s*[-*+](?:\s|$)""")
+private val TABLE_SEPARATOR_REGEX = Regex("""^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$""")
+
 data class NoteTemplateSpec(
     val id: String,
     val titleRes: Int,
@@ -79,6 +91,12 @@ data class NoteTemplateSpec(
     val defaultTitle: String,
     val markdownBody: String,
     val defaultTags: List<String>,
+)
+
+private data class TemplateGroup(
+    val id: String,
+    val titleRes: Int,
+    val templates: List<NoteTemplateSpec>,
 )
 
 @Composable
@@ -114,11 +132,19 @@ fun NoteTemplatesSheetContent(
     }
 
     val templates = remember(isRussian) { buildNoteTemplates(isRussian) }
-    val everydayTemplates = remember(templates) {
-        templates.filter { it.id in EverydayTemplateIds }
-    }
-    val workTemplates = remember(templates) {
-        templates.filter { it.id in WorkTemplateIds }
+    val templateGroups = remember(templates) {
+        listOf(
+            TemplateGroup(
+                id = GROUP_ID_EVERYDAY,
+                titleRes = R.string.notes_templates_group_everyday,
+                templates = templates.filter { it.id in EverydayTemplateIds },
+            ),
+            TemplateGroup(
+                id = GROUP_ID_WORK,
+                titleRes = R.string.notes_templates_group_work,
+                templates = templates.filter { it.id in WorkTemplateIds },
+            ),
+        ).filter { it.templates.isNotEmpty() }
     }
 
     Column(
@@ -140,19 +166,15 @@ fun NoteTemplatesSheetContent(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
         ) {
-            item(key = "everyday_group") {
+            items(
+                items = templateGroups,
+                key = { group -> group.id },
+                contentType = { CONTENT_TYPE_TEMPLATE_GROUP },
+            ) { group ->
                 TemplateGroupSection(
-                    title = stringResource(R.string.notes_templates_group_everyday),
-                    templates = everydayTemplates,
-                    enabled = !selectionCommitted,
-                    onSelect = handleSelectTemplate,
-                )
-            }
-
-            item(key = "work_group") {
-                TemplateGroupSection(
-                    title = stringResource(R.string.notes_templates_group_work),
-                    templates = workTemplates,
+                    title = stringResource(group.titleRes),
+                    templates = group.templates,
+                    isRussian = isRussian,
                     enabled = !selectionCommitted,
                     onSelect = handleSelectTemplate,
                 )
@@ -186,7 +208,7 @@ private fun TemplatesSheetHeader(onDismiss: () -> Unit) {
                 text = stringResource(R.string.notes_templates_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -207,18 +229,22 @@ private fun TemplatesSheetHeader(onDismiss: () -> Unit) {
 private fun TemplateGroupSection(
     title: String,
     templates: List<NoteTemplateSpec>,
+    isRussian: Boolean,
     enabled: Boolean,
     onSelect: (NoteTemplateSpec) -> Unit,
 ) {
     PharosGroupedSection(title = title) {
         templates.forEachIndexed { index, spec ->
-            TemplateRow(
-                spec = spec,
-                enabled = enabled,
-                onClick = { onSelect(spec) },
-            )
-            if (index < templates.lastIndex) {
-                PharosInsetDivider(startIndent = TemplateRowDividerIndent)
+            key(spec.id) {
+                TemplateRow(
+                    spec = spec,
+                    isRussian = isRussian,
+                    enabled = enabled,
+                    onClick = { onSelect(spec) },
+                )
+                if (index < templates.lastIndex) {
+                    PharosInsetDivider(startIndent = TemplateRowDividerIndent)
+                }
             }
         }
     }
@@ -227,14 +253,29 @@ private fun TemplateGroupSection(
 @Composable
 private fun TemplateRow(
     spec: NoteTemplateSpec,
+    isRussian: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val titleText = stringResource(spec.titleRes)
+    val descriptionText = stringResource(spec.descRes)
+    val structureSummary = remember(spec.id, spec.markdownBody, isRussian) {
+        formatTemplateCardSummary(spec.markdownBody, isRussian)
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = TemplateRowMinHeight)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = TemplateRowMinHeight,
+            )
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = titleText,
+                onClick = onClick,
+            )
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -260,17 +301,24 @@ private fun TemplateRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = stringResource(spec.titleRes),
+                text = titleText,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = stringResource(spec.descRes),
+                text = descriptionText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = structureSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -298,18 +346,104 @@ private val WorkTemplateIds = setOf(
     TEMPLATE_ID_ADR,
 )
 
-private fun iconForTemplate(id: String): ImageVector = when (id) {
+internal fun iconForTemplate(id: String): ImageVector = when (id) {
     TEMPLATE_ID_MEETING -> Icons.Rounded.Groups
     TEMPLATE_ID_DAILY -> Icons.Rounded.Today
-    TEMPLATE_ID_PROJECT -> Icons.Rounded.Description
+    TEMPLATE_ID_PROJECT -> Icons.AutoMirrored.Rounded.TextSnippet
     TEMPLATE_ID_CHECKLIST -> Icons.Rounded.Checklist
-    TEMPLATE_ID_READING -> Icons.Rounded.MenuBook
+    TEMPLATE_ID_READING -> Icons.AutoMirrored.Rounded.MenuBook
     TEMPLATE_ID_ADR -> Icons.Rounded.Architecture
-    else -> Icons.Rounded.Description
+    else -> Icons.AutoMirrored.Rounded.TextSnippet
 }
 
-private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
-    val isoDate = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+internal fun formatTemplateCardSummary(body: String, isRussian: Boolean): String {
+    if (body.isBlank()) {
+        return if (isRussian) "Текст" else "Text"
+    }
+
+    var sectionCount = 0
+    var checklistCount = 0
+    var plainBulletCount = 0
+    var hasTable = false
+    var prevLineHadPipe = false
+    var openFenceChar = '\u0000'
+    var openFenceLength = 0
+
+    for (rawLine in body.lineSequence()) {
+        val trimmed = rawLine.trim()
+        val fenceMatch = FENCE_LINE_REGEX.matchEntire(trimmed)
+        if (fenceMatch != null) {
+            val marker = fenceMatch.groupValues[1]
+            if (openFenceChar == '\u0000') {
+                openFenceChar = marker[0]
+                openFenceLength = marker.length
+            } else if (
+                marker[0] == openFenceChar &&
+                marker.length >= openFenceLength &&
+                fenceMatch.groupValues[2].isBlank()
+            ) {
+                openFenceChar = '\u0000'
+                openFenceLength = 0
+            }
+            prevLineHadPipe = false
+            continue
+        }
+        if (openFenceChar != '\u0000') {
+            prevLineHadPipe = false
+            continue
+        }
+
+        when {
+            HEADING_LINE_REGEX.containsMatchIn(trimmed) -> sectionCount++
+            CHECKLIST_LINE_REGEX.containsMatchIn(rawLine) -> checklistCount++
+            BULLET_LINE_REGEX.containsMatchIn(rawLine) -> plainBulletCount++
+        }
+
+        if (prevLineHadPipe && TABLE_SEPARATOR_REGEX.matches(trimmed)) {
+            hasTable = true
+        }
+        prevLineHadPipe = trimmed.contains('|') && trimmed.length >= 3
+    }
+
+    val isPureChecklist = checklistCount > 0 && plainBulletCount == 0 && !hasTable
+    val primaryLabel = when {
+        isPureChecklist -> if (isRussian) "Чек-лист" else "Checklist"
+        sectionCount > 0 || hasTable || checklistCount > 0 -> {
+            if (isRussian) "Структурированная заметка" else "Structured note"
+        }
+        else -> if (isRussian) "Текст" else "Text"
+    }
+
+    val detail = when {
+        hasTable -> if (isRussian) "таблица" else "table"
+        checklistCount > 0 && !isPureChecklist -> if (isRussian) "чек-лист" else "checklist"
+        sectionCount > 0 -> formatTemplateSectionCount(sectionCount, isRussian)
+        else -> null
+    }
+
+    return if (detail != null) "$primaryLabel · $detail" else primaryLabel
+}
+
+private fun formatTemplateSectionCount(count: Int, isRussian: Boolean): String {
+    if (!isRussian) {
+        return if (count == 1) "1 section" else "$count sections"
+    }
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val noun = when {
+        mod100 in 11..14 -> "разделов"
+        mod10 == 1 -> "раздел"
+        mod10 in 2..4 -> "раздела"
+        else -> "разделов"
+    }
+    return "$count $noun"
+}
+
+internal fun buildNoteTemplates(
+    isRussian: Boolean,
+    today: LocalDate = LocalDate.now(),
+): List<NoteTemplateSpec> {
+    val isoDate = today.format(DateTimeFormatter.ISO_LOCAL_DATE)
     return listOf(
         NoteTemplateSpec(
             id = TEMPLATE_ID_MEETING,
@@ -505,7 +639,7 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
             id = TEMPLATE_ID_ADR,
             titleRes = R.string.notes_templates_adr_title,
             descRes = R.string.notes_templates_adr_desc,
-            defaultTitle = if (isRussian) "ADR — Название решения" else "ADR — Decision title",
+            defaultTitle = if (isRussian) "Архитектурное решение" else "Architecture decision",
             markdownBody = if (isRussian) {
                 """
                 Статус: Предложено
@@ -533,7 +667,7 @@ private fun buildNoteTemplates(isRussian: Boolean): List<NoteTemplateSpec> {
                 - Trade-offs:
                 """.trimIndent()
             },
-            defaultTags = listOf("adr"),
+            defaultTags = if (isRussian) listOf("решение") else listOf("decision"),
         ),
     )
 }

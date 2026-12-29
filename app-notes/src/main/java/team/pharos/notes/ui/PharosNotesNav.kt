@@ -159,15 +159,21 @@ import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.interop.PharosInteropRouter
 import team.pharos.notes.BuildConfig
+import team.pharos.notes.MAX_INCOMING_BODY_LENGTH
+import team.pharos.notes.MAX_INCOMING_CONTACT_REF_LENGTH
+import team.pharos.notes.MAX_INCOMING_LABEL_LENGTH
+import team.pharos.notes.MAX_INCOMING_TITLE_LENGTH
 import team.pharos.notes.R
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteFilterMode
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.Notebook
-import team.pharos.notes.core.parseDeepLinkTags
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.export.NoteExportEngine
+import team.pharos.notes.normalizeIncomingTags
+import team.pharos.notes.sanitizeIncomingExtra
+import team.pharos.notes.sanitizeNoteDeepLink
 import team.pharos.notes.sync.NotesSyncController
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.network.PersistentNetworkAudit
@@ -187,6 +193,11 @@ private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosNotes/"
 private const val DEFAULT_ZIP_FILENAME = "pharos-notes.zip"
 private const val DEFAULT_VAULT_FILENAME = "pharos-notes.phvault"
 private const val MAX_SMS_EXCERPT_CHARS = 180
+private const val MAX_OUTGOING_CALENDAR_TITLE_ENCODED_CHARS = 360
+private const val MAX_OUTGOING_SMS_BODY_ENCODED_CHARS = 420
+private const val MAX_OUTGOING_CONTACT_NAME_ENCODED_CHARS = 320
+private const val MAX_OUTGOING_CONTACT_PHONE_CHARS = 32
+private const val MAX_OUTGOING_CONTACT_PHONE_ENCODED_CHARS = 64
 private val PHONE_CANDIDATE_REGEX = Regex("""(?<!\d)(?:\+?\(?\d[\d\s\-()]{5,}\d)(?!\d)""")
 private val ISO_DATE_ONLY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
 private val VAULT_IMPORT_MIME_TYPES = arrayOf("application/octet-stream", "*/*")
@@ -205,6 +216,172 @@ private val SpeedDialShadowElevation = 4.dp
 private const val SPEED_DIAL_SCRIM_ALPHA = 0.36f
 private const val FAB_EXPANDED_ROTATION_DEG = 45f
 internal const val QUICK_CREATE_CHECKLIST_TEMPLATE = "- [ ] "
+
+internal enum class NotesTopOverlay {
+    NONE,
+    EDITOR,
+    GRAPH,
+    HELP_GUIDE,
+    CLOUD_SYNC,
+    AUDIT_LOG,
+}
+
+@Immutable
+internal data class IncomingNoteDraft(
+    val title: String,
+    val body: String,
+    val tags: List<String>,
+)
+
+internal fun resolveNotesTopOverlay(
+    showEditor: Boolean,
+    showGraph: Boolean,
+    showHelpGuide: Boolean,
+    showCloudSync: Boolean,
+    showAuditLog: Boolean,
+): NotesTopOverlay = when {
+    showAuditLog -> NotesTopOverlay.AUDIT_LOG
+    showCloudSync -> NotesTopOverlay.CLOUD_SYNC
+    showHelpGuide -> NotesTopOverlay.HELP_GUIDE
+    showGraph -> NotesTopOverlay.GRAPH
+    showEditor -> NotesTopOverlay.EDITOR
+    else -> NotesTopOverlay.NONE
+}
+
+internal fun resolveTabTransitionFilterMode(
+    targetTab: PharosNotesTab,
+    currentFilterMode: NoteFilterMode,
+): NoteFilterMode = when {
+    targetTab == PharosNotesTab.ARCHIVE -> NoteFilterMode.ARCHIVED
+    targetTab == PharosNotesTab.NOTES && currentFilterMode == NoteFilterMode.ARCHIVED -> NoteFilterMode.ALL
+    else -> currentFilterMode
+}
+
+internal fun buildIncomingNoteDraft(
+    link: PharosDeepLink.CreateNote,
+    isRussian: Boolean,
+): IncomingNoteDraft {
+    val cleanTitle = sanitizeIncomingExtra(
+        raw = link.title,
+        maxLength = MAX_INCOMING_TITLE_LENGTH,
+        allowMultiline = false,
+    ).orEmpty()
+    val cleanBody = sanitizeIncomingExtra(
+        raw = link.body,
+        maxLength = MAX_INCOMING_BODY_LENGTH,
+        allowMultiline = true,
+    ).orEmpty()
+    val cleanLabel = sanitizeIncomingExtra(
+        raw = link.label,
+        maxLength = MAX_INCOMING_LABEL_LENGTH,
+        allowMultiline = false,
+    )
+    val cleanContactRef = sanitizeIncomingExtra(
+        raw = link.contactRef,
+        maxLength = MAX_INCOMING_CONTACT_REF_LENGTH,
+        allowMultiline = false,
+    )
+    val parsedTags = normalizeIncomingTags(
+        rawTags = link.tags,
+        rawLabel = cleanLabel,
+    )
+    val headerParts = buildList {
+        if (cleanLabel != null) {
+            add(cleanLabel)
+        }
+        if (cleanContactRef != null) {
+            val refPrefix = if (isRussian) "Контакт" else "Ref"
+            add("$refPrefix: $cleanContactRef")
+        }
+    }
+    val composedBody = buildString {
+        if (headerParts.isNotEmpty()) {
+            append("> ").append(headerParts.joinToString(" · "))
+            if (cleanBody.isNotEmpty()) {
+                append("\n\n")
+            }
+        }
+        if (cleanBody.isNotEmpty()) {
+            append(cleanBody)
+        } else if (parsedTags.isNotEmpty()) {
+            if (isNotEmpty()) {
+                append("\n\n")
+            }
+            append(parsedTags.joinToString(" ") { "#$it" })
+        }
+    }
+    return IncomingNoteDraft(
+        title = cleanTitle,
+        body = composedBody,
+        tags = parsedTags,
+    )
+}
+
+internal fun isBlankOrphanDraft(
+    openedAsNewDraft: Boolean,
+    persistedNoteId: Long,
+    title: String,
+    body: String,
+    tags: List<String>,
+    attachmentsCount: Int,
+    hasPendingAttachment: Boolean,
+    isLocked: Boolean,
+    hasEncryptedPayload: Boolean,
+): Boolean =
+    openedAsNewDraft &&
+        persistedNoteId > 0L &&
+        !isLocked &&
+        !hasEncryptedPayload &&
+        title.isBlank() &&
+        body.isBlank() &&
+        tags.isEmpty() &&
+        attachmentsCount <= 0 &&
+        !hasPendingAttachment
+
+internal fun sanitizeOutgoingInteropParam(
+    raw: String?,
+    maxChars: Int = MAX_INCOMING_TITLE_LENGTH,
+    maxEncodedChars: Int = MAX_OUTGOING_CALENDAR_TITLE_ENCODED_CHARS,
+    allowMultiline: Boolean = false,
+): String? {
+    if (maxChars <= 0 || maxEncodedChars <= 0) return null
+    val cleaned = sanitizeIncomingExtra(
+        raw = raw,
+        maxLength = maxChars,
+        allowMultiline = allowMultiline,
+    ) ?: return null
+    val out = StringBuilder(cleaned.length)
+    var encodedUsed = 0
+    var i = 0
+    while (i < cleaned.length) {
+        val ch = cleaned[i]
+        if (Character.isHighSurrogate(ch) && i + 1 < cleaned.length && Character.isLowSurrogate(cleaned[i + 1])) {
+            if (encodedUsed + 12 > maxEncodedChars) break
+            out.append(ch)
+            out.append(cleaned[i + 1])
+            encodedUsed += 12
+            i += 2
+        } else {
+            val cost = urlEncodedCharCost(ch)
+            if (encodedUsed + cost > maxEncodedChars) break
+            out.append(ch)
+            encodedUsed += cost
+            i++
+        }
+    }
+    return out.toString().trimEnd().takeIf { it.isNotEmpty() }
+}
+
+private fun urlEncodedCharCost(ch: Char): Int {
+    val code = ch.code
+    return when {
+        ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+            ch == '-' || ch == '_' || ch == '.' || ch == '*' -> 1
+        code <= 0x7F -> 3
+        code <= 0x7FF -> 6
+        else -> 9
+    }
+}
 
 @Immutable
 private data class PendingQuickVoiceAttachment(
@@ -316,7 +493,11 @@ private fun extractPhoneCandidate(title: String, body: String, tags: List<String
     val sources = listOf(title, body, tags.joinToString(" "))
     for (source in sources) {
         for (result in PHONE_CANDIDATE_REGEX.findAll(source)) {
-            val match = result.value.trim()
+            val match = sanitizeIncomingExtra(
+                raw = result.value,
+                maxLength = MAX_OUTGOING_CONTACT_PHONE_CHARS,
+                allowMultiline = false,
+            ) ?: continue
             if (ISO_DATE_ONLY_REGEX.matches(match)) continue
             val digitCount = match.count { it.isDigit() }
             if (digitCount in 7..15) {
@@ -328,21 +509,30 @@ private fun extractPhoneCandidate(title: String, body: String, tags: List<String
 }
 
 private fun buildNoteMessageExcerpt(title: String, body: String): String {
-    val cleanTitle = title.trim()
-    val cleanBody = body.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .joinToString(" ")
+    val cleanTitle = sanitizeIncomingExtra(
+        raw = title,
+        maxLength = MAX_SMS_EXCERPT_CHARS,
+        allowMultiline = false,
+    ).orEmpty()
+    val cleanBody = sanitizeIncomingExtra(
+        raw = body,
+        maxLength = MAX_SMS_EXCERPT_CHARS * 2,
+        allowMultiline = false,
+    ).orEmpty()
     val combined = when {
         cleanTitle.isNotEmpty() && cleanBody.isNotEmpty() -> "$cleanTitle — $cleanBody"
         cleanTitle.isNotEmpty() -> cleanTitle
         else -> cleanBody
     }
-    return if (combined.length <= MAX_SMS_EXCERPT_CHARS) {
-        combined
-    } else {
-        combined.take(MAX_SMS_EXCERPT_CHARS - 1).trimEnd() + "…"
+    if (combined.length <= MAX_SMS_EXCERPT_CHARS) {
+        return combined
     }
+    val truncated = sanitizeIncomingExtra(
+        raw = combined,
+        maxLength = MAX_SMS_EXCERPT_CHARS - 1,
+        allowMultiline = false,
+    ).orEmpty()
+    return if (truncated.isEmpty()) "" else "$truncated…"
 }
 
 private fun cloudSignInUnavailableMessage(isOfflineFlavor: Boolean): String = if (isOfflineFlavor) {
@@ -607,11 +797,13 @@ private fun PharosNotesAppImpl(
     var pendingUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     var showEditor by rememberSaveable { mutableStateOf(false) }
+    var editorOpenedAsNewDraft by rememberSaveable { mutableStateOf(false) }
     var editingNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var editorPlaintext by remember { mutableStateOf("") }
     var latestEditorNote by remember { mutableStateOf<NoteItem?>(null) }
     var latestEditorPlaintext by remember { mutableStateOf("") }
+    var suppressOrphanDraftDeleteNotice by remember { mutableStateOf(false) }
 
     var showTemplatesSheet by rememberSaveable { mutableStateOf(false) }
     var showMarkdownCheatSheet by rememberSaveable { mutableStateOf(false) }
@@ -680,7 +872,9 @@ private fun PharosNotesAppImpl(
     }
 
     val latestAllNotes by rememberUpdatedState(uiState.allNonTrashedNotes)
+    val latestLockedNotes by rememberUpdatedState(uiState.lockedNotes)
     val latestOnDeepLinkConsumed by rememberUpdatedState(onDeepLinkConsumed)
+    val latestIsRu by rememberUpdatedState(isRu)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -725,6 +919,7 @@ private fun PharosNotesAppImpl(
                         editingNote = null
                         latestEditorNote = null
                         showEditor = false
+                        editorOpenedAsNewDraft = false
                         editingNoteId = null
                     }
                     val pendingExport = currentPendingExportNoteState
@@ -905,6 +1100,7 @@ private fun PharosNotesAppImpl(
                     ?: uiState.lockedNotes.firstOrNull { it.id == id }
             }
             showEditor = false
+            editorOpenedAsNewDraft = false
             editingNoteId = null
             if (lockedMatch != null) {
                 unlockErrorRes = null
@@ -915,6 +1111,13 @@ private fun PharosNotesAppImpl(
 
     LaunchedEffect(uiState.pendingSnackbarMessage) {
         val rawMessage = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
+        if (suppressOrphanDraftDeleteNotice &&
+            (rawMessage == "Заметка удалена навсегда" || rawMessage == "Note permanently deleted")
+        ) {
+            suppressOrphanDraftDeleteNotice = false
+            viewModel.clearSnackbar()
+            return@LaunchedEffect
+        }
         snackbarHostState.showSnackbar(humanizeNotesMessage(rawMessage, isOfflineFlavor))
         viewModel.clearSnackbar()
     }
@@ -1049,19 +1252,21 @@ private fun PharosNotesAppImpl(
     val flushCurrentEditorIfSafe: () -> Unit = {
         if (showEditor) {
             val current = latestEditorNote ?: activeEditingNote
-            val plaintext = latestEditorPlaintext
+            val plaintext = if (latestEditorNote != null) latestEditorPlaintext else activeEditorPlaintext
             if (current != null && !current.isLocked && !current.hasEncryptedPayload) {
                 val hasContent = current.title.isNotBlank() || plaintext.isNotBlank()
                 val baselineNote = editingNote
-                val contentChanged = plaintext != current.contentMarkdown ||
-                    (baselineNote != null && current.id == baselineNote.id && (
-                        current.title != baselineNote.title ||
-                            plaintext != editorPlaintext ||
-                            current.tags != baselineNote.tags ||
-                            current.notebookId != baselineNote.notebookId ||
-                            current.colorArgb != baselineNote.colorArgb ||
-                            current.isPinned != baselineNote.isPinned
-                        ))
+                val contentChanged = latestEditorNote != null && (
+                    plaintext != current.contentMarkdown ||
+                        (baselineNote != null && current.id == baselineNote.id && (
+                            current.title != baselineNote.title ||
+                                plaintext != editorPlaintext ||
+                                current.tags != baselineNote.tags ||
+                                current.notebookId != baselineNote.notebookId ||
+                                current.colorArgb != baselineNote.colorArgb ||
+                                current.isPinned != baselineNote.isPinned
+                            ))
+                    )
                 if (hasContent && contentChanged) {
                     viewModel.saveNote(current, plaintext, createRevision = false)
                 }
@@ -1069,8 +1274,36 @@ private fun PharosNotesAppImpl(
         }
     }
 
-    val closeEditor: () -> Unit = {
-        viewModel.closeEditorSession(currentEditingNoteId)
+    val closeEditorInternal: (Boolean) -> Unit = { discardBlankOrphan ->
+        val closingNoteId = currentEditingNoteId
+        val persistedSnapshot = if (closingNoteId > 0L) {
+            uiState.allNonTrashedNotes.firstOrNull { it.id == closingNoteId }
+        } else {
+            null
+        }
+        val closingNote = latestEditorNote ?: persistedSnapshot ?: activeEditingNote
+        val closingPlaintext = if (latestEditorNote != null) {
+            latestEditorPlaintext
+        } else {
+            closingNote?.contentMarkdown.orEmpty()
+        }
+        val shouldDiscardOrphan = discardBlankOrphan && isBlankOrphanDraft(
+            openedAsNewDraft = editorOpenedAsNewDraft,
+            persistedNoteId = closingNoteId,
+            title = closingNote?.title.orEmpty(),
+            body = closingPlaintext,
+            tags = closingNote?.tags.orEmpty(),
+            attachmentsCount = editorAttachments.size,
+            hasPendingAttachment = pendingQuickVoiceAttachment != null,
+            isLocked = closingNote?.isLocked == true || persistedSnapshot?.isLocked == true,
+            hasEncryptedPayload = closingNote?.hasEncryptedPayload == true ||
+                persistedSnapshot?.hasEncryptedPayload == true,
+        )
+        viewModel.closeEditorSession(closingNoteId)
+        if (shouldDiscardOrphan) {
+            suppressOrphanDraftDeleteNotice = true
+            viewModel.deleteNotePermanently(closingNoteId)
+        }
         previewAttachment = null
         showMarkdownCheatSheet = false
         showQuickVoiceLegalDialog = false
@@ -1080,14 +1313,16 @@ private fun PharosNotesAppImpl(
             pendingQuickVoiceAttachment = null
         }
         showEditor = false
+        editorOpenedAsNewDraft = false
         editingNoteId = null
         editingNote = null
         editorPlaintext = ""
         latestEditorNote = null
         latestEditorPlaintext = ""
     }
+    val closeEditor: () -> Unit = { closeEditorInternal(true) }
 
-    val clearAllOverlays: () -> Unit = {
+    val clearUpperOverlays: () -> Unit = {
         isSpeedDialExpanded = false
         showAuditLog = false
         showCloudSync = false
@@ -1112,6 +1347,10 @@ private fun PharosNotesAppImpl(
         pendingUnlockNoteId = null
         unlockErrorRes = null
         isUnlocking = false
+    }
+
+    val clearAllOverlays: () -> Unit = {
+        clearUpperOverlays()
         closeEditor()
     }
 
@@ -1138,10 +1377,21 @@ private fun PharosNotesAppImpl(
         uiState.activeTab,
         showEditor,
         showGraph,
+        showHelpGuide,
+        showCloudSync,
+        showAuditLog,
         showTemplatesSheet,
         showNotebookDialog,
     ) {
-        if (!showFab || showEditor || showGraph || showTemplatesSheet || showNotebookDialog) {
+        if (!showFab ||
+            showEditor ||
+            showGraph ||
+            showHelpGuide ||
+            showCloudSync ||
+            showAuditLog ||
+            showTemplatesSheet ||
+            showNotebookDialog
+        ) {
             isSpeedDialExpanded = false
         }
     }
@@ -1189,6 +1439,7 @@ private fun PharosNotesAppImpl(
             contentMarkdown = body,
             tags = tags,
         )
+        editorOpenedAsNewDraft = true
         editingNoteId = null
         editingNote = draft
         editorPlaintext = body
@@ -1198,49 +1449,86 @@ private fun PharosNotesAppImpl(
     }
 
     val openNoteForEditing: (NoteItem) -> Unit = { note ->
-        flushCurrentEditorIfSafe()
-        if (note.isLocked || note.hasEncryptedPayload) {
-            closeEditor()
-            unlockErrorRes = null
-            pendingUnlockNoteId = note.id
-        } else {
-            viewModel.openEditorSession(note)
-            editingNoteId = note.id.takeIf { it > 0L }
-            editingNote = note
-            editorPlaintext = note.contentMarkdown
-            latestEditorNote = note
-            latestEditorPlaintext = note.contentMarkdown
-            showEditor = true
+        val alreadyOpen = showEditor &&
+            !note.isLocked &&
+            !note.hasEncryptedPayload &&
+            note.id > 0L &&
+            currentEditingNoteId == note.id
+        if (!alreadyOpen) {
+            flushCurrentEditorIfSafe()
+            if (note.isLocked || note.hasEncryptedPayload) {
+                closeEditor()
+                unlockErrorRes = null
+                pendingUnlockNoteId = note.id
+            } else {
+                viewModel.openEditorSession(note)
+                editorOpenedAsNewDraft = false
+                editingNoteId = note.id.takeIf { it > 0L }
+                editingNote = note
+                editorPlaintext = note.contentMarkdown
+                latestEditorNote = note
+                latestEditorPlaintext = note.contentMarkdown
+                showEditor = true
+            }
         }
     }
 
     LaunchedEffect(deepLinkEvent?.id, uiState.isLoading) {
         val event = deepLinkEvent ?: return@LaunchedEffect
-        if (event.id == lastHandledDeepLinkId) return@LaunchedEffect
+        if (event.id == lastHandledDeepLinkId) {
+            latestOnDeepLinkConsumed(event.id)
+            return@LaunchedEffect
+        }
         if (uiState.isLoading) return@LaunchedEffect
         lastHandledDeepLinkId = event.id
-        when (val link = event.link) {
+        val safeLink = sanitizeNoteDeepLink(event.link)
+        if (safeLink == null) {
+            latestOnDeepLinkConsumed(event.id)
+            return@LaunchedEffect
+        }
+        when (safeLink) {
             is PharosDeepLink.OpenNote -> {
-                flushCurrentEditorIfSafe()
-                clearAllOverlays()
-                viewModel.selectFilterMode(NoteFilterMode.ALL)
-                viewModel.selectTab(PharosNotesTab.NOTES)
-                val targetUid = link.noteUid?.trim()?.takeIf { it.isNotEmpty() }
-                val targetTitle = link.title?.trim()?.takeIf { it.isNotEmpty() }
+                val targetUid = safeLink.noteUid
+                val targetTitle = safeLink.title
                 val allNotes = latestAllNotes
+                val lockedNotes = latestLockedNotes
                 val match = (if (targetUid != null) {
                     allNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
+                        ?: lockedNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
                 } else {
                     null
                 }) ?: if (targetTitle != null) {
                     allNotes.firstOrNull {
                         !it.isTrashed && it.title.trim().equals(targetTitle, ignoreCase = true)
+                    } ?: lockedNotes.firstOrNull {
+                        !it.isTrashed && it.title.trim().equals(targetTitle, ignoreCase = true)
                     }
                 } else {
                     null
                 }
-                if (match != null) {
-                    openNoteForEditing(match)
+                val alreadyEditingTarget = match != null &&
+                    showEditor &&
+                    !match.isLocked &&
+                    !match.hasEncryptedPayload &&
+                    match.id > 0L &&
+                    currentEditingNoteId == match.id
+                if (alreadyEditingTarget) {
+                    clearUpperOverlays()
+                } else {
+                    flushCurrentEditorIfSafe()
+                    clearAllOverlays()
+                    viewModel.selectFilterMode(NoteFilterMode.ALL)
+                    viewModel.selectNotebook(null)
+                    viewModel.selectTag(null)
+                    viewModel.onSearchQueryChange("")
+                    viewModel.selectTab(PharosNotesTab.NOTES)
+                    if (match != null) {
+                        openNoteForEditing(match)
+                    } else if (targetUid != null || targetTitle != null) {
+                        showNotice(
+                            if (latestIsRu) "Заметка не найдена" else "Note not found"
+                        )
+                    }
                 }
             }
 
@@ -1248,39 +1536,18 @@ private fun PharosNotesAppImpl(
                 flushCurrentEditorIfSafe()
                 clearAllOverlays()
                 viewModel.selectFilterMode(NoteFilterMode.ALL)
+                viewModel.selectNotebook(null)
+                viewModel.selectTag(null)
+                viewModel.onSearchQueryChange("")
                 viewModel.selectTab(PharosNotesTab.NOTES)
-                val parsedTags = parseDeepLinkTags(rawTags = link.tags, rawLabel = link.label)
-                if (parsedTags.isNotEmpty()) {
-                    viewModel.ensureDefaultLinkTagColors(parsedTags)
-                }
-                val headerParts = buildList {
-                    link.label?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-                    link.contactRef?.trim()?.takeIf { it.isNotEmpty() }?.let { ref ->
-                        val refPrefix = navLocalized(ru = "Контакт", en = "Ref")
-                        add("$refPrefix: $ref")
-                    }
-                }
-                val rawBody = link.body.orEmpty().trim()
-                val composedBody = buildString {
-                    if (headerParts.isNotEmpty()) {
-                        append("> ").append(headerParts.joinToString(" · "))
-                        if (rawBody.isNotEmpty()) {
-                            append("\n\n")
-                        }
-                    }
-                    if (rawBody.isNotEmpty()) {
-                        append(rawBody)
-                    } else if (parsedTags.isNotEmpty()) {
-                        if (isNotEmpty()) {
-                            append("\n\n")
-                        }
-                        append(parsedTags.joinToString(" ") { "#$it" })
-                    }
+                val draft = buildIncomingNoteDraft(safeLink, isRussian = latestIsRu)
+                if (draft.tags.isNotEmpty()) {
+                    viewModel.ensureDefaultLinkTagColors(draft.tags)
                 }
                 openNewNoteEditor(
-                    link.title.orEmpty(),
-                    composedBody,
-                    parsedTags,
+                    draft.title,
+                    draft.body,
+                    draft.tags,
                 )
             }
 
@@ -1299,7 +1566,38 @@ private fun PharosNotesAppImpl(
         }
     }
 
-    val hasOverlayWithSnackbar = showEditor || showGraph || showCloudSync || showAuditLog
+    val topOverlay = resolveNotesTopOverlay(
+        showEditor = editorOverlayState != null,
+        showGraph = showGraph,
+        showHelpGuide = showHelpGuide,
+        showCloudSync = showCloudSync,
+        showAuditLog = showAuditLog,
+    )
+    val hasOverlayWithSnackbar = topOverlay != NotesTopOverlay.NONE
+    BackHandler(
+        enabled = topOverlay == NotesTopOverlay.NONE &&
+            !(showFab && isSpeedDialExpanded) &&
+            uiState.selectedNoteIds.isEmpty() &&
+            uiState.activeTab != PharosNotesTab.NOTES
+    ) {
+        haptics.tick()
+        val nextFilterMode = resolveTabTransitionFilterMode(
+            targetTab = PharosNotesTab.NOTES,
+            currentFilterMode = uiState.filterMode,
+        )
+        if (nextFilterMode != uiState.filterMode) {
+            viewModel.selectFilterMode(nextFilterMode)
+        }
+        viewModel.selectTab(PharosNotesTab.NOTES)
+    }
+    BackHandler(
+        enabled = topOverlay == NotesTopOverlay.NONE &&
+            !(showFab && isSpeedDialExpanded) &&
+            uiState.selectedNoteIds.isNotEmpty()
+    ) {
+        haptics.tick()
+        viewModel.clearSelection()
+    }
     BackHandler(enabled = showFab && isSpeedDialExpanded) {
         haptics.tick()
         isSpeedDialExpanded = false
@@ -1383,16 +1681,13 @@ private fun PharosNotesAppImpl(
                 val target = PharosNotesTab.entries.firstOrNull { it.name == id }
                     ?: return@PharosScaffold
                 if (target != uiState.activeTab) {
-                    val previousTab = uiState.activeTab
                     haptics.tick()
-                    when (target) {
-                        PharosNotesTab.ARCHIVE -> viewModel.selectFilterMode(NoteFilterMode.ARCHIVED)
-                        PharosNotesTab.NOTES -> {
-                            if (previousTab == PharosNotesTab.ARCHIVE) {
-                                viewModel.selectFilterMode(NoteFilterMode.ALL)
-                            }
-                        }
-                        PharosNotesTab.NOTEBOOKS, PharosNotesTab.SETTINGS -> Unit
+                    val nextFilterMode = resolveTabTransitionFilterMode(
+                        targetTab = target,
+                        currentFilterMode = uiState.filterMode,
+                    )
+                    if (nextFilterMode != uiState.filterMode) {
+                        viewModel.selectFilterMode(nextFilterMode)
                     }
                     viewModel.selectTab(target)
                 }
@@ -1624,7 +1919,7 @@ private fun PharosNotesAppImpl(
                 },
                 onLockNote = { noteId, passphrase ->
                     viewModel.lockNote(noteId, passphrase)
-                    closeEditor()
+                    closeEditorInternal(false)
                 },
                 onUnlockRemoveLock = { noteId, passphrase ->
                     viewModel.removeLock(noteId, passphrase) { result ->
@@ -1651,21 +1946,26 @@ private fun PharosNotesAppImpl(
                     } else {
                         viewModel.archiveNote(note.id)
                     }
-                    closeEditor()
+                    closeEditorInternal(false)
                 },
                 onTrash = { note ->
                     viewModel.trashNote(note.id)
-                    closeEditor()
+                    closeEditorInternal(false)
                 },
                 onNavigateToWikilink = { targetTitle ->
-                    val normalizedTarget = targetTitle.trim()
-                    if (normalizedTarget.isEmpty()) return@NoteEditorScreen
+                    val normalizedTarget = sanitizeIncomingExtra(
+                        raw = targetTitle,
+                        maxLength = MAX_INCOMING_TITLE_LENGTH,
+                        allowMultiline = false,
+                    ) ?: return@NoteEditorScreen
                     val existing = uiState.allNonTrashedNotes.firstOrNull { candidate ->
                         !candidate.isTrashed &&
                             candidate.title.trim().equals(normalizedTarget, ignoreCase = true)
                     }
                     if (existing != null) {
-                        openNoteForEditing(existing)
+                        if (existing.id <= 0L || existing.id != currentEditingNoteId) {
+                            openNoteForEditing(existing)
+                        }
                     } else {
                         openNewNoteEditor(normalizedTarget, "", emptyList())
                     }
@@ -1718,9 +2018,15 @@ private fun PharosNotesAppImpl(
                     previewAttachment = attachment
                 },
                 onCreateCalendarEvent = { noteTitle ->
+                    val safeTitle = sanitizeOutgoingInteropParam(
+                        raw = noteTitle,
+                        maxChars = MAX_INCOMING_TITLE_LENGTH,
+                        maxEncodedChars = MAX_OUTGOING_CALENDAR_TITLE_ENCODED_CHARS,
+                        allowMultiline = false,
+                    )
                     val opened = PharosInteropRouter.createCalendarEvent(
                         context = context,
-                        title = noteTitle.ifBlank { null },
+                        title = safeTitle,
                         epochDay = LocalDate.now().toEpochDay(),
                     )
                     if (!opened) {
@@ -1729,19 +2035,38 @@ private fun PharosNotesAppImpl(
                 },
                 onSendViaMessages = { noteTitle, noteBody ->
                     val excerpt = buildNoteMessageExcerpt(noteTitle, noteBody)
+                    val safeBody = sanitizeOutgoingInteropParam(
+                        raw = excerpt,
+                        maxChars = MAX_SMS_EXCERPT_CHARS,
+                        maxEncodedChars = MAX_OUTGOING_SMS_BODY_ENCODED_CHARS,
+                        allowMultiline = false,
+                    )
                     val opened = PharosInteropRouter.composeSms(
                         context = context,
-                        body = excerpt.ifBlank { null },
+                        body = safeBody,
                     )
                     if (!opened) {
                         showNotice(messagesUnavailableMessage)
                     }
                 },
                 onOpenOrCreateContact = { noteTitle, noteBody, noteTags ->
-                    val phone = extractPhoneCandidate(noteTitle, noteBody, noteTags)
+                    val safeName = sanitizeOutgoingInteropParam(
+                        raw = noteTitle,
+                        maxChars = MAX_INCOMING_TITLE_LENGTH,
+                        maxEncodedChars = MAX_OUTGOING_CONTACT_NAME_ENCODED_CHARS,
+                        allowMultiline = false,
+                    )
+                    val phone = extractPhoneCandidate(noteTitle, noteBody, noteTags)?.let { candidate ->
+                        sanitizeOutgoingInteropParam(
+                            raw = candidate,
+                            maxChars = MAX_OUTGOING_CONTACT_PHONE_CHARS,
+                            maxEncodedChars = MAX_OUTGOING_CONTACT_PHONE_ENCODED_CHARS,
+                            allowMultiline = false,
+                        )
+                    }
                     val opened = PharosInteropRouter.openOrCreateContact(
                         context = context,
-                        name = noteTitle.ifBlank { null },
+                        name = safeName,
                         phone = phone,
                     )
                     if (!opened) {
@@ -1773,7 +2098,7 @@ private fun PharosNotesAppImpl(
             val focusNote = graphState.focusNoteId?.let { targetId ->
                 uiState.allNonTrashedNotes.firstOrNull { it.id == targetId }
             }
-            BackHandler(enabled = showGraph) {
+            BackHandler(enabled = topOverlay == NotesTopOverlay.GRAPH) {
                 showGraph = false
                 graphFocusNoteId = null
             }
@@ -1808,14 +2133,14 @@ private fun PharosNotesAppImpl(
         }
 
         PharosOverlayHost(visible = showHelpGuide) {
-            BackHandler(enabled = showHelpGuide) { showHelpGuide = false }
+            BackHandler(enabled = topOverlay == NotesTopOverlay.HELP_GUIDE) { showHelpGuide = false }
             NotesHelpGuideScreen(
                 onBack = { showHelpGuide = false },
             )
         }
 
         PharosOverlayHost(visible = showCloudSync) {
-            BackHandler(enabled = showCloudSync) { showCloudSync = false }
+            BackHandler(enabled = topOverlay == NotesTopOverlay.CLOUD_SYNC) { showCloudSync = false }
             SyncSetupScreen(
                 state = syncSetupState,
                 onBack = { showCloudSync = false },
@@ -1882,7 +2207,7 @@ private fun PharosNotesAppImpl(
         }
 
         PharosOverlayHost(visible = showAuditLog) {
-            BackHandler(enabled = showAuditLog) { showAuditLog = false }
+            BackHandler(enabled = topOverlay == NotesTopOverlay.AUDIT_LOG) { showAuditLog = false }
             NetworkAuditLogScreen(
                 entries = auditEntries,
                 onBack = { showAuditLog = false },
@@ -1921,6 +2246,7 @@ private fun PharosNotesAppImpl(
                     isUnlocking = false
                     result.onSuccess { decrypted ->
                         viewModel.openEditorSession(lockedNote)
+                        editorOpenedAsNewDraft = false
                         pendingUnlockNoteId = null
                         editingNoteId = lockedNote.id.takeIf { it > 0L }
                         editingNote = lockedNote

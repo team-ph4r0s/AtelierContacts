@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,8 +48,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,7 +80,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -87,6 +90,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -120,9 +124,15 @@ import team.pharos.notes.core.preferredEdgeKey
 import team.pharos.notes.core.resolveEdgeStyle
 import team.pharos.notes.core.sanitizeRelationLabel
 
-private const val MIN_GRAPH_SCALE = 0.6f
-private const val MAX_GRAPH_SCALE = 2.5f
+internal const val MIN_GRAPH_SCALE = 0.6f
+internal const val MAX_GRAPH_SCALE = 2.5f
+internal const val MIN_NODE_TOUCH_TARGET_DP = 48f
+internal const val MAX_GRAPH_NODE_LABEL_CHARS = 64
+internal const val MAX_GRAPH_PREVIEW_LINE_CHARS = 140
+
 private const val GRAPH_EPSILON = 0.01f
+private const val PAN_RESET_THRESHOLD_PX = 2f
+private const val MAX_PAN_VIEWPORT_FRACTION = 0.75f
 private const val TWO_PI = 2.0 * PI
 private const val START_ANGLE_RAD = -PI / 2.0
 private const val MAX_LINK_BOOST_DEGREE = 8
@@ -147,12 +157,16 @@ private val ButtonShape = RoundedCornerShape(PharosCornerRadius.control)
 private val CompactGraphHeight = 276.dp
 private val ExpandedGraphHeight = 360.dp
 private val DotGridSpacing = 28.dp
-private val NodeLabelMaxWidth = 104.dp
-private val EdgeLabelMaxWidth = 120.dp
+private val NodeLabelMaxWidth = 116.dp
+private val EdgeLabelMaxWidth = 124.dp
+private val EdgeLabelMaxCornerRadius = 10.dp
 private val NodeLabelVerticalGap = 6.dp
 private val HitPadding = 12.dp
-private val MinScreenTouchRadius = 24.dp
-private val EdgeHitTolerance = 18.dp
+private val MinNodeTouchDiameter = 48.dp
+private val MinScreenTouchRadius = MinNodeTouchDiameter / 2
+private val EdgeHitTolerance = 24.dp
+private val MinVisualNodeRadius = 6.dp
+private val ChipMaxWidth = 176.dp
 private val LegendDotSize = 8.dp
 private val LegendLineWidth = 14.dp
 private val LegendLineHeight = 2.dp
@@ -164,6 +178,22 @@ private val ArrowHeadLength = 7.dp
 private val ArrowHeadHalfWidth = 3.5.dp
 private val SwatchSize = 36.dp
 private val RowColorDotSize = 14.dp
+
+internal data class GraphViewportTransform(
+    val scale: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+) {
+    val isTransformed: Boolean
+        get() = abs(scale - 1f) > GRAPH_EPSILON || hypot(panX, panY) > PAN_RESET_THRESHOLD_PX
+}
+
+internal data class GraphNodeHitTarget(
+    val noteId: Long,
+    val graphX: Float,
+    val graphY: Float,
+    val radiusPx: Float,
+)
 
 private data class EditingEdgeTarget(
     val fromNoteId: Long,
@@ -199,6 +229,8 @@ private data class PreparedGraphEdge(
     val arrowBackDy: Float,
     val arrowPerpX: Float,
     val arrowPerpY: Float,
+    val labelOffsetX: Float,
+    val labelOffsetY: Float,
     val filteredOutColor: Color,
     val filterMatchColor: Color,
     val activeColor: Color,
@@ -217,11 +249,13 @@ private data class PreparedGraphNode(
     val isFocus: Boolean,
     val isNeighbor: Boolean,
     val labelLayout: TextLayoutResult?,
+    val labelBackdropSize: Size,
 )
 
 private data class PreparedGraphGeometry(
     val positionedNodes: List<PositionedGraphNode>,
-    val nodeById: Map<Long, PositionedGraphNode>,
+    val hitTargets: List<GraphNodeHitTarget>,
+    val hitTargetById: Map<Long, GraphNodeHitTarget>,
     val preparedEdges: List<PreparedGraphEdge>,
 )
 
@@ -286,17 +320,12 @@ fun BacklinksAndGraphScreen(
         val styledEdges = rawGraph.edges.map { edge ->
             val fromNote = eligibleNotesById[edge.fromNoteId]
             val toNote = eligibleNotesById[edge.toNoteId]
-            val directionColor = when {
-                activeNoteId == null -> NoteLinkColorPreset.SLATE.colorArgb
-                edge.fromNoteId == activeNoteId && edge.toNoteId == activeNoteId -> 0
-                edge.fromNoteId == activeNoteId && (edge.toNoteId to edge.fromNoteId) in edgePairsSet ->
-                    NoteLinkColorPreset.TEAL.colorArgb
-                edge.toNoteId == activeNoteId && (edge.toNoteId to edge.fromNoteId) in edgePairsSet ->
-                    NoteLinkColorPreset.TEAL.colorArgb
-                edge.toNoteId == activeNoteId -> NoteLinkColorPreset.COBALT.colorArgb
-                edge.fromNoteId == activeNoteId -> NoteLinkColorPreset.AMBER.colorArgb
-                else -> 0
-            }
+            val directionColor = resolveGraphEdgeDirectionColorArgb(
+                fromNoteId = edge.fromNoteId,
+                toNoteId = edge.toNoteId,
+                activeNoteId = activeNoteId,
+                edgePairs = edgePairsSet,
+            )
             val resolved = resolveEdgeStyle(
                 edge = edge,
                 sourceTags = fromNote?.tags.orEmpty(),
@@ -352,8 +381,8 @@ fun BacklinksAndGraphScreen(
         editingEdge = EditingEdgeTarget(
             fromNoteId = fromId,
             toNoteId = toId,
-            fromTitle = fromNote?.title?.trim()?.ifEmpty { untitledLabel } ?: untitledLabel,
-            toTitle = toNote?.title?.trim()?.ifEmpty { untitledLabel } ?: untitledLabel,
+            fromTitle = normalizeGraphNodeLabel(fromNote?.title, untitledLabel),
+            toTitle = normalizeGraphNodeLabel(toNote?.title, untitledLabel),
             preferredKey = preferredEdgeKey(fromId, toId, fromNote?.uid, toNote?.uid),
             allKeys = edgeLookupKeys(fromId, toId, fromNote?.uid, toNote?.uid),
             initialColorArgb = custom?.colorArgb?.takeIf { it != 0 } ?: resolvedEdge?.colorArgb ?: 0,
@@ -371,11 +400,18 @@ fun BacklinksAndGraphScreen(
     }
 
     var scale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var panY by remember { mutableFloatStateOf(0f) }
     val isTransformed by remember {
         derivedStateOf {
-            kotlin.math.abs(scale - 1f) > GRAPH_EPSILON ||
-                hypot(panOffset.x, panOffset.y) > 2f
+            abs(scale - 1f) > GRAPH_EPSILON ||
+                hypot(panX, panY) > PAN_RESET_THRESHOLD_PX
+        }
+    }
+    val detailListState = rememberLazyListState()
+    LaunchedEffect(activeNoteId) {
+        if (activeNoteId != null) {
+            detailListState.scrollToItem(0)
         }
     }
 
@@ -394,9 +430,11 @@ fun BacklinksAndGraphScreen(
         GraphColorModeAndLegend(
             mode = linkColorState.mode,
             highlightedPresetColor = highlightedPresetColor,
+            hasActiveNode = activeNoteId != null,
             graphTags = graphTags,
             tagColors = linkColorState.tagColors,
             notebooks = notebooks,
+            untitledLabel = untitledLabel,
             isRussian = isRussian,
             onSelectMode = { nextMode ->
                 haptics.tick()
@@ -406,6 +444,10 @@ fun BacklinksAndGraphScreen(
             onTogglePresetFilter = { colorArgb ->
                 haptics.tick()
                 highlightedPresetColor = if (highlightedPresetColor == colorArgb) null else colorArgb
+            },
+            onClearPresetFilter = {
+                haptics.tick()
+                highlightedPresetColor = null
             },
             onTagClick = { tag ->
                 haptics.tick()
@@ -451,17 +493,20 @@ fun BacklinksAndGraphScreen(
             mode = linkColorState.mode,
             edgeStyles = linkColorState.edgeStyles,
             scaleProvider = { scale },
-            panOffsetProvider = { panOffset },
+            panXProvider = { panX },
+            panYProvider = { panY },
             showResetButton = isTransformed,
             showNoLinksHint = graph.edges.isEmpty(),
-            onTransform = { newScale, newPan ->
-                scale = newScale
-                panOffset = newPan
+            onTransform = { nextTransform ->
+                scale = nextTransform.scale
+                panX = nextTransform.panX
+                panY = nextTransform.panY
             },
             onResetTransform = {
                 haptics.tick()
                 scale = 1f
-                panOffset = Offset.Zero
+                panX = 0f
+                panY = 0f
             },
             onNodeSelected = { tappedId ->
                 haptics.tick()
@@ -477,6 +522,7 @@ fun BacklinksAndGraphScreen(
 
         if (activeNote != null) {
             LazyColumn(
+                state = detailListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -547,6 +593,9 @@ fun BacklinksAndGraphScreen(
                     text = stringResource(R.string.notes_graph_select_prompt),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -590,12 +639,15 @@ fun BacklinksAndGraphScreen(
 private fun GraphColorModeAndLegend(
     mode: NoteLinkColorMode,
     highlightedPresetColor: Int?,
+    hasActiveNode: Boolean,
     graphTags: List<String>,
     tagColors: Map<String, Int>,
     notebooks: List<Notebook>,
+    untitledLabel: String,
     isRussian: Boolean,
     onSelectMode: (NoteLinkColorMode) -> Unit,
     onTogglePresetFilter: (Int) -> Unit,
+    onClearPresetFilter: () -> Unit,
     onTagClick: (String) -> Unit,
 ) {
     Column(
@@ -604,9 +656,9 @@ private fun GraphColorModeAndLegend(
             .padding(
                 start = PharosSpacing.md,
                 end = PharosSpacing.md,
-                bottom = PharosSpacing.xs,
+                bottom = PharosSpacing.xxs,
             ),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             modifier = Modifier
@@ -617,49 +669,64 @@ private fun GraphColorModeAndLegend(
         ) {
             NoteLinkColorMode.entries.forEach { candidate ->
                 val isSelected = candidate == mode
-                Surface(
+                val label = formatLinkColorModeLabel(candidate, isRussian)
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget,
+                        )
                         .clip(ControlChipShape)
                         .clickable(role = Role.Tab, onClick = { onSelectMode(candidate) })
                         .semantics { selected = isSelected },
-                    shape = ControlChipShape,
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentSoft
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        width = if (isSelected) 1.dp else HairlineWidth,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            PharosTheme.colors.hairline
-                        },
-                    ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = candidate.label(isRussian),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
+                    Surface(
+                        shape = ControlChipShape,
                         color = if (isSelected) {
-                            PharosTheme.colors.accentInk
+                            PharosTheme.colors.accentSoft
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.surface
                         },
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
-                    )
+                        border = BorderStroke(
+                            width = if (isSelected) 1.dp else HairlineWidth,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                PharosTheme.colors.hairline
+                            },
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isSelected) {
+                                PharosTheme.colors.accentInk
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = ChipMaxWidth)
+                                .padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
 
         when (mode) {
             NoteLinkColorMode.DIRECTION -> {
-                FlowRow(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LegendDotPill(
                         colorArgb = NoteLinkColorPreset.COBALT.colorArgb,
@@ -679,60 +746,227 @@ private fun GraphColorModeAndLegend(
                         isSelected = highlightedPresetColor == NoteLinkColorPreset.TEAL.colorArgb,
                         onClick = { onTogglePresetFilter(NoteLinkColorPreset.TEAL.colorArgb) },
                     )
+                    if (highlightedPresetColor != null) {
+                        LegendClearFilterPill(
+                            isRussian = isRussian,
+                            onClick = onClearPresetFilter,
+                        )
+                    }
+                }
+                if (!hasActiveNode) {
+                    LegendGuidanceText(
+                        text = if (isRussian) {
+                            "Выберите узел, чтобы показать направления связей."
+                        } else {
+                            "Select a node to highlight link directions."
+                        },
+                    )
                 }
             }
 
             NoteLinkColorMode.BY_NOTEBOOK -> {
                 val visibleNotebooks = notebooks.take(MAX_LEGEND_NOTEBOOKS)
                 if (visibleNotebooks.isNotEmpty()) {
-                    FlowRow(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         visibleNotebooks.forEach { notebook ->
                             LegendDotPill(
                                 colorArgb = notebook.colorArgb,
-                                label = notebook.name,
+                                label = normalizeGraphNodeLabel(notebook.name, untitledLabel),
                                 isSelected = highlightedPresetColor == notebook.colorArgb,
                                 onClick = { onTogglePresetFilter(notebook.colorArgb) },
                             )
                         }
-                    }
-                }
-            }
-
-            NoteLinkColorMode.CUSTOM_OR_TAG,
-            NoteLinkColorMode.BY_TAG,
-            -> {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
-                ) {
-                    NoteLinkColorPreset.entries.forEach { preset ->
-                        LegendDotPill(
-                            colorArgb = preset.colorArgb,
-                            label = preset.label(isRussian),
-                            isSelected = highlightedPresetColor == preset.colorArgb,
-                            onClick = { onTogglePresetFilter(preset.colorArgb) },
-                        )
-                    }
-                }
-                if (graphTags.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
-                    ) {
-                        graphTags.forEach { tag ->
-                            val dotColor = tagColors[tag] ?: 0
-                            LegendDotPill(
-                                colorArgb = dotColor,
-                                label = "#$tag",
-                                isSelected = false,
-                                onClick = { onTagClick(tag) },
+                        if (highlightedPresetColor != null) {
+                            LegendClearFilterPill(
+                                isRussian = isRussian,
+                                onClick = onClearPresetFilter,
                             )
                         }
                     }
+                } else {
+                    LegendGuidanceText(
+                        text = if (isRussian) {
+                            "Нет блокнотов для цветовой легенды."
+                        } else {
+                            "No notebooks available for color legend."
+                        },
+                    )
                 }
+            }
+
+            NoteLinkColorMode.BY_TAG -> {
+                if (graphTags.isNotEmpty()) {
+                    GraphTagLegendRow(
+                        graphTags = graphTags,
+                        tagColors = tagColors,
+                        isRussian = isRussian,
+                        onTagClick = onTagClick,
+                    )
+                } else {
+                    LegendGuidanceText(
+                        text = if (isRussian) {
+                            "Добавьте #теги в заметки, чтобы окрашивать связи."
+                        } else {
+                            "Add #tags to notes to color links."
+                        },
+                    )
+                }
+                GraphPresetFilterRow(
+                    highlightedPresetColor = highlightedPresetColor,
+                    isRussian = isRussian,
+                    onTogglePresetFilter = onTogglePresetFilter,
+                    onClearPresetFilter = onClearPresetFilter,
+                )
+            }
+
+            NoteLinkColorMode.CUSTOM_OR_TAG -> {
+                GraphPresetFilterRow(
+                    highlightedPresetColor = highlightedPresetColor,
+                    isRussian = isRussian,
+                    onTogglePresetFilter = onTogglePresetFilter,
+                    onClearPresetFilter = onClearPresetFilter,
+                )
+                if (graphTags.isNotEmpty()) {
+                    GraphTagLegendRow(
+                        graphTags = graphTags,
+                        tagColors = tagColors,
+                        isRussian = isRussian,
+                        onTagClick = onTagClick,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GraphPresetFilterRow(
+    highlightedPresetColor: Int?,
+    isRussian: Boolean,
+    onTogglePresetFilter: (Int) -> Unit,
+    onClearPresetFilter: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NoteLinkColorPreset.entries.forEach { preset ->
+            LegendDotPill(
+                colorArgb = preset.colorArgb,
+                label = preset.label(isRussian),
+                isSelected = highlightedPresetColor == preset.colorArgb,
+                onClick = { onTogglePresetFilter(preset.colorArgb) },
+            )
+        }
+        if (highlightedPresetColor != null) {
+            LegendClearFilterPill(
+                isRussian = isRussian,
+                onClick = onClearPresetFilter,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GraphTagLegendRow(
+    graphTags: List<String>,
+    tagColors: Map<String, Int>,
+    isRussian: Boolean,
+    onTagClick: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (isRussian) "Теги:" else "Tags:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        graphTags.forEach { tag ->
+            val dotColor = tagColors[tag] ?: 0
+            val tagDesc = if (isRussian) {
+                "Выбрать цвет связей для тега #$tag"
+            } else {
+                "Choose link color for tag #$tag"
+            }
+            LegendDotPill(
+                colorArgb = dotColor,
+                label = "#$tag",
+                isSelected = false,
+                accessibilityDescription = tagDesc,
+                onClick = { onTagClick(tag) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LegendGuidanceText(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(bottom = PharosSpacing.xxs),
+    )
+}
+
+@Composable
+private fun LegendClearFilterPill(
+    isRussian: Boolean,
+    onClick: () -> Unit,
+) {
+    val label = if (isRussian) "Сбросить фильтр" else "Clear filter"
+    Box(
+        modifier = Modifier
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget,
+            )
+            .clip(ControlChipShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = ControlChipShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.accentInk,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = ChipMaxWidth),
+                )
             }
         }
     }
@@ -744,52 +978,69 @@ private fun LegendDotPill(
     label: String,
     isSelected: Boolean,
     onClick: () -> Unit,
+    accessibilityDescription: String? = null,
 ) {
     val dotColor = if (colorArgb != 0) Color(colorArgb) else MaterialTheme.colorScheme.outline
-    Surface(
+    Box(
         modifier = Modifier
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget,
+            )
             .clip(ControlChipShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { selected = isSelected },
-        shape = ControlChipShape,
-        color = if (isSelected && colorArgb != 0) {
-            dotColor.copy(alpha = 0.16f)
-        } else {
-            PharosTheme.colors.surfaceSubtle.copy(alpha = 0.72f)
-        },
-        border = BorderStroke(
-            width = if (isSelected) 1.dp else HairlineWidth,
-            color = if (isSelected) dotColor else PharosTheme.colors.hairline,
-        ),
+            .semantics {
+                selected = isSelected
+                if (accessibilityDescription != null) {
+                    contentDescription = accessibilityDescription
+                }
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Surface(
+            shape = ControlChipShape,
+            color = if (isSelected && colorArgb != 0) {
+                dotColor.copy(alpha = 0.16f)
+            } else {
+                PharosTheme.colors.surfaceSubtle.copy(alpha = 0.72f)
+            },
+            border = BorderStroke(
+                width = if (isSelected) 1.5.dp else HairlineWidth,
+                color = if (isSelected) dotColor else PharosTheme.colors.hairline,
+            ),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(LegendDotSize)
-                    .clip(CircleShape)
-                    .then(
-                        if (colorArgb != 0) {
-                            Modifier.background(dotColor)
-                        } else {
-                            Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                        }
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(LegendDotSize)
+                        .clip(CircleShape)
+                        .then(
+                            if (colorArgb != 0) {
+                                Modifier.background(dotColor)
+                            } else {
+                                Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            }
+                        ),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     ),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = ChipMaxWidth),
+                )
+            }
         }
     }
 }
@@ -896,10 +1147,11 @@ private fun InteractiveNoteGraphViewport(
     mode: NoteLinkColorMode,
     edgeStyles: Map<String, NoteEdgeStyle>,
     scaleProvider: () -> Float,
-    panOffsetProvider: () -> Offset,
+    panXProvider: () -> Float,
+    panYProvider: () -> Float,
     showResetButton: Boolean,
     showNoLinksHint: Boolean,
-    onTransform: (newScale: Float, newPan: Offset) -> Unit,
+    onTransform: (GraphViewportTransform) -> Unit,
     onResetTransform: () -> Unit,
     onNodeSelected: (Long?) -> Unit,
     onEdgeTapped: (NoteGraphEdge) -> Unit,
@@ -929,6 +1181,7 @@ private fun InteractiveNoteGraphViewport(
     val hitPaddingPx = remember(density) { with(density) { HitPadding.toPx() } }
     val minTouchRadiusPx = remember(density) { with(density) { MinScreenTouchRadius.toPx() } }
     val edgeHitTolerancePx = remember(density) { with(density) { EdgeHitTolerance.toPx() } }
+    val minNodeRadiusPx = remember(density) { with(density) { MinVisualNodeRadius.toPx() } }
     val dotGridSpacingPx = remember(density) { with(density) { DotGridSpacing.toPx() } }
     val dotRadiusPx = remember(density) { with(density) { 1.dp.toPx() } }
     val labelGapPx = remember(density) { with(density) { NodeLabelVerticalGap.toPx() } }
@@ -940,9 +1193,10 @@ private fun InteractiveNoteGraphViewport(
     val focusStrokeWidthPx = remember(density) { with(density) { 2.2.dp.toPx() } }
     val edgeLabelPadHPx = remember(density) { with(density) { 5.dp.toPx() } }
     val edgeLabelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val edgeLabelMaxCornerRadiusPx = remember(density) { with(density) { EdgeLabelMaxCornerRadius.toPx() } }
     val edgeLabelBorderWidthPx = remember(density) { with(density) { 0.75.dp.toPx() } }
     val nodeLabelPadHPx = remember(density) { with(density) { 4.dp.toPx() } }
-    val nodeLabelPadVPx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val nodeLabelPadVPx = remember(density) { with(density) { 2.dp.toPx() } }
     val nodeLabelCornerRadiusPx = remember(density) { with(density) { 4.dp.toPx() } }
 
     // Hoisted DrawScope allocations — zero object creation inside 120Hz draw frames.
@@ -966,11 +1220,15 @@ private fun InteractiveNoteGraphViewport(
 
     val bgColor = remember(rawSurfaceSubtle) { rawSurfaceSubtle.copy(alpha = 0.45f) }
     val backdropColor = remember(rawBackground) { rawBackground.copy(alpha = LABEL_BACKDROP_ALPHA) }
+    val hintBackdropColor = remember(rawBackground) { rawBackground.copy(alpha = 0.84f) }
     val dotColor = remember(rawHairline) { rawHairline.copy(alpha = DOT_GRID_ALPHA) }
     val edgeLabelBackdropColor = remember(surfaceColor) { surfaceColor.copy(alpha = 0.92f) }
     val haloColor = remember(primaryColor) { primaryColor.copy(alpha = HALO_ALPHA) }
 
-    val labelStyle = MaterialTheme.typography.labelSmall
+    val baseLabelStyle = MaterialTheme.typography.labelSmall
+    val labelStyle = remember(baseLabelStyle) {
+        baseLabelStyle.copy(textAlign = TextAlign.Center)
+    }
     val selectedLabelStyle = remember(labelStyle) {
         labelStyle.copy(fontWeight = FontWeight.SemiBold)
     }
@@ -983,11 +1241,11 @@ private fun InteractiveNoteGraphViewport(
     val measuredLabels = remember(graph.nodes, untitledLabel, labelStyle, labelMaxWidthPx, textMeasurer) {
         val constraints = Constraints(maxWidth = labelMaxWidthPx)
         graph.nodes.associate { node ->
-            val text = node.title.trim().ifEmpty { untitledLabel }
+            val text = normalizeGraphNodeLabel(node.title, untitledLabel)
             node.noteId to textMeasurer.measure(
                 text = text,
                 style = labelStyle,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 constraints = constraints,
             )
@@ -996,11 +1254,11 @@ private fun InteractiveNoteGraphViewport(
     val measuredSelectedLabels = remember(graph.nodes, untitledLabel, selectedLabelStyle, labelMaxWidthPx, textMeasurer) {
         val constraints = Constraints(maxWidth = labelMaxWidthPx)
         graph.nodes.associate { node ->
-            val text = node.title.trim().ifEmpty { untitledLabel }
+            val text = normalizeGraphNodeLabel(node.title, untitledLabel)
             node.noteId to textMeasurer.measure(
                 text = text,
                 style = selectedLabelStyle,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 constraints = constraints,
             )
@@ -1017,7 +1275,7 @@ private fun InteractiveNoteGraphViewport(
                         textMeasurer.measure(
                             text = edge.relationLabel,
                             style = edgeLabelStyle,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             constraints = constraints,
                         ),
@@ -1041,9 +1299,10 @@ private fun InteractiveNoteGraphViewport(
         measuredEdgeLabels,
         edgeLabelPadHPx,
         edgeLabelPadVPx,
+        edgeLabelMaxCornerRadiusPx,
     ) {
         if (viewportSize.width <= 0 || viewportSize.height <= 0) {
-            PreparedGraphGeometry(emptyList(), emptyMap(), emptyList())
+            PreparedGraphGeometry(emptyList(), emptyList(), emptyMap(), emptyList())
         } else {
             val positionedNodes = computeGraphLayout(
                 graph = graph,
@@ -1053,9 +1312,25 @@ private fun InteractiveNoteGraphViewport(
                 metrics = nodeMetrics,
             )
             val nodeById = HashMap<Long, PositionedGraphNode>(positionedNodes.size)
+            val hitTargets = ArrayList<GraphNodeHitTarget>(positionedNodes.size)
+            val hitTargetById = HashMap<Long, GraphNodeHitTarget>(positionedNodes.size)
             for (i in positionedNodes.indices) {
                 val p = positionedNodes[i]
                 nodeById[p.node.noteId] = p
+                val hitTarget = GraphNodeHitTarget(
+                    noteId = p.node.noteId,
+                    graphX = p.center.x,
+                    graphY = p.center.y,
+                    radiusPx = p.radiusPx,
+                )
+                hitTargets.add(hitTarget)
+                hitTargetById[p.node.noteId] = hitTarget
+            }
+            val labeledEdgePairs = HashSet<Pair<Long, Long>>(measuredEdgeLabels.size)
+            for (edge in graph.edges) {
+                if (edge.relationLabel.isNotBlank()) {
+                    labeledEdgePairs.add(edge.fromNoteId to edge.toNoteId)
+                }
             }
             val preparedEdges = ArrayList<PreparedGraphEdge>(graph.edges.size)
             for (i in graph.edges.indices) {
@@ -1087,10 +1362,13 @@ private fun InteractiveNoteGraphViewport(
                     Size.Zero
                 }
                 val cornerRadius = if (layout != null) {
-                    CornerRadius(pillSize.height / 2f, pillSize.height / 2f)
+                    val radius = minOf(pillSize.height * 0.5f, edgeLabelMaxCornerRadiusPx)
+                    CornerRadius(radius, radius)
                 } else {
                     CornerRadius.Zero
                 }
+                val hasOppositeLabel = layout != null && (edge.toNoteId to edge.fromNoteId) in labeledEdgePairs
+                val labelShift = if (hasOppositeLabel) pillSize.height * 0.65f + edgeLabelPadVPx else 0f
                 preparedEdges.add(
                     PreparedGraphEdge(
                         edge = edge,
@@ -1103,6 +1381,8 @@ private fun InteractiveNoteGraphViewport(
                         arrowBackDy = sinA * arrowLengthPx,
                         arrowPerpX = -sinA * arrowHalfWidthPx,
                         arrowPerpY = cosA * arrowHalfWidthPx,
+                        labelOffsetX = -uy * labelShift,
+                        labelOffsetY = ux * labelShift,
                         filteredOutColor = (baseEdgeColor ?: outlineColor).copy(alpha = FILTERED_OUT_EDGE_ALPHA),
                         filterMatchColor = (baseEdgeColor ?: primaryColor).copy(alpha = 0.95f),
                         activeColor = (baseEdgeColor ?: primaryColor).copy(alpha = ACTIVE_EDGE_ALPHA),
@@ -1120,12 +1400,13 @@ private fun InteractiveNoteGraphViewport(
                     ),
                 )
             }
-            PreparedGraphGeometry(positionedNodes, nodeById, preparedEdges)
+            PreparedGraphGeometry(positionedNodes, hitTargets, hitTargetById, preparedEdges)
         }
     }
 
     val positionedNodes = graphGeometry.positionedNodes
-    val nodeById = graphGeometry.nodeById
+    val hitTargets = graphGeometry.hitTargets
+    val hitTargetById = graphGeometry.hitTargetById
     val preparedEdges = graphGeometry.preparedEdges
 
     val neighborIds = remember(graph.edges, selectedNoteId) {
@@ -1148,19 +1429,31 @@ private fun InteractiveNoteGraphViewport(
         neighborIds,
         measuredLabels,
         measuredSelectedLabels,
+        nodeLabelPadHPx,
+        nodeLabelPadVPx,
     ) {
         ArrayList<PreparedGraphNode>(positionedNodes.size).also { out ->
             for (i in positionedNodes.indices) {
                 val p = positionedNodes[i]
                 val nodeId = p.node.noteId
                 val isSelected = nodeId == selectedNoteId
+                val labelLayout = if (isSelected) measuredSelectedLabels[nodeId] else measuredLabels[nodeId]
+                val labelBackdropSize = if (labelLayout != null) {
+                    Size(
+                        width = labelLayout.size.width.toFloat() + nodeLabelPadHPx * 2f,
+                        height = labelLayout.size.height.toFloat() + nodeLabelPadVPx * 2f,
+                    )
+                } else {
+                    Size.Zero
+                }
                 out.add(
                     PreparedGraphNode(
                         positioned = p,
                         isSelected = isSelected,
                         isFocus = nodeId == focusNoteId,
                         isNeighbor = nodeId in neighborIds,
-                        labelLayout = if (isSelected) measuredSelectedLabels[nodeId] else measuredLabels[nodeId],
+                        labelLayout = labelLayout,
+                        labelBackdropSize = labelBackdropSize,
                     ),
                 )
             }
@@ -1168,10 +1461,11 @@ private fun InteractiveNoteGraphViewport(
     }
 
     val currentScaleProvider by rememberUpdatedState(scaleProvider)
-    val currentPanProvider by rememberUpdatedState(panOffsetProvider)
+    val currentPanXProvider by rememberUpdatedState(panXProvider)
+    val currentPanYProvider by rememberUpdatedState(panYProvider)
     val currentViewport by rememberUpdatedState(viewportSize)
-    val currentNodes by rememberUpdatedState(positionedNodes)
-    val currentNodeById by rememberUpdatedState(nodeById)
+    val currentHitTargets by rememberUpdatedState(hitTargets)
+    val currentHitTargetById by rememberUpdatedState(hitTargetById)
     val currentEdges by rememberUpdatedState(graph.edges)
     val currentOnTransform by rememberUpdatedState(onTransform)
     val currentOnNodeSelected by rememberUpdatedState(onNodeSelected)
@@ -1191,46 +1485,55 @@ private fun InteractiveNoteGraphViewport(
                     detectTransformGestures { centroid, pan, zoom, _ ->
                         val size = currentViewport
                         if (size.width <= 0 || size.height <= 0) return@detectTransformGestures
-                        val prevScale = currentScaleProvider()
-                        val newScale = (prevScale * zoom).coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val effectiveZoom = if (prevScale > 0f) newScale / prevScale else 1f
-                        val centroidRel = centroid - center
-                        val rawPan = (currentPanProvider() - centroidRel) * effectiveZoom + centroidRel + pan
-                        val maxPanX = size.width * newScale * 0.75f
-                        val maxPanY = size.height * newScale * 0.75f
-                        val clampedPan = Offset(
-                            x = rawPan.x.coerceIn(-maxPanX, maxPanX),
-                            y = rawPan.y.coerceIn(-maxPanY, maxPanY),
+                        val nextTransform = computeNextGraphTransform(
+                            current = GraphViewportTransform(
+                                scale = currentScaleProvider(),
+                                panX = currentPanXProvider(),
+                                panY = currentPanYProvider(),
+                            ),
+                            viewportWidth = size.width.toFloat(),
+                            viewportHeight = size.height.toFloat(),
+                            centroidX = centroid.x,
+                            centroidY = centroid.y,
+                            panDeltaX = pan.x,
+                            panDeltaY = pan.y,
+                            zoomFactor = zoom,
                         )
-                        currentOnTransform(newScale, clampedPan)
+                        currentOnTransform(nextTransform)
                     }
                 }
                 .pointerInput(Unit) {
                     detectTapGestures { tapOffset ->
                         val size = currentViewport
                         if (size.width <= 0 || size.height <= 0) return@detectTapGestures
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val activeScale = currentScaleProvider()
-                        val activePan = currentPanProvider()
-                        val graphPoint = center + (tapOffset - center - activePan) / activeScale
-                        val hitNode = findHitNode(
-                            nodes = currentNodes,
-                            graphPoint = graphPoint,
-                            scale = activeScale,
+                        val transform = GraphViewportTransform(
+                            scale = currentScaleProvider(),
+                            panX = currentPanXProvider(),
+                            panY = currentPanYProvider(),
+                        )
+                        val widthF = size.width.toFloat()
+                        val heightF = size.height.toFloat()
+                        val hitNodeId = findHitGraphNode(
+                            nodes = currentHitTargets,
+                            tapScreenX = tapOffset.x,
+                            tapScreenY = tapOffset.y,
+                            viewportWidth = widthF,
+                            viewportHeight = heightF,
+                            transform = transform,
                             hitPaddingPx = hitPaddingPx,
                             minScreenTouchRadiusPx = minTouchRadiusPx,
                         )
-                        if (hitNode != null) {
-                            currentOnNodeSelected(hitNode.node.noteId)
+                        if (hitNodeId != null) {
+                            currentOnNodeSelected(hitNodeId)
                         } else {
-                            val hitEdge = findHitEdge(
+                            val hitEdge = findHitGraphEdge(
                                 edges = currentEdges,
-                                nodeById = currentNodeById,
-                                tapScreenOffset = tapOffset,
-                                center = center,
-                                scale = activeScale,
-                                pan = activePan,
+                                nodeTargetsById = currentHitTargetById,
+                                tapScreenX = tapOffset.x,
+                                tapScreenY = tapOffset.y,
+                                viewportWidth = widthF,
+                                viewportHeight = heightF,
+                                transform = transform,
                                 tolerancePx = edgeHitTolerancePx,
                             )
                             if (hitEdge != null) {
@@ -1245,9 +1548,12 @@ private fun InteractiveNoteGraphViewport(
             if (preparedNodes.isEmpty()) return@Canvas
 
             val activeScale = scaleProvider()
-            val activePan = panOffsetProvider()
-            val centerX = size.width / 2f
-            val centerY = size.height / 2f
+            val activePanX = panXProvider()
+            val activePanY = panYProvider()
+            val viewWidth = size.width
+            val viewHeight = size.height
+            val centerX = viewWidth * 0.5f
+            val centerY = viewHeight * 0.5f
 
             drawDotGrid(
                 spacingPx = dotGridSpacingPx,
@@ -1258,8 +1564,22 @@ private fun InteractiveNoteGraphViewport(
             // Draw edges behind nodes.
             val hasPresetFilter = highlightedPresetColor != null
             val hasSelection = selectedNoteId != null
+            val edgeCullMargin = activeEdgeWidthPx + arrowLengthPx
             for (i in preparedEdges.indices) {
                 val prepared = preparedEdges[i]
+                val fromCenter = prepared.from.center
+                val toCenter = prepared.to.center
+                val fromScreenX = centerX + (fromCenter.x - centerX) * activeScale + activePanX
+                val fromScreenY = centerY + (fromCenter.y - centerY) * activeScale + activePanY
+                val toScreenX = centerX + (toCenter.x - centerX) * activeScale + activePanX
+                val toScreenY = centerY + (toCenter.y - centerY) * activeScale + activePanY
+                if ((fromScreenX < -edgeCullMargin && toScreenX < -edgeCullMargin) ||
+                    (fromScreenX > viewWidth + edgeCullMargin && toScreenX > viewWidth + edgeCullMargin) ||
+                    (fromScreenY < -edgeCullMargin && toScreenY < -edgeCullMargin) ||
+                    (fromScreenY > viewHeight + edgeCullMargin && toScreenY > viewHeight + edgeCullMargin)
+                ) {
+                    continue
+                }
                 val edge = prepared.edge
                 val isHighlighted = hasSelection &&
                     (edge.fromNoteId == selectedNoteId || edge.toNoteId == selectedNoteId)
@@ -1271,12 +1591,6 @@ private fun InteractiveNoteGraphViewport(
                     hasSelection -> prepared.dimmedColor
                     else -> prepared.defaultColor
                 }
-                val fromCenter = prepared.from.center
-                val toCenter = prepared.to.center
-                val fromScreenX = centerX + (fromCenter.x - centerX) * activeScale + activePan.x
-                val fromScreenY = centerY + (fromCenter.y - centerY) * activeScale + activePan.y
-                val toScreenX = centerX + (toCenter.x - centerX) * activeScale + activePan.x
-                val toScreenY = centerY + (toCenter.y - centerY) * activeScale + activePan.y
                 val strokeWidth = when {
                     hasPresetFilter && matchesFilter -> activeEdgeWidthPx * 1.15f
                     isHighlighted -> activeEdgeWidthPx
@@ -1289,6 +1603,7 @@ private fun InteractiveNoteGraphViewport(
                     toScreenX = toScreenX,
                     toScreenY = toScreenY,
                     scale = activeScale,
+                    minNodeRadiusPx = minNodeRadiusPx,
                     color = edgeColor,
                     strokeWidthPx = strokeWidth,
                     drawArrow = isHighlighted || (hasPresetFilter && matchesFilter),
@@ -1307,8 +1622,15 @@ private fun InteractiveNoteGraphViewport(
                 if (!isActiveEdge && !matchesFilter) continue
                 val fromCenter = prepared.from.center
                 val toCenter = prepared.to.center
-                val midX = centerX + (((fromCenter.x + toCenter.x) * 0.5f) - centerX) * activeScale + activePan.x
-                val midY = centerY + (((fromCenter.y + toCenter.y) * 0.5f) - centerY) * activeScale + activePan.y
+                val midX = centerX + (((fromCenter.x + toCenter.x) * 0.5f) - centerX) * activeScale + activePanX + prepared.labelOffsetX
+                val midY = centerY + (((fromCenter.y + toCenter.y) * 0.5f) - centerY) * activeScale + activePanY + prepared.labelOffsetY
+                val halfPillW = prepared.edgeLabelPillSize.width * 0.5f
+                val halfPillH = prepared.edgeLabelPillSize.height * 0.5f
+                if (midX + halfPillW < 0f || midX - halfPillW > viewWidth ||
+                    midY + halfPillH < 0f || midY - halfPillH > viewHeight
+                ) {
+                    continue
+                }
                 drawEdgeRelationLabel(
                     layoutResult = layout,
                     midX = midX,
@@ -1328,11 +1650,16 @@ private fun InteractiveNoteGraphViewport(
             for (i in preparedNodes.indices) {
                 val prepared = preparedNodes[i]
                 val pos = prepared.positioned.center
-                val screenPos = Offset(
-                    x = centerX + (pos.x - centerX) * activeScale + activePan.x,
-                    y = centerY + (pos.y - centerY) * activeScale + activePan.y,
-                )
-                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(8f)
+                val screenX = centerX + (pos.x - centerX) * activeScale + activePanX
+                val screenY = centerY + (pos.y - centerY) * activeScale + activePanY
+                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(minNodeRadiusPx)
+                val cullRadius = screenRadius * 1.6f + focusStrokeWidthPx
+                if (screenX + cullRadius < 0f || screenX - cullRadius > viewWidth ||
+                    screenY + cullRadius < 0f || screenY - cullRadius > viewHeight
+                ) {
+                    continue
+                }
+                val screenPos = Offset(x = screenX, y = screenY)
 
                 if (prepared.isSelected) {
                     drawCircle(
@@ -1375,9 +1702,17 @@ private fun InteractiveNoteGraphViewport(
                 val prepared = preparedNodes[i]
                 val layoutResult = prepared.labelLayout ?: continue
                 val pos = prepared.positioned.center
-                val screenX = centerX + (pos.x - centerX) * activeScale + activePan.x
-                val screenY = centerY + (pos.y - centerY) * activeScale + activePan.y
-                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(8f)
+                val screenX = centerX + (pos.x - centerX) * activeScale + activePanX
+                val screenY = centerY + (pos.y - centerY) * activeScale + activePanY
+                val screenRadius = (prepared.positioned.radiusPx * activeScale).coerceAtLeast(minNodeRadiusPx)
+                val backdropSize = prepared.labelBackdropSize
+                val halfLabelW = backdropSize.width * 0.5f
+                val labelTop = screenY + screenRadius + labelGapPx - nodeLabelPadVPx
+                if (screenX + halfLabelW < 0f || screenX - halfLabelW > viewWidth ||
+                    labelTop + backdropSize.height < 0f || labelTop > viewHeight
+                ) {
+                    continue
+                }
                 val textColor = when {
                     prepared.isSelected || prepared.isNeighbor -> onSurfaceColor
                     else -> onSurfaceVariantColor
@@ -1390,6 +1725,7 @@ private fun InteractiveNoteGraphViewport(
                     gapPx = labelGapPx,
                     padHPx = nodeLabelPadHPx,
                     padVPx = nodeLabelPadVPx,
+                    backdropSize = backdropSize,
                     cornerRadius = nodeLabelCornerRadius,
                     textColor = textColor,
                     backdropColor = backdropColor,
@@ -1432,6 +1768,8 @@ private fun InteractiveNoteGraphViewport(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .weight(1f)
+                    .clip(ButtonShape)
+                    .background(hintBackdropColor)
                     .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1486,7 +1824,10 @@ private fun SelectedNodePreviewCard(
     outgoingCount: Int,
     onOpenNote: () -> Unit,
 ) {
-    val displayTitle = note.title.trim().ifEmpty { stringResource(R.string.notes_graph_untitled) }
+    val displayTitle = normalizeGraphNodeLabel(
+        rawTitle = note.title,
+        untitledFallback = stringResource(R.string.notes_graph_untitled),
+    )
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1586,19 +1927,21 @@ private fun IncomingBacklinksSection(
             EmptyLinkSectionRow(message = stringResource(R.string.notes_graph_no_incoming))
         } else {
             backlinks.forEachIndexed { index, backlink ->
-                val edge = edgeByEndpoints[backlink.sourceNoteId to targetNoteId]
-                LinkItemRow(
-                    title = backlink.sourceTitle.trim().ifEmpty { untitled },
-                    subtitle = backlink.excerpt.takeIf { it.isNotBlank() },
-                    isIncoming = true,
-                    edgeColorArgb = edge?.colorArgb ?: 0,
-                    relationLabel = edge?.relationLabel.orEmpty(),
-                    isRussian = isRussian,
-                    onClick = { onOpenBacklink(backlink) },
-                    onColorClick = { onEditEdge(backlink) },
-                )
-                if (index < backlinks.lastIndex) {
-                    PharosInsetDivider(startIndent = LinkRowDividerIndent)
+                key(backlink.sourceNoteId) {
+                    val edge = edgeByEndpoints[backlink.sourceNoteId to targetNoteId]
+                    LinkItemRow(
+                        title = normalizeGraphNodeLabel(backlink.sourceTitle, untitled),
+                        subtitle = formatLinkPreviewText(backlink.excerpt),
+                        isIncoming = true,
+                        edgeColorArgb = edge?.colorArgb ?: 0,
+                        relationLabel = edge?.relationLabel.orEmpty(),
+                        isRussian = isRussian,
+                        onClick = { onOpenBacklink(backlink) },
+                        onColorClick = { onEditEdge(backlink) },
+                    )
+                    if (index < backlinks.lastIndex) {
+                        PharosInsetDivider(startIndent = LinkRowDividerIndent)
+                    }
                 }
             }
         }
@@ -1622,19 +1965,21 @@ private fun OutgoingLinksSection(
             EmptyLinkSectionRow(message = stringResource(R.string.notes_graph_no_outgoing))
         } else {
             outgoingLinks.forEachIndexed { index, target ->
-                val edge = edgeByEndpoints[sourceNoteId to target.id]
-                LinkItemRow(
-                    title = target.title.trim().ifEmpty { untitled },
-                    subtitle = extractFirstPreviewLine(target.contentMarkdown),
-                    isIncoming = false,
-                    edgeColorArgb = edge?.colorArgb ?: 0,
-                    relationLabel = edge?.relationLabel.orEmpty(),
-                    isRussian = isRussian,
-                    onClick = { onOpenLink(target) },
-                    onColorClick = { onEditEdge(target) },
-                )
-                if (index < outgoingLinks.lastIndex) {
-                    PharosInsetDivider(startIndent = LinkRowDividerIndent)
+                key(target.id) {
+                    val edge = edgeByEndpoints[sourceNoteId to target.id]
+                    LinkItemRow(
+                        title = normalizeGraphNodeLabel(target.title, untitled),
+                        subtitle = extractFirstPreviewLine(target.contentMarkdown),
+                        isIncoming = false,
+                        edgeColorArgb = edge?.colorArgb ?: 0,
+                        relationLabel = edge?.relationLabel.orEmpty(),
+                        isRussian = isRussian,
+                        onClick = { onOpenLink(target) },
+                        onColorClick = { onEditEdge(target) },
+                    )
+                    if (index < outgoingLinks.lastIndex) {
+                        PharosInsetDivider(startIndent = LinkRowDividerIndent)
+                    }
                 }
             }
         }
@@ -1655,7 +2000,11 @@ private fun LinkItemRow(
     val resolvedColor = if (edgeColorArgb != 0) Color(edgeColorArgb) else null
     val iconPlateColor = resolvedColor?.copy(alpha = 0.14f) ?: PharosTheme.colors.accentSoft
     val iconTint = resolvedColor ?: PharosTheme.colors.accentInk
-    val colorDotDesc = if (isRussian) "Цвет и подпись связи" else "Link color and label"
+    val colorDotDesc = if (isRussian) {
+        "Изменить цвет и подпись связи: $title"
+    } else {
+        "Edit link color and label: $title"
+    }
 
     Row(
         modifier = Modifier
@@ -1782,7 +2131,11 @@ private fun LinkColorAndLabelDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = if (isRussian) "Цвет и подпись связи" else "Link color & label")
+            Text(
+                text = if (isRussian) "Цвет и подпись связи" else "Link color and label",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         text = {
             Column(
@@ -1812,11 +2165,17 @@ private fun LinkColorAndLabelDialog(
                     },
                     singleLine = true,
                     label = {
-                        Text(text = if (isRussian) "Подпись связи" else "Relation label")
+                        Text(
+                            text = if (isRussian) "Подпись связи" else "Link label",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
                     placeholder = {
                         Text(
-                            text = if (isRussian) "Например: проект, ссылка" else "e.g. depends on, source",
+                            text = if (isRussian) "Например: проект, источник" else "e.g. project, source",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                     supportingText = {
@@ -1830,17 +2189,38 @@ private fun LinkColorAndLabelDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(selectedColorArgb, relationLabel) }) {
-                Text(text = if (isRussian) "Сохранить" else "Save")
+            TextButton(
+                onClick = { onSave(selectedColorArgb, relationLabel) },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+            ) {
+                Text(
+                    text = if (isRussian) "Сохранить" else "Save",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
-                TextButton(onClick = onReset) {
-                    Text(text = if (isRussian) "Сброс" else "Reset")
+                TextButton(
+                    onClick = onReset,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                ) {
+                    Text(
+                        text = if (isRussian) "Сбросить" else "Reset",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                TextButton(onClick = onDismiss) {
-                    Text(text = if (isRussian) "Отмена" else "Cancel")
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                ) {
+                    Text(
+                        text = if (isRussian) "Отмена" else "Cancel",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },
@@ -1861,7 +2241,11 @@ private fun TagLinkColorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = if (isRussian) "Цвет тега #$tag" else "Tag color #$tag")
+            Text(
+                text = if (isRussian) "Цвет связей тега #$tag" else "Link color for #$tag",
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         text = {
             ColorSwatchGrid(
@@ -1871,17 +2255,38 @@ private fun TagLinkColorDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSave(selectedColorArgb) }) {
-                Text(text = if (isRussian) "Сохранить" else "Save")
+            TextButton(
+                onClick = { onSave(selectedColorArgb) },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+            ) {
+                Text(
+                    text = if (isRussian) "Сохранить" else "Save",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
-                TextButton(onClick = onReset) {
-                    Text(text = if (isRussian) "Сброс" else "Reset")
+                TextButton(
+                    onClick = onReset,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                ) {
+                    Text(
+                        text = if (isRussian) "Сбросить" else "Reset",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                TextButton(onClick = onDismiss) {
-                    Text(text = if (isRussian) "Отмена" else "Cancel")
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                ) {
+                    Text(
+                        text = if (isRussian) "Отмена" else "Cancel",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },
@@ -1897,54 +2302,63 @@ private fun ColorSwatchGrid(
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         NoteLinkColorPreset.entries.forEach { preset ->
             val isSelected = selectedColorArgb == preset.colorArgb
             val swatchColor = Color(preset.colorArgb)
-            Surface(
+            Box(
                 modifier = Modifier
+                    .defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget,
+                    )
                     .clip(ControlChipShape)
                     .clickable(role = Role.RadioButton, onClick = { onSelectColor(preset.colorArgb) })
                     .semantics {
                         selected = isSelected
                         contentDescription = preset.label(isRussian)
                     },
-                shape = ControlChipShape,
-                color = if (isSelected) swatchColor.copy(alpha = 0.16f) else Color.Transparent,
-                border = BorderStroke(
-                    width = if (isSelected) 1.5.dp else HairlineWidth,
-                    color = if (isSelected) swatchColor else PharosTheme.colors.hairline,
-                ),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    shape = ControlChipShape,
+                    color = if (isSelected) swatchColor.copy(alpha = 0.16f) else Color.Transparent,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else HairlineWidth,
+                        color = if (isSelected) swatchColor else PharosTheme.colors.hairline,
+                    ),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(SwatchSize - 16.dp)
-                            .clip(CircleShape)
-                            .background(swatchColor),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(SwatchSize - 16.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
+                        Text(
+                            text = preset.label(isRussian),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = ChipMaxWidth),
+                        )
                     }
-                    Text(
-                        text = preset.label(isRussian),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
         }
@@ -1957,6 +2371,8 @@ private fun EmptyLinkSectionRow(message: String) {
         text = message,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.md),
@@ -1993,13 +2409,14 @@ private fun DrawScope.drawPreparedDirectedEdge(
     toScreenX: Float,
     toScreenY: Float,
     scale: Float,
+    minNodeRadiusPx: Float,
     color: Color,
     strokeWidthPx: Float,
     drawArrow: Boolean,
     reusableArrowPath: Path,
 ) {
-    val startRadiusPx = prepared.from.radiusPx * scale
-    val endRadiusPx = prepared.to.radiusPx * scale
+    val startRadiusPx = (prepared.from.radiusPx * scale).coerceAtLeast(minNodeRadiusPx)
+    val endRadiusPx = (prepared.to.radiusPx * scale).coerceAtLeast(minNodeRadiusPx)
     val screenDist = prepared.baseDist * scale
     if (screenDist <= startRadiusPx + endRadiusPx + 2f) return
 
@@ -2075,18 +2492,18 @@ private fun DrawScope.drawNodeLabel(
     gapPx: Float,
     padHPx: Float,
     padVPx: Float,
+    backdropSize: Size,
     cornerRadius: CornerRadius,
     textColor: Color,
     backdropColor: Color,
 ) {
     val textWidth = layoutResult.size.width.toFloat()
-    val textHeight = layoutResult.size.height.toFloat()
     val topLeftX = nodeCenterX - textWidth * 0.5f
     val topLeftY = nodeCenterY + nodeRadiusPx + gapPx
     drawRoundRect(
         color = backdropColor,
         topLeft = Offset(topLeftX - padHPx, topLeftY - padVPx),
-        size = Size(textWidth + padHPx * 2f, textHeight + padVPx * 2f),
+        size = backdropSize,
         cornerRadius = cornerRadius,
     )
     drawText(
@@ -2236,72 +2653,328 @@ private fun placeOnRing(
     }
 }
 
-private fun findHitNode(
-    nodes: List<PositionedGraphNode>,
-    graphPoint: Offset,
-    scale: Float,
+internal fun computeNextGraphTransform(
+    current: GraphViewportTransform,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    centroidX: Float,
+    centroidY: Float,
+    panDeltaX: Float,
+    panDeltaY: Float,
+    zoomFactor: Float,
+): GraphViewportTransform {
+    val safePrevScale = current.scale
+        .takeIf { it.isFinite() && it > 0f }
+        ?.coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
+        ?: 1f
+    val safePrevPanX = current.panX.takeIf { it.isFinite() } ?: 0f
+    val safePrevPanY = current.panY.takeIf { it.isFinite() } ?: 0f
+    val safeCurrent = GraphViewportTransform(
+        scale = safePrevScale,
+        panX = safePrevPanX,
+        panY = safePrevPanY,
+    )
+    if (!viewportWidth.isFinite() || !viewportHeight.isFinite() ||
+        viewportWidth <= 0f || viewportHeight <= 0f
+    ) {
+        return safeCurrent
+    }
+    if (!centroidX.isFinite() || !centroidY.isFinite() ||
+        !panDeltaX.isFinite() || !panDeltaY.isFinite() ||
+        !zoomFactor.isFinite() || zoomFactor <= 0f
+    ) {
+        return safeCurrent
+    }
+
+    val newScale = (safePrevScale * zoomFactor).coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
+    val effectiveZoom = newScale / safePrevScale
+    val centerX = viewportWidth * 0.5f
+    val centerY = viewportHeight * 0.5f
+    val centroidRelX = centroidX - centerX
+    val centroidRelY = centroidY - centerY
+    val rawPanX = (safePrevPanX - centroidRelX) * effectiveZoom + centroidRelX + panDeltaX
+    val rawPanY = (safePrevPanY - centroidRelY) * effectiveZoom + centroidRelY + panDeltaY
+    val maxPanX = viewportWidth * newScale * MAX_PAN_VIEWPORT_FRACTION
+    val maxPanY = viewportHeight * newScale * MAX_PAN_VIEWPORT_FRACTION
+
+    return GraphViewportTransform(
+        scale = newScale,
+        panX = rawPanX.coerceIn(-maxPanX, maxPanX),
+        panY = rawPanY.coerceIn(-maxPanY, maxPanY),
+    )
+}
+
+internal fun findHitGraphNode(
+    nodes: List<GraphNodeHitTarget>,
+    tapScreenX: Float,
+    tapScreenY: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    transform: GraphViewportTransform,
     hitPaddingPx: Float,
     minScreenTouchRadiusPx: Float,
-): PositionedGraphNode? {
-    val safeScale = scale.coerceAtLeast(MIN_GRAPH_SCALE)
-    val minGraphTouchRadius = minScreenTouchRadiusPx / safeScale
-    var bestMatch: PositionedGraphNode? = null
+): Long? {
+    if (nodes.isEmpty()) return null
+    if (!tapScreenX.isFinite() || !tapScreenY.isFinite() ||
+        !viewportWidth.isFinite() || !viewportHeight.isFinite() ||
+        viewportWidth <= 0f || viewportHeight <= 0f
+    ) {
+        return null
+    }
+    val safeScale = transform.scale
+        .takeIf { it.isFinite() && it > 0f }
+        ?.coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
+        ?: 1f
+    val safePanX = transform.panX.takeIf { it.isFinite() } ?: 0f
+    val safePanY = transform.panY.takeIf { it.isFinite() } ?: 0f
+    val safePadding = hitPaddingPx.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val safeMinTouchRadius = minScreenTouchRadiusPx.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val centerX = viewportWidth * 0.5f
+    val centerY = viewportHeight * 0.5f
+
+    var bestNoteId: Long? = null
     var bestDistance = Float.MAX_VALUE
 
-    for (positioned in nodes) {
-        val distance = hypot(
-            graphPoint.x - positioned.center.x,
-            graphPoint.y - positioned.center.y,
-        )
-        val hitRadius = maxOf(positioned.radiusPx + hitPaddingPx / safeScale, minGraphTouchRadius)
-        if (distance <= hitRadius && distance < bestDistance) {
-            bestDistance = distance
-            bestMatch = positioned
+    for (i in nodes.indices) {
+        val node = nodes[i]
+        if (!node.graphX.isFinite() || !node.graphY.isFinite()) continue
+        val nodeRadius = node.radiusPx.takeIf { it.isFinite() && it > 0f } ?: 0f
+        val screenX = centerX + (node.graphX - centerX) * safeScale + safePanX
+        val screenY = centerY + (node.graphY - centerY) * safeScale + safePanY
+        val distance = hypot(tapScreenX - screenX, tapScreenY - screenY)
+        val hitRadius = maxOf(nodeRadius * safeScale + safePadding, safeMinTouchRadius)
+        if (distance <= hitRadius) {
+            if (distance < bestDistance || (distance == bestDistance && (bestNoteId == null || node.noteId < bestNoteId))) {
+                bestDistance = distance
+                bestNoteId = node.noteId
+            }
         }
     }
 
-    return bestMatch
+    return bestNoteId
 }
 
-private fun findHitEdge(
+internal fun findHitGraphEdge(
     edges: List<NoteGraphEdge>,
-    nodeById: Map<Long, PositionedGraphNode>,
-    tapScreenOffset: Offset,
-    center: Offset,
-    scale: Float,
-    pan: Offset,
+    nodeTargetsById: Map<Long, GraphNodeHitTarget>,
+    tapScreenX: Float,
+    tapScreenY: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    transform: GraphViewportTransform,
     tolerancePx: Float,
 ): NoteGraphEdge? {
+    if (edges.isEmpty() || nodeTargetsById.isEmpty()) return null
+    if (!tapScreenX.isFinite() || !tapScreenY.isFinite() ||
+        !viewportWidth.isFinite() || !viewportHeight.isFinite() ||
+        viewportWidth <= 0f || viewportHeight <= 0f ||
+        !tolerancePx.isFinite() || tolerancePx < 0f
+    ) {
+        return null
+    }
+    val safeScale = transform.scale
+        .takeIf { it.isFinite() && it > 0f }
+        ?.coerceIn(MIN_GRAPH_SCALE, MAX_GRAPH_SCALE)
+        ?: 1f
+    val safePanX = transform.panX.takeIf { it.isFinite() } ?: 0f
+    val safePanY = transform.panY.takeIf { it.isFinite() } ?: 0f
+    val centerX = viewportWidth * 0.5f
+    val centerY = viewportHeight * 0.5f
+
     var bestEdge: NoteGraphEdge? = null
-    var bestDistance = tolerancePx
-    for (edge in edges) {
-        val from = nodeById[edge.fromNoteId] ?: continue
-        val to = nodeById[edge.toNoteId] ?: continue
-        val a = center + (from.center - center) * scale + pan
-        val b = center + (to.center - center) * scale + pan
-        val dist = pointToSegmentDistance(tapScreenOffset, a, b)
-        if (dist <= bestDistance) {
+    var bestDistance = Float.MAX_VALUE
+
+    for (i in edges.indices) {
+        val edge = edges[i]
+        if (edge.fromNoteId == edge.toNoteId) continue
+        val from = nodeTargetsById[edge.fromNoteId] ?: continue
+        val to = nodeTargetsById[edge.toNoteId] ?: continue
+        val ax = centerX + (from.graphX - centerX) * safeScale + safePanX
+        val ay = centerY + (from.graphY - centerY) * safeScale + safePanY
+        val bx = centerX + (to.graphX - centerX) * safeScale + safePanX
+        val by = centerY + (to.graphY - centerY) * safeScale + safePanY
+        val dist = pointToSegmentDistance(
+            px = tapScreenX,
+            py = tapScreenY,
+            ax = ax,
+            ay = ay,
+            bx = bx,
+            by = by,
+        )
+        if (dist <= tolerancePx && dist < bestDistance) {
             bestDistance = dist
             bestEdge = edge
         }
     }
+
     return bestEdge
 }
 
-private fun pointToSegmentDistance(p: Offset, a: Offset, b: Offset): Float {
-    val dx = b.x - a.x
-    val dy = b.y - a.y
+internal fun pointToSegmentDistance(
+    px: Float,
+    py: Float,
+    ax: Float,
+    ay: Float,
+    bx: Float,
+    by: Float,
+): Float {
+    if (!px.isFinite() || !py.isFinite() ||
+        !ax.isFinite() || !ay.isFinite() ||
+        !bx.isFinite() || !by.isFinite()
+    ) {
+        return Float.POSITIVE_INFINITY
+    }
+    val dx = bx - ax
+    val dy = by - ay
     val lenSq = dx * dx + dy * dy
-    if (lenSq <= 0.0001f) return hypot(p.x - a.x, p.y - a.y)
-    val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).coerceIn(0f, 1f)
-    val projX = a.x + t * dx
-    val projY = a.y + t * dy
-    return hypot(p.x - projX, p.y - projY)
+    if (lenSq <= 0.0001f) return hypot(px - ax, py - ay)
+    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+    val projX = ax + t * dx
+    val projY = ay + t * dy
+    return hypot(px - projX, py - projY)
 }
 
-private fun extractFirstPreviewLine(markdown: String): String? {
-    return markdown
-        .lineSequence()
-        .map { line -> line.trim().trimStart('#', '>', '-', '*', ' ') }
-        .firstOrNull { it.isNotEmpty() }
+internal fun resolveGraphEdgeDirectionColorArgb(
+    fromNoteId: Long,
+    toNoteId: Long,
+    activeNoteId: Long?,
+    edgePairs: Set<Pair<Long, Long>>,
+): Int = when {
+    activeNoteId == null -> NoteLinkColorPreset.SLATE.colorArgb
+    fromNoteId == activeNoteId && toNoteId == activeNoteId -> 0
+    (fromNoteId == activeNoteId || toNoteId == activeNoteId) &&
+        (toNoteId to fromNoteId) in edgePairs -> NoteLinkColorPreset.TEAL.colorArgb
+    toNoteId == activeNoteId -> NoteLinkColorPreset.COBALT.colorArgb
+    fromNoteId == activeNoteId -> NoteLinkColorPreset.AMBER.colorArgb
+    else -> 0
+}
+
+internal fun formatLinkColorModeLabel(
+    mode: NoteLinkColorMode,
+    isRussian: Boolean,
+): String = when (mode) {
+    NoteLinkColorMode.CUSTOM_OR_TAG -> if (isRussian) "Авто" else "Auto"
+    NoteLinkColorMode.BY_TAG -> if (isRussian) "По тегу" else "By tag"
+    NoteLinkColorMode.BY_NOTEBOOK -> if (isRussian) "По блокноту" else "By notebook"
+    NoteLinkColorMode.DIRECTION -> if (isRussian) "Направление" else "Direction"
+}
+
+internal fun normalizeGraphNodeLabel(
+    rawTitle: String?,
+    untitledFallback: String,
+    maxChars: Int = MAX_GRAPH_NODE_LABEL_CHARS,
+): String {
+    if (rawTitle.isNullOrBlank()) return untitledFallback
+    val collapsed = collapseSingleLineWhitespace(rawTitle)
+    if (collapsed.isEmpty()) return untitledFallback
+    return truncateWithEllipsis(collapsed, maxChars)
+}
+
+internal fun formatLinkPreviewText(
+    rawText: String?,
+    maxChars: Int = MAX_GRAPH_PREVIEW_LINE_CHARS,
+): String? {
+    if (rawText.isNullOrBlank()) return null
+    val unwrapped = unwrapBracketLinks(rawText)
+    val collapsed = collapseSingleLineWhitespace(unwrapped)
+    if (collapsed.isEmpty()) return null
+    return truncateWithEllipsis(collapsed, maxChars)
+}
+
+internal fun extractFirstPreviewLine(markdown: String): String? {
+    if (markdown.isBlank()) return null
+    var activeFenceChar = '\u0000'
+    var activeFenceLen = 0
+    for (rawLine in markdown.lineSequence()) {
+        val trimmed = rawLine.trim()
+        val fenceChar = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
+        if (fenceChar != null) {
+            var run = 0
+            while (run < trimmed.length && trimmed[run] == fenceChar) run++
+            if (run >= 3) {
+                if (activeFenceLen == 0) {
+                    activeFenceChar = fenceChar
+                    activeFenceLen = run
+                } else if (fenceChar == activeFenceChar && run >= activeFenceLen && trimmed.substring(run).isBlank()) {
+                    activeFenceChar = '\u0000'
+                    activeFenceLen = 0
+                }
+                continue
+            }
+        }
+        if (activeFenceLen > 0) continue
+        if (trimmed.isEmpty() || trimmed.all { it == '-' || it == '*' || it == '_' || it == '=' || it == ' ' }) {
+            continue
+        }
+
+        var cleaned = trimmed.trimStart('#', '>', '-', '*', '+', ' ')
+        if (cleaned.length >= 3 &&
+            cleaned[0] == '[' &&
+            (cleaned[1] == ' ' || cleaned[1] == 'x' || cleaned[1] == 'X') &&
+            cleaned[2] == ']'
+        ) {
+            cleaned = cleaned.substring(3).trimStart()
+        }
+        val formatted = formatLinkPreviewText(cleaned)
+        if (!formatted.isNullOrEmpty()) {
+            return formatted
+        }
+    }
+    return null
+}
+
+private fun unwrapBracketLinks(text: String): String {
+    if (!text.contains("[[")) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        if (i + 1 < text.length && text[i] == '[' && text[i + 1] == '[') {
+            val close = text.indexOf("]]", startIndex = i + 2)
+            if (close > i + 2) {
+                val inner = text.substring(i + 2, close)
+                val pipe = inner.indexOf('|')
+                val display = if (pipe >= 0) {
+                    val alias = inner.substring(pipe + 1).trim()
+                    if (alias.isNotEmpty()) alias else inner.substring(0, pipe).trim()
+                } else {
+                    inner.trim()
+                }
+                out.append(display)
+                i = close + 2
+                continue
+            }
+        }
+        out.append(text[i])
+        i++
+    }
+    return out.toString()
+}
+
+private fun collapseSingleLineWhitespace(text: String): String {
+    val out = StringBuilder(text.length)
+    var lastWasSpace = true
+    for (i in 0 until text.length) {
+        val ch = text[i]
+        val isSpaceOrControl = ch.isWhitespace() || ch < ' ' || ch == '\u007F'
+        if (isSpaceOrControl) {
+            if (!lastWasSpace) {
+                out.append(' ')
+                lastWasSpace = true
+            }
+        } else {
+            out.append(ch)
+            lastWasSpace = false
+        }
+    }
+    if (out.isNotEmpty() && out[out.length - 1] == ' ') {
+        out.setLength(out.length - 1)
+    }
+    return out.toString()
+}
+
+private fun truncateWithEllipsis(text: String, maxChars: Int): String {
+    if (maxChars <= 0 || text.length <= maxChars) return text
+    if (maxChars == 1) return text.substring(0, 1)
+    val prefix = text.substring(0, maxChars - 1).trimEnd()
+    return if (prefix.isEmpty()) text.substring(0, maxChars) else "$prefix…"
 }

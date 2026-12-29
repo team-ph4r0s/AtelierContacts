@@ -5,12 +5,23 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.text.Normalizer
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import team.pharos.notes.core.CalloutKind
 import team.pharos.notes.core.MarkdownBlock
 import team.pharos.notes.core.MarkdownBlockParser
@@ -23,6 +34,8 @@ import team.pharos.notes.core.NoteItem
 object NoteExportEngine {
     const val MAX_ZIP_NOTES: Int = 500
     const val MAX_ZIP_BYTES: Int = 16 * 1024 * 1024
+    const val MAX_SINGLE_EXPORT_BYTES: Int = 16 * 1024 * 1024
+    const val MAX_EXPORT_URI_LENGTH: Int = 2048
     private const val DEFAULT_FALLBACK_NAME = "note"
     private const val MIN_ZIP_TIMESTAMP_MILLIS = 315_532_800_000L // 1980-01-01T00:00:00Z
     private const val MAX_INLINE_DEPTH = 4
@@ -30,14 +43,42 @@ object NoteExportEngine {
     private const val MAX_HTML_LANG_LENGTH = 16
     private const val MAX_LIST_INDENT = 8
     private const val INDENT_STEP_REM = 1.25
+    private const val MAX_EXTENSION_LENGTH = 10
+    private const val MAX_STEM_UTF8_BYTES = 200
+    private const val MAX_ENTRY_UTF8_BYTES = 240
+    private const val MAX_LINK_LABEL_SCAN = 1024
+    private const val MAX_LINK_URL_SCAN = 4096
+    private const val MAX_TEL_LENGTH = 64
+    private const val MAX_ANCHOR_LENGTH = 128
+    private const val MIN_PORT = 1
+    private const val MAX_PORT = 65535
+    private const val LOCKED_EXPORT_ERROR =
+        "Cannot export locked or encrypted note without explicit decrypted content"
 
-    private val safeHrefRegex = Regex(
-        """^(?:https://|http://|mailto:)[^\s<>"'`\\]+$""",
-        RegexOption.IGNORE_CASE,
-    )
     private val safeCodeLangRegex = Regex("""[^A-Za-z0-9_+-]""")
     private val safeHtmlLangRegex = Regex("""[^A-Za-z0-9-]""")
     private val htmlHeadingRegex = Regex("""^[ \t]{0,3}(#{1,6})[ \t]+(.*)$""")
+    private val digitsOnlyRegex = Regex("""^\d+$""")
+    private val fenceOpenRegex = Regex("""^[ \t]{0,3}(`{3,}|~{3,})(.*)$""")
+    private val refLinkDefRegex = Regex("""^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(.+)$""")
+    private val windowsReservedChars = charArrayOf('<', '>', ':', '"', '|', '?', '*', '/', '\\')
+    private val windowsReservedNames = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    )
+    private val forbiddenUriSchemes = setOf(
+        "javascript",
+        "vbscript",
+        "data",
+        "file",
+        "content",
+        "intent",
+        "blob",
+        "about",
+        "filesystem",
+        "jar",
+    )
 
     /**
      * Honest result summary for ZIP archive exports, distinguishing written notes from
@@ -133,28 +174,94 @@ object NoteExportEngine {
 
     /**
      * Converts an arbitrary note title into a filesystem-safe filename stem without extension.
-     * Preserves ASCII letters/digits, Cyrillic letters, `-`, and `_`; removes traversal sequences,
-     * separators, null bytes, and repeated punctuation.
+     * Preserves ASCII letters/digits, Cyrillic letters (NFC-normalized), `-`, and `_`; removes
+     * traversal sequences, separators, Windows/Android reserved chars and device names, null bytes,
+     * control/bidi characters, and repeated punctuation while enforcing UTF-8 byte caps.
      */
     fun sanitizeFileName(raw: String, fallback: String = DEFAULT_FALLBACK_NAME, maxLen: Int = 64): String {
         val safeMax = maxLen.coerceAtLeast(1)
-        val cleaned = sanitizeRawStem(raw, safeMax)
+        val cleaned = guardReservedFileNameStem(sanitizeRawStem(raw, safeMax), safeMax)
         if (cleaned.isNotEmpty()) return cleaned
-        val cleanedFallback = sanitizeRawStem(fallback, safeMax)
+        val cleanedFallback = guardReservedFileNameStem(sanitizeRawStem(fallback, safeMax), safeMax)
         if (cleanedFallback.isNotEmpty()) return cleanedFallback
         return DEFAULT_FALLBACK_NAME.take(safeMax)
     }
 
     /**
-     * Exports a note as UTF-8 Markdown with safely escaped YAML frontmatter.
+     * Builds a sanitized export filename combining a safe stem with a normalized [extension],
+     * capping total length to [maxLen] (and UTF-8 filesystem byte limits) while preserving the
+     * extension and Cyrillic/UTF-8 readability.
      */
-    fun exportMarkdown(note: NoteItem): String {
-        val sb = StringBuilder(note.title.length + note.contentMarkdown.length + 128)
-        val tags = note.tags.map(String::trim).filter(String::isNotEmpty)
+    fun buildExportFileName(
+        rawTitle: String,
+        extension: String,
+        fallback: String = DEFAULT_FALLBACK_NAME,
+        maxLen: Int = 64,
+    ): String {
+        val safeMax = maxLen.coerceAtLeast(1)
+        val cleanExt = sanitizeExtension(extension)
+        if (cleanExt.isEmpty()) {
+            return sanitizeFileName(rawTitle, fallback, safeMax)
+        }
+        val dotExt = ".$cleanExt"
+        val stemCharBudget = (safeMax - dotExt.length).coerceAtLeast(1)
+        val stemByteBudget = (MAX_ENTRY_UTF8_BYTES - dotExt.length).coerceAtLeast(1)
+        val stem = capStemUtf8Bytes(
+            sanitizeFileName(rawTitle, fallback, stemCharBudget),
+            stemByteBudget,
+            fallback,
+        )
+        return "$stem$dotExt"
+    }
+
+    /**
+     * Sanitizes a raw filename that may already include a trailing extension (e.g. `Отчёт.pdf`),
+     * stripping path separators, `..`, reserved characters/names, control/bidi chars, and
+     * leading/trailing dots or spaces while preserving the valid extension and capping length.
+     */
+    internal fun sanitizeFileNameWithExtension(
+        raw: String,
+        fallback: String = DEFAULT_FALLBACK_NAME,
+        maxLen: Int = 64,
+    ): String {
+        val safeMax = maxLen.coerceAtLeast(1)
+        val stripped = buildString(raw.length) {
+            for (ch in normalizeNfcSafely(raw)) {
+                if (!isUnsafeEntryChar(ch)) {
+                    append(ch)
+                }
+            }
+        }.trim()
+        val lastDot = stripped.lastIndexOf('.')
+        val lastSep = maxOf(stripped.lastIndexOf('/'), stripped.lastIndexOf('\\'))
+        if (lastDot > lastSep + 1 && lastDot < stripped.lastIndex) {
+            val rawExt = stripped.substring(lastDot + 1)
+            val extCandidate = extractStrictExtension(rawExt)
+            if (extCandidate != null) {
+                val rawStem = stripped.substring(0, lastDot)
+                return buildExportFileName(rawStem, extCandidate, fallback, safeMax)
+            }
+        }
+        return sanitizeFileName(stripped, fallback, safeMax)
+    }
+
+    /**
+     * Exports a note as UTF-8 Markdown with safely escaped YAML frontmatter and sanitized URIs.
+     * Refuses locked or encrypted notes unless [decryptedContent] is explicitly provided.
+     */
+    @JvmOverloads
+    fun exportMarkdown(note: NoteItem, decryptedContent: String? = null): String {
+        val resolvedBody = resolveExportContent(note, decryptedContent)
+        val cleanTitle = sanitizeExportText(note.title, preserveLineSeparators = true)
+        val cleanBody = sanitizeExportText(sanitizeMarkdownUris(resolvedBody))
+        val tags = note.tags
+            .map { sanitizeExportText(it, preserveLineSeparators = true).trim() }
+            .filter(String::isNotEmpty)
         val updatedIso = formatIsoTimestamp(note.updatedAtMillis)
 
+        val sb = StringBuilder(cleanTitle.length + cleanBody.length + 128)
         sb.append("---\n")
-        sb.append("title: ").append(yamlDoubleQuoted(note.title)).append('\n')
+        sb.append("title: ").append(yamlDoubleQuoted(cleanTitle)).append('\n')
         if (tags.isEmpty()) {
             sb.append("tags: []\n")
         } else {
@@ -166,8 +273,8 @@ object NoteExportEngine {
         sb.append("updated: ").append(yamlDoubleQuoted(updatedIso)).append('\n')
         sb.append("---\n")
 
-        if (note.contentMarkdown.isNotEmpty()) {
-            sb.append('\n').append(note.contentMarkdown)
+        if (cleanBody.isNotEmpty()) {
+            sb.append('\n').append(cleanBody)
         }
         return sb.toString()
     }
@@ -175,15 +282,19 @@ object NoteExportEngine {
     /**
      * Exports a note as clean plain text with Markdown syntax stripped while keeping
      * headings, checklists (`[x]`/`[ ]`), lists, code blocks, quotes, callouts, and tables readable.
+     * Refuses locked or encrypted notes unless [decryptedContent] is explicitly provided.
      */
-    fun exportPlainText(note: NoteItem): String {
+    @JvmOverloads
+    fun exportPlainText(note: NoteItem, decryptedContent: String? = null): String {
+        val resolvedBody = resolveExportContent(note, decryptedContent)
+        val normalizedBody = normalizeNfcSafely(resolvedBody)
         val sections = ArrayList<String>()
-        val title = note.title.trim()
+        val title = sanitizeSingleLineMetadata(note.title)
         if (title.isNotEmpty()) {
             sections.add(title)
         }
 
-        val blocks = MarkdownBlockParser.parseBlocks(note.contentMarkdown)
+        val blocks = MarkdownBlockParser.parseBlocks(normalizedBody)
         for (block in blocks) {
             sections.add(renderPlainBlock(block))
         }
@@ -191,26 +302,30 @@ object NoteExportEngine {
     }
 
     /**
-     * Exports a note as a self-contained, zero-JavaScript, zero-external-resource HTML5 document.
-     * All untrusted text and attribute values are strictly HTML-entity escaped.
-     */
-    fun exportHtml(note: NoteItem): String = exportHtml(note, Locale.getDefault())
-
-    /**
      * Exports a note as a self-contained, zero-JavaScript, zero-external-resource HTML5 document
      * using [locale] for the document `lang` attribute and default callout titles.
+     * All untrusted text and attribute values are strictly HTML-entity escaped and link/image URIs
+     * are allowlist-sanitized. Refuses locked or encrypted notes unless [decryptedContent] is
+     * explicitly provided.
      */
-    fun exportHtml(note: NoteItem, locale: Locale): String {
-        val displayTitle = note.title.trim().ifEmpty { DEFAULT_FALLBACK_NAME }
+    @JvmOverloads
+    fun exportHtml(
+        note: NoteItem,
+        locale: Locale = Locale.getDefault(),
+        decryptedContent: String? = null,
+    ): String {
+        val resolvedBody = resolveExportContent(note, decryptedContent)
+        val normalizedBody = normalizeNfcSafely(resolvedBody)
+        val displayTitle = sanitizeSingleLineMetadata(note.title).ifEmpty { DEFAULT_FALLBACK_NAME }
         val escapedTitle = escapeHtml(displayTitle)
-        val tags = note.tags.map(String::trim).filter(String::isNotEmpty)
+        val tags = note.tags.map(::sanitizeSingleLineMetadata).filter(String::isNotEmpty)
         val updatedIso = formatIsoTimestamp(note.updatedAtMillis)
-        val rawLines = note.contentMarkdown.lines()
-        val blocks = MarkdownBlockParser.parseBlocks(note.contentMarkdown)
+        val rawLines = normalizedBody.lines()
+        val blocks = MarkdownBlockParser.parseBlocks(normalizedBody)
         val isRussian = locale.language.equals("ru", ignoreCase = true)
         val htmlLang = sanitizeHtmlLanguage(locale.language)
 
-        val sb = StringBuilder(note.contentMarkdown.length * 2 + HTML_STYLES.length + 512)
+        val sb = StringBuilder(normalizedBody.length * 2 + HTML_STYLES.length + 512)
         sb.append("<!DOCTYPE html>\n")
         sb.append("<html lang=\"").append(htmlLang).append("\">\n<head>\n")
         sb.append("<meta charset=\"utf-8\">\n")
@@ -242,16 +357,24 @@ object NoteExportEngine {
     }
 
     /**
-     * Validates a single ZIP entry name against path traversal (`..`, `/`, `\`), null bytes,
-     * control characters, and leading dots.
+     * Validates a single ZIP entry name against path traversal (`..`, `/`, `\`), Windows/Android
+     * reserved characters and device names, null bytes, control/bidi characters, leading/trailing
+     * dots or spaces, and UTF-8 byte length bounds.
      */
     fun isSafeZipEntryName(entryName: String): Boolean {
         if (entryName.isBlank()) return false
-        if (entryName.contains('\u0000')) return false
-        if (entryName.contains('/') || entryName.contains('\\')) return false
+        if (entryName.startsWith(' ') || entryName.endsWith(' ')) return false
+        if (entryName == "." || entryName.startsWith('.') || entryName.endsWith('.')) return false
         if (entryName.contains("..")) return false
-        if (entryName == "." || entryName.startsWith('.')) return false
-        return entryName.none { it.code < 0x20 || it.code == 0x7F }
+        if (entryName.toByteArray(Charsets.UTF_8).size > MAX_ENTRY_UTF8_BYTES) return false
+        if (hasUnpairedSurrogate(entryName)) return false
+        for (ch in entryName) {
+            if (isUnsafeEntryChar(ch)) return false
+            if (ch in windowsReservedChars) return false
+        }
+        val baseName = entryName.substringBefore('.').trim().uppercase(Locale.ROOT)
+        if (baseName in windowsReservedNames) return false
+        return true
     }
 
     /**
@@ -363,8 +486,9 @@ object NoteExportEngine {
     }
 
     internal fun escapeHtml(raw: String): String {
-        val sb = StringBuilder(raw.length + 16)
-        for (ch in raw) {
+        val cleaned = sanitizeExportText(raw)
+        val sb = StringBuilder(cleaned.length + 16)
+        for (ch in cleaned) {
             when (ch) {
                 '&' -> sb.append("&amp;")
                 '<' -> sb.append("&lt;")
@@ -382,11 +506,306 @@ object NoteExportEngine {
         return DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(millis))
     }
 
+    internal fun canExportWithoutDecryption(note: NoteItem): Boolean =
+        !note.isLocked && !note.hasEncryptedPayload
+
+    internal fun resolveExportContent(note: NoteItem, decryptedContent: String? = null): String {
+        if (note.isLocked || note.hasEncryptedPayload) {
+            if (decryptedContent == null) {
+                throw IllegalStateException(LOCKED_EXPORT_ERROR)
+            }
+            return decryptedContent
+        }
+        return decryptedContent ?: note.contentMarkdown
+    }
+
+    internal fun isSafeExportUri(raw: String): Boolean = sanitizeExportUri(raw) != null
+
+    /**
+     * Validates a URI for link/image export across HTML, PDF, and Markdown.
+     * Rejects `javascript:`, `vbscript:`, `data:`, `file:`, `content:`, `intent:`, control/bidi
+     * obfuscated schemes, attribute-breakout characters, and malformed authorities.
+     * Allows only `https://`, `http://`, `mailto:`, `tel:`, and safe `#anchor` fragments.
+     */
+    internal fun sanitizeExportUri(raw: String): String? {
+        if (raw.isEmpty() || raw.length > MAX_EXPORT_URI_LENGTH) return null
+        if (raw.any(::isUnsafeUriControlChar)) return null
+        if (hasUnpairedSurrogate(raw)) return null
+
+        var candidate = raw.trim(' ')
+        if (candidate.startsWith('<') && candidate.endsWith('>') && candidate.length >= 2) {
+            candidate = candidate.substring(1, candidate.length - 1).trim(' ')
+        }
+        if (candidate.isEmpty() || candidate.length > MAX_EXPORT_URI_LENGTH) return null
+
+        for (ch in candidate) {
+            if (ch.isWhitespace() ||
+                ch == '<' ||
+                ch == '>' ||
+                ch == '"' ||
+                ch == '\'' ||
+                ch == '`' ||
+                ch == '\\'
+            ) {
+                return null
+            }
+        }
+
+        val lower = candidate.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("https://") ->
+                candidate.takeIf { hasValidHttpAuthority(candidate, "https://".length) }
+            lower.startsWith("http://") ->
+                candidate.takeIf { hasValidHttpAuthority(candidate, "http://".length) }
+            lower.startsWith("mailto:") ->
+                candidate.takeIf { hasValidMailtoAddress(candidate.substring("mailto:".length)) }
+            lower.startsWith("tel:") ->
+                candidate.takeIf { hasValidTelNumber(candidate.substring("tel:".length)) }
+            candidate.startsWith('#') ->
+                candidate.takeIf { hasValidRelativeAnchor(candidate) }
+            else -> null
+        }
+    }
+
+    /**
+     * Strips null bytes, unsafe C0/C1 control characters, Unicode bidi overrides, stray BOMs, and
+     * unpaired UTF-16 surrogates, and applies NFC normalization so decomposed Cyrillic stays intact.
+     */
+    internal fun sanitizeExportText(raw: String, preserveLineSeparators: Boolean = false): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                    sb.append(ch)
+                    sb.append(raw[i + 1])
+                    i += 2
+                } else {
+                    i += 1
+                }
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i += 1
+                continue
+            }
+            if (ch == '\u2028' || ch == '\u2029') {
+                sb.append(if (preserveLineSeparators) ch else '\n')
+                i += 1
+                continue
+            }
+            if (!isUnsafeExportControlChar(ch)) {
+                sb.append(ch)
+            }
+            i += 1
+        }
+        return normalizeNfcSafely(sb.toString())
+    }
+
+    /**
+     * Strips unsafe link, image, reference-definition, and autolink URIs from Markdown while
+     * preserving fenced code blocks, inline code spans, and safe URLs verbatim.
+     */
+    internal fun sanitizeMarkdownUris(markdown: String): String {
+        if (markdown.isEmpty()) return ""
+        val lines = markdown.split('\n')
+        val out = ArrayList<String>(lines.size)
+        var activeFenceChar: Char? = null
+        var activeFenceLen = 0
+
+        for (line in lines) {
+            val trimmedCr = line.removeSuffix("\r")
+            val hadCr = trimmedCr.length != line.length
+            val fenceChar = activeFenceChar
+            if (fenceChar != null) {
+                out.add(line)
+                if (isMarkdownFenceClose(trimmedCr, fenceChar, activeFenceLen)) {
+                    activeFenceChar = null
+                    activeFenceLen = 0
+                }
+                continue
+            }
+
+            val openFence = matchMarkdownFenceOpen(trimmedCr)
+            if (openFence != null) {
+                activeFenceChar = openFence.first
+                activeFenceLen = openFence.second
+                out.add(line)
+                continue
+            }
+
+            val refMatch = refLinkDefRegex.matchEntire(trimmedCr)
+            if (refMatch != null) {
+                val dest = extractMarkdownDestination(refMatch.groupValues[2])?.first
+                if (dest == null || sanitizeExportUri(dest) == null) {
+                    out.add(if (hadCr) "\r" else "")
+                } else {
+                    out.add(line)
+                }
+                continue
+            }
+
+            val sanitizedLine = sanitizeMarkdownInlineLine(trimmedCr)
+            out.add(if (hadCr) "$sanitizedLine\r" else sanitizedLine)
+        }
+        return out.joinToString("\n")
+    }
+
+    internal class BoundedOutputStream(
+        private val delegate: OutputStream,
+        private val maxBytes: Long,
+    ) : OutputStream() {
+        var bytesWritten: Long = 0L
+            private set
+
+        init {
+            require(maxBytes >= 0L) { "maxBytes must be non-negative" }
+        }
+
+        override fun write(b: Int) {
+            checkRemaining(1L)
+            delegate.write(b)
+            bytesWritten += 1L
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (off < 0 || len < 0 || off > b.size - len) {
+                throw IndexOutOfBoundsException("Invalid buffer slice")
+            }
+            if (len == 0) return
+            checkRemaining(len.toLong())
+            delegate.write(b, off, len)
+            bytesWritten += len.toLong()
+        }
+
+        override fun flush() {
+            delegate.flush()
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+
+        private fun checkRemaining(delta: Long) {
+            if (delta > maxBytes - bytesWritten) {
+                throw IllegalStateException("Export payload exceeds maximum size of $maxBytes bytes")
+            }
+        }
+    }
+
+    /**
+     * Writes an export payload atomically to [targetFile] on [dispatcher] (default [Dispatchers.IO])
+     * through a sibling temporary file and [BoundedOutputStream]. On any error or cancellation,
+     * the partial temp file is removed before returning so zero temp files are leaked and any
+     * existing [targetFile] remains untouched.
+     */
+    internal suspend fun writeExportAtomically(
+        targetFile: File,
+        maxBytes: Long = MAX_SINGLE_EXPORT_BYTES.toLong(),
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        writer: (OutputStream) -> Unit,
+    ): Long = withContext(dispatcher) {
+        require(maxBytes >= 0L) { "maxBytes must be non-negative" }
+        val absTarget = targetFile.absoluteFile
+        val parentDir = absTarget.parentFile
+            ?: throw IOException("Target file has no parent directory")
+        if (!parentDir.exists() && !parentDir.mkdirs() && !parentDir.isDirectory) {
+            throw IOException("Unable to create export directory")
+        }
+        val tempFile = File.createTempFile(".pharos-export-", ".tmp", parentDir)
+        var moved = false
+        try {
+            val written = FileOutputStream(tempFile).use { rawOut ->
+                val bounded = BoundedOutputStream(rawOut, maxBytes)
+                writer(bounded)
+                bounded.flush()
+                try {
+                    rawOut.fd.sync()
+                } catch (_: IOException) {
+                    // Best-effort sync for filesystems that do not support fsync.
+                }
+                bounded.bytesWritten
+            }
+            moveTempIntoPlace(tempFile, absTarget)
+            moved = true
+            written
+        } finally {
+            if (!moved && tempFile.exists()) {
+                deleteQuietly(tempFile)
+            }
+        }
+    }
+
+    /**
+     * Formats [note] via [formatter] and writes the UTF-8 bytes atomically on [dispatcher]
+     * (default [Dispatchers.IO]). Validates locked/encrypted note refusal and [maxBytes] before
+     * touching the filesystem so failed calls leave zero temp files.
+     */
+    internal suspend fun exportTextToFile(
+        note: NoteItem,
+        targetFile: File,
+        formatter: (NoteItem, String?) -> String,
+        decryptedContent: String? = null,
+        maxBytes: Long = MAX_SINGLE_EXPORT_BYTES.toLong(),
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Long = withContext(dispatcher) {
+        require(maxBytes >= 0L) { "maxBytes must be non-negative" }
+        val rendered = formatter(note, decryptedContent)
+        val payload = rendered.toByteArray(Charsets.UTF_8)
+        if (payload.size.toLong() > maxBytes) {
+            throw IllegalStateException("Export payload exceeds maximum size of $maxBytes bytes")
+        }
+        writeExportAtomically(targetFile, maxBytes, dispatcher) { out ->
+            out.write(payload)
+        }
+    }
+
+    private fun moveTempIntoPlace(tempFile: File, targetFile: File) {
+        val src = tempFile.toPath()
+        val dst = targetFile.toPath()
+        try {
+            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun deleteQuietly(file: File) {
+        try {
+            file.delete()
+        } catch (_: SecurityException) {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    internal fun normalizeNfcSafely(text: String): String {
+        if (text.isEmpty() || Normalizer.isNormalized(text, Normalizer.Form.NFC)) {
+            return text
+        }
+        return Normalizer.normalize(text, Normalizer.Form.NFC)
+    }
+
+    private fun sanitizeSingleLineMetadata(raw: String): String {
+        val cleaned = sanitizeExportText(raw)
+        if (cleaned.isEmpty()) return ""
+        val sb = StringBuilder(cleaned.length)
+        for (ch in cleaned) {
+            when (ch) {
+                '\n', '\r', '\t' -> sb.append(' ')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
+    }
+
     private fun sanitizeRawStem(raw: String, maxLen: Int): String {
-        val sb = StringBuilder(raw.length.coerceAtMost(maxLen))
+        val normalized = normalizeNfcSafely(raw)
+        val sb = StringBuilder(normalized.length.coerceAtMost(maxLen))
         var pendingSeparator: Char? = null
 
-        for (ch in raw) {
+        for (ch in normalized) {
             when {
                 isSafeNameChar(ch) -> {
                     val sep = pendingSeparator
@@ -410,15 +829,341 @@ object NoteExportEngine {
             if (sb.length >= maxLen) break
         }
 
-        val capped = if (sb.length > maxLen) sb.substring(0, maxLen) else sb.toString()
-        return capped.trim('-', '_')
+        return capStemToLimits(sb.toString(), maxLen)
+    }
+
+    private fun capStemToLimits(rawStem: String, maxLen: Int): String {
+        val charCapped = if (rawStem.length > maxLen) rawStem.substring(0, maxLen) else rawStem
+        var end = charCapped.length
+        while (end > 0 && charCapped.substring(0, end).toByteArray(Charsets.UTF_8).size > MAX_STEM_UTF8_BYTES) {
+            end -= 1
+        }
+        return charCapped.substring(0, end).trim('-', '_')
+    }
+
+    private fun capStemUtf8Bytes(stem: String, maxUtf8Bytes: Int, fallback: String): String {
+        if (stem.toByteArray(Charsets.UTF_8).size <= maxUtf8Bytes) return stem
+        var end = stem.length
+        while (end > 0 && stem.substring(0, end).toByteArray(Charsets.UTF_8).size > maxUtf8Bytes) {
+            end -= 1
+        }
+        val trimmed = stem.substring(0, end).trim('-', '_')
+        if (trimmed.isNotEmpty()) return trimmed
+        val safeFallback = sanitizeFileName(fallback, DEFAULT_FALLBACK_NAME, maxUtf8Bytes)
+        return safeFallback.take(maxUtf8Bytes).trim('-', '_').ifEmpty { DEFAULT_FALLBACK_NAME.take(maxUtf8Bytes) }
+    }
+
+    private fun guardReservedFileNameStem(stem: String, maxLen: Int): String {
+        if (stem.isEmpty()) return ""
+        if (stem.uppercase(Locale.ROOT) !in windowsReservedNames) return stem
+        val prefixed = "$DEFAULT_FALLBACK_NAME-$stem"
+        val guarded = capStemToLimits(prefixed, maxLen)
+        return if (guarded.uppercase(Locale.ROOT) in windowsReservedNames) {
+            DEFAULT_FALLBACK_NAME.take(maxLen)
+        } else {
+            guarded
+        }
+    }
+
+    private fun sanitizeExtension(extension: String): String =
+        buildString(extension.length.coerceAtMost(MAX_EXTENSION_LENGTH)) {
+            for (ch in extension.trim().trimStart('.')) {
+                if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9') {
+                    append(ch.lowercaseChar())
+                    if (length >= MAX_EXTENSION_LENGTH) break
+                }
+            }
+        }
+
+    private fun extractStrictExtension(rawExt: String): String? {
+        if (rawExt.isEmpty() || rawExt.length > MAX_EXTENSION_LENGTH) return null
+        val sb = StringBuilder(rawExt.length)
+        for (ch in rawExt) {
+            if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9') {
+                sb.append(ch.lowercaseChar())
+            } else {
+                return null
+            }
+        }
+        return sb.toString()
     }
 
     private fun isSafeNameChar(ch: Char): Boolean =
         ch in 'a'..'z' ||
             ch in 'A'..'Z' ||
             ch in '0'..'9' ||
-            ch in '\u0400'..'\u04FF'
+            ch in '\u0400'..'\u052F' ||
+            (ch in '\u00C0'..'\u024F' && ch != '\u00D7' && ch != '\u00F7')
+
+    private fun isUnsafeExportControlChar(ch: Char): Boolean {
+        val code = ch.code
+        return (code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') ||
+            code == 0x7F ||
+            code in 0x80..0x9F ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069 ||
+            code == 0xFEFF
+    }
+
+    private fun isUnsafeEntryChar(ch: Char): Boolean {
+        val code = ch.code
+        return code < 0x20 ||
+            code == 0x7F ||
+            code in 0x80..0x9F ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069 ||
+            code == 0x200E ||
+            code == 0x200F ||
+            code == 0xFEFF
+    }
+
+    private fun isUnsafeUriControlChar(ch: Char): Boolean {
+        val code = ch.code
+        return code < 0x20 ||
+            code == 0x7F ||
+            code in 0x80..0x9F ||
+            Character.isISOControl(ch) ||
+            code in 0x200B..0x200F ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069 ||
+            code == 0xFEFF
+    }
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= text.length || !Character.isLowSurrogate(text[i + 1])) return true
+                i += 2
+            } else if (Character.isLowSurrogate(ch)) {
+                return true
+            } else {
+                i += 1
+            }
+        }
+        return false
+    }
+
+    private fun hasValidHttpAuthority(url: String, schemeEnd: Int): Boolean {
+        if (schemeEnd >= url.length) return false
+        var authorityEnd = url.length
+        for (i in schemeEnd until url.length) {
+            val ch = url[i]
+            if (ch == '/' || ch == '?' || ch == '#') {
+                authorityEnd = i
+                break
+            }
+        }
+        val authority = url.substring(schemeEnd, authorityEnd)
+        if (authority.isEmpty() || authority.contains('@')) return false
+
+        val host: String
+        val portPart: String?
+        if (authority.startsWith('[')) {
+            val closeBracket = authority.indexOf(']')
+            if (closeBracket <= 1) return false
+            host = authority.substring(0, closeBracket + 1)
+            portPart = when {
+                closeBracket + 1 == authority.length -> null
+                authority[closeBracket + 1] == ':' -> authority.substring(closeBracket + 2)
+                else -> return false
+            }
+        } else {
+            val colonIdx = authority.lastIndexOf(':')
+            if (colonIdx >= 0) {
+                host = authority.substring(0, colonIdx)
+                portPart = authority.substring(colonIdx + 1)
+            } else {
+                host = authority
+                portPart = null
+            }
+            if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
+        }
+        if (host.isEmpty()) return false
+        if (portPart != null) {
+            if (portPart.isEmpty() || !digitsOnlyRegex.matches(portPart)) return false
+            val port = portPart.toIntOrNull() ?: return false
+            if (port !in MIN_PORT..MAX_PORT) return false
+        }
+        return true
+    }
+
+    private fun hasValidMailtoAddress(remainder: String): Boolean {
+        if (remainder.isEmpty()) return false
+        val addressPart = remainder.substringBefore('?')
+        if (addressPart.isEmpty() || addressPart.contains('/')) return false
+        val atIdx = addressPart.indexOf('@')
+        if (atIdx <= 0 || atIdx >= addressPart.lastIndex) return false
+        if (addressPart.indexOf('@', atIdx + 1) >= 0) return false
+        val domain = addressPart.substring(atIdx + 1)
+        return domain.isNotEmpty() && !domain.startsWith('.') && !domain.endsWith('.')
+    }
+
+    private fun hasValidTelNumber(remainder: String): Boolean {
+        if (remainder.isEmpty() || remainder.length > MAX_TEL_LENGTH) return false
+        var hasDigit = false
+        for (ch in remainder) {
+            when {
+                ch in '0'..'9' -> hasDigit = true
+                ch == '+' || ch == '-' || ch == '.' || ch == '(' || ch == ')' || ch == '*' || ch == '#' -> Unit
+                else -> return false
+            }
+        }
+        return hasDigit
+    }
+
+    private fun hasValidRelativeAnchor(anchor: String): Boolean {
+        if (anchor.length < 2 || anchor.length > MAX_ANCHOR_LENGTH || anchor[0] != '#') return false
+        if (anchor.contains("..")) return false
+        for (i in 1 until anchor.length) {
+            val ch = anchor[i]
+            val allowed = ch in 'a'..'z' ||
+                ch in 'A'..'Z' ||
+                ch in '0'..'9' ||
+                ch in '\u0400'..'\u052F' ||
+                ch == '-' || ch == '_' || ch == '.'
+            if (!allowed) return false
+        }
+        return true
+    }
+
+    private fun matchMarkdownFenceOpen(line: String): Pair<Char, Int>? {
+        val match = fenceOpenRegex.matchEntire(line) ?: return null
+        val marker = match.groupValues[1]
+        val info = match.groupValues[2]
+        if (marker[0] == '`' && info.contains('`')) return null
+        return marker[0] to marker.length
+    }
+
+    private fun isMarkdownFenceClose(line: String, fenceChar: Char, minLength: Int): Boolean {
+        val trimmed = line.trimStart(' ', '\t')
+        if (line.length - trimmed.length > 3) return false
+        var count = 0
+        while (count < trimmed.length && trimmed[count] == fenceChar) {
+            count += 1
+        }
+        if (count < minLength) return false
+        return trimmed.substring(count).all { it == ' ' || it == '\t' }
+    }
+
+    private fun sanitizeMarkdownInlineLine(line: String): String {
+        if (line.isEmpty()) return ""
+        val sb = StringBuilder(line.length)
+        val unclosedMarkers = HashSet<String>()
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (ch == '`') {
+                var tickCount = 0
+                while (i + tickCount < line.length && line[i + tickCount] == '`') {
+                    tickCount += 1
+                }
+                val marker = line.substring(i, i + tickCount)
+                val close = if (marker in unclosedMarkers) {
+                    -1
+                } else {
+                    line.indexOf(marker, startIndex = i + tickCount)
+                }
+                if (close >= 0) {
+                    sb.append(line, i, close + tickCount)
+                    i = close + tickCount
+                } else {
+                    unclosedMarkers.add(marker)
+                    sb.append(marker)
+                    i += tickCount
+                }
+                continue
+            }
+
+            if (ch == '!' && i + 1 < line.length && line[i + 1] == '[') {
+                val parsed = parseMarkdownLinkAt(line, i + 1, unclosedMarkers)
+                if (parsed != null) {
+                    val destPair = extractMarkdownDestination(parsed.rawDestination)
+                    val safeUrl = if (destPair != null) sanitizeExportUri(destPair.first) else null
+                    if (destPair != null && safeUrl != null) {
+                        sb.append("![").append(parsed.label).append("](").append(safeUrl)
+                            .append(destPair.second).append(')')
+                    } else {
+                        sb.append(parsed.label)
+                    }
+                    i = parsed.endExclusive
+                    continue
+                }
+            }
+
+            if (ch == '[') {
+                val parsed = parseMarkdownLinkAt(line, i, unclosedMarkers)
+                if (parsed != null) {
+                    val destPair = extractMarkdownDestination(parsed.rawDestination)
+                    val safeUrl = if (destPair != null) sanitizeExportUri(destPair.first) else null
+                    if (destPair != null && safeUrl != null) {
+                        sb.append('[').append(parsed.label).append("](").append(safeUrl)
+                            .append(destPair.second).append(')')
+                    } else {
+                        sb.append(parsed.label)
+                    }
+                    i = parsed.endExclusive
+                    continue
+                }
+            }
+
+            if (ch == '<') {
+                val autolink = matchUriAutolink(line, i, unclosedMarkers)
+                if (autolink != null) {
+                    val safeUrl = sanitizeExportUri(autolink.first)
+                    if (safeUrl != null) {
+                        sb.append('<').append(safeUrl).append('>')
+                    }
+                    i = autolink.second
+                    continue
+                }
+            }
+
+            sb.append(ch)
+            i += 1
+        }
+        return sb.toString()
+    }
+
+    private fun extractMarkdownDestination(rawDestination: String): Pair<String, String>? {
+        if (rawDestination.any(::isUnsafeUriControlChar)) return null
+        val trimmed = rawDestination.trim(' ')
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith('<')) {
+            val closeAngle = trimmed.indexOf('>')
+            if (closeAngle <= 1) return null
+            val dest = trimmed.substring(1, closeAngle)
+            val tail = trimmed.substring(closeAngle + 1)
+            if (tail.isNotEmpty() && !isValidOptionalLinkTitle(tail)) return null
+            return dest to tail
+        }
+        val spaceIdx = trimmed.indexOf(' ')
+        if (spaceIdx < 0) return trimmed to ""
+        val dest = trimmed.substring(0, spaceIdx)
+        val tail = trimmed.substring(spaceIdx)
+        return if (isValidOptionalLinkTitle(tail)) {
+            dest to tail
+        } else {
+            trimmed to ""
+        }
+    }
+
+    private fun isValidOptionalLinkTitle(tail: String): Boolean {
+        val trimmed = tail.trim(' ')
+        if (trimmed.isEmpty()) return true
+        if (trimmed.length < 2) return false
+        val first = trimmed.first()
+        val last = trimmed.last()
+        val closeDelimiter = when {
+            first == '"' && last == '"' -> '"'
+            first == '\'' && last == '\'' -> '\''
+            first == '(' && last == ')' -> ')'
+            else -> return false
+        }
+        val inner = trimmed.substring(1, trimmed.length - 1)
+        return inner.none { it == closeDelimiter || it == '<' || it == '>' }
+    }
 
     private fun nextUniqueEntryName(baseName: String, usedNamesLower: MutableSet<String>): String {
         var candidate = "$baseName.md"
@@ -484,7 +1229,7 @@ object NoteExportEngine {
                 .joinToString("\n") { "  ${stripInlineMarkdown(it)}" }
             if (body.isEmpty()) header else "$header\n$body"
         }
-        is MarkdownBlock.CodeBlock -> block.code
+        is MarkdownBlock.CodeBlock -> sanitizeExportText(block.code)
         is MarkdownBlock.Table -> {
             val rows = ArrayList<String>(block.rows.size + 1)
             rows.add(block.headers.joinToString(" | ") { stripInlineMarkdown(it) })
@@ -706,10 +1451,16 @@ object NoteExportEngine {
     private fun renderInlineHtml(text: String, depth: Int = 0): String =
         renderInline(text, depth, htmlMode = true)
 
+    private data class ParsedMarkdownLink(
+        val label: String,
+        val rawDestination: String,
+        val endExclusive: Int,
+    )
+
     private fun renderInline(text: String, depth: Int, htmlMode: Boolean): String {
         if (text.isEmpty()) return ""
         if (depth >= MAX_INLINE_DEPTH) {
-            return if (htmlMode) escapeHtml(text) else text
+            return if (htmlMode) escapeHtml(text) else sanitizeExportText(text)
         }
         val sb = StringBuilder(text.length + 16)
         val unclosedMarkers = HashSet<String>()
@@ -718,7 +1469,9 @@ object NoteExportEngine {
             val ch = text[i]
             val consumed = when (ch) {
                 '`' -> tryRenderCodeSpan(text, i, htmlMode, sb, unclosedMarkers)
+                '!' -> tryRenderImage(text, i, htmlMode, sb, unclosedMarkers)
                 '[' -> tryRenderLink(text, i, htmlMode, sb, unclosedMarkers)
+                '<' -> tryRenderAutolink(text, i, htmlMode, sb, unclosedMarkers)
                 '*' -> tryRenderStarSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
                 '_' -> tryRenderUnderscoreSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
                 '~' -> tryRenderStrikeSpan(text, i, depth, htmlMode, sb, unclosedMarkers)
@@ -726,6 +1479,19 @@ object NoteExportEngine {
             }
             if (consumed > 0) {
                 i += consumed
+            } else if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                    sb.append(ch)
+                    sb.append(text[i + 1])
+                    i += 2
+                } else {
+                    i += 1
+                }
+            } else if (Character.isLowSurrogate(ch) || isUnsafeExportControlChar(ch)) {
+                i += 1
+            } else if (ch == '\u2028' || ch == '\u2029') {
+                sb.append(if (htmlMode) "<br>" else "\n")
+                i += 1
             } else {
                 sb.append(if (htmlMode) escapeHtmlChar(ch) else ch)
                 i += 1
@@ -756,9 +1522,39 @@ object NoteExportEngine {
         if (htmlMode) {
             out.append("<code>").append(escapeHtml(inner)).append("</code>")
         } else {
-            out.append(inner)
+            out.append(sanitizeExportText(inner))
         }
         return (close + tickCount) - start
+    }
+
+    private fun tryRenderImage(
+        text: String,
+        start: Int,
+        htmlMode: Boolean,
+        out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
+    ): Int {
+        if (start + 1 >= text.length || text[start + 1] != '[') return 0
+        val parsed = parseMarkdownLinkAt(text, start + 1, unclosedMarkers) ?: return 0
+        val dest = extractMarkdownDestination(parsed.rawDestination)?.first
+        val safeUrl = dest?.let(::sanitizeExportUri)
+        if (htmlMode) {
+            if (safeUrl != null &&
+                (safeUrl.startsWith("https://", ignoreCase = true) ||
+                    safeUrl.startsWith("http://", ignoreCase = true))
+            ) {
+                val displayLabel = parsed.label.ifEmpty { safeUrl }
+                out.append("<a href=\"").append(escapeHtml(safeUrl))
+                    .append("\" rel=\"noopener noreferrer\">")
+                    .append(escapeHtml(displayLabel))
+                    .append("</a>")
+            } else {
+                out.append(escapeHtml(parsed.label))
+            }
+        } else {
+            out.append(sanitizeExportText(parsed.label))
+        }
+        return parsed.endExclusive - start
     }
 
     private fun tryRenderLink(
@@ -768,35 +1564,160 @@ object NoteExportEngine {
         out: StringBuilder,
         unclosedMarkers: MutableSet<String>,
     ): Int {
-        if ("](" in unclosedMarkers || ")" in unclosedMarkers) return 0
-        val labelEnd = text.indexOf(']', startIndex = start + 1)
-        if (labelEnd < 0) {
-            unclosedMarkers.add("](")
-            return 0
-        }
-        if (labelEnd + 1 >= text.length || text[labelEnd + 1] != '(') return 0
-        val urlEnd = text.indexOf(')', startIndex = labelEnd + 2)
-        if (urlEnd < 0) {
-            unclosedMarkers.add(")")
-            return 0
-        }
-
-        val label = text.substring(start + 1, labelEnd)
-        val url = text.substring(labelEnd + 2, urlEnd).trim()
-        val isSafeUrl = safeHrefRegex.matches(url) && url.none { it.code < 0x20 || it.code == 0x7F }
+        val parsed = parseMarkdownLinkAt(text, start, unclosedMarkers) ?: return 0
+        val dest = extractMarkdownDestination(parsed.rawDestination)?.first
+        val safeUrl = dest?.let(::sanitizeExportUri)
         if (htmlMode) {
-            if (isSafeUrl) {
-                out.append("<a href=\"").append(escapeHtml(url))
+            if (safeUrl != null) {
+                out.append("<a href=\"").append(escapeHtml(safeUrl))
                     .append("\" rel=\"noopener noreferrer\">")
-                    .append(escapeHtml(label))
+                    .append(escapeHtml(parsed.label))
                     .append("</a>")
             } else {
-                out.append(escapeHtml(label))
+                out.append(escapeHtml(parsed.label))
             }
         } else {
-            out.append(label)
+            out.append(sanitizeExportText(parsed.label))
         }
-        return (urlEnd + 1) - start
+        return parsed.endExclusive - start
+    }
+
+    private fun tryRenderAutolink(
+        text: String,
+        start: Int,
+        htmlMode: Boolean,
+        out: StringBuilder,
+        unclosedMarkers: MutableSet<String>,
+    ): Int {
+        val match = matchUriAutolink(text, start, unclosedMarkers) ?: return 0
+        val safeUrl = sanitizeExportUri(match.first)
+        if (safeUrl != null) {
+            if (htmlMode) {
+                val escaped = escapeHtml(safeUrl)
+                out.append("<a href=\"").append(escaped)
+                    .append("\" rel=\"noopener noreferrer\">")
+                    .append(escaped)
+                    .append("</a>")
+            } else {
+                out.append(sanitizeExportText(safeUrl))
+            }
+        }
+        return match.second - start
+    }
+
+    private fun parseMarkdownLinkAt(
+        text: String,
+        bracketStart: Int,
+        unclosedMarkers: MutableSet<String>,
+    ): ParsedMarkdownLink? {
+        if ("](" in unclosedMarkers || ")" in unclosedMarkers) return null
+        val labelLimit = minOf(text.length, bracketStart + 1 + MAX_LINK_LABEL_SCAN)
+        var idx = bracketStart + 1
+        var bracketDepth = 1
+        while (idx < labelLimit && bracketDepth > 0) {
+            val c = text[idx]
+            if (c == '\\' && idx + 1 < labelLimit) {
+                idx += 2
+                continue
+            }
+            if (c == '\n' || c == '\r') return null
+            if (c == '[') bracketDepth += 1
+            else if (c == ']') bracketDepth -= 1
+            idx += 1
+        }
+        if (bracketDepth != 0) {
+            if (text.indexOf(']', startIndex = bracketStart + 1) < 0) {
+                unclosedMarkers.add("](")
+            }
+            return null
+        }
+        val labelEnd = idx - 1
+        if (idx >= text.length || text[idx] != '(') return null
+
+        val urlStart = idx + 1
+        val urlLimit = minOf(text.length, urlStart + MAX_LINK_URL_SCAN)
+        var urlIdx = urlStart
+        var parenDepth = 1
+        var firstCloseParen = -1
+        while (urlIdx < urlLimit && parenDepth > 0) {
+            val c = text[urlIdx]
+            if (c == '\\' && urlIdx + 1 < urlLimit) {
+                urlIdx += 2
+                continue
+            }
+            if (c == '\n' || c == '\r') break
+            if (c == '(') {
+                parenDepth += 1
+            } else if (c == ')') {
+                if (firstCloseParen < 0) firstCloseParen = urlIdx
+                parenDepth -= 1
+            }
+            urlIdx += 1
+        }
+        if (parenDepth == 0) {
+            val label = text.substring(bracketStart + 1, labelEnd)
+            val rawDest = text.substring(urlStart, urlIdx - 1)
+            return ParsedMarkdownLink(label = label, rawDestination = rawDest, endExclusive = urlIdx)
+        }
+        if (firstCloseParen >= 0) {
+            val candidateDest = text.substring(urlStart, firstCloseParen)
+            if (sanitizeExportUri(candidateDest) == null) {
+                val label = text.substring(bracketStart + 1, labelEnd)
+                return ParsedMarkdownLink(
+                    label = label,
+                    rawDestination = candidateDest,
+                    endExclusive = firstCloseParen + 1,
+                )
+            }
+            return null
+        }
+        if (text.indexOf(')', startIndex = urlStart) < 0) {
+            unclosedMarkers.add(")")
+        }
+        return null
+    }
+
+    private fun matchUriAutolink(
+        text: String,
+        start: Int,
+        unclosedMarkers: MutableSet<String>,
+    ): Pair<String, Int>? {
+        if (">" in unclosedMarkers) return null
+        val limit = minOf(text.length, start + 1 + MAX_EXPORT_URI_LENGTH)
+        var close = -1
+        for (idx in (start + 1) until limit) {
+            val c = text[idx]
+            if (c == '\n' || c == '\r' || c == '<') return null
+            if (c == '>') {
+                close = idx
+                break
+            }
+        }
+        if (close < 0) {
+            if (text.indexOf('>', startIndex = start + 1) < 0) {
+                unclosedMarkers.add(">")
+            }
+            return null
+        }
+        if (close <= start + 1) return null
+        val inner = text.substring(start + 1, close)
+        val colonIdx = inner.indexOf(':')
+        if (colonIdx <= 0) return null
+        val rawScheme = inner.substring(0, colonIdx)
+        // Exclude HTML tags like <a href="javascript:..."> where attribute syntax precedes ':'.
+        if (rawScheme.any { it == '=' || it == '"' || it == '\'' || it == '/' }) return null
+        val normalizedScheme = buildString(rawScheme.length) {
+            for (ch in rawScheme) {
+                if (!ch.isWhitespace() && !isUnsafeUriControlChar(ch)) {
+                    append(ch.lowercaseChar())
+                }
+            }
+        }
+        if (normalizedScheme.isEmpty() || normalizedScheme[0] !in 'a'..'z') return null
+        val isSafeAutolink = sanitizeExportUri(inner) != null
+        val isForbiddenAutolink = normalizedScheme in forbiddenUriSchemes
+        if (!isSafeAutolink && !isForbiddenAutolink) return null
+        return inner to (close + 1)
     }
 
     private fun tryRenderStarSpan(
@@ -936,12 +1857,14 @@ object NoteExportEngine {
 object NotePdfExporter {
     const val MAX_PDF_PAGES = 200
     const val MAX_PDF_CHARS = 500_000
+    const val MAX_PDF_BYTES: Long = 16L * 1024L * 1024L
 
     private const val PAGE_WIDTH_PT = 595
     private const val PAGE_HEIGHT_PT = 842
     private const val MARGIN_PT = 40f
     private const val CONTENT_WIDTH_PT = PAGE_WIDTH_PT - MARGIN_PT * 2f
     private const val FOOTER_RESERVE_PT = 28f
+    private const val MAX_INDENT_WIDTH_RATIO = 0.5f
 
     private const val TITLE_SIZE_PT = 18f
     private const val TITLE_LINE_HEIGHT_PT = 23f
@@ -957,26 +1880,43 @@ object NotePdfExporter {
     private const val COLOR_DIVIDER = 0xFFD0D7DE.toInt()
 
     /**
-     * Renders [note] to a paginated A4 (595×842 pt) PDF written to [outputStream].
-     * Always closes the underlying [PdfDocument] in a `finally` block.
+     * Renders [note] to a paginated A4 (595×842 pt) PDF written to [outputStream] via a bounded
+     * stream. Refuses locked or encrypted notes unless [decryptedContent] is explicitly provided,
+     * before instantiating [PdfDocument]. Always closes [PdfDocument] in a `finally` block.
      */
-    fun writeNotePdf(note: NoteItem, outputStream: OutputStream): Result<Unit> = runCatching {
+    @JvmOverloads
+    fun writeNotePdf(
+        note: NoteItem,
+        outputStream: OutputStream,
+        decryptedContent: String? = null,
+        locale: Locale = Locale.getDefault(),
+    ): Result<Unit> = runCatching {
+        val resolvedBody = NoteExportEngine.resolveExportContent(note, decryptedContent)
+        val rawBodyText = sanitizePdfText(
+            NoteExportEngine.exportPlainText(note.copy(title = ""), decryptedContent = resolvedBody),
+        )
+        val cleanTitle = sanitizePdfText(note.title).replace('\n', ' ').trim().ifEmpty { "note" }
+        val cleanMeta = sanitizePdfText(buildMetadataLine(note)).replace('\n', ' ').trim()
+
         val document = PdfDocument()
         try {
             val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = COLOR_TITLE
                 textSize = TITLE_SIZE_PT
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textLocale = locale
             }
             val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = COLOR_META
                 textSize = META_SIZE_PT
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                textLocale = locale
             }
             val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = COLOR_BODY
                 textSize = BODY_SIZE_PT
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                textLocale = locale
             }
             val dividerPaint = Paint().apply {
                 color = COLOR_DIVIDER
@@ -986,6 +1926,7 @@ object NotePdfExporter {
                 color = COLOR_META
                 textSize = FOOTER_SIZE_PT
                 textAlign = Paint.Align.RIGHT
+                textLocale = locale
             }
 
             var pageNumber = 1
@@ -994,7 +1935,7 @@ object NotePdfExporter {
             var cursorY = MARGIN_PT + TITLE_SIZE_PT
             val maxBodyY = PAGE_HEIGHT_PT - MARGIN_PT - FOOTER_RESERVE_PT
 
-            val titleText = capPdfText(note.title.trim().ifEmpty { "note" }, MAX_PDF_CHARS)
+            val titleText = capPdfText(cleanTitle, MAX_PDF_CHARS)
             var remainingBudget = (MAX_PDF_CHARS - titleText.length).coerceAtLeast(0)
             var pageLimitReached = false
             for (line in wrapText(titleText, titlePaint, CONTENT_WIDTH_PT)) {
@@ -1013,7 +1954,8 @@ object NotePdfExporter {
                 cursorY += TITLE_LINE_HEIGHT_PT
             }
 
-            val metaLine = buildMetadataLine(note)
+            val metaLine = capPdfText(cleanMeta, remainingBudget)
+            remainingBudget = (remainingBudget - metaLine.length).coerceAtLeast(0)
             if (!pageLimitReached && metaLine.isNotEmpty()) {
                 for (line in wrapText(metaLine, metaPaint, CONTENT_WIDTH_PT)) {
                     if (cursorY > maxBodyY) {
@@ -1050,7 +1992,6 @@ object NotePdfExporter {
                 canvas.drawLine(MARGIN_PT, dividerY, PAGE_WIDTH_PT - MARGIN_PT, dividerY, dividerPaint)
                 cursorY = dividerY + BODY_LINE_HEIGHT_PT + 6f
 
-                val rawBodyText = NoteExportEngine.exportPlainText(note.copy(title = ""))
                 val bodyText = capPdfText(rawBodyText, remainingBudget)
                 val paragraphs = bodyText.lines()
                 outer@ for (rawLine in paragraphs) {
@@ -1086,11 +2027,38 @@ object NotePdfExporter {
             }
 
             finishPageWithFooter(document, page, canvas, footerPaint, pageNumber)
-            document.writeTo(outputStream)
-            outputStream.flush()
+            val bounded = NoteExportEngine.BoundedOutputStream(outputStream, MAX_PDF_BYTES)
+            document.writeTo(bounded)
+            bounded.flush()
         } finally {
             document.close()
         }
+    }
+
+    /**
+     * Renders [note] to a PDF file atomically on [dispatcher] (default [Dispatchers.IO]) with
+     * bounded output and guaranteed temp-file cleanup on failure.
+     */
+    internal suspend fun writeNotePdfToFile(
+        note: NoteItem,
+        targetFile: File,
+        decryptedContent: String? = null,
+        locale: Locale = Locale.getDefault(),
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Result<Long> = try {
+        val resolvedBody = NoteExportEngine.resolveExportContent(note, decryptedContent)
+        val written = NoteExportEngine.writeExportAtomically(
+            targetFile = targetFile,
+            maxBytes = MAX_PDF_BYTES,
+            dispatcher = dispatcher,
+        ) { out ->
+            writeNotePdf(note, out, decryptedContent = resolvedBody, locale = locale).getOrThrow()
+        }
+        Result.success(written)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Result.failure(error)
     }
 
     private fun startNewPage(document: PdfDocument, pageNumber: Int): PdfDocument.Page {
@@ -1120,34 +2088,105 @@ object NotePdfExporter {
         if (updatedIso.isNotEmpty()) {
             parts.add(updatedIso)
         }
-        val tags = note.tags.map(String::trim).filter(String::isNotEmpty)
+        val tags = note.tags
+            .map { NoteExportEngine.sanitizeExportText(it).trim() }
+            .filter(String::isNotEmpty)
         if (tags.isNotEmpty()) {
             parts.add(tags.joinToString(separator = "  ") { "#$it" })
         }
         return parts.joinToString(separator = "   •   ")
     }
 
-    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
+    /**
+     * Normalizes Cyrillic/UTF-8 text for PDF canvas drawing: strips null/control/bidi/unpaired
+     * surrogate chars, normalizes CRLF/CR to LF, expands tabs to spaces, and applies NFC.
+     */
+    internal fun sanitizePdfText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val cleaned = NoteExportEngine.sanitizeExportText(raw)
+        val sb = StringBuilder(cleaned.length)
+        var i = 0
+        while (i < cleaned.length) {
+            when (val ch = cleaned[i]) {
+                '\r' -> {
+                    sb.append('\n')
+                    if (i + 1 < cleaned.length && cleaned[i + 1] == '\n') {
+                        i += 1
+                    }
+                }
+                '\t' -> sb.append("    ")
+                else -> sb.append(ch)
+            }
+            i += 1
+        }
+        return sb.toString()
+    }
+
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> =
+        wrapPdfLine(
+            text = text,
+            maxWidth = maxWidth,
+            measureWidth = paint::measureText,
+            breakIndex = { word, start, end, limit ->
+                paint.breakText(word, start, end, true, limit, null)
+            },
+        )
+
+    /**
+     * Pure-JVM line wrapper used by [NotePdfExporter] so Cyrillic, indentation, surrogate pairs,
+     * and combining-mark wrapping can be verified without Android framework classes.
+     */
+    internal fun wrapPdfLine(
+        text: String,
+        maxWidth: Float,
+        measureWidth: (String) -> Float,
+        breakIndex: (String, Int, Int, Float) -> Int = { value, start, end, limit ->
+            defaultBreakIndex(value, start, end, limit, measureWidth)
+        },
+    ): List<String> {
         if (text.isEmpty()) return listOf("")
+        if (maxWidth <= 0f) return listOf(text)
+
+        var indentEnd = 0
+        while (indentEnd < text.length && text[indentEnd] == ' ') {
+            indentEnd += 1
+        }
+        val rawIndent = text.substring(0, indentEnd)
+        val body = text.substring(indentEnd)
+        if (body.isEmpty()) return listOf("")
+
+        val effectiveIndent = if (rawIndent.isNotEmpty() && measureWidth(rawIndent) <= maxWidth * MAX_INDENT_WIDTH_RATIO) {
+            rawIndent
+        } else {
+            ""
+        }
+
         val lines = ArrayList<String>()
-        val words = text.split(' ')
-        var current = StringBuilder()
+        val words = body.split(' ')
+        val current = StringBuilder(effectiveIndent)
+        var hasWordOnLine = false
 
         for (word in words) {
-            val candidate = if (current.isEmpty()) word else "$current $word"
-            if (paint.measureText(candidate) <= maxWidth) {
+            val candidate = if (!hasWordOnLine) "$current$word" else "$current $word"
+            if (measureWidth(candidate) <= maxWidth) {
                 current.setLength(0)
                 current.append(candidate)
+                hasWordOnLine = true
                 continue
             }
-            if (current.isNotEmpty()) {
+            if (hasWordOnLine) {
                 lines.add(current.toString())
                 current.setLength(0)
-            }
-            if (paint.measureText(word) <= maxWidth) {
-                current.append(word)
+                hasWordOnLine = false
             } else {
-                splitLongWord(word, paint, maxWidth, lines, current)
+                current.setLength(0)
+            }
+            if (measureWidth(word) <= maxWidth) {
+                current.append(word)
+                hasWordOnLine = true
+            } else {
+                splitLongWordWith(word, maxWidth, lines, current, breakIndex)
+                hasWordOnLine = current.isNotEmpty()
             }
         }
         if (current.isNotEmpty()) {
@@ -1160,10 +2199,23 @@ object NotePdfExporter {
         if (maxChars <= 0) return ""
         if (text.length <= maxChars) return text
         val suffix = "\n…"
+        if (maxChars <= suffix.length) {
+            var cut = maxChars
+            if (cut > 0 && cut < text.length && Character.isHighSurrogate(text[cut - 1])) {
+                cut -= 1
+            }
+            return text.substring(0, cut)
+        }
         val budget = (maxChars - suffix.length).coerceAtLeast(0)
         var end = budget
         if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1])) {
             end -= 1
+        }
+        while (end > 0 && end < text.length && isCombiningMark(text[end])) {
+            end -= 1
+            if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1])) {
+                end -= 1
+            }
         }
         return text.substring(0, end) + suffix
     }
@@ -1175,16 +2227,45 @@ object NotePdfExporter {
         lines: MutableList<String>,
         remainder: StringBuilder,
     ) {
+        splitLongWordWith(word, maxWidth, lines, remainder) { value, start, end, limit ->
+            paint.breakText(value, start, end, true, limit, null)
+        }
+    }
+
+    private fun splitLongWordWith(
+        word: String,
+        maxWidth: Float,
+        lines: MutableList<String>,
+        remainder: StringBuilder,
+        breakIndex: (String, Int, Int, Float) -> Int,
+    ) {
         var start = 0
         val length = word.length
         while (start < length) {
-            val measured = paint.breakText(word, start, length, true, maxWidth, null)
+            val measured = breakIndex(word, start, length, maxWidth)
             var step = maxOf(1, measured)
             if (start + step < length &&
                 Character.isHighSurrogate(word[start + step - 1]) &&
                 Character.isLowSurrogate(word[start + step])
             ) {
                 step = if (step > 1) step - 1 else minOf(2, length - start)
+            }
+            while (start + step < length && isCombiningMark(word[start + step])) {
+                if (step > 1) {
+                    step -= 1
+                    if (start + step < length &&
+                        Character.isHighSurrogate(word[start + step - 1]) &&
+                        Character.isLowSurrogate(word[start + step])
+                    ) {
+                        step = if (step > 1) step - 1 else minOf(2, length - start)
+                        break
+                    }
+                } else {
+                    while (start + step < length && isCombiningMark(word[start + step])) {
+                        step += 1
+                    }
+                    break
+                }
             }
             val end = (start + step).coerceAtMost(length)
             if (end < length) {
@@ -1194,5 +2275,34 @@ object NotePdfExporter {
             }
             start = end
         }
+    }
+
+    private fun defaultBreakIndex(
+        text: String,
+        start: Int,
+        end: Int,
+        maxWidth: Float,
+        measureWidth: (String) -> Float,
+    ): Int {
+        var low = 1
+        var high = end - start
+        var best = 1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (measureWidth(text.substring(start, start + mid)) <= maxWidth) {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best
+    }
+
+    private fun isCombiningMark(ch: Char): Boolean {
+        val type = Character.getType(ch)
+        return type == Character.NON_SPACING_MARK.toInt() ||
+            type == Character.COMBINING_SPACING_MARK.toInt() ||
+            type == Character.ENCLOSING_MARK.toInt()
     }
 }
