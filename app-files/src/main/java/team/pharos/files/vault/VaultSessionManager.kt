@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -205,6 +206,9 @@ object VaultSessionManager {
             }
         }
         cleanupAfterSingleVaultLock(effectiveContext, vaultId, notifyRoots = removedSession)
+        if (!removedSession && effectiveContext != null) {
+            notifyDocumentsProviderRootsChanged(effectiveContext)
+        }
     }
 
     fun lockAll(context: Context? = null) {
@@ -212,12 +216,24 @@ object VaultSessionManager {
         val hadSessions = wipeAllSessionsInMemory()
         if (effectiveContext != null) {
             sweepStaleHandoffCacheQuietly(effectiveContext)
-            if (hadSessions) notifyRootsChanged(effectiveContext)
+            if (hadSessions) {
+                notifyRootsChanged(effectiveContext)
+            } else {
+                notifyDocumentsProviderRootsChanged(effectiveContext)
+            }
         }
     }
 
     fun setOnRootsChangedListener(listener: ((Context) -> Unit)?) {
         onRootsChangedListener = listener
+    }
+
+    fun notifyDocumentsProviderRootsChanged(context: Context) {
+        runCatching {
+            val appCtx = context.applicationContext ?: context
+            val rootsUri = DocumentsContract.buildRootsUri("${appCtx.packageName}.vault.documents")
+            appCtx.contentResolver.notifyChange(rootsUri, null)
+        }
     }
 
     fun updateActiveSessionAutoLock(
@@ -735,6 +751,7 @@ object VaultSessionManager {
     }
 
     private fun notifyRootsChanged(context: Context) {
+        notifyDocumentsProviderRootsChanged(context)
         val listener = onRootsChangedListener ?: return
         runCatching { listener.invoke(context) }
     }

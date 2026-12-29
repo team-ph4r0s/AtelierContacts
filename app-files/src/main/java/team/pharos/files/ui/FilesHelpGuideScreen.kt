@@ -235,24 +235,54 @@ private fun arcaSafeOpeningSectionRu() = PharosGuideSection(
 
 private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
     id = "vaults_archives",
-    title = "Vault & archives",
-    summary = "Encrypted .phvault vaults, plain cipher choices, ZIP and TAR archives, and safe extraction",
+    title = "Vaults & archives",
+    summary = "Live encrypted vaults, fingerprint unlock, optional system file picker access, legacy .phvault archives, ZIP and TAR",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
+            id = "live_vaults",
+            title = "Live encrypted vaults",
+            body = "Open the Vault tab to create a live encrypted vault on your device (similar to Cryptomator). " +
+                "Unlock it with your password or fingerprint to browse folders and add, edit, rename, move, or preview files directly inside — file names and contents stay encrypted on disk without unpacking the entire vault. " +
+                "Open vaults lock automatically when the screen turns off or after your chosen Auto-lock timeout (1, 5, 15, or 30 minutes, or Manual), clearing keys from memory immediately. " +
+                "You can also tap «Lock all» or change a vault's password anytime in Vault settings.",
+            keywords = listOf(
+                "vault", "live vault", "cryptomator", "encrypted", "password", "fingerprint",
+                "biometric", "unlock", "lock", "auto-lock", "timeout", "screen off",
+                "preview", "rename", "edit", "add files", "change password"
+            )
+        ),
+        PharosGuideItem(
+            id = "vault_system_picker",
+            title = "Opening vault files from other apps",
+            body = "If you want other apps (such as a document editor, reader, or gallery) to open or save files in a vault, open Vault settings and turn on «Show in system file picker». " +
+                "While the vault is unlocked, it appears in the Android system file picker so you can read or save files straight into encrypted storage without creating unencrypted copies on your phone. " +
+                "While the vault is locked, zero file names or contents are visible to other apps — they only see that the vault is locked until you unlock it in PharosFiles.",
+            keywords = listOf(
+                "system file picker", "file picker", "other apps", "open", "save",
+                "show in system file picker", "locked", "unlocked", "vault settings", "share"
+            ),
+            callout = PharosGuideCallout(
+                title = "Hidden while locked",
+                body = "System file picker access is off by default for every vault. Even when enabled, a locked vault reveals zero file names, folder counts, or contents until you unlock it yourself.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
             id = "vault_formats",
-            title = "Encrypted Vault (.phvault) vs ZIP and TAR",
-            body = "Open the Vault tab (or select files and folders in Files) to pack items into an encrypted .phvault vault or an ordinary archive. " +
-                "Files inside a .phvault vault are encrypted on your device and unlock only with your passphrase. " +
+            title = "Legacy .phvault archives, ZIP, and TAR",
+            body = "Live vaults are the recommended way to keep private files you open regularly. " +
+                "Existing .phvault encrypted archives remain fully supported: you can still inspect their contents, extract them, or migrate an archive straight into a new live vault from the Vault tab (your original .phvault file stays untouched). " +
                 "Use ZIP or TAR for ordinary unencrypted packaging and compatibility with other apps.",
             keywords = listOf(
-                "vault", "phvault", "archive", "zip", "tar", "encrypt",
-                "encrypted", "passphrase", "extract", "inspect", "compress", "backup"
+                "phvault", "legacy", "migrate", "migration", "import", "archive", "zip", "tar",
+                "encrypt", "passphrase", "extract", "inspect", "compress", "backup"
             ),
             table = PharosGuideTable(
                 headers = listOf("Format", "Encrypted", "Best for"),
                 rows = listOf(
-                    listOf(".phvault", "Yes (passphrase)", "Private backups; inspect after unlock"),
+                    listOf("Live vault", "Yes (password / fingerprint)", "Everyday private files; edit, preview, optional system picker"),
+                    listOf(".phvault archive", "Yes (passphrase)", "Legacy single-file backups; inspect, extract, or migrate to a live vault"),
                     listOf("ZIP", "No", "Everyday sharing; inspect anytime"),
                     listOf("TAR", "No", "Folder structure, no compression; inspect anytime")
                 )
@@ -261,33 +291,33 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "vault_cipher_choices",
             title = "Choosing an encryption option",
-            body = "When creating a .phvault vault, choose the protection level that fits your files. " +
-                "Keys are derived from your passphrase directly on your device, and PharosFiles automatically detects the chosen cipher when you open the archive. " +
+            body = "When creating a live vault or .phvault archive, choose the protection level that fits your files. " +
+                "Keys are derived from your password directly on your device, and PharosFiles automatically detects the chosen cipher when you open a vault or archive. " +
                 "Full cryptographic details and version compatibility are listed in Technical details below.",
             keywords = listOf(
-                "cipher", "algorithm", "aes", "kuznyechik", "gost", "cascade", "compatibility"
+                "cipher", "algorithm", "aes", "aes-256", "kuznyechik", "gost", "cascade", "compatibility"
             ),
             table = PharosGuideTable(
                 headers = listOf("Option", "Summary"),
                 rows = listOf(
-                    listOf("AES", "Standard, fastest — recommended for everyday archives"),
-                    listOf("Kuznyechik", "GOST Russian standard — alternative national cipher"),
-                    listOf("Cascade (AES + Kuznyechik)", "Both ciphers layered — stronger, slower, for high-value backups")
+                    listOf("AES-256", "Standard, fastest — recommended for everyday vaults and archives"),
+                    listOf("GOST Kuznyechik", "Russian standard — alternative national cipher"),
+                    listOf("Cascade (AES + Kuznyechik)", "Both ciphers layered — stronger, slower, for high-value data")
                 )
             )
         ),
         PharosGuideItem(
             id = "streaming_safety",
-            title = "Large files, safe extraction, and forgotten passphrases",
-            body = "Archives are processed as streams directly on disk instead of loading everything into memory, which keeps large files responsive. " +
-                "During extraction, PharosFiles rejects entries that attempt to write outside the destination folder or expand beyond safe size limits.",
+            title = "Large files, safe extraction, and forgotten passwords",
+            body = "Vault files and archives are processed as streams directly on disk instead of loading everything into memory, which keeps large files responsive. " +
+                "During archive extraction, PharosFiles rejects entries that attempt to write outside the destination folder or expand beyond safe size limits.",
             keywords = listOf(
                 "streaming", "large files", "memory", "safe extraction",
-                "path traversal", "limit", "passphrase", "forgot", "recovery"
+                "path traversal", "limit", "password", "passphrase", "forgot", "recovery"
             ),
             callout = PharosGuideCallout(
-                title = "Forgotten passphrases cannot be recovered",
-                body = "PharosFiles never stores or sends your .phvault passphrase and has no reset mechanism. Store a copy of your passphrase somewhere safe.",
+                title = "Forgotten passwords cannot be recovered",
+                body = "PharosFiles never stores or sends your vault or .phvault password and has no reset mechanism. Keep a backup copy of your password somewhere safe.",
                 tone = PharosCalloutTone.CAUTION
             )
         )
@@ -297,23 +327,56 @@ private fun vaultsAndArchivesSectionEn() = PharosGuideSection(
 private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
     id = "vaults_archives",
     title = "Хранилище и архивы",
-    summary = "Зашифрованные архивы .phvault, выбор шифра простыми словами, ZIP и TAR, безопасная распаковка",
+    summary = "Зашифрованные живые сейфы, вход по отпечатку, доступ из системного выбора файлов, старые архивы .phvault, ZIP и TAR",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "vault_formats",
-            title = "Хранилище (.phvault), ZIP и TAR",
-            body = "Откройте вкладку «Хранилище» (или выберите файлы и папки на вкладке «Файлы»), чтобы упаковать данные в зашифрованный сейф .phvault или обычный архив. " +
-                "Файлы в .phvault шифруются на устройстве и открываются только по вашей парольной фразе. " +
-                "Используйте ZIP или TAR для обычной упаковки без шифрования и совместимости с другими программами.",
+            id = "live_vaults",
+            title = "Зашифрованные живые сейфы",
+            body = "Откройте вкладку «Хранилище», чтобы создать на устройстве зашифрованный сейф (по принципу Cryptomator). " +
+                "Открывайте сейф по паролю или отпечатку пальца и работайте с файлами прямо внутри — добавляйте, редактируйте, переименовывайте, перемещайте и просматривайте их без распаковки всего сейфа. " +
+                "Имена файлов и их содержимое хранятся на диске в зашифрованном виде. " +
+                "Сейф автоматически блокируется при выключении экрана или после выбранного времени бездействия («Автоблокировка»: 1, 5, 15, 30 минут или «Вручную»), сразу очищая ключи из памяти. " +
+                "В любой момент можно нажать «Заблокировать все» или сменить пароль в разделе «Настройки сейфа».",
             keywords = listOf(
-                "хранилище", "сейф", "phvault", "архив", "zip", "tar", "шифрование",
-                "зашифрованный", "пароль", "парольная фраза", "распаковка", "просмотр", "копия"
+                "хранилище", "сейф", "живой сейф", "cryptomator", "шифрование", "пароль",
+                "отпечаток", "биометрия", "открыть", "заблокировать", "автоблокировка",
+                "таймаут", "экран", "просмотр", "переименовать", "редактировать",
+                "добавить файлы", "сменить пароль"
+            )
+        ),
+        PharosGuideItem(
+            id = "vault_system_picker",
+            title = "Доступ к файлам сейфа из других приложений",
+            body = "Чтобы открывать или сохранять файлы сейфа прямо из других программ (редакторов, читалок, галереи), включите переключатель «Показывать в системном выборе файлов» в разделе «Настройки сейфа». " +
+                "Пока сейф открыт, он появляется в системном окне выбора файлов Android — другие приложения могут читать и сохранять файлы напрямую в зашифрованное хранилище без создания незашифрованных копий на телефоне. " +
+                "Когда сейф заблокирован, другие приложения не видят ни одного имени файла и ни байта содержимого — они видят лишь статус блокировки, пока вы не откроете сейф в PharosFiles.",
+            keywords = listOf(
+                "системный выбор файлов", "выбор файлов", "другие приложения", "открыть",
+                "сохранить", "показывать в системном выборе файлов", "заблокирован",
+                "открыт", "настройки сейфа", "доступ"
+            ),
+            callout = PharosGuideCallout(
+                title = "Скрыто при блокировке",
+                body = "Показ в системном выборе файлов выключен по умолчанию для каждого сейфа. Даже если опция включена, заблокированный сейф не раскрывает ни имён файлов, ни количества папок, ни содержимого, пока вы сами его не откроете.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
+            id = "vault_formats",
+            title = "Старые архивы .phvault, ZIP и TAR",
+            body = "Для регулярной работы с личными документами лучше подходят живые сейфы. " +
+                "Существующие зашифрованные архивы .phvault по-прежнему полностью поддерживаются: во вкладке «Хранилище» их можно просматривать, распаковывать или перенести прямо в новый живой сейф (исходный файл .phvault при этом останется нетронутым). " +
+                "Форматы ZIP и TAR предназначены для обычной упаковки без шифрования и совместимости с другими программами.",
+            keywords = listOf(
+                "phvault", "старый архив", "перенести", "миграция", "импорт", "архив",
+                "zip", "tar", "шифрование", "парольная фраза", "распаковка", "просмотр", "копия"
             ),
             table = PharosGuideTable(
                 headers = listOf("Формат", "Шифрование", "Для чего подходит"),
                 rows = listOf(
-                    listOf(".phvault", "Да (пароль)", "Приватные копии; просмотр после открытия"),
+                    listOf("Живой сейф", "Да (пароль / отпечаток)", "Повседневные личные файлы; просмотр, правка, системный выбор"),
+                    listOf("Архив .phvault", "Да (пароль)", "Старые одиночные копии; просмотр, распаковка или перенос в сейф"),
                     listOf("ZIP", "Нет", "Обмен между устройствами; просмотр всегда"),
                     listOf("TAR", "Нет", "Структура папок без сжатия; просмотр всегда")
                 )
@@ -321,34 +384,34 @@ private fun vaultsAndArchivesSectionRu() = PharosGuideSection(
         ),
         PharosGuideItem(
             id = "vault_cipher_choices",
-            title = "Выбор шифра для .phvault",
-            body = "При создании архива .phvault можно выбрать один из трёх вариантов защиты. " +
-                "Ключи формируются из вашей парольной фразы прямо на устройстве, а при открытии нужный шифр определяется автоматически. " +
+            title = "Выбор шифра",
+            body = "При создании живого сейфа или архива .phvault можно выбрать один из трёх вариантов защиты. " +
+                "Ключи формируются из вашего пароля прямо на устройстве, а при открытии нужный шифр определяется автоматически. " +
                 "Подробные криптографические параметры и совместимость версий вынесены в раздел «Технические подробности» ниже.",
             keywords = listOf(
-                "шифр", "алгоритм", "aes", "кузнечик", "гост", "каскад", "совместимость"
+                "шифр", "алгоритм", "aes", "aes-256", "кузнечик", "гост", "каскад", "совместимость"
             ),
             table = PharosGuideTable(
                 headers = listOf("Вариант", "Коротко"),
                 rows = listOf(
-                    listOf("AES", "Стандарт, самый быстрый — подходит для большинства задач"),
-                    listOf("Кузнечик", "Российский стандарт ГОСТ — альтернативный шифр"),
-                    listOf("Каскад (AES + Кузнечик)", "Оба шифра сразу — надёжнее, медленнее, для самых важных копий")
+                    listOf("AES-256", "Стандарт, самый быстрый — подходит для большинства задач"),
+                    listOf("ГОСТ Кузнечик", "Российский стандарт — альтернативный шифр"),
+                    listOf("Каскад (AES + Кузнечик)", "Оба шифра сразу — надёжнее, медленнее, для самых важных данных")
                 )
             )
         ),
         PharosGuideItem(
             id = "streaming_safety",
             title = "Большие файлы, безопасная распаковка и забытый пароль",
-            body = "Архивы обрабатываются потоком прямо с диска без загрузки всего содержимого в память, поэтому большие файлы не замедляют устройство. " +
-                "При распаковке PharosFiles блокирует записи, пытающиеся выйти за пределы целевой папки или превысить безопасные лимиты размера.",
+            body = "Файлы в сейфах и архивы обрабатываются потоком прямо с диска без загрузки всего содержимого в память, поэтому большие файлы не замедляют устройство. " +
+                "При распаковке архивов PharosFiles блокирует записи, пытающиеся выйти за пределы целевой папки или превысить безопасные лимиты размера.",
             keywords = listOf(
                 "потоковая", "большие файлы", "память", "безопасная распаковка",
-                "выход за пределы", "лимит", "парольная фраза", "забыл пароль", "восстановление"
+                "выход за пределы", "лимит", "пароль", "парольная фраза", "забыл пароль", "восстановление"
             ),
             callout = PharosGuideCallout(
-                title = "Забытую парольную фразу нельзя восстановить",
-                body = "PharosFiles не хранит и не передаёт пароли от .phvault и не имеет кнопки сброса. Сохраните парольную фразу в надёжном месте.",
+                title = "Забытый пароль нельзя восстановить",
+                body = "PharosFiles не хранит и не передаёт пароли от сейфов и архивов .phvault и не имеет кнопки сброса. Сохраните резервную копию пароля в надёжном месте.",
                 tone = PharosCalloutTone.CAUTION
             )
         )
@@ -523,7 +586,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
             id = "editions_zero_telemetry",
             title = "Offline vs Standard edition",
             body = "The Offline edition removes internet access completely: Network connections and release checks do not exist there. " +
-                "Phone storage, SD/OTG drives, external folders, Trash, encrypted .phvault vaults, ZIP/TAR archives, and SHA-256/SHA-512 checksums work identically in both editions. " +
+                "Phone storage, SD/OTG drives, external folders, Trash, live encrypted vaults, .phvault and ZIP/TAR archives, and SHA-256/SHA-512 checksums work identically in both editions. " +
                 "The Standard edition adds optional Network connections and optional GitHub release checks.",
             keywords = listOf(
                 "offline", "standard", "edition", "network", "internet",
@@ -554,7 +617,7 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "editions_zero_telemetry",
             title = "Версии «Офлайн» и «Стандарт»",
             body = "Офлайн-версия полностью лишена доступа к интернету: в ней отсутствуют сетевые подключения и проверка обновлений. " +
-                "Память телефона, SD-карты и USB-накопители, внешние папки, «Корзина», зашифрованные архивы .phvault, ZIP/TAR и контрольные суммы SHA-256/SHA-512 работают одинаково в обеих версиях. " +
+                "Память телефона, SD-карты и USB-накопители, внешние папки, «Корзина», зашифрованные сейфы, архивы .phvault, ZIP/TAR и контрольные суммы SHA-256/SHA-512 работают одинаково в обеих версиях. " +
                 "Версия «Стандарт» добавляет раздел «Сеть» и необязательную проверку обновлений на GitHub.",
             keywords = listOf(
                 "офлайн", "стандарт", "стандартная", "offline", "standard", "версия", "сеть",
@@ -578,19 +641,32 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
 private fun technicalDetailsSectionEn() = PharosGuideSection(
     id = HELP_TECHNICAL_DETAILS_SECTION_ID,
     title = "Technical details",
-    summary = "Optional cryptographic specs, Android Keystore, storage containment, and Arca verification",
+    summary = "Optional cryptographic specs, live vault DocumentsProvider, Android Keystore, storage containment, and Arca verification",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "tech_vault_crypto",
             title = "Vault cryptography & version compatibility",
-            body = "The AES option uses hardware-accelerated AES-256-GCM authenticated encryption and remains backward-compatible with v2.0.0 and older .phvault archives. " +
+            body = "Live vaults wrap a per-vault master key in vault.pharos.json with PBKDF2-HMAC-SHA256 and AES-256-GCM, store encrypted directories in a sharded layout, and write encrypted file streams in the chunked authenticated PHRK02 format. " +
+                "The AES-256 option uses hardware-accelerated AES-256-GCM authenticated encryption and keeps legacy .phvault archives backward-compatible with v2.0.0 and older. " +
                 "Kuznyechik uses the 256-bit GOST R 34.12-2015 block cipher in CTR mode with HMAC-SHA256 authentication. " +
-                "Cascade derives two independent keys from your passphrase and layers inner Kuznyechik with HMAC-SHA256 inside outer AES-256-GCM. " +
-                "Kuznyechik and Cascade archives open in this version and newer; key derivation runs strictly on-device.",
+                "Cascade derives two independent keys and layers inner Kuznyechik with HMAC-SHA256 inside outer AES-256-GCM. " +
+                "Optional fingerprint unlock wraps the vault master key with a hardware-backed Android Keystore key gated by biometrics; locking wipes in-memory key handles immediately.",
             keywords = listOf(
-                "aes-256-gcm", "kuznyechik", "gost", "34.12-2015", "ctr", "hmac", "sha256",
-                "cascade", "v2.0.0", "cryptography", "spec"
+                "phrk02", "vault.pharos.json", "pbkdf2", "aes-256-gcm", "kuznyechik", "gost",
+                "34.12-2015", "ctr", "hmac", "sha256", "cascade", "v2.0.0", "biometric",
+                "cryptography", "spec"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_vault_documents_provider",
+            title = "System file picker integration (DocumentsProvider)",
+            body = "Vaults with «Show in system file picker» enabled are published through an Android DocumentsProvider guarded by android.permission.MANAGE_DOCUMENTS so only the system file picker can bind it. " +
+                "Locked vaults return no child entries and expose zero file names or metadata. " +
+                "When unlocked, reads and writes stream directly through reliable OS pipes without creating plaintext temporary files on disk, and locking or updating a vault immediately refreshes system picker roots.",
+            keywords = listOf(
+                "documentsprovider", "manage_documents", "saf", "system file picker",
+                "pipe", "streaming", "zero plaintext", "roots"
             )
         ),
         PharosGuideItem(
@@ -619,19 +695,32 @@ private fun technicalDetailsSectionEn() = PharosGuideSection(
 private fun technicalDetailsSectionRu() = PharosGuideSection(
     id = HELP_TECHNICAL_DETAILS_SECTION_ID,
     title = "Технические подробности",
-    summary = "Параметры шифрования, Android Keystore, границы хранилищ и проверка подписи Arca",
+    summary = "Параметры шифрования, DocumentsProvider для сейфов, Android Keystore, границы хранилищ и проверка подписи Arca",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "tech_vault_crypto",
-            title = "Криптография .phvault и совместимость версий",
-            body = "Вариант AES использует аппаратно ускоренное шифрование AES-256-GCM с проверкой подлинности и сохраняет обратную совместимость с архивами .phvault версии v2.0.0 и старше. " +
+            title = "Криптография сейфов, .phvault и совместимость",
+            body = "Живые сейфы защищают мастер-ключ в файле vault.pharos.json с помощью PBKDF2-HMAC-SHA256 и AES-256-GCM, раскладывают зашифрованные каталоги по шардированным папкам и хранят файлы в потоковом аутентифицированном формате PHRK02. " +
+                "Вариант AES-256 использует аппаратно ускоренное шифрование AES-256-GCM с проверкой подлинности и сохраняет обратную совместимость старых архивов .phvault с версией v2.0.0 и старше. " +
                 "«Кузнечик» применяет 256-битный блочный шифр ГОСТ Р 34.12-2015 в режиме CTR с проверкой целостности HMAC-SHA256. " +
-                "«Каскад» выводит из парольной фразы два независимых ключа и применяет два слоя: внутри «Кузнечик» с HMAC-SHA256, снаружи AES-256-GCM. " +
-                "Архивы «Кузнечик» и «Каскад» открываются в этой и более новых версиях; выработка ключей выполняется только на устройстве.",
+                "«Каскад» выводит два независимых ключа и применяет два слоя: внутри «Кузнечик» с HMAC-SHA256, снаружи AES-256-GCM. " +
+                "При включённом входе по отпечатку мастер-ключ сейфа защищён аппаратным ключом Android Keystore с требованием биометрии; блокировка немедленно затирает ключи в памяти.",
             keywords = listOf(
-                "aes-256-gcm", "кузнечик", "гост", "34.12-2015", "ctr", "hmac", "sha256",
-                "каскад", "v2.0.0", "криптография", "спецификация"
+                "phrk02", "vault.pharos.json", "pbkdf2", "aes-256-gcm", "кузнечик", "гост",
+                "34.12-2015", "ctr", "hmac", "sha256", "каскад", "v2.0.0", "биометрия",
+                "криптография", "спецификация"
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_vault_documents_provider",
+            title = "Интеграция с системным выбором файлов (DocumentsProvider)",
+            body = "Сейфы с включённым параметром «Показывать в системном выборе файлов» публикуются через системный Android DocumentsProvider, защищённый разрешением android.permission.MANAGE_DOCUMENTS — подключиться к нему может только системный выбор файлов. " +
+                "Заблокированный сейф не возвращает дочерних элементов и не раскрывает ни имён файлов, ни метаданных. " +
+                "Пока сейф открыт, чтение и запись идут потоком через системные каналы без сохранения расшифрованных временных файлов на диск, а блокировка или изменение настроек сразу обновляет список корней в системном выборе.",
+            keywords = listOf(
+                "documentsprovider", "manage_documents", "saf", "системный выбор файлов",
+                "поток", "без временных файлов", "корни"
             )
         ),
         PharosGuideItem(
