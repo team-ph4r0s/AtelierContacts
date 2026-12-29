@@ -493,4 +493,10 @@
     <string name="widget_empty_hint">Tap to create a note</string>
     <string name="widget_choose_note_title">Choose note for widget</string>
     <string name="widget_latest_pinned_option">Latest pinned note</string>
+
+    <!-- Styling & offline text from photo -->
+    <string name="notes_editor_appearance">Appearance</string>
+    <string name="notes_editor_appearance_cd">Customize note color, paper, font, and badge</string>
+    <string name="notes_ocr_action">Text from photo</string>
+    <string name="notes_ocr_action_cd">Extract text from a photo offline</string>
 </resources>

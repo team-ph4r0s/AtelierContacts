@@ -39,6 +39,11 @@ internal const val MAX_INCOMING_TAG_LENGTH: Int = 32
 internal const val MAX_INCOMING_RAW_EXTRA_SCAN_CHARS: Int = 65_536
 internal const val INTENT_DEDUP_WINDOW_MS: Long = 1_500L
 internal const val ACTION_SEND_INTENT: String = "android.intent.action.SEND"
+internal const val NUMERIC_ID_UID_PREFIX: String = "id:"
+internal const val CHECKLIST_DEEP_LINK_BODY: String = "- [ ] "
+private const val MAX_POSITIVE_LONG_DIGITS: Int = 19
+private const val DEEP_LINK_MODE_NOTE: String = "note"
+private const val DEEP_LINK_MODE_CHECKLIST: String = "checklist"
 
 private val ALLOWED_SHARE_MIME_TYPES = setOf(
     "text/plain",
@@ -247,11 +252,15 @@ internal fun sanitizeNoteDeepLink(link: PharosDeepLink): PharosDeepLink? = when 
             maxLength = MAX_INCOMING_TITLE_LENGTH,
             allowMultiline = false,
         )
-        val cleanBody = sanitizeIncomingExtra(
-            raw = link.body,
-            maxLength = MAX_INCOMING_BODY_LENGTH,
-            allowMultiline = true,
-        )
+        val cleanBody = if (link.body == CHECKLIST_DEEP_LINK_BODY) {
+            CHECKLIST_DEEP_LINK_BODY
+        } else {
+            sanitizeIncomingExtra(
+                raw = link.body,
+                maxLength = MAX_INCOMING_BODY_LENGTH,
+                allowMultiline = true,
+            )
+        }
         val cleanLabel = sanitizeIncomingExtra(
             raw = link.label,
             maxLength = MAX_INCOMING_LABEL_LENGTH,
@@ -275,6 +284,34 @@ internal fun sanitizeNoteDeepLink(link: PharosDeepLink): PharosDeepLink? = when 
     else -> null
 }
 
+private fun parsePositiveNumericId(raw: String?): Long? {
+    if (raw.isNullOrEmpty() || raw.length > MAX_POSITIVE_LONG_DIGITS) return null
+    if (raw[0] == '0') return null
+    for (ch in raw) {
+        if (ch !in '0'..'9') return null
+    }
+    val parsed = raw.toLongOrNull() ?: return null
+    return parsed.takeIf { it > 0L }
+}
+
+private fun extractRawDeepLinkQueryParams(rawUri: String): Map<String, String>? {
+    val queryIdx = rawUri.indexOf('?')
+    if (queryIdx < 0) return emptyMap()
+    val rawQuery = rawUri.substring(queryIdx + 1)
+    if (rawQuery.isEmpty()) return emptyMap()
+    val params = linkedMapOf<String, String>()
+    for (pair in rawQuery.split('&')) {
+        if (pair.isEmpty()) continue
+        val eqIdx = pair.indexOf('=')
+        if (eqIdx <= 0) return null
+        val key = pair.substring(0, eqIdx)
+        val value = pair.substring(eqIdx + 1)
+        if (params.containsKey(key)) return null
+        params[key] = value
+    }
+    return params
+}
+
 internal fun parseSafeNoteDeepLink(rawUri: String?): PharosDeepLink? {
     if (rawUri.isNullOrBlank() || rawUri.length > MAX_INCOMING_URI_LENGTH) return null
     if (rawUri.contains('#') || rawUri.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) {
@@ -286,6 +323,24 @@ internal fun parseSafeNoteDeepLink(rawUri: String?): PharosDeepLink? {
             lowerPrefix.startsWith("pharos-notes://")
     if (!hasAllowedNotesPrefix) return null
     val parsed = runCatching { PharosDeepLinkParser.parse(rawUri) }.getOrNull() ?: return null
+    val queryParams = extractRawDeepLinkQueryParams(rawUri) ?: return null
+    if (parsed is PharosDeepLink.OpenNote && queryParams.containsKey("id")) {
+        val numericId = parsePositiveNumericId(queryParams["id"]) ?: return null
+        return PharosDeepLink.OpenNote(
+            noteUid = "$NUMERIC_ID_UID_PREFIX$numericId",
+            title = null,
+        )
+    }
+    if (parsed is PharosDeepLink.CreateNote && queryParams.containsKey("mode")) {
+        val sanitized = sanitizeNoteDeepLink(parsed) as? PharosDeepLink.CreateNote ?: return null
+        return when (queryParams["mode"]?.trim()?.lowercase(Locale.ROOT)) {
+            DEEP_LINK_MODE_CHECKLIST -> sanitized.copy(
+                body = sanitized.body ?: CHECKLIST_DEEP_LINK_BODY,
+            )
+            DEEP_LINK_MODE_NOTE -> sanitized
+            else -> null
+        }
+    }
     return sanitizeNoteDeepLink(parsed)
 }
 

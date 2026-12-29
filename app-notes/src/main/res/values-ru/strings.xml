@@ -493,4 +493,10 @@
     <string name="widget_empty_hint">Нажмите, чтобы создать заметку</string>
     <string name="widget_choose_note_title">Выберите заметку для виджета</string>
     <string name="widget_latest_pinned_option">Последняя закреплённая заметка</string>
+
+    <!-- Styling & offline text from photo -->
+    <string name="notes_editor_appearance">Оформление</string>
+    <string name="notes_editor_appearance_cd">Настроить цвет, фон, шрифт и значок заметки</string>
+    <string name="notes_ocr_action">Текст с фото</string>
+    <string name="notes_ocr_action_cd">Распознать текст с фото офлайн</string>
 </resources>

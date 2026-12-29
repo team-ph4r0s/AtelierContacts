@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -98,6 +100,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -169,6 +172,7 @@ internal fun EditorTopBar(
     onHelpClick: (() -> Unit)? = null,
     hasActiveReminder: Boolean = false,
     onReminderClick: (() -> Unit)? = null,
+    onAppearanceClick: (() -> Unit)? = null, onOcrClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isRu = rememberIsRussianLocale()
@@ -211,11 +215,13 @@ internal fun EditorTopBar(
                 if (!isLocked) {
                     OverflowMenuRow(stringResource(R.string.notes_editor_backlinks_graph), Icons.Rounded.Hub) { closeMenu(); onBacklinksClick() }
                 }
-                val hasMeta = onNotebookClick != null || onColorClick != null || onReminderClick != null || (!isLocked && onAddTagClick != null) || onHelpClick != null
+                val hasMeta = onNotebookClick != null || onColorClick != null || onAppearanceClick != null || onOcrClick != null || onReminderClick != null || (!isLocked && onAddTagClick != null) || onHelpClick != null
                 if (hasMeta) {
                     MenuHairline()
                     onNotebookClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_notebook_picker_title), Icons.Rounded.MenuBook) { closeMenu(); cb() } }
                     onColorClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_color_label), Icons.Rounded.Brush) { closeMenu(); cb() } }
+                    onAppearanceClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_appearance), Icons.Rounded.Palette) { closeMenu(); cb() } }
+                    onOcrClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_ocr_action), Icons.Rounded.DocumentScanner) { closeMenu(); cb() } }
                     onReminderClick?.let { cb ->
                         OverflowMenuRow(
                             label = stringResource(R.string.notes_editor_reminder),
@@ -311,13 +317,14 @@ internal fun EditorTitleField(
     onValueChange: (String) -> Unit,
     readOnly: Boolean,
     isLocked: Boolean = false,
+    fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
 ) {
     val placeholder = stringResource(R.string.notes_editor_title_placeholder)
     val onSurface = MaterialTheme.colorScheme.onSurface
     val baseStyle = MaterialTheme.typography.headlineSmall
-    val style = remember(baseStyle, onSurface) {
-        baseStyle.copy(color = onSurface, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.3).sp)
+    val style = remember(baseStyle, onSurface, fontFamily) {
+        baseStyle.copy(color = onSurface, fontFamily = fontFamily ?: baseStyle.fontFamily, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.3).sp)
     }
     val primary = MaterialTheme.colorScheme.primary
     val cursorBrush = remember(primary) { SolidColor(primary) }
@@ -350,6 +357,7 @@ internal fun EditorMetadataStrip(
     onRemoveTag: (String) -> Unit,
     reminderAtMillis: Long? = null,
     onReminderClick: (() -> Unit)? = null,
+    badgeKey: String = "", onAppearanceClick: (() -> Unit)? = null, onOcrClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val chipShape = RoundedCornerShape(PharosCornerRadius.chip)
@@ -390,6 +398,8 @@ internal fun EditorMetadataStrip(
                 }
             }
         }
+
+        EditorAppearanceStripItems(badgeKey = badgeKey, onAppearanceClick = onAppearanceClick, onOcrClick = onOcrClick)
 
         if (onReminderClick != null) {
             val context = LocalContext.current
@@ -484,12 +494,13 @@ internal fun EditorBodyField(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     isLocked: Boolean = false,
+    fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
 ) {
     val placeholder = stringResource(R.string.notes_editor_body_placeholder)
     val onSurface = MaterialTheme.colorScheme.onSurface
     val baseStyle = MaterialTheme.typography.bodyLarge
-    val style = remember(baseStyle, onSurface) { baseStyle.copy(color = onSurface, lineHeight = BodyEditorialLineHeight) }
+    val style = remember(baseStyle, onSurface, fontFamily) { baseStyle.copy(color = onSurface, fontFamily = fontFamily ?: baseStyle.fontFamily, lineHeight = BodyEditorialLineHeight) }
     val primary = MaterialTheme.colorScheme.primary
     val cursorBrush = remember(primary) { SolidColor(primary) }
 

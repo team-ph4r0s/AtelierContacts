@@ -44,6 +44,7 @@ fun NotesHelpGuideScreen(
 
 internal fun buildEnglishNotesGuideSections(): List<PharosGuideSection> = listOf(
     gettingStartedSectionEn(),
+    remindersAndWidgetsSectionEn(),
     formattingAndEditorSectionEn(),
     attachmentsSectionEn(),
     linksAndGraphSectionEn(),
@@ -55,6 +56,7 @@ internal fun buildEnglishNotesGuideSections(): List<PharosGuideSection> = listOf
 
 internal fun buildRussianNotesGuideSections(): List<PharosGuideSection> = listOf(
     gettingStartedSectionRu(),
+    remindersAndWidgetsSectionRu(),
     formattingAndEditorSectionRu(),
     attachmentsSectionRu(),
     linksAndGraphSectionRu(),
@@ -95,6 +97,14 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
                 "Pin important notes to the top, switch between list and 2-column grid views, " +
                 "and move finished notes to the Archive tab to keep your main list calm.",
             keywords = listOf("notes", "notebooks", "color", "pastel", "tags", "pin", "pinned", "archive", "filter", "sort", "grid", "list")
+        ),
+        PharosGuideItem(
+            id = "manual_order_and_reordering",
+            title = "Manual card order & checklist reordering",
+            body = "Open the sort menu next to the search bar and choose Manual order to arrange notes in your own sequence. " +
+                "Drag the handle on any card or tap the up and down arrows to move notes inside the pinned or main sections. " +
+                "Inside the editor, notes with two or more checklist items show a Reorder items panel where you can drag or nudge tasks without disturbing surrounding text.",
+            keywords = listOf("manual", "order", "drag", "drop", "reorder", "arrange", "cards", "checklist", "tasks", "arrows")
         )
     )
 )
@@ -102,7 +112,7 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
 private fun gettingStartedSectionRu() = PharosGuideSection(
     id = "getting_started",
     title = "Начало работы",
-    summary = "Меню быстрого создания, списки дел на карточках, автосохранение, блокноты и теги",
+    summary = "Меню быстрого создания, списки дел на карточках, автосохранение, блокноты и свой порядок",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -130,6 +140,68 @@ private fun gettingStartedSectionRu() = PharosGuideSection(
                 "Закрепляйте важное вверху, переключайтесь между списком и сеткой в две колонки " +
                 "и убирайте завершённые заметки на вкладку «Архив».",
             keywords = listOf("заметки", "блокноты", "цвет", "пастель", "теги", "закрепить", "архив", "фильтр", "сортировка", "сетка", "список")
+        ),
+        PharosGuideItem(
+            id = "manual_order_and_reordering",
+            title = "Свой порядок карточек и перестановка задач",
+            body = "Откройте меню сортировки рядом со строкой поиска и выберите «Свой порядок», чтобы расставить заметки вручную. " +
+                "Потяните за маркер на карточке или нажимайте стрелки вверх и вниз, чтобы перемещать записи среди закреплённых или обычных заметок. " +
+                "В редакторе для заметок с двумя и более пунктами списка появляется блок «Порядок пунктов» для перетаскивания задач без сбоя остального текста.",
+            keywords = listOf("свой порядок", "перетаскивание", "порядок", "карточки", "чек-лист", "задачи", "перестановка", "стрелки")
+        )
+    )
+)
+
+private fun remindersAndWidgetsSectionEn() = PharosGuideSection(
+    id = "reminders_widgets",
+    title = "Reminders & home-screen widgets",
+    summary = "Built-in local reminders, 15-minute snooze, sticky note widget, and pinned notes widget",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "note_reminders",
+            title = "Built-in note reminders",
+            body = "Tap Reminder in the editor metadata bar or top-right menu to schedule a local alert for any note. " +
+                "Pick quick presets (in 1 hour, this evening at 19:00, or tomorrow at 09:00) or choose any custom date and time. " +
+                "When a reminder fires, you can open the note directly from the notification or snooze it for 15 minutes. " +
+                "For password-protected notes, notifications show only a generic reminder label so private titles never appear on the lock screen.",
+            keywords = listOf("reminder", "reminders", "alarm", "notification", "snooze", "schedule", "time", "date", "locked")
+        ),
+        PharosGuideItem(
+            id = "home_screen_widgets",
+            title = "Sticky note & Pinned notes widgets",
+            body = "Add PharosNotes widgets from your Android home screen picker. " +
+                "Sticky note pins a single chosen note (or your latest pinned note) with its subtle pastel tint for instant reading. " +
+                "Pinned notes shows up to four pinned or recent notes alongside + Note and + Checklist buttons to start writing in one tap. " +
+                "Password-protected notes are always masked on widgets so encrypted content never leaks onto the home screen.",
+            keywords = listOf("widget", "widgets", "home screen", "sticky note", "pinned notes", "quick create", "checklist", "privacy", "locked")
+        )
+    )
+)
+
+private fun remindersAndWidgetsSectionRu() = PharosGuideSection(
+    id = "reminders_widgets",
+    title = "Напоминания и виджеты",
+    summary = "Встроенные локальные напоминания, перенос на 15 минут, стикер и список закреплённых на главном экране",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "note_reminders",
+            title = "Встроенные напоминания о заметках",
+            body = "Нажмите «Напоминание» в строке свойств или в меню редактора, чтобы задать локальное уведомление для заметки. " +
+                "Доступны быстрые варианты (через 1 час, сегодня в 19:00, завтра в 09:00) или произвольные дата и время. " +
+                "Из уведомления можно сразу открыть заметку или отложить напоминание на 15 минут. " +
+                "Для заметок с паролем показывается нейтральный заголовок, чтобы личные названия не попадали на экран блокировки.",
+            keywords = listOf("напоминание", "напоминания", "уведомление", "отложить", "время", "дата", "расписание", "пароль")
+        ),
+        PharosGuideItem(
+            id = "home_screen_widgets",
+            title = "Виджеты «Заметка-стикер» и «Закреплённые заметки»",
+            body = "Добавьте виджеты PharosNotes через меню виджетов на главном экране Android. " +
+                "«Заметка-стикер» держит перед глазами одну выбранную или последнюю закреплённую заметку с её мягким фоновым оттенком. " +
+                "«Закреплённые заметки» показывают до четырёх важных или недавних записей и кнопки «+ Заметка» и «+ Список» для быстрого создания. " +
+                "Заметки с паролем на виджетах всегда скрыты, чтобы защищённый текст не отображался на рабочем столе.",
+            keywords = listOf("виджет", "виджеты", "главный экран", "стикер", "закреплённые", "быстрое создание", "список", "приватность", "пароль")
         )
     )
 )
@@ -158,6 +230,15 @@ private fun formattingAndEditorSectionEn() = PharosGuideSection(
             body = "Switch between Edit and Preview in the top bar to read your formatted note cleanly and tap checkboxes or links. " +
                 "Undo and Redo step cleanly through recent edits, and Revision history in the top-right menu lets you review or restore earlier snapshots.",
             keywords = listOf("edit", "preview", "undo", "redo", "history", "revision", "restore")
+        ),
+        PharosGuideItem(
+            id = "appearance_styling",
+            title = "Paper backgrounds, fonts & badges",
+            body = "Open Appearance from the editor metadata bar or top-right menu to customize a note's look. " +
+                "Combine a soft color tint with subtle paper styles (Plain, Lined, Grid, Dots, Warm paper, or Slate paper), " +
+                "choose a readable font preset (Default, Serif, Monospace, or Rounded), and attach a clean vector badge " +
+                "(such as Bookmark, Idea, Work, Home, Study, or Shopping) that also appears on unlocked note cards.",
+            keywords = listOf("appearance", "paper", "lined", "grid", "dots", "warm paper", "slate", "font", "serif", "mono", "rounded", "badge", "icon", "style")
         )
     )
 )
@@ -165,7 +246,7 @@ private fun formattingAndEditorSectionEn() = PharosGuideSection(
 private fun formattingAndEditorSectionRu() = PharosGuideSection(
     id = "formatting_editor",
     title = "Редактор и оформление",
-    summary = "Закреплённая панель из 7 кнопок, меню «Форматирование» (Aa), отмена действий и просмотр",
+    summary = "Панель из 7 кнопок, меню «Форматирование» (Aa), бумага, шрифты, значки и просмотр",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
@@ -186,6 +267,15 @@ private fun formattingAndEditorSectionRu() = PharosGuideSection(
             body = "Переключайтесь между режимами «Правка» и «Просмотр» в верхней панели, чтобы читать оформленный текст и отмечать задачи. " +
                 "Кнопки отмены и повтора возвращают недавние правки, а «История изменений» в меню справа позволяет восстановить прошлую версию.",
             keywords = listOf("правка", "просмотр", "отменить", "повторить", "история", "версия", "восстановить")
+        ),
+        PharosGuideItem(
+            id = "appearance_styling",
+            title = "Бумага, шрифты и значки заметок",
+            body = "Откройте «Оформление» в строке свойств или в меню редактора, чтобы настроить внешний вид записи. " +
+                "Сочетайте мягкий цвет заметки со спокойным фоном листа (обычный, линейка, клетка, точки, тёплая или графитовая бумага), " +
+                "выбирайте шрифт (обычный, с засечками, моноширинный или округлый) и добавляйте аккуратный векторный значок " +
+                "(например, «Работа», «Идея», «Дом», «Учёба» или «Покупки»), который отображается в редакторе и на открытых карточках.",
+            keywords = listOf("оформление", "бумага", "линейка", "клетка", "точки", "шрифт", "засечки", "моноширинный", "значок", "стиль")
         )
     )
 )
@@ -224,6 +314,19 @@ private fun attachmentsSectionEn() = PharosGuideSection(
             keywords = listOf("sketch", "draw", "photo", "image", "picture", "preview", "zoom", "attachment")
         ),
         PharosGuideItem(
+            id = "offline_text_from_photo",
+            title = "100% offline text from photo",
+            body = "Choose Text from photo in the editor menu (or the Notes list menu to create a new note directly) to extract text from an image locally on your phone. " +
+                "Recognition runs 100% offline with zero cloud services, zero third-party SDKs, and zero telemetry, working best with crisp printed text and screenshots. " +
+                "You can review and edit the recognized text before inserting it into your note, and Undo removes the insertion in one tap.",
+            keywords = listOf("ocr", "text from photo", "scan", "screenshot", "printed text", "offline", "image", "extract", "arca"),
+            callout = PharosGuideCallout(
+                title = "Arca privacy confirmation",
+                body = "When Open file attachments only in Arca is enabled, PharosNotes asks for your explicit confirmation before decoding a selected image locally for text recognition.",
+                tone = PharosCalloutTone.INFO
+            )
+        ),
+        PharosGuideItem(
             id = "arca_viewer",
             title = "Safe file viewing with Arca",
             body = "By default, PharosNotes opens attachments only in Arca, an isolated viewer with no permissions or network access. " +
@@ -237,8 +340,8 @@ private fun attachmentsSectionEn() = PharosGuideSection(
 
 private fun attachmentsSectionRu() = PharosGuideSection(
     id = "attachments",
-    title = "Голос и вложения",
-    summary = "Голосовые заметки с паузой и перемоткой, наброски, фото и безопасный просмотр в Arca",
+    title = "Голос, фото и вложения",
+    summary = "Голосовые заметки с паузой, наброски, текст с фото офлайн и безопасный просмотр в Arca",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
@@ -267,6 +370,19 @@ private fun attachmentsSectionRu() = PharosGuideSection(
             body = "Прикрепляйте фотографии из галереи или рисуйте схемы на встроенном холсте. " +
                 "Нажмите на набросок, чтобы открыть полноэкранный просмотр с масштабированием, сдвигом и сбросом двойным нажатием.",
             keywords = listOf("набросок", "рисунок", "фото", "изображение", "просмотр", "масштаб", "вложение")
+        ),
+        PharosGuideItem(
+            id = "offline_text_from_photo",
+            title = "Текст с фото полностью офлайн",
+            body = "Выберите «Текст с фото» в меню редактора (или в меню списка заметок, чтобы сразу создать новую запись), чтобы извлечь текст с изображения прямо на устройстве. " +
+                "Распознавание работает на 100% офлайн без облака, внешних сервисов и телеметрии — лучше всего оно справляется с чётким печатным текстом и скриншотами. " +
+                "Перед вставкой текст можно проверить и поправить, а кнопка отмены убирает вставку одним нажатием.",
+            keywords = listOf("текст с фото", "распознавание", "скан", "скриншот", "печатный текст", "офлайн", "фото", "arca"),
+            callout = PharosGuideCallout(
+                title = "Подтверждение приватности Arca",
+                body = "Когда включён режим «Открывать файловые вложения только через Arca», PharosNotes запрашивает ваше явное подтверждение перед локальной обработкой выбранного изображения.",
+                tone = PharosCalloutTone.INFO
+            )
         ),
         PharosGuideItem(
             id = "arca_viewer",
@@ -496,7 +612,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
             id = "editions",
             title = "Offline edition vs Standard edition",
             body = "The offline edition removes network access completely and turns off release checks and cloud sync. " +
-                "Encrypted .phvault backups, local folder sync, formatting, voice memos, attachments, and the graph work in both editions.",
+                "Encrypted .phvault backups, local folder sync, reminders, home-screen widgets, styling, offline text from photo, voice memos, attachments, and the graph work in both editions.",
             keywords = listOf("offline", "standard", "edition", "network", "internet", "updates")
         ),
         PharosGuideItem(
@@ -520,7 +636,7 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "editions",
             title = "Офлайн-версия и стандартная версия",
             body = "Офлайн-версия полностью лишена доступа к сети и отключает проверку обновлений и облачную синхронизацию. " +
-                "Архивы .phvault, локальная папка, оформление текста, голосовые заметки, вложения и граф связей работают в обеих версиях.",
+                "Архивы .phvault, локальная папка, напоминания, виджеты, оформление, текст с фото офлайн, голосовые заметки, вложения и граф связей работают в обеих версиях.",
             keywords = listOf("офлайн", "стандартная", "версия", "сеть", "интернет", "обновления")
         ),
         PharosGuideItem(

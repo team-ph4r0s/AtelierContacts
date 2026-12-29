@@ -26,7 +26,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -90,7 +88,6 @@ import team.pharos.notes.media.VoiceWaveformExtractor
 
 private val EditorHairlineWidth = 0.5.dp
 private const val MAX_UNDO_HISTORY = 50
-private const val MAX_SAVEABLE_TEXT_CHARS = 120_000
 private const val SAVE_DEBOUNCE_MS = 450L
 private const val PIN_DEBOUNCE_MS = 350L
 private const val VOICE_PLAYBACK_POLL_MS = 50L
@@ -120,13 +117,8 @@ internal fun shouldStartNewUndoEntry(
 }
 
 private enum class ActiveEditorOverlay {
-    NOTEBOOK, COLOR, ADD_TAG, LINK, TABLE, SKETCH, VOICE_LEGAL, VOICE, REVISIONS, TRASH, MORE_FORMATTING, REMINDER
+    NOTEBOOK, COLOR, ADD_TAG, LINK, TABLE, SKETCH, VOICE_LEGAL, VOICE, REVISIONS, TRASH, MORE_FORMATTING, REMINDER, STYLE, OCR
 }
-
-private data class SavedEditorSnapshot(
-    val title: String, val body: String, val notebookId: Long,
-    val tags: List<String>, val colorArgb: Int, val isPinned: Boolean,
-)
 
 private data class EditorTextStats(
     val wordCount: Int = 0, val readingMinutes: Int = 0,
@@ -160,7 +152,8 @@ fun NoteEditorScreen(
     onOpenOrCreateContact: (title: String, body: String, tags: List<String>) -> Unit = { _, _, _ -> },
     onOpenFiles: () -> Unit = {}, linkColorState: NoteLinkColorState = NoteLinkColorState(),
     openAttachmentsOnlyInArca: Boolean = true, arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
-    onInstallArcaInSuite: () -> Unit = {}, onSetReminder: ((noteId: Long, triggerAtMillis: Long?) -> Unit)? = null, modifier: Modifier = Modifier
+    onInstallArcaInSuite: () -> Unit = {}, onSetReminder: ((noteId: Long, triggerAtMillis: Long?) -> Unit)? = null,
+    onUpdateAppearance: ((noteId: Long, paperStyle: NotePaperStyle, fontStyle: NoteFontStyle, badgeKey: String) -> Unit)? = null, modifier: Modifier = Modifier
 ) {
     val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
     val explicitId = initialNote?.id?.takeIf { it > 0L } ?: 0L
@@ -196,6 +189,7 @@ fun NoteEditorScreen(
     val snapshotSaver = remember(sessionKey) { buildSnapshotSaver(currentIsLocked, currentInitialPlaintext) }
 
     val resolvedOnSetReminder: (Long, Long?) -> Unit = onSetReminder ?: LocalViewModelStoreOwner.current?.let { viewModel<NotesViewModel>(viewModelStoreOwner = it)::setNoteReminder } ?: { _, _ -> }
+    val resolvedOnUpdateAppearance: (Long, NotePaperStyle, NoteFontStyle, String) -> Unit = onUpdateAppearance ?: LocalViewModelStoreOwner.current?.let { viewModel<NotesViewModel>(viewModelStoreOwner = it)::updateNoteAppearance } ?: { _, _, _, _ -> }
     var title by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.title.orEmpty()) }
     var bodyField by rememberSaveable(sessionKey, stateSaver = bodyFieldSaver) {
         mutableStateOf(TextFieldValue(initialPlaintext, TextRange(initialPlaintext.length)))
@@ -205,6 +199,12 @@ fun NoteEditorScreen(
     var colorArgb by rememberSaveable(sessionKey) { mutableIntStateOf(initialNote?.colorArgb ?: 0) }
     var isPinned by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.isPinned ?: false) }
     var reminderAtMillis by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.reminderAtMillis) }
+    var paperStyleName by rememberSaveable(sessionKey) { mutableStateOf((initialNote?.paperStyle ?: NotePaperStyle.PLAIN).name) }
+    var fontStyleName by rememberSaveable(sessionKey) { mutableStateOf((initialNote?.fontStyle ?: NoteFontStyle.DEFAULT).name) }
+    var badgeKey by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.badgeKey.orEmpty()) }
+    val paperStyle = NotePaperStyle.fromStorage(paperStyleName)
+    val fontStyle = NoteFontStyle.fromStorage(fontStyleName)
+    val noteFontFamily = remember(fontStyle) { if (fontStyle == NoteFontStyle.DEFAULT) null else fontStyle.toFontFamily() }
     var showChecklistReorder by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var isPreviewMode by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var savedSnapshot by rememberSaveable(sessionKey, stateSaver = snapshotSaver) {
@@ -314,7 +314,7 @@ fun NoteEditorScreen(
             isLocked = isLocked, hasEncryptedPayload = initialNote?.hasEncryptedPayload ?: false,
             createdAtMillis = initialNote?.createdAtMillis?.takeIf { it > 0L } ?: now, updatedAtMillis = now, trashedAtMillis = trashedAtMillisOverride,
             reminderAtMillis = reminderAtMillis, manualSortOrder = authoritativeNote?.manualSortOrder ?: initialNote?.manualSortOrder ?: 0,
-            paperStyle = authoritativeNote?.paperStyle ?: initialNote?.paperStyle ?: NotePaperStyle.PLAIN, fontStyle = authoritativeNote?.fontStyle ?: initialNote?.fontStyle ?: NoteFontStyle.DEFAULT, badgeKey = authoritativeNote?.badgeKey ?: initialNote?.badgeKey ?: "",
+            paperStyle = paperStyle, fontStyle = fontStyle, badgeKey = badgeKey,
         )
     }
     fun persistNote(
@@ -568,63 +568,71 @@ fun NoteEditorScreen(
                 onAddTagClick = if (!isLocked) ({ openOverlay(ActiveEditorOverlay.ADD_TAG) }) else null,
                 onHelpClick = { haptics.tick(); onOpenMarkdownCheatSheet() },
                 hasActiveReminder = hasActiveReminder, onReminderClick = openReminderDialog,
+                onAppearanceClick = { haptics.tick(); openOverlay(ActiveEditorOverlay.STYLE) },
+                onOcrClick = { haptics.tick(); openOverlay(ActiveEditorOverlay.OCR) },
             )
             HorizontalDivider(thickness = EditorHairlineWidth, color = PharosTheme.colors.hairline)
 
-            Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(if (isPreviewMode) previewScrollState else editScrollState).padding(horizontal = PharosSpacing.screenHorizontal)) {
-                Spacer(modifier = Modifier.height(PharosSpacing.sm))
-                EditorTitleField(value = title, onValueChange = { title = it }, readOnly = isPreviewMode, isLocked = isLocked)
-                Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                EditorMetadataStrip(
-                    notebookName = selectedNotebook?.name ?: stringResource(R.string.notes_editor_notebook_fallback),
-                    notebookColorArgb = selectedNotebook?.colorArgb ?: 0, colorArgb = colorArgb,
-                    tags = visibleTags, tagColors = linkColorState.tagColors, isLocked = isLocked,
-                    onNotebookClick = { if (notebooks.isNotEmpty()) openOverlay(ActiveEditorOverlay.NOTEBOOK) },
-                    onColorClick = { openOverlay(ActiveEditorOverlay.COLOR) },
-                    onAddTagClick = { if (!isLocked) openOverlay(ActiveEditorOverlay.ADD_TAG) },
-                    onRemoveTag = { t -> if (!isLocked) { haptics.tick(); tags = tags.filterNot { it == t } } },
-                    reminderAtMillis = reminderAtMillis, onReminderClick = openReminderDialog,
-                )
-                if (otherAttachments.isNotEmpty()) {
+            NotePaperBackground(paperStyle = paperStyle, isDark = isDark, modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(if (isPreviewMode) previewScrollState else editScrollState).padding(horizontal = PharosSpacing.screenHorizontal)) {
+                    Spacer(modifier = Modifier.height(PharosSpacing.sm))
+                    EditorTitleField(value = title, onValueChange = { title = it }, readOnly = isPreviewMode, isLocked = isLocked, fontFamily = noteFontFamily)
                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                    EditorAttachmentStrip(
-                        attachments = otherAttachments,
-                        onAttachmentClick = ::handleAttachmentClick,
-                        onRequestDelete = { att -> haptics.warning(); pendingDeleteAttachmentId = att.id },
+                    EditorMetadataStrip(
+                        notebookName = selectedNotebook?.name ?: stringResource(R.string.notes_editor_notebook_fallback),
+                        notebookColorArgb = selectedNotebook?.colorArgb ?: 0, colorArgb = colorArgb,
+                        tags = visibleTags, tagColors = linkColorState.tagColors, isLocked = isLocked,
+                        onNotebookClick = { if (notebooks.isNotEmpty()) openOverlay(ActiveEditorOverlay.NOTEBOOK) },
+                        onColorClick = { openOverlay(ActiveEditorOverlay.COLOR) },
+                        onAddTagClick = { if (!isLocked) openOverlay(ActiveEditorOverlay.ADD_TAG) },
+                        onRemoveTag = { t -> if (!isLocked) { haptics.tick(); tags = tags.filterNot { it == t } } },
+                        reminderAtMillis = reminderAtMillis, onReminderClick = openReminderDialog,
+                        badgeKey = badgeKey, onAppearanceClick = { haptics.tick(); openOverlay(ActiveEditorOverlay.STYLE) },
+                        onOcrClick = if (!isPreviewMode) ({ haptics.tick(); openOverlay(ActiveEditorOverlay.OCR) }) else null,
                     )
-                }
-                if (voiceAttachments.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                    VoiceAttachmentsSection(
-                        voiceAttachments = voiceAttachments, voiceUi = voiceUi, isLocked = isLocked,
-                        onPlayPause = ::handleVoicePlayPause, onSeekFraction = ::handleVoiceSeek, onCycleSpeed = ::handleVoiceCycleSpeed,
-                        onRequestDelete = { att -> if (!isLocked) { haptics.warning(); pendingDeleteAttachmentId = att.id } },
-                    )
-                }
-                EditorChecklistReorderSection(
-                    bodyText = bodyText, expanded = showChecklistReorder,
-                    onToggleExpanded = { haptics.tick(); showChecklistReorder = !showChecklistReorder },
-                    onMoveChecklistItem = { from, to ->
-                        val u = moveChecklistLine(bodyField.text, from, to)
-                        if (u != bodyField.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(bodyField.selection.start.coerceIn(0, u.length), bodyField.selection.end.coerceIn(0, u.length))), forceBreak = true) }
-                    },
-                )
-                Spacer(modifier = Modifier.height(PharosSpacing.md))
-                if (isPreviewMode) {
-                    MarkdownPreviewContent(
-                        blocks = parsedBlocks, resolveWikilinkColor = wikilinkColorResolver, resolveTagColor = tagColorResolver,
-                        onToggleChecklist = { lineIndex ->
-                            val cur = bodyField; val u = MarkdownBlockParser.toggleChecklistAtLine(cur.text, lineIndex)
-                            if (u != cur.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(cur.selection.start.coerceIn(0, u.length), cur.selection.end.coerceIn(0, u.length))), forceBreak = true) }
+                    if (otherAttachments.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                        EditorAttachmentStrip(
+                            attachments = otherAttachments,
+                            onAttachmentClick = ::handleAttachmentClick,
+                            onRequestDelete = { att -> haptics.warning(); pendingDeleteAttachmentId = att.id },
+                        )
+                    }
+                    if (voiceAttachments.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                        VoiceAttachmentsSection(
+                            voiceAttachments = voiceAttachments, voiceUi = voiceUi, isLocked = isLocked,
+                            onPlayPause = ::handleVoicePlayPause, onSeekFraction = ::handleVoiceSeek, onCycleSpeed = ::handleVoiceCycleSpeed,
+                            onRequestDelete = { att -> if (!isLocked) { haptics.warning(); pendingDeleteAttachmentId = att.id } },
+                        )
+                    }
+                    EditorChecklistReorderSection(
+                        bodyText = bodyText, expanded = showChecklistReorder,
+                        onToggleExpanded = { haptics.tick(); showChecklistReorder = !showChecklistReorder },
+                        onMoveChecklistItem = { from, to ->
+                            val u = moveChecklistLine(bodyField.text, from, to)
+                            if (u != bodyField.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(bodyField.selection.start.coerceIn(0, u.length), bodyField.selection.end.coerceIn(0, u.length))), forceBreak = true) }
                         },
-                        onWikilinkClick = { t -> haptics.tick(); saveDirtyBeforeLeave(); onNavigateToWikilink(t) },
-                        modifier = Modifier.fillMaxWidth().padding(bottom = PharosSpacing.xxl),
                     )
-                } else {
-                    EditorBodyField(
-                        value = bodyField, onValueChange = { updateBodyField(it) }, isLocked = isLocked,
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 360.dp).padding(bottom = PharosSpacing.xxl),
-                    )
+                    Spacer(modifier = Modifier.height(PharosSpacing.md))
+                    if (isPreviewMode) {
+                        WithNoteFontStyle(fontStyle = fontStyle) {
+                            MarkdownPreviewContent(
+                                blocks = parsedBlocks, resolveWikilinkColor = wikilinkColorResolver, resolveTagColor = tagColorResolver,
+                                onToggleChecklist = { lineIndex ->
+                                    val cur = bodyField; val u = MarkdownBlockParser.toggleChecklistAtLine(cur.text, lineIndex)
+                                    if (u != cur.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(cur.selection.start.coerceIn(0, u.length), cur.selection.end.coerceIn(0, u.length))), forceBreak = true) }
+                                },
+                                onWikilinkClick = { t -> haptics.tick(); saveDirtyBeforeLeave(); onNavigateToWikilink(t) },
+                                modifier = Modifier.fillMaxWidth().padding(bottom = PharosSpacing.xxl),
+                            )
+                        }
+                    } else {
+                        EditorBodyField(
+                            value = bodyField, onValueChange = { updateBodyField(it) }, isLocked = isLocked, fontFamily = noteFontFamily,
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 360.dp).padding(bottom = PharosSpacing.xxl),
+                        )
+                    }
                 }
             }
 
@@ -725,36 +733,19 @@ fun NoteEditorScreen(
             )
         },
     )
+    NoteAppearanceAndOcrModalHost(
+        showStyleSheet = activeOverlay == ActiveEditorOverlay.STYLE, selectedColorArgb = colorArgb,
+        selectedPaperStyle = paperStyle, selectedFontStyle = fontStyle, selectedBadgeKey = badgeKey,
+        onColorSelected = { c -> haptics.tick(); colorArgb = c },
+        onPaperStyleSelected = { p -> haptics.tick(); paperStyleName = p.name; if (hasExistingNote) resolvedOnUpdateAppearance(persistedNoteId, p, fontStyle, badgeKey) },
+        onFontStyleSelected = { f -> haptics.tick(); fontStyleName = f.name; if (hasExistingNote) resolvedOnUpdateAppearance(persistedNoteId, paperStyle, f, badgeKey) },
+        onBadgeSelected = { b -> haptics.tick(); badgeKey = b; if (hasExistingNote) resolvedOnUpdateAppearance(persistedNoteId, paperStyle, fontStyle, b) },
+        onDismissStyleSheet = closeOverlay, showOcrSheet = activeOverlay == ActiveEditorOverlay.OCR,
+        openAttachmentsOnlyInArca = openAttachmentsOnlyInArca, allowCreateNewNote = false,
+        onInsertOcrText = { extracted -> insertOcrTextIntoField(bodyField, extracted)?.let { next -> haptics.confirm(); updateBodyField(next, forceBreak = true) } },
+        onCreateNewNoteFromOcr = {}, onDismissOcrSheet = closeOverlay,
+    )
 }
-
-private fun buildBodyFieldSaver(currentIsLocked: State<Boolean>, currentInitialPlaintext: State<String>): Saver<TextFieldValue, List<Any>> = Saver(
-    save = { v ->
-        if (currentIsLocked.value) null else {
-            val s = v.selection.start.coerceIn(0, v.text.length); val e = v.selection.end.coerceIn(0, v.text.length)
-            when { v.text == currentInitialPlaintext.value -> listOf(true, s, e); v.text.length <= MAX_SAVEABLE_TEXT_CHARS -> listOf(false, v.text, s, e); else -> null }
-        }
-    },
-    restore = { saved ->
-        val matchesInitial = saved.getOrNull(0) as? Boolean ?: return@Saver null
-        val text = if (matchesInitial) currentInitialPlaintext.value else (saved.getOrNull(1) as? String ?: return@Saver null)
-        val idx = if (matchesInitial) 1 else 2
-        val s = ((saved.getOrNull(idx) as? Int) ?: text.length).coerceIn(0, text.length)
-        TextFieldValue(text, TextRange(s, ((saved.getOrNull(idx + 1) as? Int) ?: s).coerceIn(0, text.length)))
-    },
-)
-
-private fun buildSnapshotSaver(currentIsLocked: State<Boolean>, currentInitialPlaintext: State<String>): Saver<SavedEditorSnapshot, Any> = listSaver(
-    save = { s ->
-        if (currentIsLocked.value) emptyList()
-        else listOf(s.title, if (s.body == currentInitialPlaintext.value || s.body.length > MAX_SAVEABLE_TEXT_CHARS) null else s.body, s.notebookId, ArrayList(s.tags), s.colorArgb, s.isPinned)
-    },
-    restore = { l ->
-        if (l.size < 6) null else {
-            @Suppress("UNCHECKED_CAST")
-            SavedEditorSnapshot(l[0] as? String ?: "", (l[1] as? String) ?: currentInitialPlaintext.value, l[2] as? Long ?: 0L, (l[3] as? List<String>).orEmpty(), l[4] as? Int ?: 0, l[5] as? Boolean ?: false)
-        }
-    },
-)
 
 @Composable
 private fun VoiceAttachmentsSection(

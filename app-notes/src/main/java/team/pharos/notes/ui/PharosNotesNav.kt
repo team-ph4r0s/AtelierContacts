@@ -163,6 +163,7 @@ import team.pharos.notes.MAX_INCOMING_BODY_LENGTH
 import team.pharos.notes.MAX_INCOMING_CONTACT_REF_LENGTH
 import team.pharos.notes.MAX_INCOMING_LABEL_LENGTH
 import team.pharos.notes.MAX_INCOMING_TITLE_LENGTH
+import team.pharos.notes.NUMERIC_ID_UID_PREFIX
 import team.pharos.notes.R
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.NoteAttachment
@@ -216,6 +217,18 @@ private val SpeedDialShadowElevation = 4.dp
 private const val SPEED_DIAL_SCRIM_ALPHA = 0.36f
 private const val FAB_EXPANDED_ROTATION_DEG = 45f
 internal const val QUICK_CREATE_CHECKLIST_TEMPLATE = "- [ ] "
+private const val MAX_NUMERIC_NOTE_ID_DIGITS = 19
+
+internal fun parseNumericNoteIdFromUid(noteUid: String?): Long? {
+    if (noteUid.isNullOrEmpty() || !noteUid.startsWith(NUMERIC_ID_UID_PREFIX)) return null
+    val digits = noteUid.removePrefix(NUMERIC_ID_UID_PREFIX)
+    if (digits.isEmpty() || digits.length > MAX_NUMERIC_NOTE_ID_DIGITS || digits[0] == '0') return null
+    for (ch in digits) {
+        if (ch !in '0'..'9') return null
+    }
+    val parsed = digits.toLongOrNull() ?: return null
+    return parsed.takeIf { it > 0L }
+}
 
 internal enum class NotesTopOverlay {
     NONE,
@@ -266,11 +279,15 @@ internal fun buildIncomingNoteDraft(
         maxLength = MAX_INCOMING_TITLE_LENGTH,
         allowMultiline = false,
     ).orEmpty()
-    val cleanBody = sanitizeIncomingExtra(
-        raw = link.body,
-        maxLength = MAX_INCOMING_BODY_LENGTH,
-        allowMultiline = true,
-    ).orEmpty()
+    val cleanBody = if (link.body == QUICK_CREATE_CHECKLIST_TEMPLATE) {
+        QUICK_CREATE_CHECKLIST_TEMPLATE
+    } else {
+        sanitizeIncomingExtra(
+            raw = link.body,
+            maxLength = MAX_INCOMING_BODY_LENGTH,
+            allowMultiline = true,
+        ).orEmpty()
+    }
     val cleanLabel = sanitizeIncomingExtra(
         raw = link.label,
         maxLength = MAX_INCOMING_LABEL_LENGTH,
@@ -1489,10 +1506,14 @@ private fun PharosNotesAppImpl(
         when (safeLink) {
             is PharosDeepLink.OpenNote -> {
                 val targetUid = safeLink.noteUid
+                val targetNumericId = parseNumericNoteIdFromUid(targetUid)
                 val targetTitle = safeLink.title
                 val allNotes = latestAllNotes
                 val lockedNotes = latestLockedNotes
-                val match = (if (targetUid != null) {
+                val match = (if (targetNumericId != null) {
+                    allNotes.firstOrNull { !it.isTrashed && it.id == targetNumericId }
+                        ?: lockedNotes.firstOrNull { !it.isTrashed && it.id == targetNumericId }
+                } else if (targetUid != null) {
                     allNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
                         ?: lockedNotes.firstOrNull { !it.isTrashed && it.uid == targetUid }
                 } else {
@@ -1737,6 +1758,10 @@ private fun PharosNotesAppImpl(
                                         viewModel.toggleChecklistLine(targetNote, lineIndex)
                                     }
                                 },
+                                onCreateNoteWithText = { extractedText ->
+                                    openNewNoteEditor("", extractedText, emptyList())
+                                },
+                                openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
                             )
                         }
 
@@ -2085,6 +2110,7 @@ private fun PharosNotesAppImpl(
                     haptics.tick()
                     ArcaSafeOpener.openInstallArcaInSuite(context)
                 },
+                onUpdateAppearance = viewModel::updateNoteAppearance,
                 onError = { message ->
                     scope.launch { snackbarHostState.showSnackbar(message) }
                 },

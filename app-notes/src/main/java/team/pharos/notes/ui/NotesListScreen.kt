@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -150,6 +152,7 @@ import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.notes.R
 import team.pharos.notes.core.ChecklistStats
 import team.pharos.notes.core.NoteFilterMode
+import team.pharos.notes.core.NoteFontStyle
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
@@ -634,6 +637,8 @@ fun NotesListScreen(
     onToggleMasonryGrid: () -> Unit = {},
     onToggleChecklistLine: (noteId: Long, lineIndex: Int) -> Unit = { _, _ -> },
     onReorderNotes: ((List<Long>) -> Unit)? = null,
+    onCreateNoteWithText: ((String) -> Unit)? = null,
+    openAttachmentsOnlyInArca: Boolean = uiState.openAttachmentsOnlyInArca,
     modifier: Modifier = Modifier
 ) {
     val resolvedOnReorderNotes: (List<Long>) -> Unit = if (onReorderNotes != null) {
@@ -682,6 +687,7 @@ fun NotesListScreen(
     val tapGuard = remember { KeyedTapCooldownGuard() }
     val isSelectionMode = uiState.selectedNoteIds.isNotEmpty()
     var pendingPermanentDelete by remember { mutableStateOf<NoteItem?>(null) }
+    var showOcrSheet by rememberSaveable { mutableStateOf(false) }
     var lastObservedTabName by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isArchiveTab = uiState.activeTab == PharosNotesTab.ARCHIVE
@@ -960,6 +966,19 @@ fun NotesListScreen(
                     onToggleMasonryGrid = {
                         haptics.tick()
                         onToggleMasonryGrid()
+                    },
+                    onOpenOcr = if (!isArchiveTab && effectiveFilterMode != NoteFilterMode.TRASH && onCreateNoteWithText != null) {
+                        {
+                            haptics.tick()
+                            showOcrSheet = true
+                        }
+                    } else {
+                        null
+                    },
+                    onCreateNote = if (!isArchiveTab && effectiveFilterMode != NoteFilterMode.TRASH) {
+                        safeCreateNote
+                    } else {
+                        null
                     }
                 )
             }
@@ -1081,6 +1100,7 @@ fun NotesListScreen(
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 nowMillis = nowMillis,
+                                isRussianLocale = isRussianLocale,
                                 canManualReorder = canManualReorder,
                                 draggedNoteId = if (draggedSectionKey == "pinned") draggedNoteId else null,
                                 dragOffsetY = dragOffsetY,
@@ -1125,6 +1145,7 @@ fun NotesListScreen(
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
                                     nowMillis = nowMillis,
+                                    isRussianLocale = isRussianLocale,
                                     canManualReorder = canManualReorder,
                                     draggedNoteId = if (draggedSectionKey == "note") draggedNoteId else null,
                                     dragOffsetY = dragOffsetY,
@@ -1159,6 +1180,7 @@ fun NotesListScreen(
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 nowMillis = nowMillis,
+                                isRussianLocale = isRussianLocale,
                                 canManualReorder = canManualReorder,
                                 draggedNoteId = if (draggedSectionKey == "flat") draggedNoteId else null,
                                 dragOffsetY = dragOffsetY,
@@ -1213,6 +1235,7 @@ fun NotesListScreen(
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 nowMillis = nowMillis,
+                                isRussianLocale = isRussianLocale,
                                 canManualReorder = canManualReorder,
                                 draggedNoteId = if (draggedSectionKey == "pinned") draggedNoteId else null,
                                 dragOffsetY = dragOffsetY,
@@ -1253,6 +1276,7 @@ fun NotesListScreen(
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
                                     nowMillis = nowMillis,
+                                    isRussianLocale = isRussianLocale,
                                     canManualReorder = canManualReorder,
                                     draggedNoteId = if (draggedSectionKey == "note") draggedNoteId else null,
                                     dragOffsetY = dragOffsetY,
@@ -1287,6 +1311,7 @@ fun NotesListScreen(
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
                                 nowMillis = nowMillis,
+                                isRussianLocale = isRussianLocale,
                                 canManualReorder = canManualReorder,
                                 draggedNoteId = if (draggedSectionKey == "flat") draggedNoteId else null,
                                 dragOffsetY = dragOffsetY,
@@ -1371,6 +1396,17 @@ fun NotesListScreen(
             containerColor = MaterialTheme.colorScheme.surface
         )
     }
+
+    NotesListOcrModalHost(
+        visible = showOcrSheet,
+        openAttachmentsOnlyInArca = openAttachmentsOnlyInArca,
+        isRussian = isRussianLocale,
+        onCreateNewNote = { extractedText ->
+            showOcrSheet = false
+            onCreateNoteWithText?.invoke(extractedText)
+        },
+        onDismiss = { showOcrSheet = false }
+    )
 }
 
 @Composable
@@ -1401,6 +1437,7 @@ private fun LazyListScope.noteCardItems(
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
     nowMillis: Long,
+    isRussianLocale: Boolean,
     canManualReorder: Boolean,
     draggedNoteId: Long?,
     dragOffsetY: Float,
@@ -1439,6 +1476,7 @@ private fun LazyListScope.noteCardItems(
             isSelectionMode = isSelectionMode,
             dateFormatters = dateFormatters,
             nowMillis = nowMillis,
+            isRussianLocale = isRussianLocale,
             showManualReorderControls = showReorder,
             canMoveUp = noteIndex > 0,
             canMoveDown = noteIndex in 0 until notes.lastIndex,
@@ -1502,6 +1540,7 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
     nowMillis: Long,
+    isRussianLocale: Boolean,
     canManualReorder: Boolean,
     draggedNoteId: Long?,
     dragOffsetY: Float,
@@ -1540,6 +1579,7 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
             isSelectionMode = isSelectionMode,
             dateFormatters = dateFormatters,
             nowMillis = nowMillis,
+            isRussianLocale = isRussianLocale,
             showManualReorderControls = showReorder,
             canMoveUp = noteIndex > 0,
             canMoveDown = noteIndex in 0 until notes.lastIndex,
@@ -1601,94 +1641,166 @@ private fun NotesSearchAndSortBar(
     useMasonryGrid: Boolean,
     onQueryChange: (String) -> Unit,
     onSelectSortOrder: (NoteSortOrder) -> Unit,
-    onToggleMasonryGrid: () -> Unit
+    onToggleMasonryGrid: () -> Unit,
+    onOpenOcr: (() -> Unit)? = null,
+    onCreateNote: (() -> Unit)? = null
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
 
-    PharosSearchBar(
-        query = query,
-        onQueryChange = onQueryChange,
-        placeholder = stringResource(R.string.notes_list_search_placeholder),
-        clearContentDescription = stringResource(R.string.notes_list_clear_search),
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onToggleMasonryGrid,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = if (useMasonryGrid) {
-                            Icons.Rounded.ViewAgenda
-                        } else {
-                            Icons.Rounded.GridView
-                        },
-                        contentDescription = stringResource(
-                            if (useMasonryGrid) {
-                                R.string.notes_list_view_list
-                            } else {
-                                R.string.notes_list_view_grid
-                            }
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(ActionIconSize)
-                    )
-                }
-                Box {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PharosSpacing.screenHorizontal)
+            .padding(top = PharosSpacing.sm, bottom = PharosSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+    ) {
+        PharosSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            placeholder = stringResource(R.string.notes_list_search_placeholder),
+            clearContentDescription = stringResource(R.string.notes_list_clear_search),
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = { sortMenuExpanded = true },
+                        onClick = onToggleMasonryGrid,
                         modifier = Modifier.size(PharosSpacing.minTouchTarget)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Sort,
-                            contentDescription = stringResource(R.string.notes_list_sort_menu),
+                            imageVector = if (useMasonryGrid) {
+                                Icons.Rounded.ViewAgenda
+                            } else {
+                                Icons.Rounded.GridView
+                            },
+                            contentDescription = stringResource(
+                                if (useMasonryGrid) {
+                                    R.string.notes_list_view_list
+                                } else {
+                                    R.string.notes_list_view_grid
+                                }
+                            ),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(ActionIconSize)
                         )
                     }
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        SortMenuItem(
-                            label = stringResource(R.string.notes_list_sort_updated),
-                            selected = sortOrder == NoteSortOrder.UPDATED_DESC,
+                    Box {
+                        IconButton(
+                            onClick = { sortMenuExpanded = true },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = stringResource(R.string.notes_list_sort_menu),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(ActionIconSize)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false }
+                        ) {
+                            SortMenuItem(
+                                label = stringResource(R.string.notes_list_sort_updated),
+                                selected = sortOrder == NoteSortOrder.UPDATED_DESC,
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(NoteSortOrder.UPDATED_DESC)
+                                }
+                            )
+                            SortMenuItem(
+                                label = stringResource(R.string.notes_list_sort_created),
+                                selected = sortOrder == NoteSortOrder.CREATED_DESC,
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(NoteSortOrder.CREATED_DESC)
+                                }
+                            )
+                            SortMenuItem(
+                                label = stringResource(R.string.notes_list_sort_title),
+                                selected = sortOrder == NoteSortOrder.TITLE_ASC,
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(NoteSortOrder.TITLE_ASC)
+                                }
+                            )
+                            SortMenuItem(
+                                label = stringResource(R.string.notes_list_sort_manual),
+                                selected = sortOrder == NoteSortOrder.MANUAL,
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(NoteSortOrder.MANUAL)
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.weight(1f)
+        )
+        if (onOpenOcr != null) {
+            Box {
+                IconButton(
+                    onClick = { overflowMenuExpanded = true },
+                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.notes_list_action_more),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+                DropdownMenu(
+                    expanded = overflowMenuExpanded,
+                    onDismissRequest = { overflowMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.notes_ocr_action),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(ActionIconSize)
+                            )
+                        },
+                        onClick = {
+                            overflowMenuExpanded = false
+                            onOpenOcr()
+                        }
+                    )
+                    if (onCreateNote != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.notes_list_create_note),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                            },
                             onClick = {
-                                sortMenuExpanded = false
-                                onSelectSortOrder(NoteSortOrder.UPDATED_DESC)
-                            }
-                        )
-                        SortMenuItem(
-                            label = stringResource(R.string.notes_list_sort_created),
-                            selected = sortOrder == NoteSortOrder.CREATED_DESC,
-                            onClick = {
-                                sortMenuExpanded = false
-                                onSelectSortOrder(NoteSortOrder.CREATED_DESC)
-                            }
-                        )
-                        SortMenuItem(
-                            label = stringResource(R.string.notes_list_sort_title),
-                            selected = sortOrder == NoteSortOrder.TITLE_ASC,
-                            onClick = {
-                                sortMenuExpanded = false
-                                onSelectSortOrder(NoteSortOrder.TITLE_ASC)
-                            }
-                        )
-                        SortMenuItem(
-                            label = stringResource(R.string.notes_list_sort_manual),
-                            selected = sortOrder == NoteSortOrder.MANUAL,
-                            onClick = {
-                                sortMenuExpanded = false
-                                onSelectSortOrder(NoteSortOrder.MANUAL)
+                                overflowMenuExpanded = false
+                                onCreateNote()
                             }
                         )
                     }
                 }
             }
-        },
-        modifier = Modifier
-            .padding(horizontal = PharosSpacing.screenHorizontal)
-            .padding(top = PharosSpacing.sm, bottom = PharosSpacing.xs)
-    )
+        }
+    }
 }
 
 @Composable
@@ -2022,6 +2134,7 @@ private fun NoteListCard(
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
     nowMillis: Long = System.currentTimeMillis(),
+    isRussianLocale: Boolean = false,
     showManualReorderControls: Boolean = false,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
@@ -2198,7 +2311,16 @@ private fun NoteListCard(
         buildHighlightedAnnotatedString(snippet, snippetHighlightRanges, highlightStyle)
     }
     val activeReminderMillis = note.reminderAtMillis?.takeIf { it > nowMillis }
+    val hasVisibleBadge = !isEncrypted && note.badgeKey.isNotEmpty()
+    val cardFontFamily = remember(isEncrypted, note.fontStyle) {
+        if (isEncrypted || note.fontStyle == NoteFontStyle.DEFAULT) {
+            null
+        } else {
+            note.fontStyle.toFontFamily()
+        }
+    }
     val showMetadataRow = activeReminderMillis != null ||
+        hasVisibleBadge ||
         (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
         formattedDate.isNotEmpty()
 
@@ -2271,7 +2393,8 @@ private fun NoteListCard(
                     Text(
                         text = highlightedTitle,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = if (hasTitle) FontWeight.SemiBold else FontWeight.Medium
+                            fontWeight = if (hasTitle) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFamily = cardFontFamily ?: MaterialTheme.typography.titleMedium.fontFamily
                         ),
                         color = if (hasTitle) {
                             MaterialTheme.colorScheme.onSurface
@@ -2504,7 +2627,9 @@ private fun NoteListCard(
                     if (isSearching && snippet.isNotEmpty()) {
                         Text(
                             text = highlightedSnippet,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = cardFontFamily ?: MaterialTheme.typography.bodySmall.fontFamily
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = if (compactMode) 3 else 2,
                             overflow = TextOverflow.Ellipsis,
@@ -2514,7 +2639,9 @@ private fun NoteListCard(
                 } else if (snippet.isNotEmpty()) {
                     Text(
                         text = highlightedSnippet,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = cardFontFamily ?: MaterialTheme.typography.bodyMedium.fontFamily
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (compactMode) 6 else if (isSearching) 4 else 3,
                         overflow = TextOverflow.Ellipsis,
@@ -2526,6 +2653,7 @@ private fun NoteListCard(
                     val stackMetadata = compactMode ||
                         LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
                     val hasBadges = activeReminderMillis != null ||
+                        hasVisibleBadge ||
                         (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty()))
                     val badgesContent: @Composable (Modifier) -> Unit = { flowModifier ->
                         FlowRow(
@@ -2533,6 +2661,12 @@ private fun NoteListCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (hasVisibleBadge) {
+                                NoteBadgeChip(
+                                    badgeKey = note.badgeKey,
+                                    isRussian = isRussianLocale
+                                )
+                            }
                             if (activeReminderMillis != null) {
                                 ReminderBadge(
                                     triggerAtMillis = activeReminderMillis,
