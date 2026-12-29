@@ -6,7 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.net.Uri
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.format.DateFormat
@@ -18,41 +18,77 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import team.pharos.calendar.MainActivity
 import team.pharos.calendar.R
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.expandAll
 import team.pharos.calendar.data.parseLocalEventId
+import team.pharos.common.runCatchingCancellable
+
+internal const val AGENDA_WIDGET_MAX_ROWS: Int = 5
+
+internal fun filterUpcomingAgendaOccurrences(
+    occurrences: List<ExpandedOccurrence>,
+    today: LocalDate,
+    nowMillis: Long,
+    maxRows: Int = AGENDA_WIDGET_MAX_ROWS
+): List<ExpandedOccurrence> {
+    if (maxRows <= 0 || occurrences.isEmpty()) return emptyList()
+    return occurrences
+        .asSequence()
+        .filter { occ ->
+            occ.isAllDay || occ.displayDate.isAfter(today) || occ.endEpochMillis >= nowMillis
+        }
+        .take(maxRows)
+        .toList()
+}
+
+internal fun formatAgendaWidgetHeaderDate(
+    date: LocalDate,
+    locale: Locale = Locale.getDefault()
+): String {
+    val pattern = if (locale.language == "ru") "EEEE, d MMMM" else "EEEE, MMM d"
+    val raw = date.format(DateTimeFormatter.ofPattern(pattern, locale))
+    val titled = raw.replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+    }
+    return sanitizeCalendarWidgetLabel(titled, CALENDAR_WIDGET_MAX_LABEL_LENGTH)
+}
 
 class AgendaWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         super.onReceive(context, intent)
         if (CalendarWidgetUpdater.isWidgetRefreshAction(intent?.action)) {
-            val appWidgetManager = AppWidgetManager.getInstance(context) ?: return
-            val ids = appWidgetManager.getAppWidgetIds(
-                ComponentName(context, AgendaWidgetProvider::class.java)
-            )
+            val appContext = context.applicationContext ?: context
+            val appWidgetManager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()
+                ?: return
+            val ids = runCatching {
+                appWidgetManager.getAppWidgetIds(
+                    ComponentName(appContext, AgendaWidgetProvider::class.java)
+                )
+            }.getOrNull() ?: return
             if (ids.isNotEmpty()) {
-                onUpdate(context, appWidgetManager, ids)
+                onUpdate(appContext, appWidgetManager, ids)
             } else {
-                CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+                runCatching { CalendarWidgetUpdater.scheduleMidnightRefresh(appContext) }
             }
         }
     }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+        runCatching { CalendarWidgetUpdater.scheduleMidnightRefresh(context.applicationContext ?: context) }
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        CalendarWidgetUpdater.scheduleMidnightRefresh(context)
+        runCatching { CalendarWidgetUpdater.scheduleMidnightRefresh(context.applicationContext ?: context) }
     }
 
     override fun onUpdate(
@@ -61,21 +97,37 @@ class AgendaWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         if (appWidgetIds.isEmpty()) return
-        val appContext = context.applicationContext
-        CalendarWidgetUpdater.scheduleMidnightRefresh(appContext)
+        val appContext = context.applicationContext ?: context
         val widgetIdsCopy = appWidgetIds.copyOf()
-        val pendingResult = goAsync()
+        val pendingResult = runCatching { goAsync() }.getOrNull()
 
-        widgetScope.launch {
-            try {
-                val upcoming = runCatching { loadUpcomingOccurrences(appContext) }
-                    .getOrDefault(emptyList())
-                for (appWidgetId in widgetIdsCopy) {
-                    updateWidget(appContext, appWidgetManager, appWidgetId, upcoming)
+        try {
+            widgetScope.launch {
+                try {
+                    runCatchingCancellable { CalendarWidgetUpdater.scheduleMidnightRefresh(appContext) }
+                    val zone = ZoneId.systemDefault()
+                    val today = LocalDate.now(zone)
+                    val upcoming = runCatchingCancellable {
+                        loadUpcomingOccurrences(appContext, today, zone)
+                    }.getOrDefault(emptyList())
+                    for (appWidgetId in widgetIdsCopy) {
+                        runCatchingCancellable {
+                            updateWidget(
+                                context = appContext,
+                                appWidgetManager = appWidgetManager,
+                                appWidgetId = appWidgetId,
+                                today = today,
+                                zone = zone,
+                                occurrences = upcoming
+                            )
+                        }
+                    }
+                } finally {
+                    runCatching { pendingResult?.finish() }
                 }
-            } finally {
-                pendingResult?.finish()
             }
+        } catch (_: Throwable) {
+            runCatching { pendingResult?.finish() }
         }
     }
 
@@ -83,19 +135,18 @@ class AgendaWidgetProvider : AppWidgetProvider() {
         const val EXTRA_EVENT_ID = "team.pharos.calendar.EXTRA_EVENT_ID"
         const val EXTRA_DATE_EPOCH_DAY = "team.pharos.calendar.EXTRA_DATE_EPOCH_DAY"
 
-        private const val MAX_ROWS = 5
         private const val LOOKAHEAD_DAYS = 30L
-        private const val REQUEST_CODE_STRIDE = 100
         private const val REQUEST_CODE_HEADER = 0
         private const val REQUEST_CODE_ROW_BASE = 10
 
         private const val COLOR_INK_PRIMARY = 0xFF14201F.toInt()
         private const val COLOR_INK_SECONDARY = 0xFF4A5C5A.toInt()
         private const val COLOR_INK_MUTED = 0xFF8B9B99.toInt()
-        private const val COLOR_BAR_MUTED = 0xFF9FB0AE.toInt()
-        private const val ALPHA_OPAQUE_MASK = 0xFF000000.toInt()
 
-        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val widgetDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "pharos-cal-agenda-widget").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+        private val widgetScope = CoroutineScope(SupervisorJob() + widgetDispatcher)
 
         private val ROW_CONTAINER_IDS = intArrayOf(
             R.id.row_1,
@@ -126,87 +177,109 @@ class AgendaWidgetProvider : AppWidgetProvider() {
             R.id.widget_agenda_meta_5
         )
 
-        private suspend fun loadUpcomingOccurrences(context: Context): List<ExpandedOccurrence> {
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now(zone)
+        private suspend fun loadUpcomingOccurrences(
+            context: Context,
+            today: LocalDate,
+            zone: ZoneId
+        ): List<ExpandedOccurrence> {
             val windowEnd = today.plusDays(LOOKAHEAD_DAYS)
             val rangeStartMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
             val rangeEndMillis = windowEnd.plusDays(1L).atStartOfDay(zone).toInstant().toEpochMilli()
             val nowMillis = System.currentTimeMillis()
 
-            val events = CalendarWidgetUpdater.loadVisibleEventsInWindow(
-                context = context,
-                rangeStartMillis = rangeStartMillis,
-                rangeEndMillis = rangeEndMillis
-            )
+            val events = try {
+                CalendarWidgetUpdater.loadVisibleEventsInWindow(
+                    context = context,
+                    rangeStartMillis = rangeStartMillis,
+                    rangeEndMillis = rangeEndMillis
+                )
+            } catch (_: SecurityException) {
+                return emptyList()
+            }
 
             if (events.isEmpty()) return emptyList()
 
-            return expandAll(
+            val expanded = expandAll(
                 events = events,
                 windowStartDate = today,
                 windowEndDate = windowEnd,
                 displayZone = zone
             )
-                .filter { occ ->
-                    occ.isAllDay || occ.displayDate.isAfter(today) || occ.endEpochMillis >= nowMillis
-                }
-                .take(MAX_ROWS)
+            return filterUpcomingAgendaOccurrences(
+                occurrences = expanded,
+                today = today,
+                nowMillis = nowMillis,
+                maxRows = AGENDA_WIDGET_MAX_ROWS
+            )
         }
 
         private fun updateWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
+            today: LocalDate,
+            zone: ZoneId,
             occurrences: List<ExpandedOccurrence>
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_calendar_agenda)
             val locale = Locale.getDefault()
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now(zone)
             val is24Hour = DateFormat.is24HourFormat(context)
-            val baseRequestCode = appWidgetId * REQUEST_CODE_STRIDE
+            val visibleOccurrences = occurrences.take(AGENDA_WIDGET_MAX_ROWS)
 
             val headerIntent = createLaunchIntent(
                 context = context,
-                requestCode = baseRequestCode + REQUEST_CODE_HEADER,
+                requestCode = calendarWidgetRequestCode(appWidgetId, REQUEST_CODE_HEADER),
                 eventId = null,
                 dateEpochDay = today.toEpochDay()
             )
-            views.setTextViewText(R.id.widget_agenda_date, formatHeaderDate(today, locale))
+            views.setTextViewText(R.id.widget_agenda_date, formatAgendaWidgetHeaderDate(today, locale))
             views.setOnClickPendingIntent(android.R.id.background, headerIntent)
             views.setOnClickPendingIntent(R.id.widget_agenda_header, headerIntent)
 
-            if (occurrences.isEmpty()) {
+            if (visibleOccurrences.isEmpty()) {
                 views.setViewVisibility(R.id.widget_agenda_count, View.GONE)
+                views.setTextViewText(
+                    R.id.widget_agenda_empty,
+                    sanitizeCalendarWidgetLabel(
+                        context.getString(R.string.agenda_empty_title),
+                        CALENDAR_WIDGET_MAX_LABEL_LENGTH
+                    )
+                )
                 views.setViewVisibility(R.id.widget_agenda_empty, View.VISIBLE)
                 views.setOnClickPendingIntent(R.id.widget_agenda_empty, headerIntent)
                 for (rowId in ROW_CONTAINER_IDS) {
                     views.setViewVisibility(rowId, View.GONE)
                 }
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
                 return
             }
 
             views.setViewVisibility(R.id.widget_agenda_empty, View.GONE)
-            views.setTextViewText(R.id.widget_agenda_count, occurrences.size.toString())
+            views.setTextViewText(R.id.widget_agenda_count, visibleOccurrences.size.toString())
             views.setViewVisibility(R.id.widget_agenda_count, View.VISIBLE)
 
             val untitledLabel = context.getString(R.string.agenda_event_untitled)
+            val privateLabel = defaultWidgetPrivateEventLabel(locale)
             val timeFormatter = createTimeFormatter(is24Hour, locale)
             val dateFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", locale)
 
             for (index in ROW_CONTAINER_IDS.indices) {
-                val occ = occurrences.getOrNull(index)
+                val occ = visibleOccurrences.getOrNull(index)
                 if (occ == null) {
                     views.setViewVisibility(ROW_CONTAINER_IDS[index], View.GONE)
                     continue
                 }
 
                 val isCompleted = occ.event.isCompleted
-                val cleanTitle = sanitizeSingleLine(occ.event.title).ifEmpty { untitledLabel }
+                val isPrivate = occ.event.isPrivate
+                val displayTitle = formatCalendarWidgetEventTitle(
+                    event = occ.event,
+                    privateLabel = privateLabel,
+                    untitledLabel = untitledLabel,
+                    maxLength = CALENDAR_WIDGET_MAX_LABEL_LENGTH
+                )
                 val titleText: CharSequence = if (isCompleted) {
-                    SpannableString(cleanTitle).apply {
+                    SpannableString(displayTitle).apply {
                         setSpan(
                             StrikethroughSpan(),
                             0,
@@ -215,15 +288,19 @@ class AgendaWidgetProvider : AppWidgetProvider() {
                         )
                     }
                 } else {
-                    cleanTitle
+                    displayTitle
                 }
 
-                val barColor = if (isCompleted) {
-                    COLOR_BAR_MUTED
-                } else {
-                    normalizeOpaqueColor(occ.event.colorArgb)
+                val barColor = resolveCalendarWidgetBarColor(
+                    colorArgb = occ.event.colorArgb,
+                    isCompleted = isCompleted,
+                    isPrivate = isPrivate
+                )
+                val titleColor = when {
+                    isCompleted -> COLOR_INK_MUTED
+                    isPrivate -> COLOR_INK_SECONDARY
+                    else -> COLOR_INK_PRIMARY
                 }
-                val titleColor = if (isCompleted) COLOR_INK_MUTED else COLOR_INK_PRIMARY
                 val metaColor = if (isCompleted) COLOR_INK_MUTED else COLOR_INK_SECONDARY
 
                 val metaText = formatOccurrenceMeta(
@@ -245,22 +322,14 @@ class AgendaWidgetProvider : AppWidgetProvider() {
 
                 val rowIntent = createLaunchIntent(
                     context = context,
-                    requestCode = baseRequestCode + REQUEST_CODE_ROW_BASE + index,
-                    eventId = parseLocalEventId(occ.event.id),
+                    requestCode = calendarWidgetRequestCode(appWidgetId, REQUEST_CODE_ROW_BASE + index),
+                    eventId = if (isPrivate) null else parseLocalEventId(occ.event.id),
                     dateEpochDay = occ.displayDate.toEpochDay()
                 )
                 views.setOnClickPendingIntent(ROW_CONTAINER_IDS[index], rowIntent)
             }
 
-            appWidgetManager.updateAppWidget(appWidgetId, views)
-        }
-
-        private fun formatHeaderDate(date: LocalDate, locale: Locale): String {
-            val pattern = if (locale.language == "ru") "EEEE, d MMMM" else "EEEE, MMM d"
-            val raw = date.format(DateTimeFormatter.ofPattern(pattern, locale))
-            return raw.replaceFirstChar { ch ->
-                if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-            }
+            runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
         }
 
         private fun formatOccurrenceMeta(
@@ -287,17 +356,15 @@ class AgendaWidgetProvider : AppWidgetProvider() {
                     .toLocalTime()
                     .format(timeFormatter)
             }
-            return "$dayLabel · $timeLabel"
+            return sanitizeCalendarWidgetLabel(
+                raw = "$dayLabel \u00B7 $timeLabel",
+                maxLength = CALENDAR_WIDGET_MAX_META_LENGTH
+            )
         }
 
         private fun createTimeFormatter(is24Hour: Boolean, locale: Locale): DateTimeFormatter {
             val pattern = if (is24Hour) "HH:mm" else "h:mm a"
             return DateTimeFormatter.ofPattern(pattern, locale)
-        }
-
-        private fun normalizeOpaqueColor(colorArgb: Int): Int {
-            val opaque = colorArgb or ALPHA_OPAQUE_MASK
-            return if (opaque == Color.TRANSPARENT) 0xFF0F766E.toInt() else opaque
         }
 
         private fun createLaunchIntent(
@@ -306,7 +373,13 @@ class AgendaWidgetProvider : AppWidgetProvider() {
             eventId: Long?,
             dateEpochDay: Long
         ): PendingIntent {
-            val intent = Intent(context, MainActivity::class.java).apply {
+            val openUri = buildCalendarWidgetOpenDateUri(dateEpochDay)
+            val intent = if (openUri != null) {
+                Intent(Intent.ACTION_VIEW, Uri.parse(openUri), context, MainActivity::class.java)
+            } else {
+                Intent(context, MainActivity::class.java)
+            }.apply {
+                `package` = context.packageName
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_DATE_EPOCH_DAY, dateEpochDay)
                 if (eventId != null && eventId > 0L) {
@@ -319,14 +392,6 @@ class AgendaWidgetProvider : AppWidgetProvider() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-        }
-
-        private fun sanitizeSingleLine(raw: String): String {
-            return buildString(raw.length) {
-                for (ch in raw) {
-                    if (ch < ' ' || ch == '\u007F') append(' ') else append(ch)
-                }
-            }.trim()
         }
     }
 }

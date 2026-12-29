@@ -231,6 +231,7 @@ private fun PharosCalendarAppImpl(
             hasCalendar = hasCalendarRuntimePermission(context, Manifest.permission.READ_CALENDAR),
             hasContacts = hasCalendarRuntimePermission(context, Manifest.permission.READ_CONTACTS)
         )
+        viewModel.ensureObserversRegistered()
     }
     val importIcsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -263,15 +264,17 @@ private fun PharosCalendarAppImpl(
                 hasContacts = hasCalendarRuntimePermission(context, Manifest.permission.READ_CONTACTS)
             )
         }
+        viewModel.ensureObserversRegistered()
     }
 
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.updatePermissions(
                     hasCalendar = hasCalendarRuntimePermission(context, Manifest.permission.READ_CALENDAR),
                     hasContacts = hasCalendarRuntimePermission(context, Manifest.permission.READ_CONTACTS)
                 )
+                viewModel.ensureObserversRegistered()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -286,7 +289,10 @@ private fun PharosCalendarAppImpl(
 
     LaunchedEffect(deepLinkEvent?.id) {
         val event = deepLinkEvent ?: return@LaunchedEffect
-        if (event.id == lastHandledDeepLinkId) return@LaunchedEffect
+        if (event.id == lastHandledDeepLinkId) {
+            latestOnDeepLinkConsumed(event.id)
+            return@LaunchedEffect
+        }
         lastHandledDeepLinkId = event.id
         when (val link = event.link) {
             is PharosDeepLink.OpenCalendarDate -> {

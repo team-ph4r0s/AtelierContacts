@@ -14,11 +14,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +55,12 @@ private const val RECURRING_PRIMARY_LOOKAHEAD_DAYS = 400L
 private const val RECURRING_FALLBACK_LOOKAHEAD_DAYS = 1500L
 
 private val TIME_FORMAT_24H: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+internal enum class AlarmScheduleMode {
+    EXACT,
+    INEXACT_FALLBACK,
+    FAILED
+}
 
 internal data class PersistedSnooze(
     val eventId: Long,
@@ -133,7 +139,7 @@ object CalendarReminderScheduler {
         isPrivate: Boolean
     ) {
         if (eventId <= 0L || reminderMinutes < 0) return
-        val triggerAtMillis = startEpochMillis - reminderMinutes * MILLIS_PER_MINUTE
+        val triggerAtMillis = computeTriggerAtMillis(startEpochMillis, reminderMinutes) ?: return
         if (triggerAtMillis <= System.currentTimeMillis()) {
             cancelAlarmByOffset(context.applicationContext, eventId, RC_ALARM_OFFSET)
             return
@@ -158,7 +164,7 @@ object CalendarReminderScheduler {
         cancelAlarmByOffset(appContext, eventId, RC_ALARM_OFFSET)
         cancelAlarmByOffset(appContext, eventId, RC_SNOOZE_ALARM_OFFSET)
         removePersistedSnooze(appContext, eventId)
-        NotificationManagerCompat.from(appContext).cancel(notificationIdFor(eventId))
+        runCatching { NotificationManagerCompat.from(appContext).cancel(notificationIdFor(eventId)) }
     }
 
     fun scheduleSnooze(
@@ -191,8 +197,8 @@ object CalendarReminderScheduler {
         val now = System.currentTimeMillis()
         if (eventId <= 0L || triggerAtMillis <= now) return
         val appContext = context.applicationContext
-        val boundedTitle = title.take(MAX_SNOOZE_TEXT_LENGTH)
-        val boundedLocation = location.take(MAX_SNOOZE_TEXT_LENGTH)
+        val boundedTitle = sanitizeReminderText(title, MAX_SNOOZE_TEXT_LENGTH)
+        val boundedLocation = sanitizeReminderText(location, MAX_SNOOZE_TEXT_LENGTH)
         persistSnooze(
             context = appContext,
             entry = PersistedSnooze(
@@ -221,7 +227,13 @@ object CalendarReminderScheduler {
     fun rescheduleAllUpcoming(context: Context) {
         val appContext = context.applicationContext
         backgroundScope.launch {
-            rescheduleAllUpcomingNow(appContext)
+            try {
+                rescheduleAllUpcomingNow(appContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep background reschedule non-fatal if storage or alarm services are unavailable.
+            }
         }
     }
 
@@ -233,7 +245,13 @@ object CalendarReminderScheduler {
         val events = dao.getEventsWithReminders()
         for (entity in events) {
             val isPrivate = privateByCalendarId[entity.calendarId] ?: true
-            scheduleEventReminderNow(appContext, entity, isPrivate, now)
+            try {
+                scheduleEventReminderNow(appContext, entity, isPrivate, now)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Continue rescheduling remaining events if a single row fails.
+            }
         }
         reschedulePersistedSnoozesNow(appContext, now)
     }
@@ -307,8 +325,8 @@ object CalendarReminderScheduler {
                 afterStartEpochMillis = null
             )
         } else {
-            val trigger = entity.startEpochMillis - reminderMinutes * MILLIS_PER_MINUTE
-            if (trigger > nowMillis) entity.startEpochMillis else null
+            val trigger = computeTriggerAtMillis(entity.startEpochMillis, reminderMinutes)
+            if (trigger != null && trigger > nowMillis) entity.startEpochMillis else null
         } ?: return
 
         scheduleReminderWithPrivacy(
@@ -427,16 +445,17 @@ object CalendarReminderScheduler {
             ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
-            val result = ArrayList<PersistedSnooze>(array.length().coerceAtMost(MAX_PERSISTED_SNOOZES))
-            for (i in 0 until array.length()) {
+            val limit = minOf(array.length(), MAX_PERSISTED_SNOOZES)
+            val result = ArrayList<PersistedSnooze>(limit)
+            for (i in 0 until limit) {
                 val obj = array.optJSONObject(i) ?: continue
                 val eventId = obj.optLong("eventId", -1L)
                 val triggerAtMillis = obj.optLong("triggerAtMillis", -1L)
                 if (eventId <= 0L || triggerAtMillis <= nowMillis) continue
                 result += PersistedSnooze(
                     eventId = eventId,
-                    title = obj.optString("title", "").take(MAX_SNOOZE_TEXT_LENGTH),
-                    location = obj.optString("location", "").take(MAX_SNOOZE_TEXT_LENGTH),
+                    title = sanitizeReminderText(obj.optString("title", ""), MAX_SNOOZE_TEXT_LENGTH),
+                    location = sanitizeReminderText(obj.optString("location", ""), MAX_SNOOZE_TEXT_LENGTH),
                     startEpochMillis = obj.optLong("startEpochMillis", triggerAtMillis),
                     triggerAtMillis = triggerAtMillis,
                     isPrivate = obj.optBoolean("isPrivate", true)
@@ -456,8 +475,8 @@ object CalendarReminderScheduler {
         for (entry in entries.take(MAX_PERSISTED_SNOOZES)) {
             val obj = JSONObject()
                 .put("eventId", entry.eventId)
-                .put("title", entry.title.take(MAX_SNOOZE_TEXT_LENGTH))
-                .put("location", entry.location.take(MAX_SNOOZE_TEXT_LENGTH))
+                .put("title", sanitizeReminderText(entry.title, MAX_SNOOZE_TEXT_LENGTH))
+                .put("location", sanitizeReminderText(entry.location, MAX_SNOOZE_TEXT_LENGTH))
                 .put("startEpochMillis", entry.startEpochMillis)
                 .put("triggerAtMillis", entry.triggerAtMillis)
                 .put("isPrivate", entry.isPrivate)
@@ -491,30 +510,168 @@ object CalendarReminderScheduler {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             ?: return
         val canScheduleExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager.canScheduleExactAlarms()
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
         } else {
             true
         }
-        if (canScheduleExact) {
-            try {
+        executeAlarmScheduleWithFallback(
+            canScheduleExact = canScheduleExact,
+            scheduleExact = {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     triggerAtMillis,
                     pendingIntent
                 )
-                return
+            },
+            scheduleInexact = {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        )
+    }
+
+    internal fun executeAlarmScheduleWithFallback(
+        canScheduleExact: Boolean,
+        scheduleExact: () -> Unit,
+        scheduleInexact: () -> Unit
+    ): AlarmScheduleMode {
+        if (canScheduleExact) {
+            try {
+                scheduleExact()
+                return AlarmScheduleMode.EXACT
             } catch (_: SecurityException) {
                 // Fall back to inexact alarm if exact alarm access is revoked.
+            } catch (_: IllegalStateException) {
+                return AlarmScheduleMode.FAILED
             }
         }
-        try {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMillis,
-                pendingIntent
-            )
+        return try {
+            scheduleInexact()
+            AlarmScheduleMode.INEXACT_FALLBACK
         } catch (_: SecurityException) {
             // Avoid crashing if platform alarm scheduling is restricted.
+            AlarmScheduleMode.FAILED
+        } catch (_: IllegalStateException) {
+            AlarmScheduleMode.FAILED
+        }
+    }
+
+    internal fun computeTriggerAtMillis(
+        startEpochMillis: Long,
+        reminderMinutes: Int
+    ): Long? {
+        if (reminderMinutes < 0) return null
+        val offsetMillis = reminderMinutes.toLong() * MILLIS_PER_MINUTE
+        return try {
+            Math.subtractExact(startEpochMillis, offsetMillis)
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
+
+    internal fun sanitizeReminderText(
+        raw: String,
+        maxLength: Int = MAX_SNOOZE_TEXT_LENGTH
+    ): String {
+        if (raw.isEmpty() || maxLength <= 0) return ""
+        val result = StringBuilder(minOf(raw.length, maxLength))
+        var i = 0
+        while (i < raw.length && result.length < maxLength) {
+            val ch = raw[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                    if (result.length + 2 <= maxLength) {
+                        result.append(ch).append(raw[i + 1])
+                    } else {
+                        break
+                    }
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i++
+                continue
+            }
+            val code = ch.code
+            val isBidi = code == 0x061C ||
+                code == 0x200E ||
+                code == 0x200F ||
+                code in 0x202A..0x202E ||
+                code in 0x2066..0x2069
+            when {
+                ch == '\r' || ch == '\n' || ch == '\t' -> result.append(' ')
+                code in 0x00..0x1F || code in 0x7F..0x9F || code == 0xFEFF || isBidi -> Unit
+                else -> result.append(ch)
+            }
+            i++
+        }
+        return result.toString().trim()
+    }
+
+    internal fun buildRedactedPublicNotificationText(isRu: Boolean): Pair<String, String> =
+        if (isRu) {
+            "Напоминание календаря" to "У вас запланировано событие"
+        } else {
+            "Calendar reminder" to "You have an upcoming event"
+        }
+
+    internal fun formatReminderContentText(
+        startEpochMillis: Long,
+        location: String,
+        isRu: Boolean,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val parts = mutableListOf<String>()
+        if (startEpochMillis > 0L) {
+            val formattedTime = Instant.ofEpochMilli(startEpochMillis)
+                .atZone(zone)
+                .toLocalTime()
+                .format(TIME_FORMAT_24H)
+            parts += formattedTime
+        }
+        val safeLocation = sanitizeReminderText(location, MAX_SNOOZE_TEXT_LENGTH)
+        if (safeLocation.isNotEmpty()) {
+            parts += safeLocation
+        }
+        return if (parts.isNotEmpty()) {
+            parts.joinToString(" · ")
+        } else {
+            if (isRu) "Напоминание о событии" else "Event reminder"
+        }
+    }
+
+    internal fun computeTomorrowSnoozeMillis(
+        nowMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Long = Instant.ofEpochMilli(nowMillis)
+        .atZone(zone)
+        .toLocalDate()
+        .plusDays(1L)
+        .atTime(LocalTime.of(TOMORROW_SNOOZE_HOUR, 0))
+        .atZone(zone)
+        .toInstant()
+        .toEpochMilli()
+
+    internal fun launchBroadcastWork(
+        pendingResult: BroadcastReceiver.PendingResult?,
+        block: suspend () -> Unit
+    ) {
+        backgroundScope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Prevent background receiver crashes from unhandled exceptions.
+            } finally {
+                pendingResult?.finish()
+            }
         }
     }
 
@@ -528,11 +685,13 @@ object CalendarReminderScheduler {
         isSnooze: Boolean,
         isPrivate: Boolean
     ): PendingIntent {
+        val safeTitle = sanitizeReminderText(title, MAX_SNOOZE_TEXT_LENGTH)
+        val safeLocation = sanitizeReminderText(location, MAX_SNOOZE_TEXT_LENGTH)
         val intent = Intent(context, CalendarReminderReceiver::class.java).apply {
             action = ACTION_SHOW_REMINDER
             putExtra(EXTRA_EVENT_ID, eventId)
-            putExtra(EXTRA_TITLE, title)
-            putExtra(EXTRA_LOCATION, location)
+            putExtra(EXTRA_TITLE, safeTitle)
+            putExtra(EXTRA_LOCATION, safeLocation)
             putExtra(EXTRA_START_MILLIS, startEpochMillis)
             putExtra(EXTRA_IS_SNOOZE, isSnooze)
             putExtra(EXTRA_IS_PRIVATE, isPrivate)
@@ -562,43 +721,48 @@ class CalendarReminderReceiver : BroadcastReceiver() {
         val eventId = intent.getLongExtra(CalendarReminderScheduler.EXTRA_EVENT_ID, -1L)
         if (eventId <= 0L) return
 
-        val title = intent.getStringExtra(CalendarReminderScheduler.EXTRA_TITLE).orEmpty()
-        val location = intent.getStringExtra(CalendarReminderScheduler.EXTRA_LOCATION).orEmpty()
+        val title = CalendarReminderScheduler.sanitizeReminderText(
+            intent.getStringExtra(CalendarReminderScheduler.EXTRA_TITLE).orEmpty()
+        )
+        val location = CalendarReminderScheduler.sanitizeReminderText(
+            intent.getStringExtra(CalendarReminderScheduler.EXTRA_LOCATION).orEmpty()
+        )
         val startEpochMillis = intent.getLongExtra(CalendarReminderScheduler.EXTRA_START_MILLIS, 0L)
         val isSnooze = intent.getBooleanExtra(CalendarReminderScheduler.EXTRA_IS_SNOOZE, false)
         val isPrivate = intent.getBooleanExtra(CalendarReminderScheduler.EXTRA_IS_PRIVATE, true)
         val notificationId = CalendarReminderScheduler.notificationIdFor(eventId)
-        val notifier = NotificationManagerCompat.from(context)
+        val appContext = context.applicationContext
+        val notifier = NotificationManagerCompat.from(appContext)
 
         when (action) {
             CalendarReminderScheduler.ACTION_SHOW_REMINDER -> {
-                val appContext = context.applicationContext
-                val pendingResult = goAsync()
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+                    var effectiveTitle = title
+                    var effectiveLocation = location
+                    var effectiveStart = startEpochMillis
+                    var effectivePrivate = isPrivate
+                    var shouldDisplay = true
                     try {
-                        var effectiveTitle = title
-                        var effectiveLocation = location
-                        var effectiveStart = startEpochMillis
-                        var effectivePrivate = isPrivate
-                        var shouldDisplay = true
-                        try {
-                            val dao = PharosCalendarDatabase.getInstance(appContext).calendarDao()
-                            val entity = dao.getEventById(eventId)
-                            if (entity == null || entity.isCompleted) {
-                                shouldDisplay = false
-                            } else {
-                                effectiveTitle = entity.title
-                                effectiveLocation = entity.location
-                                effectiveStart = if (isSnooze) startEpochMillis else entity.startEpochMillis
-                                effectivePrivate = dao.getCalendarById(entity.calendarId)?.isPrivate ?: isPrivate
-                            }
-                        } catch (_: Exception) {
-                            // Fall back to alarm intent extras on transient DB failure.
+                        val dao = PharosCalendarDatabase.getInstance(appContext).calendarDao()
+                        val entity = dao.getEventById(eventId)
+                        if (entity == null || entity.isCompleted) {
+                            shouldDisplay = false
+                        } else {
+                            effectiveTitle = entity.title
+                            effectiveLocation = entity.location
+                            effectiveStart = if (isSnooze) startEpochMillis else entity.startEpochMillis
+                            effectivePrivate = dao.getCalendarById(entity.calendarId)?.isPrivate ?: isPrivate
                         }
-                        if (isSnooze) {
-                            CalendarReminderScheduler.removePersistedSnooze(appContext, eventId)
-                        }
-                        if (shouldDisplay) {
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Fall back to alarm intent extras on transient DB failure.
+                    }
+                    if (isSnooze) {
+                        runCatching { CalendarReminderScheduler.removePersistedSnooze(appContext, eventId) }
+                    }
+                    if (shouldDisplay) {
+                        runCatching {
                             showReminderNotification(
                                 context = appContext,
                                 eventId = eventId,
@@ -608,61 +772,70 @@ class CalendarReminderReceiver : BroadcastReceiver() {
                                 isPrivate = effectivePrivate
                             )
                         }
+                    }
+                    try {
                         CalendarReminderScheduler.rescheduleNextRecurringOccurrence(
                             context = appContext,
                             eventId = eventId,
                             firedStartEpochMillis = if (isSnooze) null else effectiveStart
                         )
-                    } finally {
-                        pendingResult?.finish()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep reminder delivery resilient if recurring lookup fails.
                     }
                 }
             }
             CalendarReminderScheduler.ACTION_SNOOZE_15M -> {
-                notifier.cancel(notificationId)
-                CalendarReminderScheduler.scheduleSnoozeInternal(
-                    context = context,
-                    eventId = eventId,
-                    title = title,
-                    location = location,
-                    startEpochMillis = startEpochMillis,
-                    triggerAtMillis = System.currentTimeMillis() + SNOOZE_15M_MILLIS,
-                    isPrivate = isPrivate
-                )
+                runCatching { notifier.cancel(notificationId) }
+                CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+                    CalendarReminderScheduler.scheduleSnoozeInternal(
+                        context = appContext,
+                        eventId = eventId,
+                        title = title,
+                        location = location,
+                        startEpochMillis = startEpochMillis,
+                        triggerAtMillis = System.currentTimeMillis() + SNOOZE_15M_MILLIS,
+                        isPrivate = isPrivate
+                    )
+                }
             }
             CalendarReminderScheduler.ACTION_SNOOZE_1H -> {
-                notifier.cancel(notificationId)
-                CalendarReminderScheduler.scheduleSnoozeInternal(
-                    context = context,
-                    eventId = eventId,
-                    title = title,
-                    location = location,
-                    startEpochMillis = startEpochMillis,
-                    triggerAtMillis = System.currentTimeMillis() + SNOOZE_1H_MILLIS,
-                    isPrivate = isPrivate
-                )
+                runCatching { notifier.cancel(notificationId) }
+                CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+                    CalendarReminderScheduler.scheduleSnoozeInternal(
+                        context = appContext,
+                        eventId = eventId,
+                        title = title,
+                        location = location,
+                        startEpochMillis = startEpochMillis,
+                        triggerAtMillis = System.currentTimeMillis() + SNOOZE_1H_MILLIS,
+                        isPrivate = isPrivate
+                    )
+                }
             }
             CalendarReminderScheduler.ACTION_SNOOZE_TOMORROW -> {
-                notifier.cancel(notificationId)
-                val tomorrowMorningMillis = LocalDate.now(ZoneId.systemDefault())
-                    .plusDays(1L)
-                    .atTime(LocalTime.of(TOMORROW_SNOOZE_HOUR, 0))
-                    .atZone(ZoneId.systemDefault())
-                    .toInstant()
-                    .toEpochMilli()
-                CalendarReminderScheduler.scheduleSnoozeInternal(
-                    context = context,
-                    eventId = eventId,
-                    title = title,
-                    location = location,
-                    startEpochMillis = startEpochMillis,
-                    triggerAtMillis = tomorrowMorningMillis,
-                    isPrivate = isPrivate
+                runCatching { notifier.cancel(notificationId) }
+                val tomorrowMorningMillis = CalendarReminderScheduler.computeTomorrowSnoozeMillis(
+                    System.currentTimeMillis()
                 )
+                CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+                    CalendarReminderScheduler.scheduleSnoozeInternal(
+                        context = appContext,
+                        eventId = eventId,
+                        title = title,
+                        location = location,
+                        startEpochMillis = startEpochMillis,
+                        triggerAtMillis = tomorrowMorningMillis,
+                        isPrivate = isPrivate
+                    )
+                }
             }
             CalendarReminderScheduler.ACTION_DISMISS -> {
-                notifier.cancel(notificationId)
-                CalendarReminderScheduler.removePersistedSnooze(context, eventId)
+                runCatching { notifier.cancel(notificationId) }
+                CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+                    CalendarReminderScheduler.removePersistedSnooze(appContext, eventId)
+                }
             }
         }
     }
@@ -684,10 +857,15 @@ class CalendarReminderReceiver : BroadcastReceiver() {
 
         CalendarReminderScheduler.ensureNotificationChannel(context)
         val isRu = Locale.getDefault().language == "ru"
-        val title = rawTitle.trim().ifEmpty {
+        val title = CalendarReminderScheduler.sanitizeReminderText(rawTitle).ifEmpty {
             if (isRu) "Событие" else "Event"
         }
-        val contentText = buildContentText(startEpochMillis, location, isRu)
+        val safeLocation = CalendarReminderScheduler.sanitizeReminderText(location)
+        val contentText = CalendarReminderScheduler.formatReminderContentText(
+            startEpochMillis = startEpochMillis,
+            location = safeLocation,
+            isRu = isRu
+        )
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -705,7 +883,7 @@ class CalendarReminderReceiver : BroadcastReceiver() {
             action = CalendarReminderScheduler.ACTION_SNOOZE_15M,
             eventId = eventId,
             title = title,
-            location = location,
+            location = safeLocation,
             startEpochMillis = startEpochMillis,
             isPrivate = isPrivate,
             offset = RC_SNOOZE_15M_OFFSET
@@ -715,7 +893,7 @@ class CalendarReminderReceiver : BroadcastReceiver() {
             action = CalendarReminderScheduler.ACTION_SNOOZE_1H,
             eventId = eventId,
             title = title,
-            location = location,
+            location = safeLocation,
             startEpochMillis = startEpochMillis,
             isPrivate = isPrivate,
             offset = RC_SNOOZE_1H_OFFSET
@@ -725,18 +903,17 @@ class CalendarReminderReceiver : BroadcastReceiver() {
             action = CalendarReminderScheduler.ACTION_DISMISS,
             eventId = eventId,
             title = title,
-            location = location,
+            location = safeLocation,
             startEpochMillis = startEpochMillis,
             isPrivate = isPrivate,
             offset = RC_DISMISS_OFFSET
         )
 
+        val (publicTitle, publicBody) = CalendarReminderScheduler.buildRedactedPublicNotificationText(isRu)
         val publicNotification = NotificationCompat.Builder(context, CalendarReminderScheduler.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(if (isRu) "Напоминание календаря" else "Calendar reminder")
-            .setContentText(
-                if (isRu) "У вас запланировано событие" else "You have an upcoming event"
-            )
+            .setContentTitle(publicTitle)
+            .setContentText(publicBody)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
@@ -768,30 +945,6 @@ class CalendarReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun buildContentText(
-        startEpochMillis: Long,
-        location: String,
-        isRu: Boolean
-    ): String {
-        val parts = mutableListOf<String>()
-        if (startEpochMillis > 0L) {
-            val formattedTime = Instant.ofEpochMilli(startEpochMillis)
-                .atZone(ZoneId.systemDefault())
-                .toLocalTime()
-                .format(TIME_FORMAT_24H)
-            parts += formattedTime
-        }
-        val trimmedLocation = location.trim()
-        if (trimmedLocation.isNotEmpty()) {
-            parts += trimmedLocation
-        }
-        return if (parts.isNotEmpty()) {
-            parts.joinToString(" · ")
-        } else {
-            if (isRu) "Напоминание о событии" else "Event reminder"
-        }
-    }
-
     private fun buildActionIntent(
         context: Context,
         action: String,
@@ -802,11 +955,13 @@ class CalendarReminderReceiver : BroadcastReceiver() {
         isPrivate: Boolean,
         offset: Int
     ): PendingIntent {
+        val safeTitle = CalendarReminderScheduler.sanitizeReminderText(title)
+        val safeLocation = CalendarReminderScheduler.sanitizeReminderText(location)
         val intent = Intent(context, CalendarReminderReceiver::class.java).apply {
             this.action = action
             putExtra(CalendarReminderScheduler.EXTRA_EVENT_ID, eventId)
-            putExtra(CalendarReminderScheduler.EXTRA_TITLE, title)
-            putExtra(CalendarReminderScheduler.EXTRA_LOCATION, location)
+            putExtra(CalendarReminderScheduler.EXTRA_TITLE, safeTitle)
+            putExtra(CalendarReminderScheduler.EXTRA_LOCATION, safeLocation)
             putExtra(CalendarReminderScheduler.EXTRA_START_MILLIS, startEpochMillis)
             putExtra(CalendarReminderScheduler.EXTRA_IS_PRIVATE, isPrivate)
         }
@@ -834,18 +989,19 @@ class CalendarBootReceiver : BroadcastReceiver() {
 
         if (!isRescheduleAction && !isDateChanged) return
 
-        val pendingResult = goAsync()
         val appContext = context.applicationContext
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                if (isRescheduleAction) {
+        CalendarReminderScheduler.launchBroadcastWork(goAsync()) {
+            if (isRescheduleAction) {
+                try {
                     CalendarReminderScheduler.rescheduleAllUpcomingNow(appContext)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Keep boot/time-change broadcast resilient on locked or transient storage.
                 }
-                runCatching { CalendarWidgetUpdater.refreshAll(appContext) }
-                runCatching { CalendarWidgetUpdater.scheduleMidnightRefresh(appContext) }
-            } finally {
-                pendingResult?.finish()
             }
+            runCatching { CalendarWidgetUpdater.refreshAll(appContext) }
+            runCatching { CalendarWidgetUpdater.scheduleMidnightRefresh(appContext) }
         }
     }
 }

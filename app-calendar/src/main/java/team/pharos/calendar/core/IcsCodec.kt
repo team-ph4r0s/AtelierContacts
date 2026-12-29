@@ -20,10 +20,20 @@ import java.util.Locale
  */
 object IcsCodec {
     const val MAX_ICS_BYTES = 4 * 1024 * 1024
+    const val MAX_EVENTS = 5_000
+    const val MAX_LINES = 100_000
+    const val MAX_UNFOLDED_LINE_CHARS = 64 * 1024
+    const val MAX_LINE_BYTES = 75
+    const val MAX_NESTING_DEPTH = 32
 
-    private const val MAX_LINE_BYTES = 75
-    private const val MAX_UNFOLDED_LINE_CHARS = 128 * 1024
-    private const val MAX_LINES = 100_000
+    private const val MAX_PARAMS_PER_LINE = 64
+    private const val MAX_EXDATES_PER_EVENT = 1_000
+    private const val MAX_RDATES_PER_EVENT = 1_000
+    private const val MAX_ATTENDEES_PER_EVENT = 500
+    private const val BYTE_CR: Byte = 0x0D
+    private const val BYTE_LF: Byte = 0x0A
+    private const val BYTE_SPACE: Byte = 0x20
+    private const val BYTE_TAB: Byte = 0x09
     private const val DETERMINISTIC_UID_HEX_LEN = 32
     private const val HEX_CHARS = "0123456789abcdef"
     private const val CRLF = "\r\n"
@@ -120,20 +130,29 @@ object IcsCodec {
             return emptyList()
         }
 
-        val text = decodeIcsBytes(bytes)
-        val lines = unfoldLines(text)
+        val unfoldedBytes = unfoldRawBytes(bytes)
+        val text = decodeIcsBytes(unfoldedBytes)
         val parsedComponents = ArrayList<ParsedComponent>()
         val componentStack = ArrayDeque<String>()
         var currentBuilder: EventBuilder? = null
         var inAlarm = false
+        var componentCount = 0
 
-        for (line in lines) {
-            val property = parseContentLine(line) ?: continue
+        forEachUnfoldedLine(text) { line ->
+            val property = parseContentLine(line) ?: return@forEachUnfoldedLine
             when (property.name) {
                 "BEGIN" -> {
-                    val component = property.value.trim().uppercase(Locale.ROOT)
+                    val component = sanitizeSingleLine(property.value).uppercase(Locale.ROOT)
+                    if (component.isEmpty()) return@forEachUnfoldedLine
+                    require(componentStack.size < MAX_NESTING_DEPTH) {
+                        "ICS component nesting exceeds maximum allowed depth ($MAX_NESTING_DEPTH)"
+                    }
                     componentStack.addLast(component)
                     if (currentBuilder == null && (component == "VEVENT" || component == "VTODO")) {
+                        require(componentCount < MAX_EVENTS) {
+                            "ICS payload exceeds maximum allowed event count ($MAX_EVENTS)"
+                        }
+                        componentCount++
                         currentBuilder = EventBuilder(isTask = component == "VTODO")
                     } else if (currentBuilder != null && component == "VALARM") {
                         inAlarm = true
@@ -141,15 +160,17 @@ object IcsCodec {
                 }
 
                 "END" -> {
-                    val component = property.value.trim().uppercase(Locale.ROOT)
+                    val component = sanitizeSingleLine(property.value).uppercase(Locale.ROOT)
+                    if (component.isEmpty()) return@forEachUnfoldedLine
+                    val activeBuilder = currentBuilder
                     if (component == "VALARM" && inAlarm) {
                         inAlarm = false
                     } else if (
-                        currentBuilder != null &&
+                        activeBuilder != null &&
                         (component == "VEVENT" || component == "VTODO") &&
-                        currentBuilder.matchesComponent(component)
+                        activeBuilder.matchesComponent(component)
                     ) {
-                        currentBuilder.build(defaultCalendarId, defaultZone)?.let(parsedComponents::add)
+                        activeBuilder.build(defaultCalendarId, defaultZone)?.let(parsedComponents::add)
                         currentBuilder = null
                         inAlarm = false
                     }
@@ -157,7 +178,7 @@ object IcsCodec {
                 }
 
                 else -> {
-                    val builder = currentBuilder ?: continue
+                    val builder = currentBuilder ?: return@forEachUnfoldedLine
                     val activeComponent = componentStack.lastOrNull()
                     if (inAlarm && activeComponent == "VALARM") {
                         if (property.name == "TRIGGER") {
@@ -224,6 +245,9 @@ object IcsCodec {
         events: List<CalendarEvent>,
         prodId: String = DEFAULT_PROD_ID
     ): ByteArray {
+        require(events.size <= MAX_EVENTS) {
+            "Serialized ICS payload exceeds maximum allowed event count ($MAX_EVENTS)"
+        }
         val output = StringBuilder()
         var totalBytes = 0
 
@@ -252,6 +276,13 @@ object IcsCodec {
     }
 
     private fun emitComponent(event: CalendarEvent, emitLine: (String) -> Unit) {
+        require(
+            event.title.length <= MAX_ICS_BYTES &&
+                event.description.length <= MAX_ICS_BYTES &&
+                event.location.length <= MAX_ICS_BYTES
+        ) {
+            "Serialized ICS payload exceeds maximum allowed size of $MAX_ICS_BYTES bytes"
+        }
         val component = if (event.isTask) "VTODO" else "VEVENT"
         val zone = resolveZoneId(event.timeZoneId, ZoneOffset.UTC)
         val isUtc = isUtcZone(zone)
@@ -322,6 +353,9 @@ object IcsCodec {
      * falling back to Windows-1251 if malformed UTF-8 byte sequences are encountered.
      */
     fun decodeIcsBytes(bytes: ByteArray): String {
+        require(bytes.size <= MAX_ICS_BYTES) {
+            "ICS payload exceeds maximum allowed size of $MAX_ICS_BYTES bytes"
+        }
         if (bytes.isEmpty()) return ""
         val hasBomBytes = bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
@@ -341,9 +375,77 @@ object IcsCodec {
         return if (decoded.startsWith(UTF8_BOM_CHAR)) decoded.substring(1) else decoded
     }
 
-    private fun unfoldLines(text: String): List<String> {
+    /**
+     * Unfolds RFC 5545 line continuations (`CRLF`/`LF`/`CR` followed by `SPACE` or `HTAB`) at
+     * the byte level before charset decoding so improperly folded multi-byte UTF-8 sequences
+     * are restored cleanly instead of corrupting into fallback encoding.
+     */
+    internal fun unfoldRawBytes(bytes: ByteArray): ByteArray {
+        require(bytes.size <= MAX_ICS_BYTES) {
+            "ICS payload exceeds maximum allowed size of $MAX_ICS_BYTES bytes"
+        }
+        if (bytes.isEmpty()) return bytes
+
+        var hasFold = false
+        var scan = 0
+        while (scan < bytes.size) {
+            val b = bytes[scan]
+            if (b == BYTE_CR || b == BYTE_LF) {
+                val next = if (b == BYTE_CR && scan + 1 < bytes.size && bytes[scan + 1] == BYTE_LF) {
+                    scan + 2
+                } else {
+                    scan + 1
+                }
+                if (next < bytes.size && (bytes[next] == BYTE_SPACE || bytes[next] == BYTE_TAB)) {
+                    hasFold = true
+                    break
+                }
+                scan = next
+            } else {
+                scan++
+            }
+        }
+        if (!hasFold) return bytes
+
+        val out = ByteArray(bytes.size)
+        var outLen = 0
+        var i = 0
+        while (i < bytes.size) {
+            val b = bytes[i]
+            if (b == BYTE_CR || b == BYTE_LF) {
+                val next = if (b == BYTE_CR && i + 1 < bytes.size && bytes[i + 1] == BYTE_LF) {
+                    i + 2
+                } else {
+                    i + 1
+                }
+                if (next < bytes.size && (bytes[next] == BYTE_SPACE || bytes[next] == BYTE_TAB)) {
+                    i = next + 1
+                    continue
+                }
+                out[outLen++] = b
+                if (next == i + 2) {
+                    out[outLen++] = BYTE_LF
+                }
+                i = next
+            } else {
+                out[outLen++] = b
+                i++
+            }
+        }
+        return if (outLen == out.size) out else out.copyOf(outLen)
+    }
+
+    internal fun unfoldLines(text: String): List<String> {
         val lines = ArrayList<String>()
+        forEachUnfoldedLine(text) { line ->
+            lines.add(line)
+        }
+        return lines
+    }
+
+    private inline fun forEachUnfoldedLine(text: String, onLine: (String) -> Unit) {
         val current = StringBuilder()
+        var lineCount = 0
         var index = 0
         val length = text.length
 
@@ -360,10 +462,11 @@ object IcsCodec {
                     continue
                 }
                 if (current.isNotEmpty()) {
-                    require(lines.size < MAX_LINES) {
+                    require(lineCount < MAX_LINES) {
                         "ICS payload exceeds maximum allowed line count ($MAX_LINES)"
                     }
-                    lines.add(current.toString())
+                    lineCount++
+                    onLine(current.toString())
                     current.setLength(0)
                 }
                 index = nextIndex
@@ -376,12 +479,11 @@ object IcsCodec {
             }
         }
         if (current.isNotEmpty()) {
-            require(lines.size < MAX_LINES) {
+            require(lineCount < MAX_LINES) {
                 "ICS payload exceeds maximum allowed line count ($MAX_LINES)"
             }
-            lines.add(current.toString())
+            onLine(current.toString())
         }
-        return lines
     }
 
     private fun parseContentLine(line: String): IcsProperty? {
@@ -400,8 +502,8 @@ object IcsCodec {
 
         val header = line.substring(0, colonIndex)
         val value = line.substring(colonIndex + 1)
-        val headerParts = splitRespectingQuotes(header, ';')
-        val name = headerParts.firstOrNull()?.trim()?.uppercase().orEmpty()
+        val headerParts = splitRespectingQuotes(header, ';', maxParts = MAX_PARAMS_PER_LINE + 1)
+        val name = sanitizeSingleLine(headerParts.firstOrNull().orEmpty()).uppercase(Locale.ROOT)
         if (name.isEmpty()) return null
 
         val params = LinkedHashMap<String, String>()
@@ -409,8 +511,8 @@ object IcsCodec {
             val rawParam = headerParts[i]
             val eqIndex = rawParam.indexOf('=')
             if (eqIndex <= 0) continue
-            val paramName = rawParam.substring(0, eqIndex).trim().uppercase()
-            val paramValue = rawParam.substring(eqIndex + 1).trim().trim('"')
+            val paramName = sanitizeSingleLine(rawParam.substring(0, eqIndex)).uppercase(Locale.ROOT)
+            val paramValue = sanitizeSingleLine(rawParam.substring(eqIndex + 1)).trim('"')
             if (paramName.isNotEmpty()) {
                 params[paramName] = paramValue
             }
@@ -418,7 +520,11 @@ object IcsCodec {
         return IcsProperty(name = name, params = params, value = value)
     }
 
-    private fun splitRespectingQuotes(input: String, delimiter: Char): List<String> {
+    private fun splitRespectingQuotes(
+        input: String,
+        delimiter: Char,
+        maxParts: Int = MAX_PARAMS_PER_LINE + 1
+    ): List<String> {
         val parts = ArrayList<String>()
         val current = StringBuilder()
         var inQuotes = false
@@ -431,6 +537,9 @@ object IcsCodec {
                 ch == delimiter && !inQuotes -> {
                     parts.add(current.toString())
                     current.setLength(0)
+                    if (parts.size >= maxParts) {
+                        return parts
+                    }
                 }
                 else -> current.append(ch)
             }
@@ -659,16 +768,8 @@ object IcsCodec {
         return "pharos-$hex"
     }
 
-    private fun stripLineBreaksAndControls(raw: String): String {
-        val result = StringBuilder(raw.length)
-        for (ch in raw) {
-            if (ch == '\r' || ch == '\n') continue
-            if (!isDisallowedControlChar(ch, allowNewline = false)) {
-                result.append(ch)
-            }
-        }
-        return result.toString()
-    }
+    private fun stripLineBreaksAndControls(raw: String): String =
+        stripControlAndBidiChars(raw, allowNewline = false)
 
     private fun isUtcZone(zone: ZoneId): Boolean =
         zone == ZoneOffset.UTC || zone.id.equals("UTC", ignoreCase = true) || zone.id.equals("Z", ignoreCase = true)
@@ -682,37 +783,64 @@ object IcsCodec {
         }
     }
 
-    private fun unescapeText(raw: String): String {
+    internal fun unescapeText(raw: String): String {
+        if (raw.isEmpty()) return ""
         val result = StringBuilder(raw.length)
         var i = 0
         while (i < raw.length) {
             val ch = raw[i]
             if (ch == '\\' && i + 1 < raw.length) {
-                val next = raw[i + 1]
-                when (next) {
-                    '\\' -> result.append('\\')
-                    'n', 'N' -> result.append('\n')
-                    ',' -> result.append(',')
-                    ';' -> result.append(';')
+                when (raw[i + 1]) {
+                    '\\' -> {
+                        result.append('\\')
+                        i += 2
+                        continue
+                    }
+                    'n', 'N' -> {
+                        result.append('\n')
+                        i += 2
+                        continue
+                    }
+                    ',' -> {
+                        result.append(',')
+                        i += 2
+                        continue
+                    }
+                    ';' -> {
+                        result.append(';')
+                        i += 2
+                        continue
+                    }
                     else -> {
                         result.append('\\')
-                        if (!isDisallowedControlChar(next, allowNewline = true)) {
-                            result.append(next)
-                        }
+                        i++
+                        continue
                     }
                 }
-                i += 2
-            } else {
-                if (!isDisallowedControlChar(ch, allowNewline = true)) {
-                    result.append(ch)
-                }
-                i++
             }
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                    result.append(ch).append(raw[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i++
+                continue
+            }
+            if (!isDisallowedControlOrBidiChar(ch, allowNewline = true)) {
+                result.append(ch)
+            }
+            i++
         }
         return result.toString()
     }
 
-    private fun escapeText(raw: String): String {
+    internal fun escapeText(raw: String): String {
+        if (raw.isEmpty()) return ""
         val result = StringBuilder(raw.length)
         var i = 0
         while (i < raw.length) {
@@ -723,12 +851,68 @@ object IcsCodec {
                     if (i + 1 < raw.length && raw[i + 1] == '\n') {
                         i++
                     }
+                    i++
                 }
-                ch == '\n' -> result.append("\\n")
-                ch == '\\' -> result.append("\\\\")
-                ch == ';' -> result.append("\\;")
-                ch == ',' -> result.append("\\,")
-                !isDisallowedControlChar(ch, allowNewline = false) -> result.append(ch)
+                ch == '\n' -> {
+                    result.append("\\n")
+                    i++
+                }
+                ch == '\\' -> {
+                    result.append("\\\\")
+                    i++
+                }
+                ch == ';' -> {
+                    result.append("\\;")
+                    i++
+                }
+                ch == ',' -> {
+                    result.append("\\,")
+                    i++
+                }
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                        result.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> {
+                    i++
+                }
+                !isDisallowedControlOrBidiChar(ch, allowNewline = false) -> {
+                    result.append(ch)
+                    i++
+                }
+                else -> {
+                    i++
+                }
+            }
+        }
+        return result.toString()
+    }
+
+    internal fun stripControlAndBidiChars(raw: String, allowNewline: Boolean = false): String {
+        if (raw.isEmpty()) return ""
+        val result = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                    result.append(ch).append(raw[i + 1])
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i++
+                continue
+            }
+            if (!isDisallowedControlOrBidiChar(ch, allowNewline = allowNewline)) {
+                result.append(ch)
             }
             i++
         }
@@ -736,11 +920,34 @@ object IcsCodec {
     }
 
     private fun sanitizeSingleLine(raw: String): String {
+        if (raw.isEmpty()) return ""
         val result = StringBuilder(raw.length)
-        for (ch in raw) {
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
             when {
-                ch == '\r' || ch == '\n' -> result.append(' ')
-                !isDisallowedControlChar(ch, allowNewline = false) -> result.append(ch)
+                ch == '\r' || ch == '\n' -> {
+                    result.append(' ')
+                    i++
+                }
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                        result.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> {
+                    i++
+                }
+                !isDisallowedControlOrBidiChar(ch, allowNewline = false) -> {
+                    result.append(ch)
+                    i++
+                }
+                else -> {
+                    i++
+                }
             }
         }
         return result.toString().trim()
@@ -749,20 +956,48 @@ object IcsCodec {
     private fun sanitizeParamValue(raw: String): String =
         sanitizeSingleLine(raw).replace("\"", "").replace(";", "").replace(":", "")
 
-    private fun isDisallowedControlChar(ch: Char, allowNewline: Boolean): Boolean {
+    internal fun isBidiControlChar(ch: Char): Boolean {
+        val code = ch.code
+        return code == 0x061C ||
+            code == 0x200E ||
+            code == 0x200F ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069
+    }
+
+    private fun isDisallowedControlOrBidiChar(ch: Char, allowNewline: Boolean): Boolean {
         val code = ch.code
         if (code == '\t'.code) return false
         if (allowNewline && code == '\n'.code) return false
-        return code in 0x00..0x1F || code == 0x7F
+        return code in 0x00..0x1F ||
+            code in 0x7F..0x9F ||
+            code == 0xFEFF ||
+            isBidiControlChar(ch)
     }
 
-    private fun foldLine(line: String): String {
+    internal fun foldLine(line: String): String {
         val output = StringBuilder(line.length + 16)
         var lineBytes = 0
         var index = 0
         while (index < line.length) {
-            val codePoint = Character.codePointAt(line, index)
-            val charCount = Character.charCount(codePoint)
+            val first = line[index]
+            val codePoint: Int
+            val charCount: Int
+            if (Character.isHighSurrogate(first)) {
+                if (index + 1 < line.length && Character.isLowSurrogate(line[index + 1])) {
+                    codePoint = Character.toCodePoint(first, line[index + 1])
+                    charCount = 2
+                } else {
+                    index++
+                    continue
+                }
+            } else if (Character.isLowSurrogate(first)) {
+                index++
+                continue
+            } else {
+                codePoint = first.code
+                charCount = 1
+            }
             val codePointBytes = utf8ByteLength(codePoint)
             if (lineBytes > 0 && lineBytes + codePointBytes > MAX_LINE_BYTES) {
                 output.append(CRLF).append(' ')
@@ -841,16 +1076,18 @@ object IcsCodec {
                 "DURATION" -> durationMillis = parseDurationMillis(property.value)
                 "RECURRENCE-ID" -> recurrenceId = parseTemporal(property.value, property.params, defaultZone)
                 "RRULE" -> rrule = sanitizeSingleLine(property.value).ifEmpty { null }
-                "EXDATE" -> appendDateList(exdates, property, defaultZone)
-                "RDATE" -> appendDateList(rdates, property, defaultZone)
+                "EXDATE" -> appendDateList(exdates, MAX_EXDATES_PER_EVENT, property, defaultZone)
+                "RDATE" -> appendDateList(rdates, MAX_RDATES_PER_EVENT, property, defaultZone)
                 "ATTENDEE" -> {
-                    val address = stripMailto(sanitizeSingleLine(unescapeText(property.value)))
-                    if (address.isNotEmpty()) {
-                        attendees.add(address)
+                    if (attendees.size < MAX_ATTENDEES_PER_EVENT) {
+                        val address = stripMailto(sanitizeSingleLine(unescapeText(property.value)))
+                        if (address.isNotEmpty()) {
+                            attendees.add(address)
+                        }
                     }
                 }
                 "STATUS" -> {
-                    val normalized = property.value.trim().uppercase(Locale.ROOT)
+                    val normalized = sanitizeSingleLine(property.value).uppercase(Locale.ROOT)
                     if (normalized == "CANCELLED" || normalized == "CANCELED") {
                         isCancelled = true
                     } else if (isTask && normalized == "COMPLETED") {
@@ -862,16 +1099,27 @@ object IcsCodec {
 
         private fun appendDateList(
             target: MutableList<Long>,
+            maxEntries: Int,
             property: IcsProperty,
             defaultZone: ZoneId
         ) {
+            if (target.size >= maxEntries) return
             val fallbackZone = dtStart?.zoneId?.let { resolveZoneId(it, defaultZone) } ?: defaultZone
-            val items = property.value.split(',')
-            for (item in items) {
-                val startToken = item.substringBefore('/').trim()
-                parseTemporal(startToken, property.params, fallbackZone)?.let { parsed ->
-                    target.add(parsed.epochMillis)
+            val raw = property.value
+            var start = 0
+            while (start <= raw.length && target.size < maxEntries) {
+                val comma = raw.indexOf(',', start)
+                val end = if (comma >= 0) comma else raw.length
+                val token = raw.substring(start, end)
+                val slash = token.indexOf('/')
+                val startToken = (if (slash >= 0) token.substring(0, slash) else token).trim()
+                if (startToken.isNotEmpty()) {
+                    parseTemporal(startToken, property.params, fallbackZone)?.let { parsed ->
+                        target.add(parsed.epochMillis)
+                    }
                 }
+                if (comma < 0) break
+                start = comma + 1
             }
         }
 
