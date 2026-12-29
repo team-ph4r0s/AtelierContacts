@@ -1,6 +1,7 @@
 package team.pharos.dialer.telecom
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -44,7 +45,6 @@ object CallNotificationManager {
     )
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val appContext = context.applicationContext ?: context
         runCatching {
             val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
@@ -231,7 +231,7 @@ object CallNotificationManager {
             if (primary.status == CallStatus.RINGING) {
                 val notification = buildIncomingNotification(appContext, primary, fullScreenActivity)
                 manager.cancel(NOTIFICATION_ID_ONGOING)
-                manager.notify(NOTIFICATION_ID_INCOMING, notification)
+                notifySafely(appContext, manager, NOTIFICATION_ID_INCOMING, notification)
             } else {
                 val notification = buildOngoingNotification(
                     context = appContext,
@@ -240,13 +240,24 @@ object CallNotificationManager {
                     fullScreenActivity = fullScreenActivity
                 )
                 manager.cancel(NOTIFICATION_ID_INCOMING)
-                manager.notify(NOTIFICATION_ID_ONGOING, notification)
+                notifySafely(appContext, manager, NOTIFICATION_ID_ONGOING, notification)
             }
         } catch (_: SecurityException) {
             // Notification permission revoked between check and post.
         } catch (_: RuntimeException) {
             // Ignore platform notification dispatch failures.
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun notifySafely(
+        context: Context,
+        manager: NotificationManagerCompat,
+        notificationId: Int,
+        notification: Notification
+    ) {
+        if (!canPostNotifications(context)) return
+        manager.notify(notificationId, notification)
     }
 
     fun cancelAll(context: Context) {

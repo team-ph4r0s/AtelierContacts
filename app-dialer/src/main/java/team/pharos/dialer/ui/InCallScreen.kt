@@ -22,10 +22,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapCalls
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -620,10 +620,10 @@ private fun ActiveCallControls(
         AudioRoute.EARPIECE -> stringResource(R.string.incall_action_audio)
     }
     val audioIcon = when (state.audioRoute) {
-        AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+        AudioRoute.SPEAKER -> Icons.AutoMirrored.Rounded.VolumeUp
         AudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
         AudioRoute.WIRED_HEADSET -> Icons.Rounded.HeadsetMic
-        AudioRoute.EARPIECE -> Icons.Rounded.VolumeUp
+        AudioRoute.EARPIECE -> Icons.AutoMirrored.Rounded.VolumeUp
     }
 
     Column(
@@ -689,7 +689,7 @@ private fun ActiveCallControls(
                 )
             } else {
                 CallControlButton(
-                    icon = Icons.Rounded.CallMerge,
+                    icon = Icons.AutoMirrored.Rounded.CallMerge,
                     label = stringResource(R.string.incall_action_merge),
                     isSelected = false,
                     enabled = !isCallEnding && canMerge,

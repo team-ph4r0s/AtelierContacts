@@ -78,15 +78,12 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Dynamic colors</string>
     <string name="settings_haptics">Haptic feedback</string>
-    <string name="settings_about_support">About and support</string>
-    <string name="settings_version_row">Version</string>
     <string name="settings_support_link">Support Pharos Team</string>
     <string name="settings_support_desc">Help keep private, ad-free apps maintained.</string>
 
     <!-- Contact detail -->
     <string name="detail_edit">Edit</string>
     <string name="detail_qr">QR code</string>
-    <string name="detail_share">Share</string>
     <string name="detail_share_vcard">Share contacts file (.vcf)</string>
     <string name="detail_share_text">Share as text</string>
     <string name="detail_pin_shortcut">Add to home screen</string>
@@ -262,13 +259,9 @@
     <string name="sync_failed">Sync failed</string>
     <string name="oauth_not_configured">Cloud sign-in is not set up yet</string>
     <string name="saf_folder_saved">Sync folder saved</string>
-    <string name="settings_backup_sync">Backup and encrypted sync</string>
-    <string name="settings_backup_sync_desc">Encrypted backup, contacts files (.vcf), sync folder, and network log</string>
 
     <!-- Birthdays -->
     <string name="birthdays_bucket_today">Today</string>
-    <string name="birthdays_bucket_this_week">This week</string>
-    <string name="birthdays_bucket_this_month">This month</string>
     <string name="birthdays_bucket_later">Later</string>
     <string name="birthdays_sync_calendar">Sync to calendar</string>
     <string name="birthdays_turning_age">Turning %1$d</string>
@@ -283,7 +276,6 @@
     <string name="sim_import_empty_title">No contacts on SIM</string>
     <string name="sim_import_empty_desc">Your SIM card does not contain any saved contacts to import.</string>
     <string name="sim_import_already_exists">Already saved</string>
-    <string name="sim_import_summary">%1$d new of %2$d</string>
     <string name="sim_import_clear_selection">Clear selection</string>
     <string name="sim_import_action_count">Import (%1$d)</string>
 
@@ -292,7 +284,7 @@
     <string name="widget_no_favorites">No favorite contacts yet</string>
     <string name="widget_quick_contact_title">Quick contact</string>
 
-    <!-- Settings and support banner -->
+    <!-- Settings sections -->
     <string name="settings_about_license">About &amp; license</string>
     <string name="settings_about_license_desc">Project details, privacy note, and open-source license</string>
     <string name="settings_account_filter">Visible accounts</string>
@@ -306,10 +298,6 @@
     <string name="settings_sim_import_desc">Copy saved numbers from your SIM card</string>
     <string name="settings_transfer_hub">Import, export &amp; backups</string>
     <string name="settings_transfer_hub_desc">SIM card, contacts file (.vcf), encrypted backup, and sync</string>
-    <string name="support_banner_body">PharosContacts stays free, local, and ad-free. If it helps you, consider supporting the team.</string>
-    <string name="support_banner_cta">Support</string>
-    <string name="support_banner_dismiss_forever">Don\'t show again</string>
-    <string name="support_banner_title">Support independent development</string>
 
     <!-- Stage II feedback -->
     <string name="birthdays_synced">Added to calendar: %1$d</string>

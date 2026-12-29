@@ -1,6 +1,7 @@
 package team.pharos.dialer.telecom
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Context
@@ -57,7 +58,15 @@ object DefaultDialerHelper {
         }.getOrNull()
     }
 
+    @SuppressLint("MissingPermission")
     fun listSimAccounts(context: Context): List<SimAccountInfo> {
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState && !isDefaultDialer(context)) {
+            return emptyList()
+        }
         val telecomManager = context.getSystemService(TelecomManager::class.java)
             ?: return emptyList()
         val handles = try {
@@ -128,6 +137,13 @@ object DefaultDialerHelper {
         telUri: Uri,
         phoneAccountHandle: PhoneAccountHandle?
     ): Boolean {
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CALL_PHONE
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
         return try {
             val telecomManager = context.getSystemService(TelecomManager::class.java)
                 ?: return false

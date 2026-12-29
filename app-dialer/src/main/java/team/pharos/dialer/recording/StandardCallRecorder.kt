@@ -637,7 +637,7 @@ class StandardCallRecorder(private val context: Context) {
     private fun isFatalAudioReadError(code: Int): Boolean =
         code == AudioRecord.ERROR_INVALID_OPERATION ||
             code == AudioRecord.ERROR_BAD_VALUE ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && code == AudioRecord.ERROR_DEAD_OBJECT)
+            code == AudioRecord.ERROR_DEAD_OBJECT
 
     private fun sleepQuietly(durationMs: Long): Boolean = try {
         Thread.sleep(durationMs)

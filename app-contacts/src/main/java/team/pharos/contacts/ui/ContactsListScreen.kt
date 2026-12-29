@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -913,7 +912,6 @@ private fun SectionLetterHeader(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableContactRow(
     item: FilteredContactItem,
@@ -930,6 +928,7 @@ private fun SwipeableContactRow(
     val currentOnCall by rememberUpdatedState(onCallClick)
     val currentOnSms by rememberUpdatedState(onSmsClick)
     var lastActionAtMs by remember { mutableLongStateOf(0L) }
+    val coroutineScope = rememberCoroutineScope()
 
     val guardedCallClick: (String) -> Unit = remember {
         { targetPhone ->
@@ -942,9 +941,15 @@ private fun SwipeableContactRow(
     }
 
     val dismissState = rememberSwipeToDismissBoxState(
-        initialValue = SwipeToDismissBoxValue.Settled,
-        confirmValueChange = { value ->
-            when (value) {
+        initialValue = SwipeToDismissBoxValue.Settled
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        onDismiss = { direction ->
+            when (direction) {
                 SwipeToDismissBoxValue.StartToEnd -> {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
@@ -952,7 +957,7 @@ private fun SwipeableContactRow(
                         haptics.confirm()
                         currentOnCall(currentPhone)
                     }
-                    false
+                    coroutineScope.launch { dismissState.reset() }
                 }
 
                 SwipeToDismissBoxValue.EndToStart -> {
@@ -962,18 +967,12 @@ private fun SwipeableContactRow(
                         haptics.confirm()
                         currentOnSms(currentPhone)
                     }
-                    false
+                    coroutineScope.launch { dismissState.reset() }
                 }
 
-                SwipeToDismissBoxValue.Settled -> false
+                SwipeToDismissBoxValue.Settled -> Unit
             }
-        }
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = true,
+        },
         backgroundContent = {
             SwipeActionBackground(direction = dismissState.dismissDirection)
         }

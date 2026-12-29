@@ -30,7 +30,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
@@ -59,7 +61,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -73,7 +74,6 @@ import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.DropdownMenu
@@ -218,7 +218,7 @@ internal fun EditorTopBar(
                 val hasMeta = onNotebookClick != null || onColorClick != null || onAppearanceClick != null || onOcrClick != null || onReminderClick != null || (!isLocked && onAddTagClick != null) || onHelpClick != null
                 if (hasMeta) {
                     MenuHairline()
-                    onNotebookClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_notebook_picker_title), Icons.Rounded.MenuBook) { closeMenu(); cb() } }
+                    onNotebookClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_notebook_picker_title), Icons.AutoMirrored.Rounded.MenuBook) { closeMenu(); cb() } }
                     onColorClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_color_label), Icons.Rounded.Brush) { closeMenu(); cb() } }
                     onAppearanceClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_appearance), Icons.Rounded.Palette) { closeMenu(); cb() } }
                     onOcrClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_ocr_action), Icons.Rounded.DocumentScanner) { closeMenu(); cb() } }
@@ -235,7 +235,7 @@ internal fun EditorTopBar(
                 }
                 MenuHairline()
                 OverflowMenuRow(stringResource(R.string.notes_editor_export_md), Icons.Rounded.Description) { closeMenu(); onExportClick(NoteExportFormat.MARKDOWN) }
-                OverflowMenuRow(stringResource(R.string.notes_editor_export_txt), Icons.Rounded.TextSnippet) { closeMenu(); onExportClick(NoteExportFormat.PLAIN_TEXT) }
+                OverflowMenuRow(stringResource(R.string.notes_editor_export_txt), Icons.AutoMirrored.Rounded.TextSnippet) { closeMenu(); onExportClick(NoteExportFormat.PLAIN_TEXT) }
                 OverflowMenuRow(stringResource(R.string.notes_editor_export_html), Icons.Rounded.Code) { closeMenu(); onExportClick(NoteExportFormat.HTML) }
                 OverflowMenuRow(stringResource(R.string.notes_editor_export_pdf), Icons.Rounded.PictureAsPdf) { closeMenu(); onExportClick(NoteExportFormat.PDF) }
                 MenuHairline()

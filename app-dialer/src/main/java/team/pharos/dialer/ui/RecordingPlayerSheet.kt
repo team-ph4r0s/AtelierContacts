@@ -13,7 +13,6 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.PlaybackParams
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateUtils
@@ -564,23 +563,14 @@ private class PlaybackAudioFocusController(
         val manager = audioManager ?: return true
         if (hasFocus) return true
         val result = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val request = focusRequest ?: AudioFocusRequest.Builder(
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                )
-                    .setAudioAttributes(PlaybackAudioAttributes)
-                    .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
-                    .build()
-                    .also { focusRequest = it }
-                manager.requestAudioFocus(request)
-            } else {
-                @Suppress("DEPRECATION")
-                manager.requestAudioFocus(
-                    focusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                )
-            }
+            val request = focusRequest ?: AudioFocusRequest.Builder(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+                .setAudioAttributes(PlaybackAudioAttributes)
+                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                .build()
+                .also { focusRequest = it }
+            manager.requestAudioFocus(request)
         }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         hasFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         return hasFocus
@@ -591,16 +581,9 @@ private class PlaybackAudioFocusController(
         val request = focusRequest
         focusRequest = null
         hasFocus = false
-        if (manager == null) return
+        if (manager == null || request == null) return
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (request != null) {
-                    manager.abandonAudioFocusRequest(request)
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                manager.abandonAudioFocus(focusChangeListener)
-            }
+            manager.abandonAudioFocusRequest(request)
         }
     }
 }

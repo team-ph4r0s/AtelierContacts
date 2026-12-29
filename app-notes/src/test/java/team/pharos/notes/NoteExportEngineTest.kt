@@ -473,7 +473,7 @@ class NoteExportEngineTest {
 
         val html = NoteExportEngine.exportHtml(
             sampleNote(title = "Parity", content = content),
-            Locale("ru", "RU"),
+            Locale.forLanguageTag("ru-RU"),
         )
         assertTrue(html.contains("<html lang=\"ru\">"))
         assertTrue(html.contains("<h4>Level 4</h4>"))

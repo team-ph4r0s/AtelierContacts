@@ -18,17 +18,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallMerge
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.SwapCalls
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -330,7 +330,7 @@ fun InCallConferenceBar(
                     modifier = Modifier.weight(1f)
                 )
                 ConferenceActionButton(
-                    icon = Icons.Rounded.CallMerge,
+                    icon = Icons.AutoMirrored.Rounded.CallMerge,
                     label = stringResource(R.string.incall_action_merge),
                     enabled = canMerge,
                     onClick = {
@@ -634,7 +634,7 @@ private fun AudioRoute.label(): String = when (this) {
 
 private fun AudioRoute.icon(): ImageVector = when (this) {
     AudioRoute.EARPIECE -> Icons.Rounded.PhoneInTalk
-    AudioRoute.SPEAKER -> Icons.Rounded.VolumeUp
+    AudioRoute.SPEAKER -> Icons.AutoMirrored.Rounded.VolumeUp
     AudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
     AudioRoute.WIRED_HEADSET -> Icons.Rounded.HeadsetMic
 }

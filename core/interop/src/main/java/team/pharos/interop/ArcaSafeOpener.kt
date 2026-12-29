@@ -10,6 +10,7 @@ import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Installation and signature-trust status of the Arca viewer app.
@@ -49,6 +50,7 @@ object ArcaSafeOpener {
 
     private const val DEFAULT_MIME_TYPE = "*/*"
     private const val MAX_MIME_LENGTH = 128
+    private const val MAX_RAW_MIME_LENGTH = 512
     private const val MAX_DISPLAY_NAME_LENGTH = 256
     private const val SHA256_ALGORITHM = "SHA-256"
 
@@ -86,12 +88,14 @@ object ArcaSafeOpener {
      * Returns `null` for any non-`content` scheme or blank authority.
      */
     fun buildArcaSendIntent(
-        contentUri: Uri,
+        contentUri: Uri?,
         mimeType: String?,
         displayName: String?
     ): Intent? {
-        if (!"content".equals(contentUri.scheme, ignoreCase = true)) return null
-        if (contentUri.authority.isNullOrBlank()) return null
+        if (contentUri == null) return null
+        if (!isValidArcaContentUri(contentUri.scheme, contentUri.authority, contentUri.toString())) {
+            return null
+        }
 
         val safeMime = sanitizeMimeType(mimeType)
         val safeLabel = sanitizeDisplayName(displayName)
@@ -109,7 +113,7 @@ object ArcaSafeOpener {
      */
     fun openInArca(
         context: Context,
-        contentUri: Uri,
+        contentUri: Uri?,
         mimeType: String?,
         displayName: String? = null
     ): ArcaOpenResult {
@@ -151,12 +155,45 @@ object ArcaSafeOpener {
 
     private val VALID_MIME_TYPE_REGEX = Regex("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
 
+    internal fun isValidArcaContentUri(
+        scheme: String?,
+        authority: String?,
+        rawUri: String?
+    ): Boolean {
+        if (scheme == null || !PharosDeepLinkParser.isAscii(scheme)) return false
+        if (!"content".equals(scheme, ignoreCase = true)) return false
+        if (authority.isNullOrBlank() || authority != authority.trim()) return false
+        if (PharosDeepLinkParser.hasLoneSurrogate(authority)) return false
+        if (authority.any { ch ->
+                ch.isWhitespace() ||
+                    PharosDeepLinkParser.isUnsafeControlOrBidiChar(ch) ||
+                    ch == '@' ||
+                    ch == '/' ||
+                    ch == '\\' ||
+                    ch == '?' ||
+                    ch == '#'
+            }
+        ) {
+            return false
+        }
+        if (rawUri.isNullOrBlank()) return false
+        if (rawUri.contains('#')) return false
+        if (PharosDeepLinkParser.hasLoneSurrogate(rawUri)) return false
+        if (rawUri.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) return false
+        return true
+    }
+
     internal fun sanitizeMimeType(mimeType: String?): String {
-        if (mimeType.isNullOrEmpty()) return DEFAULT_MIME_TYPE
+        if (mimeType.isNullOrEmpty() || mimeType.length > MAX_RAW_MIME_LENGTH) return DEFAULT_MIME_TYPE
+        if (PharosDeepLinkParser.hasLoneSurrogate(mimeType)) return DEFAULT_MIME_TYPE
         if (mimeType.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) return DEFAULT_MIME_TYPE
         val baseMime = mimeType.substringBefore(';').trim()
         if (baseMime.isEmpty() || baseMime.length > MAX_MIME_LENGTH) return DEFAULT_MIME_TYPE
-        return if (VALID_MIME_TYPE_REGEX.matches(baseMime)) baseMime else DEFAULT_MIME_TYPE
+        return if (VALID_MIME_TYPE_REGEX.matches(baseMime)) {
+            baseMime.lowercase(Locale.ROOT)
+        } else {
+            DEFAULT_MIME_TYPE
+        }
     }
 
     internal fun sanitizeDisplayName(displayName: String?): String? {
@@ -207,12 +244,12 @@ object ArcaSafeOpener {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signingInfo = packageInfo.signingInfo ?: return null
             if (signingInfo.hasMultipleSigners()) return null
-            val signers = signingInfo.apkContentsSigners
-            if (signers.isNullOrEmpty()) null else signers
+            val single = signingInfo.apkContentsSigners?.singleOrNull() ?: return null
+            arrayOf(single)
         } else {
             @Suppress("DEPRECATION")
-            val signatures = packageInfo.signatures
-            if (signatures.isNullOrEmpty()) null else signatures
+            val single = packageInfo.signatures?.singleOrNull() ?: return null
+            arrayOf(single)
         }
     }
 

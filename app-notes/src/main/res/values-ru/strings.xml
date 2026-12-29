@@ -46,7 +46,6 @@
     <string name="notes_list_empty_trash_title">Корзина пуста</string>
     <string name="notes_list_encrypted_label">Зашифрованная заметка</string>
     <string name="notes_list_filter_all">Все</string>
-    <string name="notes_list_filter_archived">Архив</string>
     <string name="notes_list_filter_locked">С паролем</string>
     <string name="notes_list_filter_pinned">Закреплённые</string>
     <string name="notes_list_filter_trash">Корзина</string>
@@ -124,7 +123,6 @@
     <string name="notes_editor_pin">Закрепить</string>
     <string name="notes_editor_preview_empty">Пока нечего показывать</string>
     <string name="notes_editor_remove_tag">Удалить тег %1$s</string>
-    <string name="notes_editor_save">Сохранить</string>
     <string name="notes_editor_saved_status">Сохранено</string>
     <string name="notes_editor_tag_placeholder">Название тега</string>
     <string name="notes_editor_title_placeholder">Заголовок</string>
@@ -137,7 +135,6 @@
     <string name="notes_editor_unlock_desc">Введите текущий пароль, чтобы снять защиту с этой заметки.</string>
     <string name="notes_editor_unlock_title">Снять защиту паролем</string>
     <string name="notes_editor_unpin">Открепить</string>
-    <string name="notes_editor_unsaved_status">Не сохранено</string>
 
     <!-- Notebooks -->
     <string name="notes_notebooks_new">Новый блокнот</string>
@@ -166,7 +163,6 @@
     <string name="notes_unlock_dialog_error">Не удалось разблокировать заметку</string>
 
     <!-- Settings -->
-    <string name="notes_settings_section_appearance">Оформление</string>
     <string name="notes_settings_theme_label">Тема</string>
     <string name="notes_settings_theme_system">Системная</string>
     <string name="notes_settings_theme_light">Светлая</string>
@@ -178,8 +174,6 @@
     <string name="notes_settings_empty_trash_confirm_title">Очистить корзину?</string>
     <string name="notes_settings_empty_trash_confirm_body">Удалить все заметки из корзины навсегда? Отменить это действие нельзя.</string>
     <string name="notes_settings_empty_trash_confirm_action">Очистить</string>
-    <string name="notes_settings_edition">Издание</string>
-    <string name="notes_settings_version">Версия</string>
     <string name="notes_settings_about">О приложении и лицензия</string>
     <string name="notes_settings_support">Поддержать Pharos Team</string>
     <string name="notes_snackbar_link_copied">Ссылка скопирована</string>
@@ -313,7 +307,6 @@
     <string name="notes_editor_undo">Отменить</string>
     <string name="notes_editor_redo">Повторить</string>
     <string name="notes_editor_history">История изменений</string>
-    <string name="notes_editor_save_first_hint">Сначала сохраните заметку, чтобы использовать этот инструмент</string>
     <string name="notes_editor_attachments_label">Вложения</string>
     <string name="notes_editor_attachment_delete_title">Удалить вложение?</string>
     <string name="notes_editor_attachment_delete_body">Вложение будет удалено из заметки и памяти устройства.</string>
@@ -387,24 +380,15 @@
     <string name="notes_settings_graph">Граф знаний</string>
     <string name="notes_settings_graph_desc">Локальный просмотр связей между заметками</string>
     <string name="notes_settings_export_zip">Экспортировать всё в ZIP</string>
-    <string name="notes_settings_export_zip_desc">Сохранить открытые заметки в Markdown (%1$s)</string>
     <string name="notes_settings_library_summary">Состав библиотеки</string>
     <string name="notes_settings_library_counts">В архиве: %1$d · С паролем: %2$d</string>
     <string name="notes_settings_empty_trash_desc">Навсегда удалить все заметки из корзины</string>
-    <string name="notes_settings_section_privacy">Приватность и резервные копии</string>
     <string name="notes_settings_vault_backup">Зашифрованная копия</string>
     <string name="notes_settings_vault_backup_desc">Архив .phvault под парольной фразой</string>
     <string name="notes_settings_cloud_sync">Зашифрованная облачная синхронизация</string>
-    <string name="notes_settings_cloud_sync_desc">Шифрованная синхронизация через локальную папку, WebDAV или облако</string>
     <string name="notes_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
     <string name="notes_settings_audit_log">Журнал сети</string>
     <string name="notes_settings_audit_log_desc">Без телеметрии. Локальный журнал исходящих запросов.</string>
-    <string name="notes_settings_section_support">Поддержка и о приложении</string>
-    <string name="notes_settings_support_banner_title">Поддержать Pharos Team</string>
-    <string name="notes_settings_support_banner_body">PharosNotes остаётся бесплатным, локальным и без рекламы. Если он помогает навести порядок в мыслях, можно поддержать его развитие.</string>
-    <string name="notes_settings_support_banner_cta">Поддержать</string>
-    <string name="notes_settings_support_banner_dismiss_forever">Больше не показывать</string>
-    <string name="notes_settings_support_banner_later">Позже</string>
     <string name="notes_settings_support_desc">Добровольная поддержка независимой разработки</string>
     <string name="notes_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
 
@@ -434,7 +418,6 @@
     <!-- Arca attachment viewer -->
     <string name="notes_arca_dialog_title_missing">Открывайте вложения в Arca</string>
     <string name="notes_arca_dialog_title_untrusted">Неофициальная подпись Arca</string>
-    <string name="notes_arca_dialog_body_missing">PharosNotes открывает вложения только через Arca — изолированный просмотрщик без разрешений и доступа к сети.</string>
     <string name="notes_arca_dialog_body_untrusted">Установленная версия Arca подписана не официальным ключом. PharosNotes не передаёт ей вложения. Переустановите официальную сборку Arca через PharosSuite.</string>
     <string name="notes_arca_dialog_install_cta">Установить Arca через PharosSuite</string>
     <string name="notes_arca_dialog_reinstall_cta">Переустановить Arca через PharosSuite</string>

@@ -3,6 +3,7 @@ package team.pharos.interop
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Locale
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -722,7 +723,7 @@ class PharosInteropTest {
             PharosSuiteBackup(
                 100L,
                 "1.0.0",
-                listOf(SuiteModuleSnapshot("notes", 1, payload, validHex.uppercase()))
+                listOf(SuiteModuleSnapshot("notes", 1, payload, validHex.uppercase(Locale.ROOT)))
             )
         )
         assertEquals(1, PharosSuiteBackupCodec.decodePlain(upperEncoded).modules.size)

@@ -1,5 +1,6 @@
 package team.pharos.dialer.telecom
 
+import java.util.Locale
 import team.pharos.common.PhoneNormalizer
 
 enum class BlockMatchType {
@@ -88,7 +89,7 @@ object BlocklistMatcher {
             return BlockDecision(
                 blocked = true,
                 matchedRule = blockedMatch,
-                reason = "blocklist:${blockedMatch.matchType.name.lowercase()}"
+                reason = "blocklist:${blockedMatch.matchType.name.lowercase(Locale.ROOT)}"
             )
         }
 
@@ -121,7 +122,7 @@ object BlocklistMatcher {
     }
 
     private fun isHiddenNumber(trimmed: String): Boolean =
-        trimmed.isEmpty() || trimmed.lowercase() in HIDDEN_MARKERS
+        trimmed.isEmpty() || trimmed.lowercase(Locale.ROOT) in HIDDEN_MARKERS
 
     private fun matchesRule(incoming: PreparedNumber, rule: BlockRule): Boolean {
         val pattern = rule.pattern.trim()

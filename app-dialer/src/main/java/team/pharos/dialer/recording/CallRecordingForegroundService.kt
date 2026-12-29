@@ -1,6 +1,7 @@
 package team.pharos.dialer.recording
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -145,19 +146,23 @@ class CallRecordingForegroundService : Service() {
         isForeground = false
         serviceRequested.set(false)
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
         }
         runCatching {
             NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun updateNotificationQuietly(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         try {
             NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
@@ -261,7 +266,6 @@ class CallRecordingForegroundService : Service() {
          * Ensures the low-priority recording notification channel exists on API 26+.
          */
         fun ensureNotificationChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val appContext = context.applicationContext ?: context
             runCatching {
                 val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
@@ -371,12 +375,8 @@ class CallRecordingForegroundService : Service() {
             }.getOrDefault(false)
 
         private fun isRussianLocale(context: Context): Boolean {
-            val locale: Locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                context.resources.configuration.locales.get(0) ?: Locale.getDefault()
-            } else {
-                @Suppress("DEPRECATION")
-                context.resources.configuration.locale ?: Locale.getDefault()
-            }
+            val locales = context.resources.configuration.locales
+            val locale = if (locales.isEmpty) Locale.getDefault() else (locales[0] ?: Locale.getDefault())
             return locale.language.equals("ru", ignoreCase = true)
         }
 

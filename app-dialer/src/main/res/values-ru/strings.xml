@@ -28,7 +28,6 @@
     <string name="keypad_sim_label">SIM %1$s</string>
     <string name="keypad_no_matches">Подходящих контактов нет</string>
     <string name="keypad_dial_hint">Введите номер или имя</string>
-    <string name="dialer_set_default">По умолчанию</string>
     <string name="dialer_is_default">Телефон по умолчанию</string>
 
     <!-- Журнал вызовов и фильтры -->
@@ -71,8 +70,6 @@
     <string name="settings_default_dialer">Телефон по умолчанию</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
     <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
-    <string name="settings_version_row">Версия</string>
-    <string name="settings_edition_row">Редакция</string>
 
     <!-- Уведомления -->
     <string name="number_blocked_message">Номер добавлен в чёрный список</string>
@@ -169,9 +166,6 @@
     <string name="recordings_filter_starred">Избранные</string>
     <string name="recordings_filter_with_notes">С заметками</string>
     <string name="recordings_sort_cd">Сортировка записей</string>
-    <string name="recordings_sort_newest">Сначала новые</string>
-    <string name="recordings_sort_longest">По длительности</string>
-    <string name="recordings_sort_largest">По размеру</string>
     <string name="recordings_encrypted_cd">Зашифровано локально</string>
     <string name="recordings_storage_summary">Записей: %1$d · %2$s</string>
     <string name="recordings_star">В избранное</string>
@@ -218,22 +212,13 @@
     <string name="rec_diag_tier1_ready">Доступ к микрофону разрешён</string>
     <string name="rec_diag_tier1_permission_needed">Нажмите, чтобы разрешить доступ к микрофону</string>
     <string name="rec_diag_tier2_title">Мост Shizuku</string>
-    <string name="rec_diag_tier2_authorized">Авторизован и готов</string>
     <string name="rec_diag_tier2_installed_no_bridge">Приложение Shizuku установлено, но мост Shizuku не встроен в эту сборку. Стандартная запись работает без root и Shizuku.</string>
     <string name="rec_diag_tier2_not_installed">Не установлено (необязательно). Мост Shizuku не встроен в эту сборку; стандартная запись работает без root и Shizuku.</string>
     <string name="rec_diag_tier3_title">Запись линии через root</string>
-    <string name="rec_diag_tier3_granted">Разрешение на захват выдано</string>
-    <string name="rec_diag_tier3_su_present_no_grant">Root обнаружен, но разрешение на захват не выдано. Стандартная запись работает без root.</string>
-    <string name="rec_diag_tier3_unavailable">Недоступно на этом устройстве (необязательно). Стандартная запись работает без root.</string>
     <string name="rec_diag_status_ready">Готово</string>
     <string name="rec_diag_status_permission">Доступ</string>
-    <string name="rec_diag_status_limited">Ограничено</string>
-    <string name="rec_diag_status_no_grant">Нет прав</string>
-    <string name="rec_diag_status_unavailable">Недоступно</string>
     <string name="rec_diag_section_probe">Проверка источников звука</string>
-    <string name="rec_diag_probe_desc">Выполняет 10-секундную проверку трёх аудиоисточников Android и измеряет реальный уровень сигнала.</string>
     <string name="rec_diag_probe_footer">Результаты отражают реальный вход микрофона на устройстве. Во время проверки аудио не сохраняется.</string>
-    <string name="rec_diag_probe_active_source">Проверка: %1$s…</string>
     <string name="rec_diag_probe_remaining">Осталось %1$.1f с</string>
     <string name="rec_diag_probe_hint_speak">Говорите обычным голосом рядом с микрофоном, пока измеряется уровень.</string>
     <string name="rec_diag_probe_permission_denied">Для проверки звука требуется разрешение на использование микрофона.</string>
@@ -257,8 +242,6 @@
     <string name="rec_diag_tier_short_1">Обычный</string>
     <string name="rec_diag_tier_short_2">Shizuku</string>
     <string name="rec_diag_tier_short_3">Root</string>
-    <string name="rec_diag_tier_fallback_note">Выбранный режим недоступен на этом устройстве. Используется %1$s.</string>
-    <string name="rec_diag_tier_restricted_note">Необязательные режимы Shizuku и root отключены, пока они не встроены и не авторизованы на устройстве.</string>
     <string name="rec_diag_format_label">Формат записи</string>
     <string name="rec_diag_format_m4a">M4A</string>
     <string name="rec_diag_format_opus">Opus</string>
@@ -305,20 +288,12 @@
     <string name="settings_recording_section">Запись разговоров</string>
     <string name="settings_recording_diagnostic">Запись и диагностика</string>
     <string name="settings_recording_summary">%1$s · %2$s</string>
-    <string name="settings_sync_privacy_section">Синхронизация и приватность</string>
     <string name="settings_cloud_sync">Шифрованная синхронизация</string>
     <string name="settings_cloud_sync_desc">Копии быстрого набора и правил фильтрации в папке или облаке</string>
     <string name="settings_audit_log">Журнал сети</string>
     <string name="settings_audit_log_desc">Просмотр исходящих запросов без токенов и содержимого</string>
-    <string name="settings_project_support_section">Проект и поддержка</string>
     <string name="settings_about_license">О проекте и лицензия</string>
     <string name="settings_about_license_desc">Сведения о приложении, приватность и условия лицензии</string>
-
-    <!-- Баннер поддержки -->
-    <string name="support_banner_title">Поддержать Pharos Team</string>
-    <string name="support_banner_body">PharosDialer остаётся бесплатным, приватным и без рекламы. Если приложение полезно каждый день, можно поддержать его развитие.</string>
-    <string name="support_banner_cta">Поддержать</string>
-    <string name="support_banner_dismiss_forever">Больше не показывать</string>
 
     <!-- Уведомления интеграции -->
     <string name="oauth_not_configured">Вход в облако не подключён. Используйте локальную зашифрованную копию или синхронизацию через папку.</string>

@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
+import java.util.Locale
 
 class ArcaSafeOpenerTest {
 
@@ -42,7 +43,7 @@ class ArcaSafeOpenerTest {
 
         val formatted = ArcaSafeOpener.ARCA_OFFICIAL_CERT_SHA256_FORMATTED
         assertEquals(95, formatted.length)
-        assertEquals(hex.uppercase(), formatted.replace(":", ""))
+        assertEquals(hex.uppercase(Locale.ROOT), formatted.replace(":", ""))
         assertEquals(32, formatted.split(':').size)
         assertTrue(formatted.split(':').all { it.length == 2 && it.all { ch -> ch in '0'..'9' || ch in 'A'..'F' } })
     }

@@ -204,6 +204,32 @@ class NotesEditorWave11Test {
         )
         assertTrue("EditorTopBar must keep Lock action wired via onLockClick", topBarBody.contains("onLockClick"))
         assertTrue("EditorTopBar must keep Overflow action wired via MoreVert", topBarBody.contains("Icons.Rounded.MoreVert"))
+
+        // 4. AutoMirrored icons required; zero deprecated non-AutoMirrored directional icons.
+        assertTrue(
+            "NoteEditorChrome.kt must use Icons.AutoMirrored.Rounded.MenuBook",
+            rawChrome.contains("Icons.AutoMirrored.Rounded.MenuBook"),
+        )
+        assertTrue(
+            "NoteEditorChrome.kt must use Icons.AutoMirrored.Rounded.TextSnippet",
+            rawChrome.contains("Icons.AutoMirrored.Rounded.TextSnippet"),
+        )
+        val deprecatedIcons = listOf(
+            "Icons.Rounded.ArrowBack",
+            "Icons.Rounded.ArrowForward",
+            "Icons.Rounded.MenuBook",
+            "Icons.Rounded.TextSnippet",
+            "Icons.Rounded.FormatListBulleted",
+            "Icons.Rounded.List",
+            "Icons.Rounded.Redo",
+            "Icons.Rounded.Undo",
+            "Icons.Rounded.Help",
+            "Icons.Rounded.HelpOutline",
+            "Icons.Rounded.Sort",
+        )
+        for (icon in deprecatedIcons) {
+            assertFalse("NoteEditorChrome.kt must not use deprecated $icon", rawChrome.contains(icon))
+        }
     }
 
     @Test

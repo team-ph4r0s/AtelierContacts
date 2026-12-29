@@ -8,6 +8,7 @@ import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
+import java.util.Locale
 import team.pharos.crypto.CryptoVaultEngine
 import team.pharos.crypto.DecryptionAuthException
 import team.pharos.crypto.PharosVaultStream
@@ -167,7 +168,7 @@ object PharosSuiteBackupCodec {
                     "Invalid SHA-256 hex for module '${module.appId}'"
                 }
                 val computedHex = bytesToHex(digest)
-                val suppliedLower = module.sha256Hex.lowercase().toByteArray(Charsets.US_ASCII)
+                val suppliedLower = module.sha256Hex.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
                 val computedLower = computedHex.toByteArray(Charsets.US_ASCII)
                 require(MessageDigest.isEqual(suppliedLower, computedLower)) {
                     "SHA-256 mismatch for module '${module.appId}'"
@@ -377,14 +378,8 @@ object PharosSuiteBackupCodec {
         }
     }
 
-    private fun isControlOrBidiChar(ch: Char): Boolean {
-        val code = ch.code
-        return ch.isISOControl() ||
-            code in 0x202A..0x202E ||
-            code in 0x2066..0x2069 ||
-            code == 0x200E ||
-            code == 0x200F
-    }
+    private fun isControlOrBidiChar(ch: Char): Boolean =
+        PharosDeepLinkParser.isUnsafeControlOrBidiChar(ch)
 
     private fun isValidSha256Hex(value: String): Boolean {
         if (value.length != SHA256_BYTES * 2) return false

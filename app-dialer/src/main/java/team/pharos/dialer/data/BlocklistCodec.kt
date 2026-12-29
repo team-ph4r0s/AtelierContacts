@@ -2,6 +2,7 @@ package team.pharos.dialer.data
 
 import android.content.ContentResolver
 import android.net.Uri
+import java.util.Locale
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SafFileHelper
 import team.pharos.dialer.telecom.BlockMatchType
@@ -219,7 +220,7 @@ object BlocklistCodec {
     private fun isControlChar(ch: Char): Boolean = ch.code < 0x20 || ch.code == 0x7F
 
     private fun parseMatchType(raw: String): BlockMatchType? {
-        val normalized = raw.trim().uppercase()
+        val normalized = raw.trim().uppercase(Locale.ROOT)
         return BlockMatchType.entries.firstOrNull { it.name == normalized }
     }
 

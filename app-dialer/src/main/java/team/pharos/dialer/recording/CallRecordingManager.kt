@@ -2,7 +2,6 @@ package team.pharos.dialer.recording
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -708,12 +707,8 @@ class CallRecordingManager(context: Context) {
     }
 
     private fun isRussianLocale(): Boolean {
-        val locale: Locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            appContext.resources.configuration.locales.get(0) ?: Locale.getDefault()
-        } else {
-            @Suppress("DEPRECATION")
-            appContext.resources.configuration.locale ?: Locale.getDefault()
-        }
+        val locales = appContext.resources.configuration.locales
+        val locale = if (locales.isEmpty) Locale.getDefault() else (locales[0] ?: Locale.getDefault())
         return locale.language.equals("ru", ignoreCase = true)
     }
 

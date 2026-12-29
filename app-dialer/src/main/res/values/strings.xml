@@ -28,7 +28,6 @@
     <string name="keypad_sim_label">SIM %1$s</string>
     <string name="keypad_no_matches">No matching contacts</string>
     <string name="keypad_dial_hint">Enter a number or name</string>
-    <string name="dialer_set_default">Set default</string>
     <string name="dialer_is_default">Default phone app</string>
 
     <!-- Recents and filters -->
@@ -71,8 +70,6 @@
     <string name="settings_default_dialer">Default phone app</string>
     <string name="settings_support_link">Support Pharos Team</string>
     <string name="settings_support_desc">Help keep private, ad-free apps maintained.</string>
-    <string name="settings_version_row">Version</string>
-    <string name="settings_edition_row">Edition</string>
 
     <!-- Feedback -->
     <string name="number_blocked_message">Number added to blocklist</string>
@@ -169,9 +166,6 @@
     <string name="recordings_filter_starred">Starred</string>
     <string name="recordings_filter_with_notes">With notes</string>
     <string name="recordings_sort_cd">Sort recordings</string>
-    <string name="recordings_sort_newest">Newest</string>
-    <string name="recordings_sort_longest">Longest</string>
-    <string name="recordings_sort_largest">Largest</string>
     <string name="recordings_encrypted_cd">Encrypted locally</string>
     <string name="recordings_storage_summary">%1$d recordings · %2$s</string>
     <string name="recordings_star">Star recording</string>
@@ -218,22 +212,13 @@
     <string name="rec_diag_tier1_ready">Microphone permission granted</string>
     <string name="rec_diag_tier1_permission_needed">Tap to grant microphone permission</string>
     <string name="rec_diag_tier2_title">Shizuku bridge</string>
-    <string name="rec_diag_tier2_authorized">Authorized and ready</string>
     <string name="rec_diag_tier2_installed_no_bridge">Shizuku is installed, but the Shizuku bridge is not bundled in this build. Standard recording still works without root or Shizuku.</string>
     <string name="rec_diag_tier2_not_installed">Not installed (optional). The Shizuku bridge is not bundled in this build; standard recording still works without root or Shizuku.</string>
     <string name="rec_diag_tier3_title">Root voice call capture</string>
-    <string name="rec_diag_tier3_granted">Capture permission granted</string>
-    <string name="rec_diag_tier3_su_present_no_grant">Root detected, but capture permission is not granted. Standard recording still works without root.</string>
-    <string name="rec_diag_tier3_unavailable">Not available on this device (optional). Standard recording still works without root.</string>
     <string name="rec_diag_status_ready">Ready</string>
     <string name="rec_diag_status_permission">Permission</string>
-    <string name="rec_diag_status_limited">Limited</string>
-    <string name="rec_diag_status_no_grant">No grant</string>
-    <string name="rec_diag_status_unavailable">Unavailable</string>
     <string name="rec_diag_section_probe">Audio source probe</string>
-    <string name="rec_diag_probe_desc">Runs a 10-second microphone check across three Android audio sources to measure real signal levels.</string>
     <string name="rec_diag_probe_footer">Results reflect live hardware input from this device. No audio is saved during the test.</string>
-    <string name="rec_diag_probe_active_source">Testing %1$s…</string>
     <string name="rec_diag_probe_remaining">%1$.1f s left</string>
     <string name="rec_diag_probe_hint_speak">Speak normally near the microphone while levels are measured.</string>
     <string name="rec_diag_probe_permission_denied">Microphone permission is required to run the audio probe.</string>
@@ -257,8 +242,6 @@
     <string name="rec_diag_tier_short_1">Standard</string>
     <string name="rec_diag_tier_short_2">Shizuku</string>
     <string name="rec_diag_tier_short_3">Root</string>
-    <string name="rec_diag_tier_fallback_note">Selected mode is unavailable on this device. Using %1$s instead.</string>
-    <string name="rec_diag_tier_restricted_note">Optional Shizuku and root modes stay disabled unless bundled and authorized on this device.</string>
     <string name="rec_diag_format_label">Audio format</string>
     <string name="rec_diag_format_m4a">M4A</string>
     <string name="rec_diag_format_opus">Opus</string>
@@ -305,20 +288,12 @@
     <string name="settings_recording_section">Call recording</string>
     <string name="settings_recording_diagnostic">Recording &amp; diagnostics</string>
     <string name="settings_recording_summary">%1$s · %2$s</string>
-    <string name="settings_sync_privacy_section">Sync &amp; privacy</string>
     <string name="settings_cloud_sync">Encrypted sync &amp; backup</string>
     <string name="settings_cloud_sync_desc">Sync speed dial and screening rules to a folder or cloud</string>
     <string name="settings_audit_log">Network log</string>
     <string name="settings_audit_log_desc">Review outbound requests without tokens or payloads</string>
-    <string name="settings_project_support_section">Project &amp; support</string>
     <string name="settings_about_license">About &amp; license</string>
     <string name="settings_about_license_desc">Source details, privacy guarantees, and open-source terms</string>
-
-    <!-- Support banner -->
-    <string name="support_banner_title">Support Pharos Team</string>
-    <string name="support_banner_body">PharosDialer stays free, private, and ad-free. If it helps you every day, you can support ongoing development.</string>
-    <string name="support_banner_cta">Support</string>
-    <string name="support_banner_dismiss_forever">Don\'t show again</string>
 
     <!-- Integration feedback -->
     <string name="oauth_not_configured">Cloud sign-in is not connected. Use local encrypted backup or folder sync instead.</string>

@@ -78,15 +78,12 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Динамические цвета</string>
     <string name="settings_haptics">Тактильный отклик</string>
-    <string name="settings_about_support">О проекте и поддержка</string>
-    <string name="settings_version_row">Версия</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
     <string name="settings_support_desc">Помогите развивать приватные приложения без рекламы.</string>
 
     <!-- Карточка контакта -->
     <string name="detail_edit">Изменить</string>
     <string name="detail_qr">QR-код</string>
-    <string name="detail_share">Поделиться</string>
     <string name="detail_share_vcard">Отправить файл контактов (.vcf)</string>
     <string name="detail_share_text">Отправить как текст</string>
     <string name="detail_pin_shortcut">Добавить на рабочий стол</string>
@@ -262,13 +259,9 @@
     <string name="sync_failed">Ошибка синхронизации</string>
     <string name="oauth_not_configured">Вход в облако пока не настроен</string>
     <string name="saf_folder_saved">Папка синхронизации сохранена</string>
-    <string name="settings_backup_sync">Резервные копии и синхронизация</string>
-    <string name="settings_backup_sync_desc">Зашифрованный архив, файлы контактов (.vcf), папка синхронизации и журнал сети</string>
 
     <!-- Дни рождения -->
     <string name="birthdays_bucket_today">Сегодня</string>
-    <string name="birthdays_bucket_this_week">На этой неделе</string>
-    <string name="birthdays_bucket_this_month">В этом месяце</string>
     <string name="birthdays_bucket_later">Позже</string>
     <string name="birthdays_sync_calendar">Синхронизировать с календарём</string>
     <string name="birthdays_turning_age">Исполняется %1$d</string>
@@ -283,7 +276,6 @@
     <string name="sim_import_empty_title">На SIM-карте нет контактов</string>
     <string name="sim_import_empty_desc">На SIM-карте нет сохранённых контактов для импорта.</string>
     <string name="sim_import_already_exists">Уже есть</string>
-    <string name="sim_import_summary">Новых: %1$d из %2$d</string>
     <string name="sim_import_clear_selection">Снять выбор</string>
     <string name="sim_import_action_count">Импортировать (%1$d)</string>
 
@@ -292,7 +284,7 @@
     <string name="widget_no_favorites">В избранном пока нет контактов</string>
     <string name="widget_quick_contact_title">Быстрый контакт</string>
 
-    <!-- Настройки и баннер поддержки -->
+    <!-- Разделы настроек -->
     <string name="settings_about_license">О приложении и лицензия</string>
     <string name="settings_about_license_desc">Сведения о проекте, приватность и лицензия</string>
     <string name="settings_account_filter">Аккаунты в списке</string>
@@ -306,10 +298,6 @@
     <string name="settings_sim_import_desc">Скопировать сохранённые номера с SIM-карты</string>
     <string name="settings_transfer_hub">Импорт, экспорт и копии</string>
     <string name="settings_transfer_hub_desc">SIM-карта, файл контактов (.vcf), зашифрованная копия и синхронизация</string>
-    <string name="support_banner_body">PharosContacts остаётся бесплатным, локальным и без рекламы. Если приложение полезно, поддержите команду.</string>
-    <string name="support_banner_cta">Поддержать</string>
-    <string name="support_banner_dismiss_forever">Не показывать</string>
-    <string name="support_banner_title">Поддержка независимой разработки</string>
 
     <!-- Уведомления этапа II -->
     <string name="birthdays_synced">Добавлено в календарь: %1$d</string>

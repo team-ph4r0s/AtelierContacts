@@ -83,7 +83,18 @@ object PharosSuiteApps {
 
     val allWithHub: List<PharosSuiteApp> = listOf(SUITE) + all
 
-    fun byId(id: String): PharosSuiteApp? = all.firstOrNull { it.id == id }
+    fun byId(id: String?): PharosSuiteApp? =
+        if (id.isNullOrEmpty()) null else all.firstOrNull { it.id == id }
 
-    fun byPackageId(packageId: String): PharosSuiteApp? = all.firstOrNull { it.packageId == packageId }
+    fun byPackageId(packageId: String?): PharosSuiteApp? =
+        if (packageId.isNullOrEmpty()) null else all.firstOrNull { it.packageId == packageId }
+
+    fun byIdWithHub(id: String?): PharosSuiteApp? =
+        if (id.isNullOrEmpty()) null else allWithHub.firstOrNull { it.id == id }
+
+    fun byPackageIdWithHub(packageId: String?): PharosSuiteApp? =
+        if (packageId.isNullOrEmpty()) null else allWithHub.firstOrNull { it.packageId == packageId }
+
+    fun byScheme(scheme: String?): PharosSuiteApp? =
+        if (scheme.isNullOrEmpty()) null else allWithHub.firstOrNull { it.deepLinkScheme == scheme }
 }

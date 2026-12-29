@@ -596,7 +596,7 @@ class MarkdownBlockParserTest {
 
     @Test
     fun localizedCalloutTitleSupportsEnglishAndRussianForAllCalloutTags() {
-        val ru = Locale("ru", "RU")
+        val ru = Locale.forLanguageTag("ru-RU")
         val en = Locale.ENGLISH
 
         assertEquals("Note", MarkdownBlockParser.localizedCalloutTitle(CalloutKind.NOTE, "NOTE", en))

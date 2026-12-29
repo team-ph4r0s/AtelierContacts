@@ -10,6 +10,7 @@ import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Data
 import androidx.core.content.edit
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -450,7 +451,7 @@ class DialerRepository(
         private const val MAX_SQL_IN_PARAMS = 400
 
         fun normalizeRecordingRuleAction(action: String): String? =
-            when (action.trim().uppercase()) {
+            when (action.trim().uppercase(Locale.ROOT)) {
                 RECORDING_RULE_ACTION_ALLOW -> RECORDING_RULE_ACTION_ALLOW
                 RECORDING_RULE_ACTION_DENY -> RECORDING_RULE_ACTION_DENY
                 else -> null

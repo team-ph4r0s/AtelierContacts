@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioRecord
-import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -159,12 +158,8 @@ private fun tryAcquireDiagnosticCooldown(
 }
 
 private fun isDiagnosticRussianLocale(context: Context): Boolean {
-    val locale: Locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        context.resources.configuration.locales.get(0) ?: Locale.getDefault()
-    } else {
-        @Suppress("DEPRECATION")
-        context.resources.configuration.locale ?: Locale.getDefault()
-    }
+    val locales = context.resources.configuration.locales
+    val locale = if (locales.isEmpty) Locale.getDefault() else (locales[0] ?: Locale.getDefault())
     return locale.language.equals("ru", ignoreCase = true)
 }
 

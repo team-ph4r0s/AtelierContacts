@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import java.util.Locale
 
 object PharosInteropRouter {
     private const val DEFAULT_CLOCK_TAB = "alarms"
@@ -40,12 +41,12 @@ object PharosInteropRouter {
 
     fun open(context: Context, link: PharosDeepLink): Boolean {
         val packageManager = context.packageManager
-        val primaryIntent = buildIntent(link, useUnifiedScheme = true)
-        val intentToStart = if (primaryIntent.resolveActivity(packageManager) != null) {
+        val primaryIntent = tryBuildIntent(link, useUnifiedScheme = true)
+        val intentToStart = if (primaryIntent != null && primaryIntent.resolveActivity(packageManager) != null) {
             primaryIntent
         } else {
-            val fallbackIntent = buildIntent(link, useUnifiedScheme = false)
-            if (fallbackIntent.resolveActivity(packageManager) != null) {
+            val fallbackIntent = tryBuildIntent(link, useUnifiedScheme = false)
+            if (fallbackIntent != null && fallbackIntent.resolveActivity(packageManager) != null) {
                 fallbackIntent
             } else {
                 return false
@@ -63,22 +64,12 @@ object PharosInteropRouter {
 
     fun openSmsThread(context: Context, phoneOrThreadId: String? = null): Boolean {
         val link = buildOpenSmsThreadLink(phoneOrThreadId)
-        val opened = try {
-            open(context, link)
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-        return if (opened) true else launchSmsFallback(context, phone = link.phoneOrThreadId, body = null)
+        return if (openSafely(context, link)) true else launchSmsFallback(context, phone = link.phoneOrThreadId, body = null)
     }
 
     fun composeSms(context: Context, phone: String? = null, body: String? = null): Boolean {
         val link = buildComposeSmsLink(phone = phone, body = body)
-        val opened = try {
-            open(context, link)
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-        return if (opened) true else launchSmsFallback(context, phone = link.phone, body = link.body)
+        return if (openSafely(context, link)) true else launchSmsFallback(context, phone = link.phone, body = link.body)
     }
 
     fun createNote(
@@ -88,20 +79,16 @@ object PharosInteropRouter {
         tags: String? = null,
         label: String? = null,
         contactRef: String? = null
-    ): Boolean {
-        val link = PharosDeepLink.CreateNote(
-            title = PharosDeepLinkParser.sanitizeBoundedParam(title),
-            body = PharosDeepLinkParser.sanitizeBoundedParam(body),
-            tags = PharosDeepLinkParser.sanitizeBoundedParam(tags),
-            label = PharosDeepLinkParser.sanitizeBoundedParam(label),
-            contactRef = PharosDeepLinkParser.sanitizeBoundedParam(contactRef)
+    ): Boolean = openSafely(
+        context,
+        buildCreateNoteLink(
+            title = title,
+            body = body,
+            tags = tags,
+            label = label,
+            contactRef = contactRef
         )
-        return try {
-            open(context, link)
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-    }
+    )
 
     fun createCalendarEvent(
         context: Context,
@@ -119,19 +106,38 @@ object PharosInteropRouter {
         buildOpenOrCreateContactLink(contactRef = contactRef, name = name, phone = phone)
     )
 
-    fun dialNumber(context: Context, phone: String): Boolean {
+    fun dialNumber(context: Context, phone: String?): Boolean {
         val link = buildDialNumberLink(phone) ?: return false
         if (openSafely(context, link)) return true
         return launchDialFallback(context, link.phone)
     }
 
-    fun openClockTab(context: Context, tab: String = DEFAULT_CLOCK_TAB): Boolean =
+    fun openClockTab(context: Context, tab: String? = DEFAULT_CLOCK_TAB): Boolean =
         openSafely(context, buildOpenClockTabLink(tab))
 
     fun openFilesPath(context: Context, relativePath: String? = null): Boolean {
         val link = buildOpenFilesPathLink(relativePath) ?: return false
         return openSafely(context, link)
     }
+
+    fun openSuiteApp(context: Context, appId: String? = null): Boolean {
+        val link = buildOpenSuiteAppLink(appId) ?: return false
+        return openSafely(context, link)
+    }
+
+    internal fun buildCreateNoteLink(
+        title: String? = null,
+        body: String? = null,
+        tags: String? = null,
+        label: String? = null,
+        contactRef: String? = null
+    ): PharosDeepLink.CreateNote = PharosDeepLink.CreateNote(
+        title = PharosDeepLinkParser.sanitizeBoundedParam(title),
+        body = PharosDeepLinkParser.sanitizeBoundedParam(body),
+        tags = PharosDeepLinkParser.sanitizeBoundedParam(tags),
+        label = PharosDeepLinkParser.sanitizeBoundedParam(label),
+        contactRef = PharosDeepLinkParser.sanitizeBoundedParam(contactRef)
+    )
 
     internal fun buildCreateCalendarEventLink(
         title: String? = null,
@@ -170,12 +176,12 @@ object PharosInteropRouter {
         body = PharosDeepLinkParser.sanitizeBoundedParam(body)
     )
 
-    internal fun buildDialNumberLink(phone: String): PharosDeepLink.DialNumber? {
+    internal fun buildDialNumberLink(phone: String?): PharosDeepLink.DialNumber? {
         val cleaned = PharosDeepLinkParser.sanitizeDialablePhone(phone) ?: return null
         return PharosDeepLink.DialNumber(phone = cleaned)
     }
 
-    internal fun buildOpenClockTabLink(tab: String = DEFAULT_CLOCK_TAB): PharosDeepLink.OpenClockTab {
+    internal fun buildOpenClockTabLink(tab: String? = DEFAULT_CLOCK_TAB): PharosDeepLink.OpenClockTab {
         val sanitizedTab = PharosDeepLinkParser.sanitizeBoundedParam(tab) ?: DEFAULT_CLOCK_TAB
         return PharosDeepLink.OpenClockTab(tab = sanitizedTab)
     }
@@ -183,11 +189,30 @@ object PharosInteropRouter {
     internal fun buildOpenFilesPathLink(relativePath: String? = null): PharosDeepLink.OpenFilesPath? {
         if (relativePath == null) return PharosDeepLink.OpenFilesPath(relativePath = null)
         if (relativePath.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) return null
-        val trimmed = relativePath.trim()
+        if (PharosDeepLinkParser.hasLoneSurrogate(relativePath)) return null
+        val trimmed = relativePath.trim(' ')
         if (trimmed.isEmpty()) return PharosDeepLink.OpenFilesPath(relativePath = null)
         if (PharosDeepLinkParser.sanitizeBoundedParam(trimmed) != trimmed) return null
         if (!PharosDeepLinkParser.isSafeRelativePath(trimmed)) return null
         return PharosDeepLink.OpenFilesPath(relativePath = trimmed)
+    }
+
+    internal fun buildOpenSuiteAppLink(appId: String? = null): PharosDeepLink.OpenSuiteApp? {
+        if (appId == null) return PharosDeepLink.OpenSuiteApp(appId = null)
+        if (appId.any(PharosDeepLinkParser::isUnsafeControlOrBidiChar)) return null
+        if (PharosDeepLinkParser.hasLoneSurrogate(appId)) return null
+        val trimmed = appId.trim()
+        if (trimmed.isEmpty()) return PharosDeepLink.OpenSuiteApp(appId = null)
+        if (!PharosDeepLinkParser.isAscii(trimmed)) return null
+        val normalized = trimmed.lowercase(Locale.ROOT)
+        if (!PharosDeepLinkParser.isSafeSuiteAppId(normalized)) return null
+        return PharosDeepLink.OpenSuiteApp(appId = normalized)
+    }
+
+    private fun tryBuildIntent(link: PharosDeepLink, useUnifiedScheme: Boolean): Intent? = try {
+        buildIntent(link, useUnifiedScheme)
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     private fun openSafely(context: Context, link: PharosDeepLink): Boolean = try {
