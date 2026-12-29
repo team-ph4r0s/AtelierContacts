@@ -33,6 +33,7 @@ data class ParsedQuickEntry(
 object NaturalLanguageEventParser {
     const val DEFAULT_TIMED_DURATION_MINUTES = 60
     const val DEFAULT_START_HOUR = 9
+    const val MAX_INPUT_LENGTH = 512
 
     private const val MINUTES_PER_HOUR = 60
     private const val MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
@@ -41,7 +42,6 @@ object NaturalLanguageEventParser {
     private const val MAX_RELATIVE_DAYS = 3650L
     private const val NOON_MINUTES = 12 * MINUTES_PER_HOUR
     private const val MIDNIGHT_MINUTES = 0
-    private const val MAX_INPUT_LENGTH = 512
 
     private const val WB_START = "(?<![\\p{L}\\p{N}_])"
     private const val WB_END = "(?![\\p{L}\\p{N}_])"
@@ -49,27 +49,24 @@ object NaturalLanguageEventParser {
     private const val NUM_BOUNDARY_END = "(?![\\p{L}\\p{N}_-])"
     private const val DASH_CLASS = "[-–—−]"
 
-    private val TASK_PREFIX_REGEX = Regex(
-        "^\\s*(todo|task|задача)\\s*:\\s*",
-        RegexOption.IGNORE_CASE
-    )
+    private val TASK_PREFIX_REGEX = Regex("^\\s*(todo|task|задача)\\s*:\\s*", RegexOption.IGNORE_CASE)
     private val LOCATION_REGEX = Regex(
-        "(^|[\\s(\\[])@(?:\"([^\"]+)\"|'([^']+)'|([^\\s,;()\\[\\]]+))"
+        "(^|[\\s(\\[])@(?:\"([^\"\\r\\n]{1,200})\"|'([^'\\r\\n]{1,200})'|([^\\s,;()\\[\\]]{1,200}))"
     )
     private val ALL_DAY_REGEX = Regex(
-        "$WB_START(?:(?:на\\s+)?весь\\s+день|all[-\\s]day)$WB_END",
+        "$WB_START(?:(?:на\\s+)?(?:весь|целый)\\s+день|all(?:[-]|\\s+)day)$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val REMINDER_HALF_HOUR_REGEX = Regex(
-        "$WB_START(?:напомни(?:ть)?\\s+)?за\\s+полчаса$WB_END",
+        "$WB_START(?:(?:напомни(?:ть)?\\s+)?за\\s+полчаса|remind(?:\\s+me)?\\s+(?:in\\s+)?half\\s+an\\s+hour(?:\\s+before)?)$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val REMINDER_RU_REGEX = Regex(
-        "$WB_START(?:напомни(?:ть)?\\s+)?за\\s+(\\d+(?:[.,]\\d+)?)\\s*(мин(?:ут[уы]?)?|м|ч(?:ас(?:а|ов)?)?|д(?:ень|ня|ней|н)?)\\.?$WB_END",
+        "$WB_START(?:напомни(?:ть)?\\s+)?за\\s+(\\d{1,4}(?:[.,]\\d{1,2})?)\\s*(мин(?:ут[ауы]?)?|м|ч(?:ас(?:а|ов)?)?|д(?:ень|ня|ней|н)?)\\.?$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val REMINDER_EN_REGEX = Regex(
-        "$WB_START" + "remind(?:\\s+me)?\\s+(?:in\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:\\s+before)?$WB_END",
+        "$WB_START" + "remind(?:\\s+me)?\\s+(?:in\\s+)?(\\d{1,4}(?:[.,]\\d{1,2})?)\\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:\\s+before)?$WB_END",
         RegexOption.IGNORE_CASE
     )
 
@@ -82,54 +79,45 @@ object NaturalLanguageEventParser {
             "$WB_START(?:кажд(?:ый|ую|ое)\\s+|по\\s+)(понедельник(?:ам)?|пн|вторник(?:ам)?|вт|сред(?:у|а|ам)|ср|четверг(?:ам)?|чт|пятниц(?:у|а|ам)|пт|суббот(?:у|а|ам)|сб|воскресень(?:е|я|ям)|вс)$WB_END",
             RegexOption.IGNORE_CASE
         ) to { match ->
-            val code = resolveRuWeekday(match.groupValues[1])?.let(::dayCode)
-            if (code != null) "FREQ=WEEKLY;BYDAY=$code" else "FREQ=WEEKLY"
+            resolveRuWeekday(match.groupValues[1])?.let { "FREQ=WEEKLY;BYDAY=${dayCode(it)}" } ?: "FREQ=WEEKLY"
         },
         Regex(
             "$WB_START" + "every\\s+(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)s?$WB_END",
             RegexOption.IGNORE_CASE
         ) to { match ->
-            val code = resolveEnWeekday(match.groupValues[1])?.let(::dayCode)
-            if (code != null) "FREQ=WEEKLY;BYDAY=$code" else "FREQ=WEEKLY"
+            resolveEnWeekday(match.groupValues[1])?.let { "FREQ=WEEKLY;BYDAY=${dayCode(it)}" } ?: "FREQ=WEEKLY"
         },
-        Regex("$WB_START(?:каждый\\s+день|ежедневно|every\\s+day|daily)$WB_END", RegexOption.IGNORE_CASE) to
-            { "FREQ=DAILY" },
-        Regex("$WB_START(?:каждую\\s+неделю|еженедельно|every\\s+week|weekly)$WB_END", RegexOption.IGNORE_CASE) to
-            { "FREQ=WEEKLY" },
-        Regex("$WB_START(?:каждый\\s+месяц|ежемесячно|every\\s+month|monthly)$WB_END", RegexOption.IGNORE_CASE) to
-            { "FREQ=MONTHLY" },
-        Regex("$WB_START(?:каждый\\s+год|ежегодно|every\\s+year|yearly|annually)$WB_END", RegexOption.IGNORE_CASE) to
-            { "FREQ=YEARLY" }
+        Regex("$WB_START(?:каждый\\s+день|ежедневно|every\\s+day|daily)$WB_END", RegexOption.IGNORE_CASE) to { "FREQ=DAILY" },
+        Regex("$WB_START(?:каждую\\s+неделю|еженедельно|every\\s+week|weekly)$WB_END", RegexOption.IGNORE_CASE) to { "FREQ=WEEKLY" },
+        Regex("$WB_START(?:каждый\\s+месяц|ежемесячно|every\\s+month|monthly)$WB_END", RegexOption.IGNORE_CASE) to { "FREQ=MONTHLY" },
+        Regex("$WB_START(?:каждый\\s+год|ежегодно|every\\s+year|yearly|annually)$WB_END", RegexOption.IGNORE_CASE) to { "FREQ=YEARLY" }
     )
 
     private val DURATION_COMPOUND_RU_REGEX = Regex(
-        "$WB_START(?:на\\s+)?(\\d+)\\s*ч(?:ас(?:а|ов)?)?\\.?\\s+(\\d+)\\s*мин(?:ут[уы]?)?\\.?$WB_END",
+        "$WB_START(?:на\\s+)?(\\d{1,3})\\s*ч(?:ас(?:а|ов)?)?\\.?\\s*(\\d{1,3})\\s*(?:мин(?:ут[ауы]?)?|м)\\.?$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val DURATION_COMPOUND_EN_REGEX = Regex(
-        "$WB_START(?:for\\s+)?(\\d+)\\s*(?:h|hr|hrs|hour|hours)\\s+(\\d+)\\s*(?:m|min|mins|minute|minutes)$WB_END",
+        "$WB_START(?:for\\s+)?(\\d{1,3})\\s*(?:h|hr|hrs|hour|hours)\\s*(\\d{1,3})\\s*(?:m|min|mins|minute|minutes)$WB_END",
         RegexOption.IGNORE_CASE
     )
-    private val DURATION_HALF_HOUR_RU_REGEX = Regex(
-        "$WB_START(?:на\\s+)?полчаса$WB_END",
-        RegexOption.IGNORE_CASE
-    )
+    private val DURATION_HOUR_AND_HALF_RU_REGEX = Regex("$WB_START(?:на\\s+)?полтора\\s+часа$WB_END", RegexOption.IGNORE_CASE)
+    private val DURATION_HALF_HOUR_RU_REGEX = Regex("$WB_START(?:на\\s+)?полчаса$WB_END", RegexOption.IGNORE_CASE)
     private val DURATION_HALF_HOUR_EN_REGEX = Regex(
         "$WB_START(?:for\\s+)?(?:half\\s+an\\s+hour|a\\s+half\\s+hour)$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val DURATION_RU_REGEX = Regex(
-        "$WB_START(?:на\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(мин(?:ут[уы]?)?|м|ч(?:ас(?:а|ов)?)?)\\.?$WB_END",
+        "$WB_START(на\\s+)?(\\d{1,4}(?:[.,]\\d{1,2})?)\\s*(мин(?:ут[ауы]?)?|м|ч(?:ас(?:а|ов)?)?)\\.?$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val DURATION_EN_REGEX = Regex(
-        "$WB_START(?:for\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)$WB_END",
+        "$WB_START(?:for\\s+)?(\\d{1,4}(?:[.,]\\d{1,2})?)\\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)$WB_END",
         RegexOption.IGNORE_CASE
     )
+    private val RU_TIME_PREPOSITION_SUFFIX_REGEX = Regex("(?:^|[^\\p{L}\\p{N}_])(?:в|во)\\s+$", RegexOption.IGNORE_CASE)
 
-    private val DATE_ISO_REGEX = Regex(
-        "$NUM_BOUNDARY_START(\\d{4})-(\\d{1,2})-(\\d{1,2})$NUM_BOUNDARY_END"
-    )
+    private val DATE_ISO_REGEX = Regex("$NUM_BOUNDARY_START(\\d{4})-(\\d{1,2})-(\\d{1,2})$NUM_BOUNDARY_END")
     private val DATE_DOT_REGEX = Regex(
         "$WB_START(?:(?:на|в)\\s+)?(\\d{1,2})\\.(\\d{1,2})(?:\\.(\\d{2,4}))?$WB_END",
         RegexOption.IGNORE_CASE
@@ -137,7 +125,7 @@ object NaturalLanguageEventParser {
     private val RU_MONTH_NAMES =
         "января|январь|январе|янв\\.?|февраля|февраль|феврале|фев\\.?|марта|март|марте|мар\\.?|апреля|апрель|апреле|апр\\.?|мая|май|мае|июня|июнь|июне|июн\\.?|июля|июль|июле|июл\\.?|августа|август|августе|авг\\.?|сентября|сентябрь|сентябре|сент\\.?|сен\\.?|октября|октябрь|октябре|окт\\.?|ноября|ноябрь|ноябре|нояб\\.?|ноя\\.?|декабря|декабрь|декабре|дек\\.?"
     private val DATE_RU_MONTH_REGEX = Regex(
-        "$WB_START(?:(?:на)\\s+)?(\\d{1,2})\\s+($RU_MONTH_NAMES)(?:\\s+(\\d{4}))?$WB_END",
+        "$WB_START(?:(?:на)\\s+)?(\\d{1,2})\\s+($RU_MONTH_NAMES)(?:\\s+(\\d{4})(?:\\s*(?:г\\.|года))?)?$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val EN_MONTH_NAMES =
@@ -151,41 +139,25 @@ object NaturalLanguageEventParser {
         RegexOption.IGNORE_CASE
     )
 
-    private val REL_IN_DAYS_RU_REGEX = Regex(
-        "$WB_START" + "через\\s+(\\d+)\\s*(?:дн(?:я|ей)?\\.?|день|д\\.?)$WB_END",
-        RegexOption.IGNORE_CASE
-    )
-    private val REL_NEXT_WEEK_RU_REGEX = Regex(
-        "$WB_START" + "через\\s+неделю$WB_END",
-        RegexOption.IGNORE_CASE
-    )
-    private val REL_DAY_AFTER_TOMORROW_RU_REGEX = Regex(
-        "$WB_START" + "послезавтра$WB_END",
-        RegexOption.IGNORE_CASE
-    )
+    private val REL_IN_WEEKS_RU_REGEX = Regex("$WB_START" + "через\\s+(\\d{1,3})\\s*(?:недел[иьюя]|нед\\.?)$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_IN_WEEKS_EN_REGEX = Regex("$WB_START" + "in\\s+(\\d{1,3})\\s+weeks?$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_IN_DAYS_RU_REGEX = Regex("$WB_START" + "через\\s+(\\d{1,4})\\s*(?:дн(?:я|ей)?\\.?|день|д\\.?)$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_IN_DAYS_EN_REGEX = Regex("$WB_START" + "in\\s+(\\d{1,4})\\s+days?$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_NEXT_WEEK_RU_REGEX = Regex("$WB_START(?:через\\s+неделю|(?:на\\s+)?следующ(?:ей|ую)\\s+недел[ею])$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_DAY_AFTER_TOMORROW_RU_REGEX = Regex("$WB_START" + "послезавтра$WB_END", RegexOption.IGNORE_CASE)
     private val REL_TOMORROW_RU_REGEX = Regex("$WB_START" + "завтра$WB_END", RegexOption.IGNORE_CASE)
     private val REL_TODAY_RU_REGEX = Regex("$WB_START" + "сегодня$WB_END", RegexOption.IGNORE_CASE)
-    private val REL_IN_DAYS_EN_REGEX = Regex(
-        "$WB_START" + "in\\s+(\\d+)\\s+days?$WB_END",
-        RegexOption.IGNORE_CASE
-    )
-    private val REL_NEXT_WEEK_EN_REGEX = Regex(
-        "$WB_START" + "next\\s+week$WB_END",
-        RegexOption.IGNORE_CASE
-    )
-    private val REL_DAY_AFTER_TOMORROW_EN_REGEX = Regex(
-        "$WB_START" + "day\\s+after\\s+tomorrow$WB_END",
-        RegexOption.IGNORE_CASE
-    )
+    private val REL_NEXT_WEEK_EN_REGEX = Regex("$WB_START" + "next\\s+week$WB_END", RegexOption.IGNORE_CASE)
+    private val REL_DAY_AFTER_TOMORROW_EN_REGEX = Regex("$WB_START" + "day\\s+after\\s+tomorrow$WB_END", RegexOption.IGNORE_CASE)
     private val REL_TOMORROW_EN_REGEX = Regex("$WB_START" + "tomorrow$WB_END", RegexOption.IGNORE_CASE)
     private val REL_TODAY_EN_REGEX = Regex("$WB_START" + "today$WB_END", RegexOption.IGNORE_CASE)
 
     private val WEEKDAY_RU_REGEX = Regex(
-        "$WB_START(?:(?:в|во)\\s+)?(?:(следующ(?:ий|ую|ее)|след\\.?)\\s+)?(понедельник|пн|вторник|вт|среду|среда|ср|четверг|чт|пятницу|пятница|пт|субботу|суббота|сб|воскресенье|вс)$WB_END",
+        "$WB_START(?:(?:в|во)\\s+)?(?:(?:эт(?:от|у|о)\\s+)|(следующ(?:ий|ую|ее)|след\\.?)\\s+)?(понедельник|пн|вторник|вт|среду|среда|ср|четверг|чт|пятницу|пятница|пт|субботу|суббота|сб|воскресенье|вс)$WB_END",
         RegexOption.IGNORE_CASE
     )
     private val WEEKDAY_EN_REGEX = Regex(
-        "$WB_START(?:on\\s+)?(?:(next)\\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)$WB_END",
+        "$WB_START(?:on\\s+)?(?:(?:this\\s+)|(next)\\s+)?(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat|sunday|sun)$WB_END",
         RegexOption.IGNORE_CASE
     )
 
@@ -198,34 +170,31 @@ object NaturalLanguageEventParser {
         RegexOption.IGNORE_CASE
     )
     private val TIME_RANGE_DASH_REGEX = Regex(
-        "$NUM_BOUNDARY_START(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*$DASH_CLASS\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$NUM_BOUNDARY_END",
+        "(?:$WB_START(?:в|at)\\s+|$NUM_BOUNDARY_START)(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*$DASH_CLASS\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$NUM_BOUNDARY_END",
         RegexOption.IGNORE_CASE
     )
 
     private val TIME_NOON_REGEX = Regex("$WB_START(?:(?:в|at)\\s+)?(?:полдень|noon)$WB_END", RegexOption.IGNORE_CASE)
     private val TIME_MIDNIGHT_REGEX = Regex("$WB_START(?:(?:в|at)\\s+)?(?:полночь|midnight)$WB_END", RegexOption.IGNORE_CASE)
-    private val TIME_COLON_REGEX = Regex(
-        "$WB_START(?:(?:в|at)\\s+)?(\\d{1,2}):(\\d{2})(?:\\s*(am|pm))?$WB_END",
-        RegexOption.IGNORE_CASE
-    )
-    private val TIME_MERIDIEM_REGEX = Regex(
-        "$WB_START(?:(?:в|at)\\s+)?(\\d{1,2})\\s*(am|pm)$WB_END",
-        RegexOption.IGNORE_CASE
-    )
+    private val TIME_COLON_REGEX = Regex("$WB_START(?:(?:в|at)\\s+)?(\\d{1,2}):(\\d{2})(?:\\s*(am|pm))?$WB_END", RegexOption.IGNORE_CASE)
+    private val TIME_MERIDIEM_REGEX = Regex("$WB_START(?:(?:в|at)\\s+)?(\\d{1,2})\\s*(am|pm)$WB_END", RegexOption.IGNORE_CASE)
     private val TIME_PREFIXED_HOUR_REGEX = Regex(
-        "$WB_START(?:в|at)\\s+(\\d{1,2})$WB_END",
+        "$WB_START(?:в|во|at)\\s+(\\d{1,2})(?:\\s*ч(?:ас(?:а|ов)?)?\\.?)?(?:\\s+(утра|дня|вечера|ночи))?$WB_END",
         RegexOption.IGNORE_CASE
     )
 
     private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val EDGE_PUNCTUATION = charArrayOf('-', '–', '—', ',', ';', ':')
+    private val DAY_CODES = arrayOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+    private val RU_MONTH_PREFIXES = listOf("янв", "фев", "мар", "апр", "ма", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+    private val EN_MONTH_PREFIXES = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
     fun parse(
-        input: String,
+        input: String?,
         anchorDate: LocalDate = LocalDate.now(),
         @Suppress("UNUSED_PARAMETER") anchorTime: LocalTime = LocalTime.now()
     ): ParsedQuickEntry {
-        val originalTrimmed = input.take(MAX_INPUT_LENGTH).trim()
+        val originalTrimmed = sanitizeInput(input)
         if (originalTrimmed.isEmpty()) {
             return ParsedQuickEntry(
                 title = "",
@@ -247,40 +216,41 @@ object NaturalLanguageEventParser {
 
         val locRes = extractLocation(taskRes.remaining)
         val location = locRes.value.orEmpty()
-
         val remRes = extractReminder(locRes.remaining)
-        val reminderMinutes = remRes.value
-
         val repRes = extractRecurrence(remRes.remaining)
         val rrule = repRes.value
-
         val allDayRes = extractAllDayFlag(repRes.remaining)
         val explicitAllDay = allDayRes.value == true
-
         val durRes = extractDuration(allDayRes.remaining)
         val dateRes = extractDate(durRes.remaining, anchorDate)
         val timeRes = extractTime(dateRes.remaining)
 
         val resolvedDate = dateRes.value ?: resolveDateFromRRule(rrule, anchorDate) ?: anchorDate
-        val hasExplicitDate = dateRes.value != null
         val startMinutes = if (explicitAllDay) null else timeRes.value?.startMinutes
         val durationMinutes = if (explicitAllDay) null else (timeRes.value?.durationMinutes ?: durRes.value)
         val isAllDay = explicitAllDay || (startMinutes == null && durationMinutes == null)
 
-        appendChips(chips, dateRes, timeRes, durRes, repRes, location, remRes)
+        appendChips(
+            chips = chips,
+            dateRes = dateRes,
+            timeRes = if (explicitAllDay) null else timeRes,
+            durRes = if (explicitAllDay) null else durRes,
+            repRes = repRes,
+            location = location,
+            remRes = remRes
+        )
 
-        val cleanedTitle = cleanTitle(timeRes.remaining).ifEmpty { originalTrimmed }
         return ParsedQuickEntry(
-            title = cleanedTitle,
+            title = cleanTitle(timeRes.remaining).ifEmpty { originalTrimmed },
             date = resolvedDate,
-            hasExplicitDate = hasExplicitDate,
+            hasExplicitDate = dateRes.value != null,
             startMinutes = startMinutes,
             durationMinutes = durationMinutes,
             isAllDay = isAllDay,
             location = location,
             rrule = rrule,
             isTask = isTask,
-            reminderMinutes = reminderMinutes,
+            reminderMinutes = remRes.value,
             detectedChips = chips
         )
     }
@@ -301,13 +271,14 @@ object NaturalLanguageEventParser {
         } else {
             val startMin = (parsed.startMinutes ?: (DEFAULT_START_HOUR * MINUTES_PER_HOUR))
                 .coerceIn(0, MINUTES_PER_DAY - 1)
-            val durationMin = (parsed.durationMinutes ?: DEFAULT_TIMED_DURATION_MINUTES).coerceAtLeast(1)
+            val durationMin = (parsed.durationMinutes ?: DEFAULT_TIMED_DURATION_MINUTES)
+                .coerceIn(1, MAX_DURATION_MINUTES)
             val startZdt = parsed.date.atTime(startMin / MINUTES_PER_HOUR, startMin % MINUTES_PER_HOUR).atZone(zone)
-            val endZdt = startZdt.plusMinutes(durationMin.toLong())
             startMillis = startZdt.toInstant().toEpochMilli()
-            endMillis = endZdt.toInstant().toEpochMilli()
+            endMillis = startZdt.plusMinutes(durationMin.toLong()).toInstant().toEpochMilli()
             timeZoneId = zone.id
         }
+        val resolvedReminder = (parsed.reminderMinutes ?: defaultReminderMinutes)?.takeIf { it >= 0 }
         return CalendarEvent(
             id = "",
             uid = "${UUID.randomUUID()}@pharos.local",
@@ -319,61 +290,64 @@ object NaturalLanguageEventParser {
             timeZoneId = timeZoneId,
             isAllDay = parsed.isAllDay,
             rrule = parsed.rrule,
-            reminderMinutes = parsed.reminderMinutes ?: defaultReminderMinutes,
+            reminderMinutes = resolvedReminder,
             isTask = parsed.isTask,
             source = CalendarSource.LOCAL
         )
     }
 
-    private data class ExtractResult<T>(
-        val value: T?,
-        val matchedText: String?,
-        val remaining: String
-    )
+    private fun sanitizeInput(input: String?): String {
+        if (input.isNullOrEmpty()) return ""
+        val limit = minOf(input.length, MAX_INPUT_LENGTH)
+        val out = StringBuilder(limit)
+        for (i in 0 until limit) {
+            val ch = input[i]
+            when {
+                ch == '\t' || ch == '\n' || ch == '\r' || ch == '\u00A0' -> out.append(' ')
+                ch < ' ' || ch == '\u007F' || ch in '\u0080'..'\u009F' -> Unit
+                ch in '\u200B'..'\u200F' || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' || ch == '\uFEFF' -> Unit
+                else -> out.append(ch)
+            }
+        }
+        return out.toString().trim()
+    }
 
-    private data class TimeResult(
-        val startMinutes: Int,
-        val durationMinutes: Int?,
-        val displayLabel: String
-    )
+    private data class ExtractResult<T>(val value: T?, val matchedText: String?, val remaining: String)
+    private data class TimeResult(val startMinutes: Int, val durationMinutes: Int?, val displayLabel: String)
 
     private fun extractTaskPrefix(text: String): ExtractResult<Boolean> {
         val match = TASK_PREFIX_REGEX.find(text) ?: return ExtractResult(false, null, text)
-        val label = match.groupValues[1]
-        val remaining = text.removeRange(match.range)
-        return ExtractResult(true, label, remaining)
+        return ExtractResult(true, match.groupValues[1], text.removeRange(match.range))
     }
 
     private fun extractLocation(text: String): ExtractResult<String> {
-        val match = LOCATION_REGEX.find(text) ?: return ExtractResult(null, null, text)
-        val leading = match.groupValues[1]
-        val rawLocation = match.groupValues[2].ifEmpty {
-            match.groupValues[3].ifEmpty { match.groupValues[4] }
+        for (match in LOCATION_REGEX.findAll(text)) {
+            val leading = match.groupValues[1]
+            val rawLocation = match.groupValues[2].ifEmpty {
+                match.groupValues[3].ifEmpty { match.groupValues[4] }
+            }
+            val cleaned = if (match.groupValues[2].isEmpty() && match.groupValues[3].isEmpty()) {
+                rawLocation.trimEnd('.', ',', ';', ':', '!', '?')
+            } else {
+                rawLocation.trim()
+            }
+            if (cleaned.isNotEmpty()) {
+                return ExtractResult(cleaned, cleaned, text.replaceRange(match.range, "$leading "))
+            }
         }
-        val cleaned = if (match.groupValues[2].isEmpty() && match.groupValues[3].isEmpty()) {
-            rawLocation.trimEnd('.', ',', ';', ':', '!', '?')
-        } else {
-            rawLocation.trim()
-        }
-        if (cleaned.isEmpty()) return ExtractResult(null, null, text)
-        val remaining = text.replaceRange(match.range, "$leading ")
-        return ExtractResult(cleaned, cleaned, remaining)
+        return ExtractResult(null, null, text)
     }
 
     private fun extractReminder(text: String): ExtractResult<Int> {
         REMINDER_HALF_HOUR_REGEX.find(text)?.let { match ->
             return ExtractResult(30, match.value.trim(), text.replaceRange(match.range, " "))
         }
-        REMINDER_RU_REGEX.find(text)?.let { match ->
-            val minutes = computeUnitMinutes(match.groupValues[1], match.groupValues[2])
-            if (minutes != null && minutes in 1..MAX_REMINDER_MINUTES) {
-                return ExtractResult(minutes, match.value.trim(), text.replaceRange(match.range, " "))
-            }
-        }
-        REMINDER_EN_REGEX.find(text)?.let { match ->
-            val minutes = computeUnitMinutes(match.groupValues[1], match.groupValues[2])
-            if (minutes != null && minutes in 1..MAX_REMINDER_MINUTES) {
-                return ExtractResult(minutes, match.value.trim(), text.replaceRange(match.range, " "))
+        for (regex in listOf(REMINDER_RU_REGEX, REMINDER_EN_REGEX)) {
+            for (match in regex.findAll(text)) {
+                val minutes = computeUnitMinutes(match.groupValues[1], match.groupValues[2])
+                if (minutes != null && minutes in 1..MAX_REMINDER_MINUTES) {
+                    return ExtractResult(minutes, match.value.trim(), text.replaceRange(match.range, " "))
+                }
             }
         }
         return ExtractResult(null, null, text)
@@ -382,8 +356,7 @@ object NaturalLanguageEventParser {
     private fun extractRecurrence(text: String): ExtractResult<String> {
         for ((regex, builder) in REPEAT_PATTERNS) {
             val match = regex.find(text) ?: continue
-            val rrule = builder(match)
-            return ExtractResult(rrule, match.value.trim(), text.replaceRange(match.range, " "))
+            return ExtractResult(builder(match), match.value.trim(), text.replaceRange(match.range, " "))
         }
         return ExtractResult(null, null, text)
     }
@@ -394,21 +367,34 @@ object NaturalLanguageEventParser {
     }
 
     private fun extractDuration(text: String): ExtractResult<Int> {
-        val compound = DURATION_COMPOUND_RU_REGEX.find(text) ?: DURATION_COMPOUND_EN_REGEX.find(text)
-        if (compound != null) {
-            val hours = compound.groupValues[1].toIntOrNull()
-            val mins = compound.groupValues[2].toIntOrNull()
-            val total = if (hours != null && mins != null) hours * MINUTES_PER_HOUR + mins else null
-            if (total != null && total in 1..MAX_DURATION_MINUTES) {
-                return ExtractResult(total, compound.value.trim(), text.replaceRange(compound.range, " "))
+        for (regex in listOf(DURATION_COMPOUND_RU_REGEX, DURATION_COMPOUND_EN_REGEX)) {
+            for (match in regex.findAll(text)) {
+                val hours = match.groupValues[1].toIntOrNull()
+                val mins = match.groupValues[2].toIntOrNull()
+                val total = if (hours != null && mins != null) hours * MINUTES_PER_HOUR + mins else null
+                if (total != null && total in 1..MAX_DURATION_MINUTES) {
+                    return ExtractResult(total, match.value.trim(), text.replaceRange(match.range, " "))
+                }
             }
         }
-        val halfHour = DURATION_HALF_HOUR_RU_REGEX.find(text) ?: DURATION_HALF_HOUR_EN_REGEX.find(text)
-        if (halfHour != null) {
-            return ExtractResult(30, halfHour.value.trim(), text.replaceRange(halfHour.range, " "))
+        DURATION_HOUR_AND_HALF_RU_REGEX.find(text)?.let { match ->
+            return ExtractResult(90, match.value.trim(), text.replaceRange(match.range, " "))
         }
-        for (regex in listOf(DURATION_RU_REGEX, DURATION_EN_REGEX)) {
-            val match = regex.find(text) ?: continue
+        (DURATION_HALF_HOUR_RU_REGEX.find(text) ?: DURATION_HALF_HOUR_EN_REGEX.find(text))?.let { match ->
+            return ExtractResult(30, match.value.trim(), text.replaceRange(match.range, " "))
+        }
+        for (match in DURATION_RU_REGEX.findAll(text)) {
+            val hasNaPrefix = match.groupValues[1].isNotEmpty()
+            val unitToken = match.groupValues[3]
+            if (!hasNaPrefix && unitToken.lowercase(Locale.ROOT).startsWith("ч")) {
+                if (RU_TIME_PREPOSITION_SUFFIX_REGEX.containsMatchIn(text.substring(0, match.range.first))) continue
+            }
+            val minutes = computeUnitMinutes(match.groupValues[2], unitToken)
+            if (minutes != null && minutes in 1..MAX_DURATION_MINUTES) {
+                return ExtractResult(minutes, match.value.trim(), text.replaceRange(match.range, " "))
+            }
+        }
+        for (match in DURATION_EN_REGEX.findAll(text)) {
             val minutes = computeUnitMinutes(match.groupValues[1], match.groupValues[2])
             if (minutes != null && minutes in 1..MAX_DURATION_MINUTES) {
                 return ExtractResult(minutes, match.value.trim(), text.replaceRange(match.range, " "))
@@ -417,13 +403,12 @@ object NaturalLanguageEventParser {
         return ExtractResult(null, null, text)
     }
 
-    private fun extractDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate> {
-        return extractNumericDate(text, anchorDate)
+    private fun extractDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate> =
+        extractNumericDate(text, anchorDate)
             ?: extractNamedMonthDate(text, anchorDate)
             ?: extractRelativeDate(text, anchorDate)
             ?: extractWeekdayDate(text, anchorDate)
             ?: ExtractResult(null, null, text)
-    }
 
     private fun extractNumericDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate>? {
         for (match in DATE_ISO_REGEX.findAll(text)) {
@@ -432,54 +417,41 @@ object NaturalLanguageEventParser {
                 match.groupValues[2].toIntOrNull(),
                 match.groupValues[3].toIntOrNull()
             )
-            if (date != null) {
-                return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
-            }
+            if (date != null) return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
         }
         for (match in DATE_DOT_REGEX.findAll(text)) {
             val dayStr = match.groupValues[1]
             val monthStr = match.groupValues[2]
             val rawYearStr = match.groupValues[3]
             if (rawYearStr.isEmpty() && (dayStr.length < 2 || monthStr.length < 2)) continue
-            val day = dayStr.toIntOrNull()
-            val month = monthStr.toIntOrNull()
             val rawYear = rawYearStr.takeIf { it.isNotEmpty() }?.toIntOrNull()
             val year = rawYear?.let { if (it < 100) 2000 + it else it }
-            val date = resolveDateWithOptionalYear(year, month, day, anchorDate)
-            if (date != null) {
-                return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
-            }
+            val date = resolveDateWithOptionalYear(year, monthStr.toIntOrNull(), dayStr.toIntOrNull(), anchorDate)
+            if (date != null) return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
         }
         return null
     }
 
-    private fun extractNamedMonthDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate>? {
-        DATE_RU_MONTH_REGEX.find(text)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull()
-            val month = resolveRuMonth(match.groupValues[2])
-            val year = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
+    private fun extractNamedMonthDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate>? =
+        matchNamedMonthDate(text, DATE_RU_MONTH_REGEX, anchorDate, dayGroup = 1, monthGroup = 2, yearGroup = 3, ::resolveRuMonth)
+            ?: matchNamedMonthDate(text, DATE_EN_MONTH_FIRST_REGEX, anchorDate, dayGroup = 2, monthGroup = 1, yearGroup = 3, ::resolveEnMonth)
+            ?: matchNamedMonthDate(text, DATE_EN_DAY_FIRST_REGEX, anchorDate, dayGroup = 1, monthGroup = 2, yearGroup = 3, ::resolveEnMonth)
+
+    private fun matchNamedMonthDate(
+        text: String,
+        regex: Regex,
+        anchorDate: LocalDate,
+        dayGroup: Int,
+        monthGroup: Int,
+        yearGroup: Int,
+        monthResolver: (String) -> Int?
+    ): ExtractResult<LocalDate>? {
+        for (match in regex.findAll(text)) {
+            val day = match.groupValues[dayGroup].toIntOrNull()
+            val month = monthResolver(match.groupValues[monthGroup])
+            val year = match.groupValues[yearGroup].takeIf { it.isNotEmpty() }?.toIntOrNull()
             val date = resolveDateWithOptionalYear(year, month, day, anchorDate)
-            if (date != null) {
-                return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
-            }
-        }
-        DATE_EN_MONTH_FIRST_REGEX.find(text)?.let { match ->
-            val month = resolveEnMonth(match.groupValues[1])
-            val day = match.groupValues[2].toIntOrNull()
-            val year = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
-            val date = resolveDateWithOptionalYear(year, month, day, anchorDate)
-            if (date != null) {
-                return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
-            }
-        }
-        DATE_EN_DAY_FIRST_REGEX.find(text)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull()
-            val month = resolveEnMonth(match.groupValues[2])
-            val year = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull()
-            val date = resolveDateWithOptionalYear(year, month, day, anchorDate)
-            if (date != null) {
-                return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
-            }
+            if (date != null) return ExtractResult(date, match.value.trim(), text.replaceRange(match.range, " "))
         }
         return null
     }
@@ -499,11 +471,19 @@ object NaturalLanguageEventParser {
             val match = regex.find(text) ?: continue
             return ExtractResult(anchorDate.plusDays(offset), match.value.trim(), text.replaceRange(match.range, " "))
         }
-        for (regex in listOf(REL_IN_DAYS_RU_REGEX, REL_IN_DAYS_EN_REGEX)) {
-            val match = regex.find(text) ?: continue
-            val days = match.groupValues[1].toLongOrNull() ?: continue
-            if (days in 0L..MAX_RELATIVE_DAYS) {
-                return ExtractResult(anchorDate.plusDays(days), match.value.trim(), text.replaceRange(match.range, " "))
+        val countedOffsets = listOf(
+            REL_IN_WEEKS_RU_REGEX to 7L,
+            REL_IN_WEEKS_EN_REGEX to 7L,
+            REL_IN_DAYS_RU_REGEX to 1L,
+            REL_IN_DAYS_EN_REGEX to 1L
+        )
+        for ((regex, multiplier) in countedOffsets) {
+            for (match in regex.findAll(text)) {
+                val count = match.groupValues[1].toLongOrNull() ?: continue
+                val days = count * multiplier
+                if (days in 0L..MAX_RELATIVE_DAYS) {
+                    return ExtractResult(anchorDate.plusDays(days), match.value.trim(), text.replaceRange(match.range, " "))
+                }
             }
         }
         return null
@@ -511,39 +491,32 @@ object NaturalLanguageEventParser {
 
     private fun extractWeekdayDate(text: String, anchorDate: LocalDate): ExtractResult<LocalDate>? {
         WEEKDAY_RU_REGEX.find(text)?.let { match ->
-            val isNext = match.groupValues[1].isNotEmpty()
             val weekday = resolveRuWeekday(match.groupValues[2]) ?: return@let
-            return ExtractResult(nextWeekday(anchorDate, weekday, isNext), match.value.trim(), text.replaceRange(match.range, " "))
+            return ExtractResult(nextWeekday(anchorDate, weekday, match.groupValues[1].isNotEmpty()), match.value.trim(), text.replaceRange(match.range, " "))
         }
         WEEKDAY_EN_REGEX.find(text)?.let { match ->
-            val isNext = match.groupValues[1].isNotEmpty()
             val weekday = resolveEnWeekday(match.groupValues[2]) ?: return@let
-            return ExtractResult(nextWeekday(anchorDate, weekday, isNext), match.value.trim(), text.replaceRange(match.range, " "))
+            return ExtractResult(nextWeekday(anchorDate, weekday, match.groupValues[1].isNotEmpty()), match.value.trim(), text.replaceRange(match.range, " "))
         }
         return null
     }
 
-    private fun extractTime(text: String): ExtractResult<TimeResult> {
-        return extractTimeRange(text)
-            ?: extractSingleTime(text)
-            ?: ExtractResult(null, null, text)
-    }
+    private fun extractTime(text: String): ExtractResult<TimeResult> =
+        extractTimeRange(text) ?: extractSingleTime(text) ?: ExtractResult(null, null, text)
 
     private fun extractTimeRange(text: String): ExtractResult<TimeResult>? {
-        TIME_RANGE_WORDS_RU_REGEX.find(text)?.let { match ->
-            val res = buildRangeResult(
-                match.groupValues[1], match.groupValues[2], "",
-                match.groupValues[3], match.groupValues[4], ""
-            )
+        for (match in TIME_RANGE_WORDS_RU_REGEX.findAll(text)) {
+            val res = buildRangeResult(match.groupValues[1], match.groupValues[2], "", match.groupValues[3], match.groupValues[4], "")
             if (res != null) return ExtractResult(res, res.displayLabel, text.replaceRange(match.range, " "))
         }
         for (regex in listOf(TIME_RANGE_WORDS_EN_REGEX, TIME_RANGE_DASH_REGEX)) {
-            val match = regex.find(text) ?: continue
-            val res = buildRangeResult(
-                match.groupValues[1], match.groupValues[2], match.groupValues[3],
-                match.groupValues[4], match.groupValues[5], match.groupValues[6]
-            )
-            if (res != null) return ExtractResult(res, res.displayLabel, text.replaceRange(match.range, " "))
+            for (match in regex.findAll(text)) {
+                val res = buildRangeResult(
+                    match.groupValues[1], match.groupValues[2], match.groupValues[3],
+                    match.groupValues[4], match.groupValues[5], match.groupValues[6]
+                )
+                if (res != null) return ExtractResult(res, res.displayLabel, text.replaceRange(match.range, " "))
+            }
         }
         return null
     }
@@ -578,59 +551,63 @@ object NaturalLanguageEventParser {
     }
 
     private fun extractSingleTime(text: String): ExtractResult<TimeResult>? {
-        TIME_NOON_REGEX.find(text)?.let { match ->
-            return ExtractResult(
-                TimeResult(NOON_MINUTES, null, formatMinutes(NOON_MINUTES)),
-                formatMinutes(NOON_MINUTES),
-                text.replaceRange(match.range, " ")
-            )
+        for ((regex, minutes) in listOf(TIME_NOON_REGEX to NOON_MINUTES, TIME_MIDNIGHT_REGEX to MIDNIGHT_MINUTES)) {
+            val match = regex.find(text) ?: continue
+            val label = formatMinutes(minutes)
+            return ExtractResult(TimeResult(minutes, null, label), label, text.replaceRange(match.range, " "))
         }
-        TIME_MIDNIGHT_REGEX.find(text)?.let { match ->
-            return ExtractResult(
-                TimeResult(MIDNIGHT_MINUTES, null, formatMinutes(MIDNIGHT_MINUTES)),
-                formatMinutes(MIDNIGHT_MINUTES),
-                text.replaceRange(match.range, " ")
-            )
-        }
-        TIME_COLON_REGEX.find(text)?.let { match ->
-            val hour = normalizeHour(match.groupValues[1].toIntOrNull() ?: return@let, match.groupValues[3]) ?: return@let
-            val minute = match.groupValues[2].toIntOrNull() ?: return@let
-            if (minute !in 0..59) return@let
+        for (match in TIME_COLON_REGEX.findAll(text)) {
+            val hour = normalizeHour(match.groupValues[1].toIntOrNull() ?: continue, match.groupValues[3]) ?: continue
+            val minute = match.groupValues[2].toIntOrNull() ?: continue
+            if (minute !in 0..59) continue
             val total = hour * MINUTES_PER_HOUR + minute
             return ExtractResult(TimeResult(total, null, formatMinutes(total)), formatMinutes(total), text.replaceRange(match.range, " "))
         }
-        TIME_MERIDIEM_REGEX.find(text)?.let { match ->
-            val hour = normalizeHour(match.groupValues[1].toIntOrNull() ?: return@let, match.groupValues[2]) ?: return@let
+        for (match in TIME_MERIDIEM_REGEX.findAll(text)) {
+            val hour = normalizeHour(match.groupValues[1].toIntOrNull() ?: continue, match.groupValues[2]) ?: continue
             val total = hour * MINUTES_PER_HOUR
             return ExtractResult(TimeResult(total, null, formatMinutes(total)), formatMinutes(total), text.replaceRange(match.range, " "))
         }
-        TIME_PREFIXED_HOUR_REGEX.find(text)?.let { match ->
-            val hour = normalizeHour(match.groupValues[1].toIntOrNull() ?: return@let, "") ?: return@let
+        for (match in TIME_PREFIXED_HOUR_REGEX.findAll(text)) {
+            val rawHour = match.groupValues[1].toIntOrNull() ?: continue
+            val hour = normalizeRuDayPartHour(rawHour, match.groupValues[2]) ?: continue
             val total = hour * MINUTES_PER_HOUR
             return ExtractResult(TimeResult(total, null, formatMinutes(total)), formatMinutes(total), text.replaceRange(match.range, " "))
         }
         return null
     }
 
-    private fun normalizeHour(rawHour: Int, meridiem: String): Int? {
-        return when (meridiem.lowercase(Locale.ROOT)) {
-            "am" -> when {
-                rawHour == 12 -> 0
-                rawHour in 1..11 -> rawHour
-                else -> null
-            }
-            "pm" -> when {
-                rawHour == 12 -> 12
-                rawHour in 1..11 -> rawHour + 12
-                else -> null
-            }
-            else -> if (rawHour in 0..23) rawHour else null
+    private fun normalizeHour(rawHour: Int, meridiem: String): Int? = when (meridiem.lowercase(Locale.ROOT)) {
+        "am" -> if (rawHour == 12) 0 else if (rawHour in 1..11) rawHour else null
+        "pm" -> if (rawHour == 12) 12 else if (rawHour in 1..11) rawHour + 12 else null
+        else -> if (rawHour in 0..23) rawHour else null
+    }
+
+    private fun normalizeRuDayPartHour(rawHour: Int, dayPart: String): Int? = when (dayPart.lowercase(Locale.ROOT)) {
+        "" -> if (rawHour in 0..23) rawHour else null
+        "утра" -> if (rawHour == 12) 0 else if (rawHour in 1..11) rawHour else null
+        "дня" -> when (rawHour) {
+            12 -> 12
+            in 1..6 -> rawHour + 12
+            in 13..18 -> rawHour
+            else -> null
         }
+        "вечера" -> when (rawHour) {
+            in 1..11 -> rawHour + 12
+            in 12..23 -> rawHour
+            else -> null
+        }
+        "ночи" -> when (rawHour) {
+            12 -> 0
+            in 0..5, in 22..23 -> rawHour
+            else -> null
+        }
+        else -> if (rawHour in 0..23) rawHour else null
     }
 
     private fun computeUnitMinutes(rawNumber: String, rawUnit: String): Int? {
         val value = rawNumber.replace(',', '.').toDoubleOrNull() ?: return null
-        if (value <= 0.0) return null
+        if (!value.isFinite() || value <= 0.0) return null
         val unit = rawUnit.lowercase(Locale.ROOT).trimEnd('.')
         val factor = when {
             unit.startsWith("д") || unit.startsWith("d") -> MINUTES_PER_DAY
@@ -638,22 +615,18 @@ object NaturalLanguageEventParser {
             unit.startsWith("м") || unit.startsWith("m") -> 1
             else -> return null
         }
-        return (value * factor).roundToInt().takeIf { it > 0 }
+        val rawMinutes = value * factor
+        if (!rawMinutes.isFinite() || rawMinutes > Int.MAX_VALUE) return null
+        return rawMinutes.roundToInt().takeIf { it > 0 }
     }
 
-    private fun resolveDateWithOptionalYear(
-        year: Int?,
-        month: Int?,
-        day: Int?,
-        anchorDate: LocalDate
-    ): LocalDate? {
+    private fun resolveDateWithOptionalYear(year: Int?, month: Int?, day: Int?, anchorDate: LocalDate): LocalDate? {
         if (month == null || day == null || month !in 1..12 || day !in 1..31) return null
         if (year != null) return safeLocalDate(year, month, day)
         val candidate = safeLocalDate(anchorDate.year, month, day)
         if (candidate != null && !candidate.isBefore(anchorDate)) return candidate
         for (offset in 1..4) {
-            val next = safeLocalDate(anchorDate.year + offset, month, day)
-            if (next != null) return next
+            safeLocalDate(anchorDate.year + offset, month, day)?.let { return it }
         }
         return null
     }
@@ -666,8 +639,7 @@ object NaturalLanguageEventParser {
 
     private fun nextWeekday(anchorDate: LocalDate, target: DayOfWeek, forceNextWeek: Boolean): LocalDate {
         val daysAhead = (target.value - anchorDate.dayOfWeek.value + 7) % 7
-        val total = if (forceNextWeek) daysAhead + 7 else daysAhead
-        return anchorDate.plusDays(total.toLong())
+        return anchorDate.plusDays((if (forceNextWeek) daysAhead + 7 else daysAhead).toLong())
     }
 
     private fun resolveDateFromRRule(rrule: String?, anchorDate: LocalDate): LocalDate? {
@@ -705,71 +677,35 @@ object NaturalLanguageEventParser {
 
     private fun resolveRuMonth(token: String): Int? {
         val key = token.lowercase(Locale.ROOT).trimEnd('.')
-        return when {
-            key.startsWith("янв") -> 1
-            key.startsWith("фев") -> 2
-            key.startsWith("мар") -> 3
-            key.startsWith("апр") -> 4
-            key.startsWith("ма") -> 5
-            key.startsWith("июн") -> 6
-            key.startsWith("июл") -> 7
-            key.startsWith("авг") -> 8
-            key.startsWith("сен") -> 9
-            key.startsWith("окт") -> 10
-            key.startsWith("ноя") -> 11
-            key.startsWith("дек") -> 12
-            else -> null
-        }
+        val idx = RU_MONTH_PREFIXES.indexOfFirst { key.startsWith(it) }
+        return if (idx >= 0) idx + 1 else null
     }
 
     private fun resolveEnMonth(token: String): Int? {
         val key = token.lowercase(Locale.ROOT).trimEnd('.')
-        return when {
-            key.startsWith("jan") -> 1
-            key.startsWith("feb") -> 2
-            key.startsWith("mar") -> 3
-            key.startsWith("apr") -> 4
-            key == "may" -> 5
-            key.startsWith("jun") -> 6
-            key.startsWith("jul") -> 7
-            key.startsWith("aug") -> 8
-            key.startsWith("sep") -> 9
-            key.startsWith("oct") -> 10
-            key.startsWith("nov") -> 11
-            key.startsWith("dec") -> 12
-            else -> null
-        }
+        val idx = EN_MONTH_PREFIXES.indexOfFirst { if (it == "may") key == "may" else key.startsWith(it) }
+        return if (idx >= 0) idx + 1 else null
     }
 
-    private fun dayCode(day: DayOfWeek): String = when (day) {
-        DayOfWeek.MONDAY -> "MO"
-        DayOfWeek.TUESDAY -> "TU"
-        DayOfWeek.WEDNESDAY -> "WE"
-        DayOfWeek.THURSDAY -> "TH"
-        DayOfWeek.FRIDAY -> "FR"
-        DayOfWeek.SATURDAY -> "SA"
-        DayOfWeek.SUNDAY -> "SU"
-    }
+    private fun dayCode(day: DayOfWeek): String = DAY_CODES[day.value - 1]
 
     private fun formatMinutes(totalMinutes: Int): String {
         val normalized = ((totalMinutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
-        val h = normalized / MINUTES_PER_HOUR
-        val m = normalized % MINUTES_PER_HOUR
-        return String.format(Locale.ROOT, "%02d:%02d", h, m)
+        return String.format(Locale.ROOT, "%02d:%02d", normalized / MINUTES_PER_HOUR, normalized % MINUTES_PER_HOUR)
     }
 
     private fun appendChips(
         chips: MutableList<QuickEntryChip>,
         dateRes: ExtractResult<LocalDate>,
-        timeRes: ExtractResult<TimeResult>,
-        durRes: ExtractResult<Int>,
+        timeRes: ExtractResult<TimeResult>?,
+        durRes: ExtractResult<Int>?,
         repRes: ExtractResult<String>,
         location: String,
         remRes: ExtractResult<Int>
     ) {
         dateRes.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.DATE, it) }
-        timeRes.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.TIME, it) }
-        durRes.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.DURATION, it) }
+        timeRes?.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.TIME, it) }
+        durRes?.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.DURATION, it) }
         repRes.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.REPEAT, it) }
         if (location.isNotEmpty()) chips += QuickEntryChip(QuickEntryChipKind.LOCATION, location)
         remRes.matchedText?.let { chips += QuickEntryChip(QuickEntryChipKind.REMINDER, it) }

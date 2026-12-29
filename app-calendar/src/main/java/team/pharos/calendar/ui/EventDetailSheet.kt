@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,44 +25,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ControlPointDuplicate
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,7 +54,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -89,12 +67,8 @@ import androidx.core.content.FileProvider
 import androidx.core.os.ConfigurationCompat
 import java.io.File
 import java.io.IOException
-import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,72 +83,54 @@ import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.CalendarSource
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.calendar.core.IcsCodec
-import team.pharos.calendar.core.humanSummary
 import team.pharos.common.SafFileHelper
-import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
-import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
-import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.interop.PharosInteropRouter
 
-private const val SHARED_DIR_NAME = "shared"
-private const val SHARED_CACHE_MAX_AGE_MS = 5L * 60L * 1000L
-private val SharedCacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-private const val FALLBACK_ICS_BASE_NAME = "event"
-private const val ICS_EXTENSION = ".ics"
-private const val ICS_MIME_TYPE = "text/calendar"
-private const val MAX_ICS_FILENAME_BASE_LENGTH = 48
-private const val MINUTES_PER_HOUR = 60
-private const val MINUTES_PER_DAY = 1440
-private const val GEO_URI_PREFIX = "geo:0,0?q="
-private const val ALPHA_MASK_SHIFT = 24
-private const val DATE_PATTERN_SINGLE = "EEE, d MMMM yyyy"
-private const val DATE_PATTERN_RANGE = "EEE, d MMM yyyy"
-private const val TIME_PATTERN_24H = "HH:mm"
-private const val TIME_PATTERN_12H = "h:mm a"
+private const val EVENT_DETAIL_SHARED_DIR_NAME = "shared"
+private const val EVENT_DETAIL_SHARED_CACHE_MAX_AGE_MS = 5L * 60L * 1000L
+private const val EVENT_DETAIL_FALLBACK_ICS_BASE_NAME = "event"
+private const val EVENT_DETAIL_ICS_EXTENSION = ".ics"
+private const val EVENT_DETAIL_ICS_MIME_TYPE = "text/calendar"
+private const val EVENT_DETAIL_MAX_ICS_FILENAME_BASE_LENGTH = 48
+private const val EVENT_DETAIL_GEO_URI_PREFIX = "geo:0,0?q="
+private const val EVENT_DETAIL_ALPHA_MASK_SHIFT = 24
+private const val EVENT_DETAIL_ACTION_DEBOUNCE_MS = 600L
+private const val EVENT_DETAIL_INTEROP_DEBOUNCE_MS = 750L
 
-private val UNSAFE_FILENAME_REGEX = Regex("[^A-Za-z0-9_-]+")
+private val EventDetailSharedCacheCleanupScope by lazy {
+    CoroutineScope(SupervisorJob() + Dispatchers.IO)
+}
+private val EventDetailUnsafeFilenameRegex = Regex("[^A-Za-z0-9_-]+")
+private val EventDetailColorIndicatorWidth by lazy { 6.dp }
+private val EventDetailColorIndicatorHeight by lazy { 28.dp }
+private val EventDetailBadgeDotSize by lazy { 7.dp }
+private val EventDetailBadgeIconSize by lazy { 12.dp }
+private val EventDetailTaskIconSize by lazy { 22.dp }
 
-private val ColorIndicatorWidth = 6.dp
-private val ColorIndicatorHeight = 28.dp
-private val DetailIconSize = 18.dp
-private val BadgeIconSize = 12.dp
-private val ActionIconSize = 18.dp
-private val TaskIconSize = 22.dp
-private val ShareSpinnerSize = 16.dp
-private val ShareSpinnerStroke = 2.dp
-private val CardBorderWidth = 0.5.dp
-private val ActionButtonMinHeight = PharosSpacing.minTouchTarget
-private val DetailRowDividerIndent = PharosSpacing.md + DetailIconSize + PharosSpacing.sm
-private const val ACTION_DEBOUNCE_MS = 600L
-private const val CREATE_NOTE_DEBOUNCE_MS = 750L
-private const val MAX_FORMATTER_CACHE_SIZE = 48
+private class EventDetailActionThrottle {
+    private var lastActionMs = 0L
+    private var lastCreateNoteMs = 0L
+    private var lastInteropMs = 0L
+    private var lastShareMs = 0L
+    private var lastMapsMs = 0L
 
-private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
-private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
-private val SurfaceShape = RoundedCornerShape(PharosCornerRadius.surface)
-private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
-private val DetailFormatterCache = ConcurrentHashMap<String, DateTimeFormatter>()
+    fun allowAction(): Boolean = check(lastActionMs, EVENT_DETAIL_ACTION_DEBOUNCE_MS) { lastActionMs = it }
+    fun markAction() { lastActionMs = SystemClock.elapsedRealtime() }
+    fun allowCreateNote(): Boolean = check(lastCreateNoteMs, EVENT_DETAIL_INTEROP_DEBOUNCE_MS) { lastCreateNoteMs = it }
+    fun allowInterop(): Boolean = check(lastInteropMs, EVENT_DETAIL_INTEROP_DEBOUNCE_MS) { lastInteropMs = it }
+    fun allowShare(): Boolean = check(lastShareMs, EVENT_DETAIL_ACTION_DEBOUNCE_MS) { lastShareMs = it }
+    fun allowMaps(): Boolean = check(lastMapsMs, EVENT_DETAIL_ACTION_DEBOUNCE_MS) { lastMapsMs = it }
 
-private fun cachedDetailFormatter(pattern: String, locale: Locale): DateTimeFormatter {
-    val key = "$pattern|${locale.toLanguageTag()}"
-    DetailFormatterCache[key]?.let { return it }
-    if (DetailFormatterCache.size >= MAX_FORMATTER_CACHE_SIZE) {
-        DetailFormatterCache.clear()
-    }
-    return DetailFormatterCache.computeIfAbsent(key) {
-        DateTimeFormatter.ofPattern(pattern, locale)
+    private inline fun check(lastMs: Long, windowMs: Long, update: (Long) -> Unit): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMs < windowMs) return false
+        update(now)
+        return true
     }
 }
-
-@Immutable
-private data class FormattedSchedule(
-    val primaryLine: String,
-    val secondaryLine: String? = null,
-    val useTabularOnPrimary: Boolean = false
-)
 
 @Composable
 fun EventDetailSheetContent(
@@ -203,14 +159,14 @@ fun EventDetailSheetContent(
     val isLocal = event.source == CalendarSource.LOCAL
     val fallbackColor = MaterialTheme.colorScheme.primary
     val accentColor = remember(event.colorArgb, fallbackColor) {
-        if ((event.colorArgb ushr ALPHA_MASK_SHIFT) == 0) fallbackColor else Color(event.colorArgb)
+        if (eventDetailHasOpaqueAlpha(event.colorArgb)) Color(event.colorArgb) else fallbackColor
     }
 
     val untitledLabel = stringResource(R.string.calendar_untitled_event)
     val titleText = remember(event.title, untitledLabel) {
         event.title.trim().ifEmpty { untitledLabel }
     }
-    val sourceLabel = stringResource(sourceLabelResId(event.source))
+    val sourceLabel = stringResource(eventDetailSourceLabelResId(event.source))
     val badgeLabel = remember(calendarName, sourceLabel) {
         calendarName?.trim()?.takeIf { it.isNotEmpty() } ?: sourceLabel
     }
@@ -228,32 +184,28 @@ fun EventDetailSheetContent(
     val clockNotInstalledMessage = stringResource(R.string.event_detail_clock_not_installed)
 
     val schedule = remember(occurrence, displayZone, locale, use24Hour, allDayLabel) {
-        formatEventSchedule(occurrence, displayZone, locale, use24Hour, allDayLabel)
+        eventDetailFormatSchedule(occurrence, displayZone, locale, use24Hour, allDayLabel)
     }
-    val recurrenceSummary = remember(event.rrule, isRu) {
-        event.rrule?.takeIf { it.isNotBlank() }?.let { humanSummary(it, isRu) }.orEmpty()
+    val recurrenceSummary = remember(event.rrule, isRu, locale) {
+        eventDetailFormatRecurrenceSummary(event.rrule, isRu, locale)
     }
-    val reminderLabel = formatReminderMinutes(event.reminderMinutes)
-    val showReminderRow = event.reminderMinutes != null || event.source != CalendarSource.BIRTHDAY
+    val reminderSpec = remember(event.reminderMinutes) {
+        eventDetailClassifyReminder(event.reminderMinutes)
+    }
+    val reminderLabel = eventDetailFormatReminderLabel(reminderSpec)
+    val hasReminder = reminderSpec.unit != EventDetailReminderUnit.NONE
+    val showReminderRow = eventDetailShouldShowReminderRow(event.reminderMinutes, event.source)
     val trimmedLocation = remember(event.location) { event.location.trim() }
-    val cleanAttendees = remember(event.attendees) {
-        event.attendees.map { it.trim() }.filter { it.isNotEmpty() }
-    }
+    val cleanAttendees = remember(event.attendees) { eventDetailCleanAttendees(event.attendees) }
     val trimmedDescription = remember(event.description) { event.description.trim() }
 
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(occurrence.instanceKey) { mutableStateOf(false) }
     var isSharing by remember { mutableStateOf(false) }
-    var lastActionMs by remember { mutableLongStateOf(0L) }
-    var lastCreateNoteMs by remember { mutableLongStateOf(0L) }
-    var lastInteropActionMs by remember { mutableLongStateOf(0L) }
-    var lastShareMs by remember { mutableLongStateOf(0L) }
-    var lastMapsOpenMs by remember { mutableLongStateOf(0L) }
+    val throttle = remember { EventDetailActionThrottle() }
 
     val appContextForCleanup = remember(context) { context.applicationContext ?: context }
     DisposableEffect(appContextForCleanup) {
-        onDispose {
-            scheduleIcsSharedCacheCleanup(appContextForCleanup, delayMs = 0L)
-        }
+        onDispose { scheduleEventDetailIcsCacheCleanup(appContextForCleanup, delayMs = 0L) }
     }
 
     Column(
@@ -275,15 +227,10 @@ fun EventDetailSheetContent(
         )
 
         if (event.isTask) {
-            TaskCompletionRow(
+            EventDetailTaskCompletionRow(
                 isCompleted = event.isCompleted,
                 isWritable = isLocal,
-                onToggle = {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@TaskCompletionRow
-                    lastActionMs = now
-                    onToggleTask(event)
-                }
+                onToggle = { if (throttle.allowAction()) onToggleTask(event) }
             )
         }
 
@@ -292,53 +239,33 @@ fun EventDetailSheetContent(
             recurrenceSummary = recurrenceSummary,
             showReminderRow = showReminderRow,
             reminderLabel = reminderLabel,
-            hasReminder = event.reminderMinutes != null,
+            hasReminder = hasReminder,
             location = trimmedLocation,
             attendees = cleanAttendees,
             description = trimmedDescription,
             onCopyLocation = {
                 haptics.tick()
-                copyTextToClipboard(
-                    context = context,
-                    label = locationLabel,
-                    text = trimmedLocation,
-                    copiedMessage = copiedMessage,
-                    onShowMessage = onShowMessage
-                )
+                copyEventDetailTextToClipboard(context, locationLabel, trimmedLocation, copiedMessage, onShowMessage)
             },
             onOpenLocation = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastMapsOpenMs < ACTION_DEBOUNCE_MS) return@EventDetailCard
-                lastMapsOpenMs = now
+                if (!throttle.allowMaps()) return@EventDetailCard
                 haptics.tick()
-                openLocationInMaps(
-                    context = context,
-                    location = trimmedLocation,
-                    errorMessage = noMapsMessage,
-                    onShowMessage = onShowMessage
-                )
+                openEventDetailLocationInMaps(context, trimmedLocation, noMapsMessage, onShowMessage)
             }
         )
 
         Spacer(modifier = Modifier.height(PharosSpacing.xxs))
 
-        EventActionBar(
+        EventDetailActionBar(
             isLocal = isLocal,
             isSharing = isSharing,
             createNoteLabel = createNoteLabel,
             sendViaMessagesLabel = sendViaMessagesLabel,
             openClockAlarmsLabel = openClockAlarmsLabel,
             onCreateNote = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastCreateNoteMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
-                lastCreateNoteMs = now
+                if (!throttle.allowCreateNote()) return@EventDetailActionBar
                 haptics.tick()
-                val noteBody = buildList {
-                    add(schedule.primaryLine)
-                    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
-                    if (trimmedLocation.isNotEmpty()) add(trimmedLocation)
-                    if (trimmedDescription.isNotEmpty()) add(trimmedDescription)
-                }.joinToString("\n")
+                val noteBody = eventDetailBuildNoteBody(schedule, trimmedLocation, trimmedDescription)
                 val opened = PharosInteropRouter.createNote(
                     context,
                     title = titleText,
@@ -347,41 +274,25 @@ fun EventDetailSheetContent(
                     label = "Event",
                     contactRef = null
                 )
-                if (!opened) {
-                    onShowMessage(notesNotInstalledMessage)
-                }
+                if (!opened) onShowMessage(notesNotInstalledMessage)
             },
             onSendViaMessages = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastInteropActionMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
-                lastInteropActionMs = now
+                if (!throttle.allowInterop()) return@EventDetailActionBar
                 haptics.tick()
-                val summaryText = buildList {
-                    add(titleText)
-                    add(schedule.primaryLine)
-                    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
-                    if (trimmedLocation.isNotEmpty()) add(trimmedLocation)
-                    if (trimmedDescription.isNotEmpty()) add(trimmedDescription)
-                }.joinToString("\n")
-                val opened = PharosInteropRouter.composeSms(context, body = summaryText)
-                if (!opened) {
+                val summaryText = eventDetailBuildShareSummary(titleText, schedule, trimmedLocation, trimmedDescription)
+                if (!PharosInteropRouter.composeSms(context, body = summaryText)) {
                     onShowMessage(messagesNotInstalledMessage)
                 }
             },
             onOpenClockAlarms = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastInteropActionMs < CREATE_NOTE_DEBOUNCE_MS) return@EventActionBar
-                lastInteropActionMs = now
+                if (!throttle.allowInterop()) return@EventDetailActionBar
                 haptics.tick()
-                val opened = PharosInteropRouter.openClockTab(context, "alarms")
-                if (!opened) {
+                if (!PharosInteropRouter.openClockTab(context, "alarms")) {
                     onShowMessage(clockNotInstalledMessage)
                 }
             },
             onShare = {
-                val now = SystemClock.elapsedRealtime()
-                if (isSharing || now - lastShareMs < ACTION_DEBOUNCE_MS) return@EventActionBar
-                lastShareMs = now
+                if (isSharing || !throttle.allowShare()) return@EventDetailActionBar
                 haptics.tick()
                 isSharing = true
                 val appContext = context.applicationContext ?: context
@@ -389,11 +300,10 @@ fun EventDetailSheetContent(
                     var targetFile: File? = null
                     var shared = false
                     try {
-                        val result = writeEventIcsForShare(appContext, event)
-                        result.fold(
+                        writeEventDetailIcsForShare(appContext, event).fold(
                             onSuccess = { prepared ->
                                 targetFile = prepared.file
-                                shared = launchIcsShareChooser(
+                                shared = launchEventDetailIcsShareChooser(
                                     context = context,
                                     uri = prepared.uri,
                                     subject = titleText,
@@ -402,9 +312,7 @@ fun EventDetailSheetContent(
                                     onShowMessage = onShowMessage
                                 )
                             },
-                            onFailure = {
-                                onShowMessage(shareFailedMessage)
-                            }
+                            onFailure = { onShowMessage(shareFailedMessage) }
                         )
                     } finally {
                         isSharing = false
@@ -415,28 +323,15 @@ fun EventDetailSheetContent(
                                 }
                             }
                         } else {
-                            scheduleIcsSharedCacheCleanup(
-                                appContext = appContext,
-                                delayMs = SHARED_CACHE_MAX_AGE_MS
-                            )
+                            scheduleEventDetailIcsCacheCleanup(appContext, EVENT_DETAIL_SHARED_CACHE_MAX_AGE_MS)
                         }
                     }
                 }
             },
-            onEdit = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@EventActionBar
-                lastActionMs = now
-                onEdit(event)
-            },
-            onDuplicate = {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastActionMs < ACTION_DEBOUNCE_MS) return@EventActionBar
-                lastActionMs = now
-                onDuplicate(event)
-            },
+            onEdit = { if (throttle.allowAction()) onEdit(event) },
+            onDuplicate = { if (throttle.allowAction()) onDuplicate(event) },
             onDeleteClick = {
-                if (showDeleteConfirm) return@EventActionBar
+                if (showDeleteConfirm) return@EventDetailActionBar
                 haptics.tick()
                 showDeleteConfirm = true
             }
@@ -444,10 +339,10 @@ fun EventDetailSheetContent(
     }
 
     if (showDeleteConfirm) {
-        DeleteEventConfirmDialog(
+        EventDetailDeleteConfirmDialog(
             title = titleText,
             onConfirm = {
-                lastActionMs = SystemClock.elapsedRealtime()
+                throttle.markAction()
                 showDeleteConfirm = false
                 onDelete(event)
             },
@@ -473,9 +368,9 @@ private fun EventDetailHeader(
         Box(
             modifier = Modifier
                 .padding(top = 2.dp)
-                .width(ColorIndicatorWidth)
-                .height(ColorIndicatorHeight)
-                .clip(PillShape)
+                .width(EventDetailColorIndicatorWidth)
+                .height(EventDetailColorIndicatorHeight)
+                .clip(EventDetailPillShape)
                 .background(accentColor)
         )
         Column(
@@ -500,12 +395,9 @@ private fun EventDetailHeader(
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
-                MetadataBadge(
-                    label = badgeLabel,
-                    dotColor = accentColor
-                )
+                EventDetailMetadataBadge(label = badgeLabel, dotColor = accentColor)
                 if (isReadOnly) {
-                    MetadataBadge(
+                    EventDetailMetadataBadge(
                         label = stringResource(R.string.event_detail_read_only),
                         icon = Icons.Rounded.Lock
                     )
@@ -526,20 +418,16 @@ private fun EventDetailHeader(
 }
 
 @Composable
-private fun MetadataBadge(
+private fun EventDetailMetadataBadge(
     label: String,
     dotColor: Color? = null,
     icon: ImageVector? = null
 ) {
     Row(
         modifier = Modifier
-            .clip(PillShape)
+            .clip(EventDetailPillShape)
             .background(PharosTheme.colors.surfaceSubtle)
-            .border(
-                width = CardBorderWidth,
-                color = PharosTheme.colors.hairline,
-                shape = PillShape
-            )
+            .border(EventDetailCardBorderWidth, PharosTheme.colors.hairline, EventDetailPillShape)
             .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -547,8 +435,8 @@ private fun MetadataBadge(
         if (dotColor != null) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
-                    .clip(PillShape)
+                    .size(EventDetailBadgeDotSize)
+                    .clip(EventDetailPillShape)
                     .background(dotColor)
             )
         } else if (icon != null) {
@@ -556,7 +444,7 @@ private fun MetadataBadge(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(BadgeIconSize)
+                modifier = Modifier.size(EventDetailBadgeIconSize)
             )
         }
         Text(
@@ -570,7 +458,7 @@ private fun MetadataBadge(
 }
 
 @Composable
-private fun TaskCompletionRow(
+private fun EventDetailTaskCompletionRow(
     isCompleted: Boolean,
     isWritable: Boolean,
     onToggle: () -> Unit
@@ -578,29 +466,21 @@ private fun TaskCompletionRow(
     val label = stringResource(
         if (isCompleted) R.string.event_detail_task_done else R.string.event_detail_task_open
     )
-    val containerColor = if (isCompleted) {
-        PharosTheme.colors.accentSoft
-    } else {
-        PharosTheme.colors.surfaceSubtle
-    }
-    val border = if (isCompleted) {
-        null
-    } else {
-        BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
-    }
+    val containerColor = if (isCompleted) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle
+    val border = if (isCompleted) null else BorderStroke(EventDetailCardBorderWidth, PharosTheme.colors.hairline)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = PharosSpacing.minTouchTarget)
-            .clip(ControlShape)
+            .clip(EventDetailControlShape)
             .toggleable(
                 value = isCompleted,
                 enabled = isWritable,
                 role = Role.Checkbox,
                 onValueChange = { onToggle() }
             ),
-        shape = ControlShape,
+        shape = EventDetailControlShape,
         color = containerColor,
         border = border,
         tonalElevation = 0.dp
@@ -613,29 +493,17 @@ private fun TaskCompletionRow(
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
             Icon(
-                imageVector = if (isCompleted) {
-                    Icons.Rounded.CheckCircle
-                } else {
-                    Icons.Rounded.RadioButtonUnchecked
-                },
+                imageVector = if (isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                 contentDescription = null,
-                tint = if (isCompleted) {
-                    PharosTheme.colors.accentInk
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(TaskIconSize)
+                tint = if (isCompleted) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(EventDetailTaskIconSize)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium
-                ),
-                color = if (isCompleted) {
-                    PharosTheme.colors.accentInk
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (isCompleted) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -643,474 +511,7 @@ private fun TaskCompletionRow(
 }
 
 @Composable
-private fun EventDetailCard(
-    schedule: FormattedSchedule,
-    recurrenceSummary: String,
-    showReminderRow: Boolean,
-    reminderLabel: String,
-    hasReminder: Boolean,
-    location: String,
-    attendees: List<String>,
-    description: String,
-    onCopyLocation: () -> Unit,
-    onOpenLocation: () -> Unit
-) {
-    val border = BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = SurfaceShape,
-        color = PharosTheme.colors.surfaceSubtle.copy(
-            alpha = if (PharosTheme.colors.isDark) 0.55f else 0.65f
-        ),
-        border = border,
-        tonalElevation = 0.dp
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            DetailIconRow(
-                icon = Icons.Rounded.Schedule,
-                iconContentDescription = stringResource(R.string.event_detail_when)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = schedule.primaryLine,
-                        style = if (schedule.useTabularOnPrimary) {
-                            PharosTextStyles.tabularNumberBody.copy(
-                                fontWeight = FontWeight.Medium
-                            )
-                        } else {
-                            MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Medium
-                            )
-                        },
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (!schedule.secondaryLine.isNullOrBlank()) {
-                        Text(
-                            text = schedule.secondaryLine,
-                            style = PharosTextStyles.tabularNumberBody,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            if (recurrenceSummary.isNotBlank()) {
-                PharosInsetDivider(startIndent = DetailRowDividerIndent)
-                DetailIconRow(
-                    icon = Icons.Rounded.Repeat,
-                    iconContentDescription = stringResource(R.string.event_detail_recurrence)
-                ) {
-                    Text(
-                        text = recurrenceSummary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            if (showReminderRow) {
-                PharosInsetDivider(startIndent = DetailRowDividerIndent)
-                DetailIconRow(
-                    icon = Icons.Rounded.Notifications,
-                    iconContentDescription = stringResource(R.string.event_detail_reminder)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = stringResource(R.string.event_detail_reminder),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = reminderLabel,
-                            style = PharosTextStyles.tabularNumberBody,
-                            color = if (hasReminder) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (location.isNotEmpty()) {
-                PharosInsetDivider(startIndent = DetailRowDividerIndent)
-                LocationDetailRow(
-                    location = location,
-                    onCopy = onCopyLocation,
-                    onOpenInMaps = onOpenLocation
-                )
-            }
-
-            if (attendees.isNotEmpty()) {
-                PharosInsetDivider(startIndent = DetailRowDividerIndent)
-                AttendeesDetailRow(attendees = attendees)
-            }
-
-            if (description.isNotEmpty()) {
-                PharosInsetDivider(startIndent = DetailRowDividerIndent)
-                DetailIconRow(
-                    icon = Icons.Rounded.Description,
-                    iconContentDescription = stringResource(R.string.event_detail_notes)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
-                        Text(
-                            text = stringResource(R.string.event_detail_notes),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        SelectionContainer {
-                            Text(
-                                text = description,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailIconRow(
-    icon: ImageVector,
-    iconContentDescription: String?,
-    trailing: (@Composable () -> Unit)? = null,
-    content: @Composable () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PharosSpacing.md,
-                end = if (trailing != null) PharosSpacing.xxs else PharosSpacing.md,
-                top = PharosSpacing.sm,
-                bottom = PharosSpacing.sm
-            ),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = iconContentDescription,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(DetailIconSize)
-        )
-        Box(modifier = Modifier.weight(1f)) {
-            content()
-        }
-        trailing?.invoke()
-    }
-}
-
-@Composable
-private fun LocationDetailRow(
-    location: String,
-    onCopy: () -> Unit,
-    onOpenInMaps: () -> Unit
-) {
-    DetailIconRow(
-        icon = Icons.Rounded.LocationOn,
-        iconContentDescription = stringResource(R.string.event_detail_location),
-        trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onCopy,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = stringResource(R.string.event_detail_copy_location),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(DetailIconSize)
-                    )
-                }
-                IconButton(
-                    onClick = onOpenInMaps,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = stringResource(R.string.event_detail_open_maps),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(DetailIconSize)
-                    )
-                }
-            }
-        }
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = stringResource(R.string.event_detail_location),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            SelectionContainer {
-                Text(
-                    text = location,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AttendeesDetailRow(attendees: List<String>) {
-    DetailIconRow(
-        icon = Icons.Rounded.Group,
-        iconContentDescription = stringResource(R.string.event_detail_attendees)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
-            Text(
-                text = stringResource(R.string.event_detail_attendees),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                attendees.forEach { attendee ->
-                    Box(
-                        modifier = Modifier
-                            .clip(ChipShape)
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(
-                                width = CardBorderWidth,
-                                color = PharosTheme.colors.hairline,
-                                shape = ChipShape
-                            )
-                            .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
-                    ) {
-                        Text(
-                            text = attendee,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EventActionBar(
-    isLocal: Boolean,
-    isSharing: Boolean,
-    createNoteLabel: String,
-    sendViaMessagesLabel: String,
-    openClockAlarmsLabel: String,
-    onCreateNote: () -> Unit,
-    onSendViaMessages: () -> Unit,
-    onOpenClockAlarms: () -> Unit,
-    onShare: () -> Unit,
-    onEdit: () -> Unit,
-    onDuplicate: () -> Unit,
-    onDeleteClick: () -> Unit
-) {
-    val buttonPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs)
-    val stackVertically = LocalDensity.current.fontScale >= 1.5f
-
-    val interopButton: @Composable (ImageVector, String, () -> Unit) -> Unit = { icon, label, onClick ->
-        OutlinedButton(
-            onClick = onClick,
-            shape = ControlShape,
-            contentPadding = buttonPadding,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = ActionButtonMinHeight)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(ActionIconSize)
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            Text(
-                text = label,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-
-    if (!isLocal) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            OutlinedButton(
-                onClick = onShare,
-                enabled = !isSharing,
-                shape = ControlShape,
-                contentPadding = buttonPadding,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = ActionButtonMinHeight)
-            ) {
-                ShareButtonContent(isSharing = isSharing)
-            }
-            interopButton(Icons.Rounded.Description, createNoteLabel, onCreateNote)
-            interopButton(Icons.Rounded.Sms, sendViaMessagesLabel, onSendViaMessages)
-            interopButton(Icons.Rounded.Alarm, openClockAlarmsLabel, onOpenClockAlarms)
-        }
-        return
-    }
-
-    val editButton: @Composable (Modifier) -> Unit = { btnModifier ->
-        Button(
-            onClick = onEdit,
-            shape = ControlShape,
-            contentPadding = buttonPadding,
-            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = null,
-                modifier = Modifier.size(ActionIconSize)
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            Text(
-                text = stringResource(R.string.event_detail_edit),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-
-    val shareButton: @Composable (Modifier) -> Unit = { btnModifier ->
-        OutlinedButton(
-            onClick = onShare,
-            enabled = !isSharing,
-            shape = ControlShape,
-            contentPadding = buttonPadding,
-            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
-        ) {
-            ShareButtonContent(isSharing = isSharing)
-        }
-    }
-
-    val duplicateButton: @Composable (Modifier) -> Unit = { btnModifier ->
-        OutlinedButton(
-            onClick = onDuplicate,
-            shape = ControlShape,
-            contentPadding = buttonPadding,
-            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ControlPointDuplicate,
-                contentDescription = null,
-                modifier = Modifier.size(ActionIconSize)
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            Text(
-                text = stringResource(R.string.event_detail_duplicate),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-
-    val deleteButton: @Composable (Modifier) -> Unit = { btnModifier ->
-        OutlinedButton(
-            onClick = onDeleteClick,
-            shape = ControlShape,
-            border = BorderStroke(
-                width = 1.dp,
-                color = PharosTheme.colors.danger.copy(alpha = 0.45f)
-            ),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = PharosTheme.colors.danger
-            ),
-            contentPadding = buttonPadding,
-            modifier = btnModifier.heightIn(min = ActionButtonMinHeight)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = null,
-                modifier = Modifier.size(ActionIconSize)
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            Text(
-                text = stringResource(R.string.event_detail_delete),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-    ) {
-        if (stackVertically) {
-            editButton(Modifier.fillMaxWidth())
-            shareButton(Modifier.fillMaxWidth())
-            duplicateButton(Modifier.fillMaxWidth())
-            deleteButton(Modifier.fillMaxWidth())
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                editButton(Modifier.weight(1f))
-                shareButton(Modifier.weight(1f))
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                duplicateButton(Modifier.weight(1f))
-                deleteButton(Modifier.weight(1f))
-            }
-        }
-        interopButton(Icons.Rounded.Description, createNoteLabel, onCreateNote)
-        interopButton(Icons.Rounded.Sms, sendViaMessagesLabel, onSendViaMessages)
-        interopButton(Icons.Rounded.Alarm, openClockAlarmsLabel, onOpenClockAlarms)
-    }
-}
-
-@Composable
-private fun ShareButtonContent(isSharing: Boolean) {
-    if (isSharing) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(ShareSpinnerSize),
-            strokeWidth = ShareSpinnerStroke,
-            color = MaterialTheme.colorScheme.primary
-        )
-    } else {
-        Icon(
-            imageVector = Icons.Rounded.Share,
-            contentDescription = null,
-            modifier = Modifier.size(ActionIconSize)
-        )
-    }
-    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-    Text(
-        text = stringResource(R.string.event_detail_share_ics),
-        textAlign = TextAlign.Center,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis
-    )
-}
-
-@Composable
-private fun DeleteEventConfirmDialog(
+private fun EventDetailDeleteConfirmDialog(
     title: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
@@ -1118,9 +519,7 @@ private fun DeleteEventConfirmDialog(
     var confirmTriggered by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = {
-            if (!confirmTriggered) onDismiss()
-        },
+        onDismissRequest = { if (!confirmTriggered) onDismiss() },
         title = {
             Text(
                 text = stringResource(R.string.event_detail_delete_title),
@@ -1145,7 +544,7 @@ private fun DeleteEventConfirmDialog(
                     onConfirm()
                 },
                 enabled = !confirmTriggered,
-                shape = ControlShape,
+                shape = EventDetailControlShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -1162,11 +561,9 @@ private fun DeleteEventConfirmDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = {
-                    if (!confirmTriggered) onDismiss()
-                },
+                onClick = { if (!confirmTriggered) onDismiss() },
                 enabled = !confirmTriggered,
-                shape = ControlShape,
+                shape = EventDetailControlShape,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
             ) {
                 Text(
@@ -1180,147 +577,85 @@ private fun DeleteEventConfirmDialog(
     )
 }
 
-private fun sourceLabelResId(source: CalendarSource): Int = when (source) {
+internal fun eventDetailHasOpaqueAlpha(colorArgb: Int): Boolean =
+    (colorArgb ushr EVENT_DETAIL_ALPHA_MASK_SHIFT) != 0
+
+internal fun eventDetailSourceLabelResId(source: CalendarSource): Int = when (source) {
     CalendarSource.LOCAL -> R.string.event_detail_source_local
     CalendarSource.SYSTEM -> R.string.event_detail_source_system
     CalendarSource.BIRTHDAY -> R.string.event_detail_source_birthday
 }
 
-@Composable
-private fun formatReminderMinutes(reminderMinutes: Int?): String = when {
-    reminderMinutes == null -> stringResource(R.string.event_detail_reminder_none)
-    reminderMinutes <= 0 -> stringResource(R.string.event_detail_reminder_at_start)
-    reminderMinutes % MINUTES_PER_DAY == 0 -> stringResource(
-        R.string.event_detail_reminder_days,
-        reminderMinutes / MINUTES_PER_DAY
-    )
-    reminderMinutes % MINUTES_PER_HOUR == 0 -> stringResource(
-        R.string.event_detail_reminder_hours,
-        reminderMinutes / MINUTES_PER_HOUR
-    )
-    else -> stringResource(R.string.event_detail_reminder_minutes, reminderMinutes)
+internal fun eventDetailBuildNoteBody(
+    schedule: EventDetailSchedule,
+    location: String,
+    description: String
+): String = buildList {
+    add(schedule.primaryLine)
+    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
+    if (location.isNotEmpty()) add(location)
+    if (description.isNotEmpty()) add(description)
+}.joinToString("\n")
+
+internal fun eventDetailBuildShareSummary(
+    title: String,
+    schedule: EventDetailSchedule,
+    location: String,
+    description: String
+): String = buildList {
+    add(title)
+    add(schedule.primaryLine)
+    schedule.secondaryLine?.takeIf { it.isNotBlank() }?.let(::add)
+    if (location.isNotEmpty()) add(location)
+    if (description.isNotEmpty()) add(description)
+}.joinToString("\n")
+
+internal fun eventDetailSanitizeIcsFileName(rawTitle: String): String {
+    val sanitized = rawTitle
+        .replace(EventDetailUnsafeFilenameRegex, "_")
+        .trim('_', '-')
+        .take(EVENT_DETAIL_MAX_ICS_FILENAME_BASE_LENGTH)
+        .trim('_', '-')
+    val base = sanitized.ifEmpty { EVENT_DETAIL_FALLBACK_ICS_BASE_NAME }
+    return "$base$EVENT_DETAIL_ICS_EXTENSION"
 }
 
-private fun formatEventSchedule(
-    occurrence: ExpandedOccurrence,
-    displayZone: ZoneId,
-    locale: Locale,
-    use24Hour: Boolean,
-    allDayLabel: String
-): FormattedSchedule {
-    val singleDateFormatter = cachedDetailFormatter(DATE_PATTERN_SINGLE, locale)
-    val rangeDateFormatter = cachedDetailFormatter(DATE_PATTERN_RANGE, locale)
-
-    if (occurrence.isAllDay) {
-        val eventZone = resolveZoneId(occurrence.event.timeZoneId, displayZone)
-        val startDate = Instant.ofEpochMilli(occurrence.startEpochMillis).atZone(eventZone).toLocalDate()
-        val endDate = if (occurrence.endEpochMillis > occurrence.startEpochMillis) {
-            val endZdt = Instant.ofEpochMilli(occurrence.endEpochMillis).atZone(eventZone)
-            if (endZdt.toLocalTime() == LocalTime.MIDNIGHT) {
-                endZdt.toLocalDate().minusDays(1L)
-            } else {
-                endZdt.toLocalDate()
-            }
-        } else {
-            startDate
-        }
-        val dateText = if (occurrence.isMultiDay || endDate.isAfter(startDate)) {
-            val startText = startDate.format(rangeDateFormatter).titleCaseFirst(locale)
-            val endText = endDate.format(rangeDateFormatter).titleCaseFirst(locale)
-            "$startText – $endText"
-        } else {
-            startDate.format(singleDateFormatter).titleCaseFirst(locale)
-        }
-        return FormattedSchedule(
-            primaryLine = dateText,
-            secondaryLine = allDayLabel,
-            useTabularOnPrimary = false
-        )
-    }
-
-    val timePattern = if (use24Hour) TIME_PATTERN_24H else TIME_PATTERN_12H
-    val timeFormatter = cachedDetailFormatter(timePattern, locale)
-    val startZdt = Instant.ofEpochMilli(occurrence.startEpochMillis).atZone(displayZone)
-    val hasEnd = occurrence.endEpochMillis > occurrence.startEpochMillis
-    val endZdt = Instant.ofEpochMilli(occurrence.endEpochMillis).atZone(displayZone)
-    val spansMultipleDays = hasEnd && (
-        occurrence.isMultiDay || endZdt.toLocalDate().isAfter(startZdt.toLocalDate())
-        )
-
-    return if (spansMultipleDays) {
-        val startDateText = startZdt.format(rangeDateFormatter).titleCaseFirst(locale)
-        val endDateText = endZdt.format(rangeDateFormatter).titleCaseFirst(locale)
-        val startTimeText = startZdt.format(timeFormatter)
-        val endTimeText = endZdt.format(timeFormatter)
-        FormattedSchedule(
-            primaryLine = "$startDateText · $startTimeText",
-            secondaryLine = "– $endDateText · $endTimeText",
-            useTabularOnPrimary = true
-        )
-    } else {
-        val dateText = startZdt.format(singleDateFormatter).titleCaseFirst(locale)
-        val startTimeText = startZdt.format(timeFormatter)
-        val timeRange = if (hasEnd) {
-            "$startTimeText – ${endZdt.format(timeFormatter)}"
-        } else {
-            startTimeText
-        }
-        FormattedSchedule(
-            primaryLine = dateText,
-            secondaryLine = timeRange,
-            useTabularOnPrimary = false
-        )
-    }
-}
-
-private fun resolveZoneId(rawZoneId: String, fallback: ZoneId): ZoneId {
-    val trimmed = rawZoneId.trim()
-    if (trimmed.isEmpty()) return fallback
-    return runCatching { ZoneId.of(trimmed) }.getOrDefault(fallback)
-}
-
-private fun String.titleCaseFirst(locale: Locale): String = replaceFirstChar { ch ->
-    if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-}
-
-private fun scheduleIcsSharedCacheCleanup(
+private fun scheduleEventDetailIcsCacheCleanup(
     appContext: Context,
     delayMs: Long
 ) {
     val clampedDelayMs = delayMs.coerceAtLeast(0L)
-    SharedCacheCleanupScope.launch {
-        if (clampedDelayMs > 0L) {
-            delay(clampedDelayMs)
-        }
+    EventDetailSharedCacheCleanupScope.launch {
+        if (clampedDelayMs > 0L) delay(clampedDelayMs)
         runCatching {
-            val sharedDir = File(appContext.cacheDir, SHARED_DIR_NAME)
-            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CACHE_MAX_AGE_MS)
+            val sharedDir = File(appContext.cacheDir, EVENT_DETAIL_SHARED_DIR_NAME)
+            SafFileHelper.cleanupSharedCache(sharedDir, EVENT_DETAIL_SHARED_CACHE_MAX_AGE_MS)
         }
     }
 }
 
-private data class PreparedIcsShare(
+private data class PreparedEventDetailIcsShare(
     val file: File,
     val uri: Uri
 )
 
-private suspend fun writeEventIcsForShare(
+private suspend fun writeEventDetailIcsForShare(
     context: Context,
     event: CalendarEvent
-): Result<PreparedIcsShare> = withContext(Dispatchers.IO) {
+): Result<PreparedEventDetailIcsShare> = withContext(Dispatchers.IO) {
     var targetFile: File? = null
     var prepared = false
     try {
         val payload = IcsCodec.serialize(listOf(event))
-        val sharedDir = File(context.cacheDir, SHARED_DIR_NAME)
+        val sharedDir = File(context.cacheDir, EVENT_DETAIL_SHARED_DIR_NAME)
         if (!sharedDir.exists() && !sharedDir.mkdirs() && !sharedDir.isDirectory) {
             return@withContext Result.failure(IOException("Unable to create shared cache directory"))
         }
         runCatching {
-            SafFileHelper.cleanupSharedCache(sharedDir, SHARED_CACHE_MAX_AGE_MS)
+            SafFileHelper.cleanupSharedCache(sharedDir, EVENT_DETAIL_SHARED_CACHE_MAX_AGE_MS)
         }
         val canonicalDir = sharedDir.canonicalFile
-        val resolvedTarget = File(canonicalDir, sanitizeIcsFileName(event.title)).canonicalFile
+        val resolvedTarget = File(canonicalDir, eventDetailSanitizeIcsFileName(event.title)).canonicalFile
         val expectedPrefix = canonicalDir.path + File.separator
         if (!resolvedTarget.path.startsWith(expectedPrefix)) {
             return@withContext Result.failure(SecurityException("Resolved ICS path escapes shared directory"))
@@ -1330,31 +665,19 @@ private suspend fun writeEventIcsForShare(
         val authority = "${BuildConfig.APPLICATION_ID}.fileprovider"
         val uri = FileProvider.getUriForFile(context, authority, resolvedTarget)
         prepared = true
-        Result.success(PreparedIcsShare(file = resolvedTarget, uri = uri))
+        Result.success(PreparedEventDetailIcsShare(file = resolvedTarget, uri = uri))
     } catch (ce: CancellationException) {
         throw ce
     } catch (ex: Exception) {
         Result.failure(ex)
     } finally {
         if (!prepared) {
-            targetFile?.let { file ->
-                runCatching { file.delete() }
-            }
+            targetFile?.let { file -> runCatching { file.delete() } }
         }
     }
 }
 
-private fun sanitizeIcsFileName(rawTitle: String): String {
-    val sanitized = rawTitle
-        .replace(UNSAFE_FILENAME_REGEX, "_")
-        .trim('_', '-')
-        .take(MAX_ICS_FILENAME_BASE_LENGTH)
-        .trim('_', '-')
-    val base = sanitized.ifEmpty { FALLBACK_ICS_BASE_NAME }
-    return "$base$ICS_EXTENSION"
-}
-
-private fun launchIcsShareChooser(
+private fun launchEventDetailIcsShareChooser(
     context: Context,
     uri: Uri,
     subject: String,
@@ -1363,7 +686,7 @@ private fun launchIcsShareChooser(
     onShowMessage: (String) -> Unit
 ): Boolean {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = ICS_MIME_TYPE
+        type = EVENT_DETAIL_ICS_MIME_TYPE
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_SUBJECT, subject)
         clipData = ClipData.newRawUri(subject, uri)
@@ -1379,7 +702,7 @@ private fun launchIcsShareChooser(
     }.isSuccess
 }
 
-private fun copyTextToClipboard(
+private fun copyEventDetailTextToClipboard(
     context: Context,
     label: String,
     text: String,
@@ -1393,13 +716,13 @@ private fun copyTextToClipboard(
     }
 }
 
-private fun openLocationInMaps(
+private fun openEventDetailLocationInMaps(
     context: Context,
     location: String,
     errorMessage: String,
     onShowMessage: (String) -> Unit
 ) {
-    val geoUri = Uri.parse("$GEO_URI_PREFIX${Uri.encode(location)}")
+    val geoUri = Uri.parse("$EVENT_DETAIL_GEO_URI_PREFIX${Uri.encode(location)}")
     val intent = Intent(Intent.ACTION_VIEW, geoUri)
     runCatching {
         context.startActivity(intent)
