@@ -3,6 +3,7 @@ package team.pharos.clock.core
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -19,10 +20,15 @@ const val WEEKDAYS_MASK = 31
 const val WEEKENDS_MASK = SAT_BIT or SUN_BIT
 const val ALL_DAYS_MASK = 127
 
-private const val ONE_SHOT_SEARCH_DAYS = 2
+private const val ONE_SHOT_SEARCH_DAYS = 3
 private const val REPEATING_SEARCH_DAYS = 14
+private const val MIN_HOUR = 0
+private const val MAX_HOUR = 23
+private const val MIN_MINUTE = 0
+private const val MAX_MINUTE = 59
 private const val MILLIS_PER_MINUTE = 60_000L
 private const val MINUTES_PER_HOUR = 60L
+private const val HOURS_PER_DAY = 24L
 
 private val ORDERED_DAYS = listOf(
     MON_BIT to ("Mon" to "Пн"),
@@ -34,6 +40,18 @@ private val ORDERED_DAYS = listOf(
     SUN_BIT to ("Sun" to "Вс")
 )
 
+data class AlarmCountdownParts(
+    val days: Int,
+    val hours: Int,
+    val minutes: Int
+) {
+    val totalHours: Int
+        get() {
+            val combined = days.toLong() * HOURS_PER_DAY + hours.toLong()
+            return combined.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        }
+}
+
 fun dayBitFor(dayOfWeek: DayOfWeek): Int = when (dayOfWeek) {
     DayOfWeek.MONDAY -> MON_BIT
     DayOfWeek.TUESDAY -> TUE_BIT
@@ -44,6 +62,13 @@ fun dayBitFor(dayOfWeek: DayOfWeek): Int = when (dayOfWeek) {
     DayOfWeek.SUNDAY -> SUN_BIT
 }
 
+fun sanitizeRepeatDaysMask(repeatDaysMask: Int): Int =
+    if (repeatDaysMask <= 0) 0 else repeatDaysMask and ALL_DAYS_MASK
+
+fun clampAlarmHour(hour: Int): Int = hour.coerceIn(MIN_HOUR, MAX_HOUR)
+
+fun clampAlarmMinute(minute: Int): Int = minute.coerceIn(MIN_MINUTE, MAX_MINUTE)
+
 fun computeNextTriggerMillis(
     alarm: AlarmItem,
     nowEpochMillis: Long,
@@ -51,36 +76,119 @@ fun computeNextTriggerMillis(
 ): Long? {
     if (!alarm.isEnabled) return null
 
-    val nowDate: LocalDate = Instant.ofEpochMilli(nowEpochMillis).atZone(zone).toLocalDate()
-    val targetTime = LocalTime.of(alarm.hour.coerceIn(0, 23), alarm.minute.coerceIn(0, 59))
-    val mask = alarm.repeatDaysMask and ALL_DAYS_MASK
+    val nowZoned = runCatching {
+        Instant.ofEpochMilli(nowEpochMillis).atZone(zone)
+    }.getOrNull() ?: return null
+
+    val nowDate: LocalDate = nowZoned.toLocalDate()
+    val targetTime = LocalTime.of(clampAlarmHour(alarm.hour), clampAlarmMinute(alarm.minute))
+    val mask = sanitizeRepeatDaysMask(alarm.repeatDaysMask)
     val maxDayOffset = if (mask == 0) ONE_SHOT_SEARCH_DAYS else REPEATING_SEARCH_DAYS
     val skipMillis = alarm.skipNextTriggerEpochMillis
 
     for (dayOffset in 0..maxDayOffset) {
-        val candidateDate = nowDate.plusDays(dayOffset.toLong())
+        val candidateDate = runCatching { nowDate.plusDays(dayOffset.toLong()) }.getOrNull()
+            ?: return null
         if (mask != 0 && (mask and dayBitFor(candidateDate.dayOfWeek)) == 0) {
             continue
         }
-        val candidateMillis = ZonedDateTime.of(candidateDate, targetTime, zone)
-            .toInstant()
-            .toEpochMilli()
-        if (candidateMillis <= nowEpochMillis) {
-            continue
+        val candidateMillis = resolveDayTriggerMillis(
+            candidateDate = candidateDate,
+            targetTime = targetTime,
+            zone = zone,
+            nowEpochMillis = nowEpochMillis,
+            nowZoned = nowZoned,
+            isOneShot = mask == 0,
+            isSameDay = dayOffset == 0,
+            skipMillis = skipMillis
+        )
+        if (candidateMillis != null) {
+            return candidateMillis
         }
-        if (skipMillis != null && candidateMillis == skipMillis) {
-            continue
-        }
-        return candidateMillis
     }
 
     return null
 }
 
-fun formatRemainingUntil(triggerEpochMillis: Long, nowEpochMillis: Long): Pair<Int, Int> {
-    val deltaMillis = (triggerEpochMillis - nowEpochMillis).coerceAtLeast(0L)
+private fun resolveDayTriggerMillis(
+    candidateDate: LocalDate,
+    targetTime: LocalTime,
+    zone: ZoneId,
+    nowEpochMillis: Long,
+    nowZoned: ZonedDateTime,
+    isOneShot: Boolean,
+    isSameDay: Boolean,
+    skipMillis: Long?
+): Long? {
+    val localDateTime = LocalDateTime.of(candidateDate, targetTime)
+    val rules = zone.rules
+    val validOffsets = rules.getValidOffsets(localDateTime)
+
+    val primaryZoned = when {
+        validOffsets.isEmpty() -> {
+            // DST spring-forward gap: advance by the transition duration into the post-gap offset.
+            val transition = rules.getTransition(localDateTime)
+            if (transition != null) {
+                val shifted = runCatching { localDateTime.plus(transition.duration) }.getOrNull()
+                    ?: return null
+                ZonedDateTime.ofLocal(shifted, zone, transition.offsetAfter)
+            } else {
+                ZonedDateTime.of(localDateTime, zone)
+            }
+        }
+        else -> {
+            // Normal wall time or DST fall-back overlap: prefer the earlier offset first.
+            ZonedDateTime.ofLocal(localDateTime, zone, validOffsets.first())
+        }
+    }
+
+    val primaryMillis = runCatching { primaryZoned.toInstant().toEpochMilli() }.getOrNull()
+        ?: return null
+    if (primaryMillis > nowEpochMillis) {
+        return if (skipMillis != null && primaryMillis == skipMillis) null else primaryMillis
+    }
+
+    // During a DST fall-back overlap, if the device is already in the later offset on the same
+    // calendar day and this is a one-shot alarm, honor the upcoming wall-clock occurrence instead
+    // of jumping 24+ hours ahead. Repeating alarms fire once per calendar day to avoid duplicates.
+    if (isOneShot && isSameDay && validOffsets.size > 1) {
+        val laterOffset = validOffsets.last()
+        if (nowZoned.offset == laterOffset) {
+            val laterZoned = ZonedDateTime.ofLocal(localDateTime, zone, laterOffset)
+            val laterMillis = runCatching { laterZoned.toInstant().toEpochMilli() }.getOrNull()
+                ?: return null
+            if (laterMillis > nowEpochMillis && (skipMillis == null || laterMillis != skipMillis)) {
+                return laterMillis
+            }
+        }
+    }
+
+    return null
+}
+
+internal fun safeDeltaMillis(triggerEpochMillis: Long, nowEpochMillis: Long): Long {
+    if (triggerEpochMillis <= nowEpochMillis) return 0L
+    val diff = triggerEpochMillis - nowEpochMillis
+    return if (diff < 0L) Long.MAX_VALUE else diff
+}
+
+fun computeCountdownParts(
+    triggerEpochMillis: Long,
+    nowEpochMillis: Long
+): AlarmCountdownParts {
+    val deltaMillis = safeDeltaMillis(triggerEpochMillis, nowEpochMillis)
     val totalMinutes = deltaMillis / MILLIS_PER_MINUTE
-    val hours = (totalMinutes / MINUTES_PER_HOUR).toInt()
+    val totalHours = totalMinutes / MINUTES_PER_HOUR
+    val days = (totalHours / HOURS_PER_DAY).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val hours = (totalHours % HOURS_PER_DAY).toInt()
+    val minutes = (totalMinutes % MINUTES_PER_HOUR).toInt()
+    return AlarmCountdownParts(days = days, hours = hours, minutes = minutes)
+}
+
+fun formatRemainingUntil(triggerEpochMillis: Long, nowEpochMillis: Long): Pair<Int, Int> {
+    val deltaMillis = safeDeltaMillis(triggerEpochMillis, nowEpochMillis)
+    val totalMinutes = deltaMillis / MILLIS_PER_MINUTE
+    val hours = (totalMinutes / MINUTES_PER_HOUR).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     val minutes = (totalMinutes % MINUTES_PER_HOUR).toInt()
     return hours to minutes
 }
@@ -121,7 +229,7 @@ fun generateMathChallenge(mode: DismissMode, seed: Long): MathChallenge {
 }
 
 fun formatRepeatSummary(repeatDaysMask: Int, isRu: Boolean): String {
-    val mask = repeatDaysMask and ALL_DAYS_MASK
+    val mask = sanitizeRepeatDaysMask(repeatDaysMask)
     return when (mask) {
         0 -> if (isRu) "Один раз" else "Once"
         ALL_DAYS_MASK -> if (isRu) "Ежедневно" else "Daily"

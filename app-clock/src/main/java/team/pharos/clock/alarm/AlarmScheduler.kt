@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import java.time.ZoneId
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import team.pharos.clock.MainActivity
@@ -49,10 +50,22 @@ private const val MIN_SNOOZE_MINUTES = 1
 private const val MAX_SNOOZE_MINUTES = 60
 private const val MILLIS_PER_MINUTE = 60_000L
 private const val MAX_LABEL_LENGTH = 120
+private const val MAX_RINGTONE_URI_LENGTH = 512
 
 private const val CHALLENGE_NONE = "NONE"
-private const val CHALLENGE_MATH = "MATH"
-private const val CHALLENGE_SHAKE = "SHAKE"
+
+data class RescheduleSummary(
+    val scheduledCount: Int,
+    val cancelledCount: Int,
+    val skippedInvalidCount: Int,
+    val failedCount: Int
+)
+
+internal data class AlarmReschedulePlan(
+    val toSchedule: List<Pair<AlarmItem, Long>>,
+    val toCancelIds: List<Long>,
+    val skippedInvalidCount: Int
+)
 
 object AlarmScheduler {
     const val CHANNEL_ID = "pharos_alarms"
@@ -75,9 +88,11 @@ object AlarmScheduler {
     const val ACTION_TIMER_ALERT = "team.pharos.clock.action.TIMER_ALERT"
 
     fun ensureNotificationChannel(context: Context) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            ?: return
-        val isRu = Locale.getDefault().language == "ru"
+        val appContext = resolveAppContext(context)
+        val manager = runCatching {
+            appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        }.getOrNull() ?: return
+        val isRu = Locale.getDefault().language.equals("ru", ignoreCase = true)
         val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttributes = AudioAttributes.Builder()
@@ -100,14 +115,16 @@ object AlarmScheduler {
             enableVibration(true)
             setBypassDnd(true)
         }
-        manager.createNotificationChannel(channel)
+        runCatching { manager.createNotificationChannel(channel) }
     }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return false
+        val appContext = resolveAppContext(context)
+        val alarmManager = runCatching {
+            appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        }.getOrNull() ?: return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager.canScheduleExactAlarms()
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
         } else {
             true
         }
@@ -116,11 +133,10 @@ object AlarmScheduler {
     fun canScheduleExact(context: Context): Boolean = canScheduleExactAlarms(context)
 
     fun scheduleAlarm(context: Context, alarm: AlarmItem): Long? {
-        val appContext = context.applicationContext
-        if (!alarm.isEnabled || alarm.id <= 0L) {
-            if (alarm.id > 0L) {
-                cancelAlarm(appContext, alarm.id)
-            }
+        val appContext = resolveAppContext(context)
+        if (!isValidScheduleId(alarm.id)) return null
+        if (!alarm.isEnabled) {
+            cancelAlarm(appContext, alarm.id)
             return null
         }
 
@@ -134,28 +150,8 @@ object AlarmScheduler {
             return null
         }
 
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return null
-        val pendingIntent = buildAlarmPendingIntent(
-            context = appContext,
-            alarmId = alarm.id,
-            label = alarm.label,
-            snoozeMinutes = alarm.snoozeMinutes,
-            vibrate = alarm.vibrate,
-            gradualVolume = alarm.gradualVolumeSeconds > 0,
-            challengeType = challengeTypeFor(alarm.dismissMode),
-            ringtoneUri = null,
-            isSnooze = false,
-            requestCodeSalt = RC_ALARM_OFFSET
-        )
-        val showIntent = buildShowAlarmPendingIntent(appContext, alarm.id, alarm.label)
-        return scheduleAlarmClockOrFallback(
-            appContext = appContext,
-            alarmManager = alarmManager,
-            triggerAtMillis = triggerAtMillis,
-            showIntent = showIntent,
-            operation = pendingIntent
-        )
+        val alarmManager = alarmManagerOrNull(appContext) ?: return null
+        return scheduleAlarmAtTrigger(appContext, alarmManager, alarm, triggerAtMillis)
     }
 
     fun scheduleSnooze(
@@ -168,12 +164,12 @@ object AlarmScheduler {
         challengeType: String = CHALLENGE_NONE,
         ringtoneUri: String? = null
     ): Long? {
-        if (alarmId <= 0L) return null
-        val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return null
+        if (!isValidScheduleId(alarmId)) return null
+        val appContext = resolveAppContext(context)
+        val alarmManager = alarmManagerOrNull(appContext) ?: return null
         val boundedMinutes = snoozeMinutes.coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES)
         val triggerAtMillis = System.currentTimeMillis() + boundedMinutes * MILLIS_PER_MINUTE
+        val safeRingtone = sanitizeRingtoneUri(ringtoneUri)
         val pendingIntent = buildAlarmPendingIntent(
             context = appContext,
             alarmId = alarmId,
@@ -182,7 +178,7 @@ object AlarmScheduler {
             vibrate = vibrate,
             gradualVolume = gradualVolume,
             challengeType = challengeType,
-            ringtoneUri = ringtoneUri,
+            ringtoneUri = safeRingtone,
             isSnooze = true,
             requestCodeSalt = RC_SNOOZE_OFFSET
         )
@@ -205,7 +201,7 @@ object AlarmScheduler {
                     vibrate = vibrate,
                     gradualVolume = gradualVolume,
                     challengeType = challengeType,
-                    ringtoneUri = ringtoneUri
+                    ringtoneUri = safeRingtone
                 )
             )
         }
@@ -213,13 +209,14 @@ object AlarmScheduler {
     }
 
     fun cancelAlarm(context: Context, alarmId: Long) {
-        if (alarmId <= 0L) return
-        val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (!isValidScheduleId(alarmId)) return
+        val appContext = resolveAppContext(context)
+        val alarmManager = alarmManagerOrNull(appContext)
         cancelAlarmPendingIntent(appContext, alarmManager, alarmId, RC_ALARM_OFFSET)
         cancelAlarmPendingIntent(appContext, alarmManager, alarmId, RC_SNOOZE_OFFSET)
+        cancelShowAlarmPendingIntent(appContext, alarmId)
         clearPersistedSnooze(appContext, alarmId)
-        NotificationManagerCompat.from(appContext).cancel(notificationIdFor(alarmId))
+        runCatching { NotificationManagerCompat.from(appContext).cancel(notificationIdFor(alarmId)) }
     }
 
     fun scheduleTimerAlert(
@@ -229,18 +226,19 @@ object AlarmScheduler {
         triggerAtMillis: Long,
         vibrate: Boolean = true
     ): Long? {
-        if (timerId <= 0L) return null
-        val appContext = context.applicationContext
+        if (!isValidScheduleId(timerId)) return null
+        val appContext = resolveAppContext(context)
         if (triggerAtMillis <= 0L) {
             cancelTimerAlert(appContext, timerId)
             return null
         }
         val remainingMillis = (triggerAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val triggerAtElapsed = safeAddElapsedMillis(SystemClock.elapsedRealtime(), remainingMillis)
         return scheduleTimerAlertAtElapsed(
             context = appContext,
             timerId = timerId,
             label = label,
-            triggerAtElapsedMillis = SystemClock.elapsedRealtime() + remainingMillis,
+            triggerAtElapsedMillis = triggerAtElapsed,
             vibrate = vibrate
         )
     }
@@ -252,15 +250,14 @@ object AlarmScheduler {
         triggerAtElapsedMillis: Long,
         vibrate: Boolean = true
     ): Long? {
-        if (timerId <= 0L) return null
-        val appContext = context.applicationContext
+        if (!isValidScheduleId(timerId)) return null
+        val appContext = resolveAppContext(context)
         if (triggerAtElapsedMillis <= 0L) {
             cancelTimerAlert(appContext, timerId)
             return null
         }
 
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return null
+        val alarmManager = alarmManagerOrNull(appContext) ?: return null
         val safeLabel = sanitizeLabel(label)
         val intent = Intent(appContext, TimerAlertReceiver::class.java).apply {
             action = ACTION_TIMER_ALERT
@@ -286,6 +283,8 @@ object AlarmScheduler {
                 return scheduledAt
             } catch (_: SecurityException) {
                 // Fall back to inexact alarm if exact alarm permission is revoked.
+            } catch (_: IllegalStateException) {
+                // Fall back if AlarmManager rejects exact scheduling due to quota or state.
             }
         }
 
@@ -298,13 +297,15 @@ object AlarmScheduler {
             scheduledAt
         } catch (_: SecurityException) {
             null
+        } catch (_: IllegalStateException) {
+            null
         }
     }
 
     fun cancelTimerAlert(context: Context, timerId: Long) {
-        if (timerId <= 0L) return
-        val appContext = context.applicationContext
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (!isValidScheduleId(timerId)) return
+        val appContext = resolveAppContext(context)
+        val alarmManager = alarmManagerOrNull(appContext)
         val intent = Intent(appContext, TimerAlertReceiver::class.java).apply {
             action = ACTION_TIMER_ALERT
         }
@@ -315,65 +316,193 @@ object AlarmScheduler {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pendingIntent != null) {
-            alarmManager?.cancel(pendingIntent)
-            pendingIntent.cancel()
+            runCatching { alarmManager?.cancel(pendingIntent) }
+            runCatching { pendingIntent.cancel() }
         }
-        NotificationManagerCompat.from(appContext).cancel(timerNotificationIdFor(timerId))
+        runCatching {
+            NotificationManagerCompat.from(appContext).cancel(timerNotificationIdFor(timerId))
+        }
     }
 
     suspend fun rescheduleAllEnabled(context: Context) {
-        val appContext = context.applicationContext
+        rescheduleForTimeOrBootChange(context)
+    }
+
+    suspend fun rescheduleForTimeOrBootChange(
+        context: Context,
+        zone: ZoneId = ZoneId.systemDefault(),
+        nowEpochMillis: Long = System.currentTimeMillis()
+    ): RescheduleSummary {
+        val appContext = resolveAppContext(context)
         val dao = PharosClockDatabase.getInstance(appContext).clockDao()
-        val alarms = dao.getAlarms()
-        val enabledIds = HashSet<Long>()
-        for (entity in alarms) {
-            val item = entity.toDomain()
-            if (item.isEnabled) {
-                enabledIds.add(item.id)
-                scheduleAlarm(appContext, item)
-            } else {
-                cancelAlarm(appContext, item.id)
+        val entities = dao.getAlarms()
+        val items = ArrayList<AlarmItem>(entities.size)
+        var failedCount = 0
+        for (entity in entities) {
+            try {
+                items.add(entity.toDomain())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedCount++
             }
         }
-        reschedulePersistedSnoozes(appContext, enabledIds)
+
+        val plan = planEnabledAlarmReschedule(items, nowEpochMillis, zone)
+        var cancelledCount = 0
+        for (cancelId in plan.toCancelIds) {
+            try {
+                cancelAlarm(appContext, cancelId)
+                cancelledCount++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedCount++
+            }
+        }
+
+        val alarmManager = alarmManagerOrNull(appContext)
+        val enabledIds = HashSet<Long>(plan.toSchedule.size)
+        var scheduledCount = 0
+        for ((item, triggerAtMillis) in plan.toSchedule) {
+            enabledIds.add(item.id)
+            if (alarmManager == null) {
+                failedCount++
+                continue
+            }
+            try {
+                val scheduled = scheduleAlarmAtTrigger(appContext, alarmManager, item, triggerAtMillis)
+                if (scheduled != null) {
+                    scheduledCount++
+                } else {
+                    failedCount++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedCount++
+            }
+        }
+
+        runCatching { reschedulePersistedSnoozes(appContext, enabledIds, nowEpochMillis) }
+        return RescheduleSummary(
+            scheduledCount = scheduledCount,
+            cancelledCount = cancelledCount,
+            skippedInvalidCount = plan.skippedInvalidCount,
+            failedCount = failedCount
+        )
     }
 
     suspend fun rescheduleAllActiveTimers(context: Context) {
-        val appContext = context.applicationContext
+        val appContext = resolveAppContext(context)
         val dao = PharosClockDatabase.getInstance(appContext).clockDao()
         val nowEpoch = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         for (entity in dao.getActiveTimers()) {
             val timerId = entity.timerId.toLongOrNull() ?: continue
-            if (timerId <= 0L) continue
-            if (entity.isRunning && entity.targetEndEpochMillis > 0L) {
-                val remainingMillis = (entity.targetEndEpochMillis - nowEpoch).coerceAtLeast(0L)
-                scheduleTimerAlertAtElapsed(
-                    context = appContext,
-                    timerId = timerId,
-                    label = entity.label,
-                    triggerAtElapsedMillis = nowElapsed + remainingMillis
-                )
-            } else {
-                cancelTimerAlert(appContext, timerId)
+            if (!isValidScheduleId(timerId)) continue
+            try {
+                if (entity.isRunning && entity.targetEndEpochMillis > 0L) {
+                    val remainingMillis = (entity.targetEndEpochMillis - nowEpoch).coerceAtLeast(0L)
+                    scheduleTimerAlertAtElapsed(
+                        context = appContext,
+                        timerId = timerId,
+                        label = entity.label,
+                        triggerAtElapsedMillis = safeAddElapsedMillis(nowElapsed, remainingMillis)
+                    )
+                } else {
+                    cancelTimerAlert(appContext, timerId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep rescheduling remaining active timers even if one entry fails.
             }
         }
     }
 
-    internal fun clearPersistedSnooze(context: Context, alarmId: Long) {
-        if (alarmId <= 0L) return
-        val prefs = context.applicationContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
-        val remaining = readPersistedSnoozes(prefs).filterNot { it.alarmId == alarmId }
-        writePersistedSnoozes(prefs, remaining)
+    internal fun planEnabledAlarmReschedule(
+        alarms: List<AlarmItem>,
+        nowEpochMillis: Long,
+        zone: ZoneId
+    ): AlarmReschedulePlan {
+        val toSchedule = mutableListOf<Pair<AlarmItem, Long>>()
+        val toCancelIds = mutableListOf<Long>()
+        var skippedInvalid = 0
+        for (alarm in alarms) {
+            if (!isValidScheduleId(alarm.id)) {
+                skippedInvalid++
+                continue
+            }
+            if (!alarm.isEnabled) {
+                toCancelIds.add(alarm.id)
+                continue
+            }
+            val triggerAt = computeNextTriggerMillis(alarm, nowEpochMillis, zone)
+            if (triggerAt != null) {
+                toSchedule.add(alarm to triggerAt)
+            } else {
+                toCancelIds.add(alarm.id)
+            }
+        }
+        return AlarmReschedulePlan(
+            toSchedule = toSchedule,
+            toCancelIds = toCancelIds,
+            skippedInvalidCount = skippedInvalid
+        )
     }
 
-    private fun reschedulePersistedSnoozes(appContext: Context, enabledAlarmIds: Set<Long>) {
+    internal fun clearPersistedSnooze(context: Context, alarmId: Long) {
+        if (!isValidScheduleId(alarmId)) return
+        val appContext = resolveAppContext(context)
+        runCatching {
+            val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+            val remaining = readPersistedSnoozes(prefs).filterNot { it.alarmId == alarmId }
+            writePersistedSnoozes(prefs, remaining)
+        }
+    }
+
+    private fun scheduleAlarmAtTrigger(
+        appContext: Context,
+        alarmManager: AlarmManager,
+        alarm: AlarmItem,
+        triggerAtMillis: Long
+    ): Long? {
+        val pendingIntent = buildAlarmPendingIntent(
+            context = appContext,
+            alarmId = alarm.id,
+            label = alarm.label,
+            snoozeMinutes = alarm.snoozeMinutes,
+            vibrate = alarm.vibrate,
+            gradualVolume = alarm.gradualVolumeSeconds > 0,
+            challengeType = challengeTypeFor(alarm.dismissMode),
+            ringtoneUri = sanitizeRingtoneUri(alarm.ringtoneUri),
+            isSnooze = false,
+            requestCodeSalt = RC_ALARM_OFFSET
+        )
+        val showIntent = buildShowAlarmPendingIntent(appContext, alarm.id, alarm.label)
+        return scheduleAlarmClockOrFallback(
+            appContext = appContext,
+            alarmManager = alarmManager,
+            triggerAtMillis = triggerAtMillis,
+            showIntent = showIntent,
+            operation = pendingIntent
+        )
+    }
+
+    private fun reschedulePersistedSnoozes(
+        appContext: Context,
+        enabledAlarmIds: Set<Long>,
+        nowEpochMillis: Long
+    ) {
         val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val alarmManager = alarmManagerOrNull(appContext) ?: return
         val valid = mutableListOf<PersistedSnooze>()
         for (snooze in readPersistedSnoozes(prefs)) {
-            if (snooze.alarmId !in enabledAlarmIds || snooze.triggerAtMillis <= now) {
+            if (!isValidScheduleId(snooze.alarmId) ||
+                snooze.alarmId !in enabledAlarmIds ||
+                snooze.triggerAtMillis <= nowEpochMillis
+            ) {
                 continue
             }
             val pendingIntent = buildAlarmPendingIntent(
@@ -404,12 +533,14 @@ object AlarmScheduler {
     }
 
     private fun persistSnooze(appContext: Context, entry: PersistedSnooze) {
-        val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        val updated = (readPersistedSnoozes(prefs)
-            .filter { it.alarmId != entry.alarmId && it.triggerAtMillis > now } + entry)
-            .takeLast(MAX_PERSISTED_SNOOZES)
-        writePersistedSnoozes(prefs, updated)
+        runCatching {
+            val prefs = appContext.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val updated = (readPersistedSnoozes(prefs)
+                .filter { it.alarmId != entry.alarmId && it.triggerAtMillis > now } + entry)
+                .takeLast(MAX_PERSISTED_SNOOZES)
+            writePersistedSnoozes(prefs, updated)
+        }
     }
 
     private fun readPersistedSnoozes(prefs: android.content.SharedPreferences): List<PersistedSnooze> {
@@ -422,8 +553,8 @@ object AlarmScheduler {
                     val obj = array.optJSONObject(i) ?: continue
                     val alarmId = obj.optLong(SNOOZE_JSON_ALARM_ID, -1L)
                     val triggerAt = obj.optLong(SNOOZE_JSON_TRIGGER_AT, -1L)
-                    if (alarmId <= 0L || triggerAt <= 0L) continue
-                    val ringtone = obj.optString(SNOOZE_JSON_RINGTONE, "").takeIf { it.isNotBlank() }
+                    if (!isValidScheduleId(alarmId) || triggerAt <= 0L) continue
+                    val ringtone = sanitizeRingtoneUri(obj.optString(SNOOZE_JSON_RINGTONE, ""))
                     add(
                         PersistedSnooze(
                             alarmId = alarmId,
@@ -465,6 +596,20 @@ object AlarmScheduler {
         prefs.edit { putString(KEY_ACTIVE_SNOOZES, array.toString()) }
     }
 
+    internal fun isValidScheduleId(id: Long): Boolean = id > 0L
+
+    internal fun sanitizeRingtoneUri(raw: String?): String? {
+        val trimmed = raw?.trim()?.take(MAX_RINGTONE_URI_LENGTH) ?: return null
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return null
+        return trimmed
+    }
+
+    internal fun safeAddElapsedMillis(nowElapsedMillis: Long, remainingMillis: Long): Long {
+        val safeBase = nowElapsedMillis.coerceAtLeast(0L)
+        val safeDelta = remainingMillis.coerceAtLeast(0L)
+        return if (Long.MAX_VALUE - safeBase < safeDelta) Long.MAX_VALUE else safeBase + safeDelta
+    }
+
     internal fun challengeTypeFor(mode: DismissMode): String = mode.name
 
     internal fun snoozeRequestCodeFor(alarmId: Long): Int =
@@ -493,6 +638,12 @@ object AlarmScheduler {
     internal fun sanitizeLabel(raw: String?): String =
         raw?.trim().orEmpty().take(MAX_LABEL_LENGTH)
 
+    private fun resolveAppContext(context: Context): Context =
+        context.applicationContext ?: context
+
+    private fun alarmManagerOrNull(appContext: Context): AlarmManager? =
+        runCatching { appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager }.getOrNull()
+
     private fun scheduleAlarmClockOrFallback(
         appContext: Context,
         alarmManager: AlarmManager,
@@ -507,6 +658,8 @@ object AlarmScheduler {
                 return triggerAtMillis
             } catch (_: SecurityException) {
                 // Fall back to inexact alarm if exact alarm permission is revoked.
+            } catch (_: IllegalStateException) {
+                // Fall back if AlarmManager rejects exact scheduling due to quota or state.
             }
         }
 
@@ -518,6 +671,8 @@ object AlarmScheduler {
             )
             triggerAtMillis
         } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalStateException) {
             null
         }
     }
@@ -538,8 +693,21 @@ object AlarmScheduler {
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pendingIntent != null) {
-            alarmManager?.cancel(pendingIntent)
-            pendingIntent.cancel()
+            runCatching { alarmManager?.cancel(pendingIntent) }
+            runCatching { pendingIntent.cancel() }
+        }
+    }
+
+    private fun cancelShowAlarmPendingIntent(appContext: Context, alarmId: Long) {
+        val intent = Intent(appContext, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            requestCodeFor(alarmId, RC_SHOW_ALARM_OFFSET),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            runCatching { pendingIntent.cancel() }
         }
     }
 

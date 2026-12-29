@@ -29,13 +29,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +50,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +66,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import team.pharos.clock.R
@@ -81,6 +90,10 @@ private const val TABULAR_NUMBERS = "tnum"
 private val LIST_BOTTOM_PADDING = 96.dp
 private val BORDER_WIDTH = 0.5.dp
 
+internal const val WORLD_CLOCK_SCRUB_MIN_MINUTES = -720
+internal const val WORLD_CLOCK_SCRUB_MAX_MINUTES = 720
+internal const val WORLD_CLOCK_SCRUB_STEP_MINUTES = 15
+
 private class WorldClockFormatters(
     val withSeconds24: DateTimeFormatter,
     val withSeconds12: DateTimeFormatter,
@@ -92,92 +105,53 @@ private val FORMATTERS_BY_LOCALE = ConcurrentHashMap<Locale, WorldClockFormatter
 private val ZONE_CACHE = ConcurrentHashMap<String, ZoneId>()
 private val UTC_ZONE: ZoneId = ZoneId.of("UTC")
 
-private data class LocalClockSnapshot(
-    val date: LocalDate,
-    val time: LocalTime,
-    val offsetSeconds: Int
+private data class LocalClockSnapshot(val date: LocalDate, val time: LocalTime, val offsetSeconds: Int)
+
+internal data class WorldClockRowSnapshot(val diffDays: Long, val offsetDiffSeconds: Int, val timeText: String)
+
+data class OfflineWorldCityOption(val zoneId: String, val nameEn: String, val nameRu: String)
+
+private data class IndexedWorldCityOption(
+    val option: OfflineWorldCityOption,
+    val nameEnLower: String,
+    val nameRuLower: String,
+    val zoneIdLower: String
 )
 
-private data class CityClockSnapshot(
-    val diffDays: Long,
-    val offsetDiffSeconds: Int,
-    val timeText: String
-)
-
-private data class PickerClockSnapshot(
-    val offsetDiffSeconds: Int,
-    val previewTime: String
-)
-
-data class OfflineWorldCityOption(
-    val zoneId: String,
-    val nameEn: String,
-    val nameRu: String
-)
+private fun cityOpt(zoneId: String, en: String, ru: String) = OfflineWorldCityOption(zoneId, en, ru)
 
 // Unique IANA zone IDs matching the unique index on world_clocks.zoneId.
 private val CURATED_WORLD_CITIES: List<OfflineWorldCityOption> = listOf(
-    OfflineWorldCityOption("Europe/Kaliningrad", "Kaliningrad", "Калининград"),
-    OfflineWorldCityOption("Europe/Moscow", "Moscow", "Москва"),
-    OfflineWorldCityOption("Europe/Samara", "Samara", "Самара"),
-    OfflineWorldCityOption("Asia/Yekaterinburg", "Yekaterinburg", "Екатеринбург"),
-    OfflineWorldCityOption("Asia/Omsk", "Omsk", "Омск"),
-    OfflineWorldCityOption("Asia/Novosibirsk", "Novosibirsk", "Новосибирск"),
-    OfflineWorldCityOption("Asia/Krasnoyarsk", "Krasnoyarsk", "Красноярск"),
-    OfflineWorldCityOption("Asia/Irkutsk", "Irkutsk", "Иркутск"),
-    OfflineWorldCityOption("Asia/Yakutsk", "Yakutsk", "Якутск"),
-    OfflineWorldCityOption("Asia/Vladivostok", "Vladivostok", "Владивосток"),
-    OfflineWorldCityOption("Asia/Kamchatka", "Petropavlovsk-Kamchatsky", "Петропавловск-Камчатский"),
-    OfflineWorldCityOption("Europe/Minsk", "Minsk", "Минск"),
-    OfflineWorldCityOption("Europe/Kyiv", "Kyiv", "Киев"),
-    OfflineWorldCityOption("Asia/Almaty", "Almaty", "Алматы"),
-    OfflineWorldCityOption("Asia/Tashkent", "Tashkent", "Ташкент"),
-    OfflineWorldCityOption("Asia/Tbilisi", "Tbilisi", "Тбилиси"),
-    OfflineWorldCityOption("Asia/Yerevan", "Yerevan", "Ереван"),
-    OfflineWorldCityOption("Asia/Baku", "Baku", "Баку"),
-    OfflineWorldCityOption("Europe/London", "London", "Лондон"),
-    OfflineWorldCityOption("Europe/Dublin", "Dublin", "Дублин"),
-    OfflineWorldCityOption("Europe/Lisbon", "Lisbon", "Лиссабон"),
-    OfflineWorldCityOption("Europe/Paris", "Paris", "Париж"),
-    OfflineWorldCityOption("Europe/Berlin", "Berlin", "Берлин"),
-    OfflineWorldCityOption("Europe/Amsterdam", "Amsterdam", "Амстердам"),
-    OfflineWorldCityOption("Europe/Zurich", "Zurich", "Цюрих"),
-    OfflineWorldCityOption("Europe/Madrid", "Madrid", "Мадрид"),
-    OfflineWorldCityOption("Europe/Rome", "Rome", "Рим"),
-    OfflineWorldCityOption("Europe/Warsaw", "Warsaw", "Варшава"),
-    OfflineWorldCityOption("Europe/Prague", "Prague", "Прага"),
-    OfflineWorldCityOption("Europe/Vienna", "Vienna", "Вена"),
-    OfflineWorldCityOption("Europe/Stockholm", "Stockholm", "Стокгольм"),
-    OfflineWorldCityOption("Europe/Helsinki", "Helsinki", "Хельсинки"),
-    OfflineWorldCityOption("Europe/Athens", "Athens", "Афины"),
-    OfflineWorldCityOption("Europe/Istanbul", "Istanbul", "Стамбул"),
-    OfflineWorldCityOption("Asia/Jerusalem", "Jerusalem", "Иерусалим"),
-    OfflineWorldCityOption("Asia/Dubai", "Dubai", "Дубай"),
-    OfflineWorldCityOption("Africa/Cairo", "Cairo", "Каир"),
-    OfflineWorldCityOption("Africa/Johannesburg", "Johannesburg", "Йоханнесбург"),
-    OfflineWorldCityOption("Asia/Kolkata", "Mumbai", "Мумбаи"),
-    OfflineWorldCityOption("Asia/Bangkok", "Bangkok", "Бангкок"),
-    OfflineWorldCityOption("Asia/Singapore", "Singapore", "Сингапур"),
-    OfflineWorldCityOption("Asia/Hong_Kong", "Hong Kong", "Гонконг"),
-    OfflineWorldCityOption("Asia/Shanghai", "Beijing", "Пекин"),
-    OfflineWorldCityOption("Asia/Taipei", "Taipei", "Тайбэй"),
-    OfflineWorldCityOption("Asia/Seoul", "Seoul", "Сеул"),
-    OfflineWorldCityOption("Asia/Tokyo", "Tokyo", "Токио"),
-    OfflineWorldCityOption("Australia/Sydney", "Sydney", "Сидней"),
-    OfflineWorldCityOption("Australia/Melbourne", "Melbourne", "Мельбурн"),
-    OfflineWorldCityOption("Pacific/Auckland", "Auckland", "Окленд"),
-    OfflineWorldCityOption("America/Sao_Paulo", "Sao Paulo", "Сан-Паулу"),
-    OfflineWorldCityOption("America/Argentina/Buenos_Aires", "Buenos Aires", "Буэнос-Айрес"),
-    OfflineWorldCityOption("America/Mexico_City", "Mexico City", "Мехико"),
-    OfflineWorldCityOption("America/New_York", "New York", "Нью-Йорк"),
-    OfflineWorldCityOption("America/Toronto", "Toronto", "Торонто"),
-    OfflineWorldCityOption("America/Chicago", "Chicago", "Чикаго"),
-    OfflineWorldCityOption("America/Denver", "Denver", "Денвер"),
-    OfflineWorldCityOption("America/Los_Angeles", "Los Angeles", "Лос-Анджелес"),
-    OfflineWorldCityOption("America/Vancouver", "Vancouver", "Ванкувер"),
-    OfflineWorldCityOption("Pacific/Honolulu", "Honolulu", "Гонолулу"),
-    OfflineWorldCityOption("UTC", "UTC", "UTC")
+    cityOpt("Europe/Kaliningrad", "Kaliningrad", "Калининград"), cityOpt("Europe/Moscow", "Moscow", "Москва"), cityOpt("Europe/Samara", "Samara", "Самара"),
+    cityOpt("Asia/Yekaterinburg", "Yekaterinburg", "Екатеринбург"), cityOpt("Asia/Omsk", "Omsk", "Омск"), cityOpt("Asia/Novosibirsk", "Novosibirsk", "Новосибирск"),
+    cityOpt("Asia/Krasnoyarsk", "Krasnoyarsk", "Красноярск"), cityOpt("Asia/Irkutsk", "Irkutsk", "Иркутск"), cityOpt("Asia/Yakutsk", "Yakutsk", "Якутск"),
+    cityOpt("Asia/Vladivostok", "Vladivostok", "Владивосток"), cityOpt("Asia/Kamchatka", "Petropavlovsk-Kamchatsky", "Петропавловск-Камчатский"), cityOpt("Europe/Minsk", "Minsk", "Минск"),
+    cityOpt("Europe/Kyiv", "Kyiv", "Киев"), cityOpt("Asia/Almaty", "Almaty", "Алматы"), cityOpt("Asia/Tashkent", "Tashkent", "Ташкент"),
+    cityOpt("Asia/Tbilisi", "Tbilisi", "Тбилиси"), cityOpt("Asia/Yerevan", "Yerevan", "Ереван"), cityOpt("Asia/Baku", "Baku", "Баку"),
+    cityOpt("Europe/London", "London", "Лондон"), cityOpt("Europe/Dublin", "Dublin", "Дублин"), cityOpt("Europe/Lisbon", "Lisbon", "Лиссабон"),
+    cityOpt("Europe/Paris", "Paris", "Париж"), cityOpt("Europe/Berlin", "Berlin", "Берлин"), cityOpt("Europe/Amsterdam", "Amsterdam", "Амстердам"),
+    cityOpt("Europe/Zurich", "Zurich", "Цюрих"), cityOpt("Europe/Madrid", "Madrid", "Мадрид"), cityOpt("Europe/Rome", "Rome", "Рим"),
+    cityOpt("Europe/Warsaw", "Warsaw", "Варшава"), cityOpt("Europe/Prague", "Prague", "Прага"), cityOpt("Europe/Vienna", "Vienna", "Вена"),
+    cityOpt("Europe/Stockholm", "Stockholm", "Стокгольм"), cityOpt("Europe/Helsinki", "Helsinki", "Хельсинки"), cityOpt("Europe/Athens", "Athens", "Афины"),
+    cityOpt("Europe/Istanbul", "Istanbul", "Стамбул"), cityOpt("Asia/Jerusalem", "Jerusalem", "Иерусалим"), cityOpt("Asia/Dubai", "Dubai", "Дубай"),
+    cityOpt("Africa/Cairo", "Cairo", "Каир"), cityOpt("Africa/Johannesburg", "Johannesburg", "Йоханнесбург"), cityOpt("Asia/Kolkata", "Mumbai", "Мумбаи"),
+    cityOpt("Asia/Bangkok", "Bangkok", "Бангкок"), cityOpt("Asia/Singapore", "Singapore", "Сингапур"), cityOpt("Asia/Hong_Kong", "Hong Kong", "Гонконг"),
+    cityOpt("Asia/Shanghai", "Beijing", "Пекин"), cityOpt("Asia/Taipei", "Taipei", "Тайбэй"), cityOpt("Asia/Seoul", "Seoul", "Сеул"),
+    cityOpt("Asia/Tokyo", "Tokyo", "Токио"), cityOpt("Australia/Sydney", "Sydney", "Сидней"), cityOpt("Australia/Melbourne", "Melbourne", "Мельбурн"),
+    cityOpt("Pacific/Auckland", "Auckland", "Окленд"), cityOpt("America/Sao_Paulo", "Sao Paulo", "Сан-Паулу"), cityOpt("America/Argentina/Buenos_Aires", "Buenos Aires", "Буэнос-Айрес"),
+    cityOpt("America/Mexico_City", "Mexico City", "Мехико"), cityOpt("America/New_York", "New York", "Нью-Йорк"), cityOpt("America/Toronto", "Toronto", "Торонто"),
+    cityOpt("America/Chicago", "Chicago", "Чикаго"), cityOpt("America/Denver", "Denver", "Денвер"), cityOpt("America/Los_Angeles", "Los Angeles", "Лос-Анджелес"),
+    cityOpt("America/Vancouver", "Vancouver", "Ванкувер"), cityOpt("Pacific/Honolulu", "Honolulu", "Гонолулу"), cityOpt("UTC", "UTC", "UTC")
 )
+
+private val INDEXED_WORLD_CITIES: List<IndexedWorldCityOption> = CURATED_WORLD_CITIES.map { opt ->
+    IndexedWorldCityOption(
+        option = opt,
+        nameEnLower = opt.nameEn.lowercase(Locale.ROOT),
+        nameRuLower = opt.nameRu.lowercase(Locale.ROOT),
+        zoneIdLower = opt.zoneId.lowercase(Locale.ROOT)
+    )
+}
 
 @Composable
 fun WorldClockScreen(
@@ -192,10 +166,9 @@ fun WorldClockScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
-    val locale = remember(configuration) { Locale.getDefault() }
-    val localZone = remember(configuration) { ZoneId.systemDefault() }
-    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val locale = Locale.getDefault()
+    val localZone = ZoneId.systemDefault()
+    val isRu = locale.language.equals("ru", ignoreCase = true)
 
     val lastActionAtMs = remember { HashMap<String, Long>() }
     val canRunAction: (String) -> Boolean = remember {
@@ -211,37 +184,45 @@ fun WorldClockScreen(
         }
     }
 
-    val shouldTick = worldClocks.isNotEmpty() || showPicker
+    var scrubOffsetMinutes by remember { mutableIntStateOf(0) }
+    var sliderPosition by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(worldClocks.isEmpty()) {
+        if (worldClocks.isEmpty()) {
+            scrubOffsetMinutes = 0
+            sliderPosition = 0f
+        }
+    }
+
+    val isScrubbing = scrubOffsetMinutes != 0
+    val shouldTick = (worldClocks.isNotEmpty() && !isScrubbing) || showPicker
     var nowEpochMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(shouldTick) {
         if (!shouldTick) return@LaunchedEffect
         while (isActive) {
             val current = System.currentTimeMillis()
             nowEpochMillis = current
-            val delayUntilNextSecond = (MILLIS_PER_SECOND - (current % MILLIS_PER_SECOND))
-                .coerceIn(MIN_TICK_DELAY_MS, MILLIS_PER_SECOND)
-            delay(delayUntilNextSecond)
+            delay((MILLIS_PER_SECOND - (current % MILLIS_PER_SECOND)).coerceIn(MIN_TICK_DELAY_MS, MILLIS_PER_SECOND))
         }
     }
 
-    val localClock = remember(nowEpochMillis, localZone) {
-        val localZoned = Instant.ofEpochMilli(nowEpochMillis).atZone(localZone)
-        LocalClockSnapshot(
-            date = localZoned.toLocalDate(),
-            time = localZoned.toLocalTime(),
-            offsetSeconds = localZoned.offset.totalSeconds
-        )
+    val liveMinuteBucket = nowEpochMillis / MILLIS_PER_MINUTE
+    val use24Hour = remember(context, configuration, liveMinuteBucket) { DateFormat.is24HourFormat(context) }
+    val displayEpochMillis = remember(nowEpochMillis, scrubOffsetMinutes) {
+        computeWorldClockScrubbedEpochMillis(nowEpochMillis, scrubOffsetMinutes)
     }
-    val localTimeText = remember(localClock.time, use24Hour, locale) {
-        formatClockWithSeconds(localClock.time, use24Hour, locale)
+    val displayInstant = remember(displayEpochMillis) { Instant.ofEpochMilli(displayEpochMillis) }
+    val localClock = remember(displayInstant, localZone) {
+        val localZoned = displayInstant.atZone(localZone)
+        LocalClockSnapshot(localZoned.toLocalDate(), localZoned.toLocalTime(), localZoned.offset.totalSeconds)
+    }
+    val localTimeText = remember(localClock.time, use24Hour, isScrubbing, locale) {
+        formatWorldClockTime(localClock.time, use24Hour, includeSeconds = !isScrubbing, locale = locale)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
         if (worldClocks.isEmpty()) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = PharosSpacing.screenHorizontal),
+                modifier = Modifier.fillMaxSize().padding(horizontal = PharosSpacing.screenHorizontal),
                 contentAlignment = Alignment.Center
             ) {
                 PharosEmptyState(
@@ -249,14 +230,11 @@ fun WorldClockScreen(
                     title = stringResource(R.string.clock_world_empty_title),
                     description = stringResource(R.string.clock_world_empty_description),
                     actionLabel = stringResource(R.string.clock_world_add_action),
-                    onAction = {
-                        if (canRunAction("open_picker")) {
-                            onOpenPicker()
-                        }
-                    }
+                    onAction = { if (canRunAction("open_picker")) onOpenPicker() }
                 )
             }
         } else {
+            val cardBorder = if (!PharosTheme.colors.isDark) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -265,68 +243,61 @@ fun WorldClockScreen(
                     top = PharosSpacing.sm,
                     bottom = LIST_BOTTOM_PADDING
                 ),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
-                item(
-                    key = "local_time_header",
-                    contentType = "local_time_header"
-                ) {
+                item(key = "local_time_header", contentType = "local_time_header") {
                     LocalTimeHeaderRow(
                         timeText = localTimeText,
-                        zoneLabel = localZone.id
+                        zoneLabel = localZone.id,
+                        isRu = isRu,
+                        scrubOffsetMinutes = scrubOffsetMinutes,
+                        sliderPosition = sliderPosition,
+                        border = cardBorder,
+                        onSliderChange = { raw ->
+                            sliderPosition = raw
+                            val snapped = snapWorldClockScrubMinutes(raw)
+                            if (snapped != scrubOffsetMinutes) {
+                                scrubOffsetMinutes = snapped
+                                if (snapped % 60 == 0) haptics.tick()
+                            }
+                        },
+                        onSliderFinish = { sliderPosition = scrubOffsetMinutes.toFloat() },
+                        onResetScrub = {
+                            haptics.tick()
+                            scrubOffsetMinutes = 0
+                            sliderPosition = 0f
+                            nowEpochMillis = System.currentTimeMillis()
+                        }
                     )
                 }
 
-                item(
-                    key = "world_cities_list",
-                    contentType = "world_cities_list"
-                ) {
-                    val isDark = PharosTheme.colors.isDark
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(PharosCornerRadius.surface),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
-                        border = if (!isDark) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
+                itemsIndexed(
+                    items = worldClocks,
+                    key = { _, city -> worldClockItemKey(city) },
+                    contentType = { _, _ -> "world_clock_row" }
+                ) { _, city ->
+                    val snapshot = remember(
+                        displayInstant, city.zoneId, localClock.date,
+                        localClock.offsetSeconds, use24Hour, isScrubbing, locale
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            worldClocks.forEachIndexed { index, city ->
-                                key(if (city.id > 0L) "id:${city.id}" else "zone:${city.zoneId}") {
-                                    val citySnapshot = remember(
-                                        nowEpochMillis,
-                                        city.zoneId,
-                                        localClock.date,
-                                        localClock.offsetSeconds,
-                                        use24Hour,
-                                        locale
-                                    ) {
-                                        val cityZoned = Instant.ofEpochMilli(nowEpochMillis)
-                                            .atZone(resolvedZoneId(city.zoneId))
-                                        CityClockSnapshot(
-                                            diffDays = ChronoUnit.DAYS.between(localClock.date, cityZoned.toLocalDate()),
-                                            offsetDiffSeconds = cityZoned.offset.totalSeconds - localClock.offsetSeconds,
-                                            timeText = formatClockWithSeconds(cityZoned.toLocalTime(), use24Hour, locale)
-                                        )
-                                    }
-                                    WorldClockRow(
-                                        cityName = if (isRu) city.displayNameRu else city.displayNameEn,
-                                        dayRelation = dayRelationLabel(citySnapshot.diffDays),
-                                        offsetText = formatRelativeOffset(citySnapshot.offsetDiffSeconds),
-                                        timeText = citySnapshot.timeText,
-                                        onRemove = {
-                                            if (canRunAction("remove:${city.id}")) {
-                                                haptics.warning()
-                                                onRemoveCity(city.id)
-                                            }
-                                        }
-                                    )
-                                }
-                                if (index < worldClocks.lastIndex) {
-                                    PharosInsetDivider(startIndent = PharosSpacing.md)
+                        computeWorldClockSnapshot(
+                            displayInstant, city.zoneId, localClock.date,
+                            localClock.offsetSeconds, use24Hour, includeSeconds = !isScrubbing, locale = locale
+                        )
+                    }
+                    WorldClockCard(border = cardBorder) {
+                        WorldClockRow(
+                            cityName = if (isRu) city.displayNameRu else city.displayNameEn,
+                            dayRelation = dayRelationLabel(snapshot.diffDays),
+                            offsetText = formatRelativeOffset(snapshot.offsetDiffSeconds),
+                            timeText = snapshot.timeText,
+                            onRemove = {
+                                if (canRunAction("remove:${city.id}")) {
+                                    haptics.warning()
+                                    onRemoveCity(city.id)
                                 }
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -334,16 +305,10 @@ fun WorldClockScreen(
     }
 
     if (showPicker) {
-        val addedZoneIds = remember(worldClocks) {
-            worldClocks.mapTo(HashSet()) { it.zoneId }
-        }
+        val addedZoneIds = remember(worldClocks) { worldClocks.mapTo(HashSet()) { it.zoneId } }
         WorldCityPickerSheet(
-            isRu = isRu,
-            use24Hour = use24Hour,
-            locale = locale,
-            localZone = localZone,
-            nowEpochMillis = nowEpochMillis,
-            addedZoneIds = addedZoneIds,
+            isRu = isRu, use24Hour = use24Hour, locale = locale, localZone = localZone,
+            nowEpochMillis = nowEpochMillis, addedZoneIds = addedZoneIds,
             onSelectCity = { option ->
                 if (canRunAction("add_city")) {
                     haptics.confirm()
@@ -357,92 +322,155 @@ fun WorldClockScreen(
 }
 
 @Composable
-private fun LocalTimeHeaderRow(
-    timeText: String,
-    zoneLabel: String
-) {
-    val isDark = PharosTheme.colors.isDark
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+private fun WorldClockCard(border: BorderStroke?, content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(PharosCornerRadius.surface),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
-        border = if (!isDark) BorderStroke(BORDER_WIDTH, PharosTheme.colors.hairline) else null
-    ) {
-        if (isLargeFontScale) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-            ) {
-                Text(
-                    text = stringResource(R.string.clock_world_local_time),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = zoneLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+        border = border,
+        content = content
+    )
+}
+
+@Composable
+private fun WorldTimeReadout(timeText: String, modifier: Modifier = Modifier) {
+    Text(
+        text = timeText,
+        style = PharosTextStyles.tabularNumberLarge.copy(
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = TABULAR_NUMBERS
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun WorldOffsetChip(text: String, accent: Boolean = false) {
+    Surface(shape = RoundedCornerShape(PharosCornerRadius.chip), color = PharosTheme.colors.surfaceSubtle) {
+        Text(
+            text = text,
+            style = PharosTextStyles.tabularNumberCaption.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = TABULAR_NUMBERS
+            ),
+            color = if (accent) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocalTimeHeaderRow(
+    timeText: String,
+    zoneLabel: String,
+    isRu: Boolean,
+    scrubOffsetMinutes: Int,
+    sliderPosition: Float,
+    border: BorderStroke?,
+    onSliderChange: (Float) -> Unit,
+    onSliderFinish: () -> Unit,
+    onResetScrub: () -> Unit
+) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val shiftLabel = if (isRu) "Сдвиг времени" else "Time shift"
+    val nowLabel = if (isRu) "Сейчас" else "Now"
+    val scrubBadge = if (scrubOffsetMinutes == 0) nowLabel else formatRelativeOffset(scrubOffsetMinutes * 60)
+
+    val labelBlock: @Composable (Modifier) -> Unit = { colModifier ->
+        Column(modifier = colModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.clock_world_local_time),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() }
+            )
+            Text(
+                text = zoneLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    WorldClockCard(border = border) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            if (isLargeFontScale) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
+                    labelBlock(Modifier.fillMaxWidth())
+                    WorldTimeReadout(timeText)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+                ) {
+                    labelBlock(Modifier.weight(1f))
+                    WorldTimeReadout(timeText)
+                }
             }
-        } else {
+
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
+                FlowRow(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                 ) {
                     Text(
-                        text = stringResource(R.string.clock_world_local_time),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = zoneLabel,
+                        text = shiftLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    WorldOffsetChip(text = scrubBadge, accent = scrubOffsetMinutes != 0)
                 }
-                Text(
-                    text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (scrubOffsetMinutes != 0) {
+                    TextButton(
+                        onClick = onResetScrub,
+                        modifier = Modifier.defaultMinSize(PharosSpacing.minTouchTarget, PharosSpacing.minTouchTarget)
+                    ) {
+                        Text(
+                            text = nowLabel, style = MaterialTheme.typography.labelLarge,
+                            color = PharosTheme.colors.accentInk, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
+
+            Slider(
+                value = sliderPosition,
+                onValueChange = onSliderChange,
+                onValueChangeFinished = onSliderFinish,
+                valueRange = WORLD_CLOCK_SCRUB_MIN_MINUTES.toFloat()..WORLD_CLOCK_SCRUB_MAX_MINUTES.toFloat(),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    .semantics { contentDescription = shiftLabel; stateDescription = scrubBadge },
+                colors = SliderDefaults.colors(
+                    thumbColor = PharosTheme.colors.accentInk,
+                    activeTrackColor = PharosTheme.colors.accentInk,
+                    inactiveTrackColor = PharosTheme.colors.surfaceSubtle
+                )
+            )
         }
     }
 }
@@ -458,10 +486,7 @@ private fun WorldClockRow(
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val cityMetaContent: @Composable (Modifier) -> Unit = { colModifier ->
-        Column(
-            modifier = colModifier,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Column(modifier = colModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = cityName,
                 style = MaterialTheme.typography.titleMedium,
@@ -480,103 +505,44 @@ private fun WorldClockRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Surface(
-                    shape = RoundedCornerShape(PharosCornerRadius.chip),
-                    color = PharosTheme.colors.surfaceSubtle
-                ) {
-                    Text(
-                        text = offsetText,
-                        style = PharosTextStyles.tabularNumberCaption.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = TABULAR_NUMBERS
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                WorldOffsetChip(text = offsetText)
             }
         }
     }
 
-    val removeButton: @Composable () -> Unit = {
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget)
-        ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .padding(start = PharosSpacing.md, end = PharosSpacing.xxs, top = PharosSpacing.sm, bottom = PharosSpacing.sm),
+        verticalAlignment = if (isLargeFontScale) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        if (isLargeFontScale) {
+            Column(
+                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+            ) {
+                cityMetaContent(Modifier.fillMaxWidth())
+                WorldTimeReadout(timeText, Modifier.padding(end = PharosSpacing.sm))
+            }
+        } else {
+            Row(
+                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                cityMetaContent(Modifier.weight(1f))
+                WorldTimeReadout(timeText)
+            }
+        }
+        IconButton(onClick = onRemove, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
             Icon(
                 imageVector = Icons.Rounded.DeleteOutline,
                 contentDescription = stringResource(R.string.clock_world_remove_cd, cityName),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
-        }
-    }
-
-    if (isLargeFontScale) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                .padding(
-                    start = PharosSpacing.md,
-                    end = PharosSpacing.xxs,
-                    top = PharosSpacing.sm,
-                    bottom = PharosSpacing.sm
-                ),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                cityMetaContent(Modifier.weight(1f))
-                removeButton()
-            }
-            Text(
-                text = timeText,
-                style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = PharosSpacing.md)
-            )
-        }
-    } else {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                .padding(
-                    start = PharosSpacing.md,
-                    end = PharosSpacing.xxs,
-                    top = PharosSpacing.sm,
-                    bottom = PharosSpacing.sm
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            cityMetaContent(Modifier.weight(1f))
-
-            Text(
-                text = timeText,
-                style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = TABULAR_NUMBERS
-                    ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            removeButton()
         }
     }
 }
@@ -597,26 +563,12 @@ private fun WorldCityPickerSheet(
     var query by remember { mutableStateOf("") }
     var cityPicked by remember { mutableStateOf(false) }
     val minuteEpoch = nowEpochMillis / MILLIS_PER_MINUTE
-    val localOffsetSeconds = remember(minuteEpoch, localZone) {
-        Instant.ofEpochMilli(minuteEpoch * MILLIS_PER_MINUTE)
-            .atZone(localZone)
-            .offset
-            .totalSeconds
+    val minuteInstant = remember(minuteEpoch) { Instant.ofEpochMilli(minuteEpoch * MILLIS_PER_MINUTE) }
+    val localSnapshot = remember(minuteInstant, localZone) {
+        val zoned = minuteInstant.atZone(localZone)
+        LocalClockSnapshot(zoned.toLocalDate(), zoned.toLocalTime(), zoned.offset.totalSeconds)
     }
-
-    val filteredCities = remember(query, isRu) {
-        val normalized = query.trim().lowercase(Locale.ROOT)
-        val base = if (normalized.isEmpty()) {
-            CURATED_WORLD_CITIES
-        } else {
-            CURATED_WORLD_CITIES.filter { option ->
-                option.nameEn.lowercase(Locale.ROOT).contains(normalized) ||
-                    option.nameRu.lowercase(Locale.ROOT).contains(normalized) ||
-                    option.zoneId.lowercase(Locale.ROOT).contains(normalized)
-            }
-        }
-        base.sortedBy { if (isRu) it.nameRu else it.nameEn }
-    }
+    val filteredCities = remember(query, isRu) { filterWorldCityOptions(query, isRu) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -624,10 +576,7 @@ private fun WorldCityPickerSheet(
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .padding(horizontal = PharosSpacing.screenHorizontal),
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = PharosSpacing.screenHorizontal),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
         ) {
             Row(
@@ -641,12 +590,9 @@ private fun WorldCityPickerSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).semantics { heading() }
                 )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(PharosSpacing.minTouchTarget)
-                ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.clock_action_close),
@@ -664,16 +610,15 @@ private fun WorldCityPickerSheet(
 
             if (filteredCities.isEmpty()) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = PharosSpacing.xl),
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = PharosSpacing.xl),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = stringResource(R.string.clock_world_no_results),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             } else {
@@ -688,25 +633,20 @@ private fun WorldCityPickerSheet(
                     ) { index, option ->
                         val isAdded = option.zoneId in addedZoneIds
                         val pickerClock = remember(
-                            minuteEpoch,
-                            option.zoneId,
-                            localOffsetSeconds,
-                            use24Hour,
-                            locale
+                            minuteInstant, option.zoneId, localSnapshot.date,
+                            localSnapshot.offsetSeconds, use24Hour, locale
                         ) {
-                            val zoned = Instant.ofEpochMilli(minuteEpoch * MILLIS_PER_MINUTE)
-                                .atZone(resolvedZoneId(option.zoneId))
-                            PickerClockSnapshot(
-                                offsetDiffSeconds = zoned.offset.totalSeconds - localOffsetSeconds,
-                                previewTime = formatClockShort(zoned.toLocalTime(), use24Hour, locale)
+                            computeWorldClockSnapshot(
+                                minuteInstant, option.zoneId, localSnapshot.date,
+                                localSnapshot.offsetSeconds, use24Hour, includeSeconds = false, locale = locale
                             )
                         }
-                        val offsetText = formatRelativeOffset(pickerClock.offsetDiffSeconds)
                         PharosListRow(
                             title = if (isRu) option.nameRu else option.nameEn,
                             subtitle = option.zoneId,
-                            meta = "${pickerClock.previewTime}  $offsetText",
-                            trailing = if (isAdded) {
+                            meta = "${pickerClock.timeText}  ${formatRelativeOffset(pickerClock.offsetDiffSeconds)}",
+                            subtitleMaxLines = 2,
+                            trailing = if (!isAdded) null else {
                                 {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
@@ -715,21 +655,12 @@ private fun WorldCityPickerSheet(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                            } else {
-                                null
                             },
                             onClick = if (isAdded || cityPicked) null else {
-                                {
-                                    if (!cityPicked) {
-                                        cityPicked = true
-                                        onSelectCity(option)
-                                    }
-                                }
+                                { if (!cityPicked) { cityPicked = true; onSelectCity(option) } }
                             }
                         )
-                        if (index < filteredCities.lastIndex) {
-                            PharosInsetDivider(startIndent = PharosSpacing.md)
-                        }
+                        if (index < filteredCities.lastIndex) PharosInsetDivider(startIndent = PharosSpacing.md)
                     }
                 }
             }
@@ -748,9 +679,7 @@ private fun dayRelationLabel(diffDays: Long): String = when {
 
 @Composable
 private fun formatRelativeOffset(diffSeconds: Int): String {
-    if (diffSeconds == 0) {
-        return stringResource(R.string.clock_world_same_time)
-    }
+    if (diffSeconds == 0) return stringResource(R.string.clock_world_same_time)
     val sign = if (diffSeconds > 0) "+" else "-"
     val totalMinutes = abs(diffSeconds) / 60
     val hours = totalMinutes / 60
@@ -760,6 +689,61 @@ private fun formatRelativeOffset(diffSeconds: Int): String {
     } else {
         stringResource(R.string.clock_world_offset_hours_minutes, sign, hours, minutes)
     }
+}
+
+internal fun snapWorldClockScrubMinutes(rawMinutes: Float): Int {
+    if (!rawMinutes.isFinite()) return 0
+    val clamped = rawMinutes.coerceIn(WORLD_CLOCK_SCRUB_MIN_MINUTES.toFloat(), WORLD_CLOCK_SCRUB_MAX_MINUTES.toFloat())
+    val steps = (clamped / WORLD_CLOCK_SCRUB_STEP_MINUTES).roundToInt()
+    return (steps * WORLD_CLOCK_SCRUB_STEP_MINUTES).coerceIn(WORLD_CLOCK_SCRUB_MIN_MINUTES, WORLD_CLOCK_SCRUB_MAX_MINUTES)
+}
+
+internal fun computeWorldClockScrubbedEpochMillis(baseEpochMillis: Long, scrubOffsetMinutes: Int): Long {
+    val clampedOffset = scrubOffsetMinutes.coerceIn(WORLD_CLOCK_SCRUB_MIN_MINUTES, WORLD_CLOCK_SCRUB_MAX_MINUTES)
+    if (clampedOffset == 0) return baseEpochMillis
+    val rem = Math.floorMod(baseEpochMillis, MILLIS_PER_MINUTE)
+    val minuteAligned = if (baseEpochMillis < Long.MIN_VALUE + rem) Long.MIN_VALUE else baseEpochMillis - rem
+    val deltaMillis = clampedOffset.toLong() * MILLIS_PER_MINUTE
+    return when {
+        deltaMillis > 0L && Long.MAX_VALUE - minuteAligned < deltaMillis -> Long.MAX_VALUE
+        deltaMillis < 0L && Long.MIN_VALUE - minuteAligned > deltaMillis -> Long.MIN_VALUE
+        else -> minuteAligned + deltaMillis
+    }
+}
+
+internal fun worldClockItemKey(city: WorldClockCity): String =
+    if (city.id > 0L) "id:${city.id}" else "zone:${city.zoneId}"
+
+internal fun computeWorldClockSnapshot(
+    instant: Instant,
+    cityZoneId: String,
+    localDate: LocalDate,
+    localOffsetSeconds: Int,
+    use24Hour: Boolean,
+    includeSeconds: Boolean,
+    locale: Locale = Locale.getDefault()
+): WorldClockRowSnapshot {
+    val cityZoned = instant.atZone(resolveWorldZoneId(cityZoneId))
+    return WorldClockRowSnapshot(
+        diffDays = ChronoUnit.DAYS.between(localDate, cityZoned.toLocalDate()),
+        offsetDiffSeconds = cityZoned.offset.totalSeconds - localOffsetSeconds,
+        timeText = formatWorldClockTime(cityZoned.toLocalTime(), use24Hour, includeSeconds, locale)
+    )
+}
+
+internal fun filterWorldCityOptions(query: String, isRu: Boolean): List<OfflineWorldCityOption> {
+    val normalized = query.trim().lowercase(Locale.ROOT)
+    val matched = if (normalized.isEmpty()) {
+        CURATED_WORLD_CITIES
+    } else {
+        INDEXED_WORLD_CITIES.mapNotNull { entry ->
+            val ok = entry.nameEnLower.contains(normalized) ||
+                entry.nameRuLower.contains(normalized) ||
+                entry.zoneIdLower.contains(normalized)
+            if (ok) entry.option else null
+        }
+    }
+    return matched.sortedBy { if (isRu) it.nameRu else it.nameEn }
 }
 
 private fun formattersFor(locale: Locale): WorldClockFormatters {
@@ -773,26 +757,25 @@ private fun formattersFor(locale: Locale): WorldClockFormatters {
     return FORMATTERS_BY_LOCALE.putIfAbsent(locale, created) ?: created
 }
 
-private fun resolvedZoneId(zoneId: String): ZoneId {
+internal fun resolveWorldZoneId(zoneId: String): ZoneId {
+    if (zoneId.isBlank()) return UTC_ZONE
     ZONE_CACHE[zoneId]?.let { return it }
-    val resolved = runCatching { ZoneId.of(zoneId) }.getOrNull() ?: UTC_ZONE
+    val resolved = runCatching { ZoneId.of(zoneId) }.getOrNull() ?: return UTC_ZONE
     return ZONE_CACHE.putIfAbsent(zoneId, resolved) ?: resolved
 }
 
-private fun formatClockWithSeconds(
+internal fun formatWorldClockTime(
     time: LocalTime,
     use24Hour: Boolean,
+    includeSeconds: Boolean,
     locale: Locale = Locale.getDefault()
 ): String {
     val formatters = formattersFor(locale)
-    return (if (use24Hour) formatters.withSeconds24 else formatters.withSeconds12).format(time)
-}
-
-private fun formatClockShort(
-    time: LocalTime,
-    use24Hour: Boolean,
-    locale: Locale = Locale.getDefault()
-): String {
-    val formatters = formattersFor(locale)
-    return (if (use24Hour) formatters.short24 else formatters.short12).format(time)
+    val formatter = when {
+        includeSeconds && use24Hour -> formatters.withSeconds24
+        includeSeconds -> formatters.withSeconds12
+        use24Hour -> formatters.short24
+        else -> formatters.short12
+    }
+    return formatter.format(time)
 }
