@@ -1,7 +1,6 @@
 package team.pharos.calendar.ui
 
 import android.text.format.DateFormat
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -16,18 +15,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,7 +89,8 @@ import team.pharos.design.tokens.PharosTextStyles
 
 private val CalendarBarWidth = 3.dp
 private val TimeColumnWidth = 74.dp
-private val EventDividerIndent = PharosSpacing.screenHorizontal + TimeColumnWidth + PharosSpacing.sm + CalendarBarWidth + PharosSpacing.sm
+private val EventDividerIndent =
+    PharosSpacing.screenHorizontal + TimeColumnWidth + PharosSpacing.sm + CalendarBarWidth + PharosSpacing.sm
 private val HairlineThickness = 0.5.dp
 private val AddIconSize = 20.dp
 private val LocationIconSize = 14.dp
@@ -101,29 +98,52 @@ private val RepeatIconSize = 13.dp
 private val PillIconSize = 18.dp
 private val TodayPillElevation = 4.dp
 private val ListBottomPadding = 88.dp
+
 private const val COMPLETED_BAR_ALPHA = 0.45f
 private const val TODAY_PILL_BORDER_ALPHA = 0.22f
 private const val DAY_HEADER_DIVIDER_ALPHA = 0.8f
 private const val EVENT_TIME_PATTERN_24H = "HH:mm"
 private const val EVENT_TIME_PATTERN_12H = "h:mm a"
 
-private data class AgendaDaySection(
+internal const val AGENDA_CONTENT_TYPE_HEADER = "agenda_header"
+internal const val AGENDA_CONTENT_TYPE_EMPTY_STATE = "agenda_empty_state"
+internal const val AGENDA_CONTENT_TYPE_EMPTY_DAY = "agenda_empty_day"
+internal const val AGENDA_CONTENT_TYPE_EVENT = "agenda_event"
+internal const val AGENDA_CONTENT_TYPE_TASK = "agenda_task"
+internal const val AGENDA_CONTENT_TYPE_DIVIDER = "agenda_divider"
+
+internal data class AgendaDaySection(
     val date: LocalDate,
     val occurrences: List<ExpandedOccurrence>,
-    val isToday: Boolean
+    val isToday: Boolean,
+    val rowKeys: List<String> = buildAgendaRowKeys(date, occurrences)
 )
 
-private data class AgendaLayoutModel(
+internal data class AgendaLayoutModel(
     val sections: List<AgendaDaySection>,
     val todayHeaderIndex: Int,
+    val todaySectionEndIndex: Int,
     val hasUpcomingEvents: Boolean,
     val totalFilteredEvents: Int
 )
 
-private enum class TodayDirection {
-    ABOVE,
-    BELOW,
-    VISIBLE
+internal enum class AgendaTodayDirection { ABOVE, BELOW, VISIBLE }
+
+private class AgendaDateFormatters(locale: Locale) {
+    private val fullSameYear = DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)
+    private val fullOtherYear = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", locale)
+    private val shortSameYear = DateTimeFormatter.ofPattern("d MMMM", locale)
+    private val shortOtherYear = DateTimeFormatter.ofPattern("d MMMM yyyy", locale)
+
+    fun format(date: LocalDate, today: LocalDate, hasRelativeLabel: Boolean, locale: Locale): String {
+        val formatter = when {
+            hasRelativeLabel && date.year == today.year -> shortSameYear
+            hasRelativeLabel -> shortOtherYear
+            date.year == today.year -> fullSameYear
+            else -> fullOtherYear
+        }
+        return formatSentenceCase(formatter.format(date), locale)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -139,56 +159,35 @@ fun AgendaScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val locale = remember(configuration) {
-        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
-    }
-    val use24HourFormat = remember(context) { DateFormat.is24HourFormat(context) }
-    val displayZone = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(displayZone) }
+    val locale = remember(configuration) { ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault() }
+    val use24HourFormat = remember(context, configuration) { DateFormat.is24HourFormat(context) }
+    val displayZone = remember(configuration) { ZoneId.systemDefault() }
+    val today = remember(displayZone, uiState.selectedDate) { LocalDate.now(displayZone) }
     val haptics = rememberPharosHaptics()
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     val timeFormatter = remember(locale, use24HourFormat) {
-        val pattern = if (use24HourFormat) EVENT_TIME_PATTERN_24H else EVENT_TIME_PATTERN_12H
-        DateTimeFormatter.ofPattern(pattern, locale)
+        DateTimeFormatter.ofPattern(if (use24HourFormat) EVENT_TIME_PATTERN_24H else EVENT_TIME_PATTERN_12H, locale)
     }
-    val daySameYearFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)
-    }
-    val dayOtherYearFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", locale)
-    }
-    val shortSameYearFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("d MMMM", locale)
-    }
-    val shortOtherYearFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("d MMMM yyyy", locale)
-    }
-
-    val normalizedQuery = remember(uiState.searchQuery, locale) {
-        uiState.searchQuery.trim().lowercase(locale)
-    }
+    val dateFormatters = remember(locale) { AgendaDateFormatters(locale) }
+    val normalizedQuery = remember(uiState.searchQuery, locale) { uiState.searchQuery.trim().lowercase(locale) }
     val isSearching = normalizedQuery.isNotEmpty()
-
     val agendaModel = remember(uiState.occurrencesByDate, normalizedQuery, today, locale) {
-        buildAgendaModel(
-            occurrencesByDate = uiState.occurrencesByDate,
-            normalizedQuery = normalizedQuery,
-            today = today,
-            locale = locale
-        )
+        buildAgendaLayoutModel(uiState.occurrencesByDate, normalizedQuery, today, locale)
     }
 
-    val todayDirection by remember(listState, agendaModel.todayHeaderIndex) {
+    val todayDirection by remember(listState, agendaModel.todayHeaderIndex, agendaModel.todaySectionEndIndex) {
         derivedStateOf {
-            resolveTodayDirection(listState, agendaModel.todayHeaderIndex)
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) AgendaTodayDirection.VISIBLE else resolveAgendaTodayDirection(
+                visible.first().index, visible.last().index,
+                agendaModel.todayHeaderIndex, agendaModel.todaySectionEndIndex
+            )
         }
     }
-
-    val showJumpToTodayPill = !isSearching &&
-        agendaModel.todayHeaderIndex >= 0 &&
-        todayDirection != TodayDirection.VISIBLE
+    val showJumpToTodayPill =
+        !isSearching && agendaModel.todayHeaderIndex >= 0 && todayDirection != AgendaTodayDirection.VISIBLE
 
     var didInitialScrollToToday by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(uiState.isLoading, agendaModel.todayHeaderIndex, isSearching) {
@@ -198,11 +197,16 @@ fun AgendaScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
+    var previousSelectedDate by remember { mutableStateOf(uiState.selectedDate) }
+    LaunchedEffect(uiState.selectedDate, agendaModel.todayHeaderIndex, isSearching) {
+        val dateChanged = uiState.selectedDate != previousSelectedDate
+        previousSelectedDate = uiState.selectedDate
+        if (dateChanged && !isSearching && uiState.selectedDate == today && agendaModel.todayHeaderIndex >= 0) {
+            listState.animateScrollToItem(agendaModel.todayHeaderIndex)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         PharosSearchBar(
             query = uiState.searchQuery,
             onQueryChange = onSearchQueryChange,
@@ -216,26 +220,17 @@ fun AgendaScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 uiState.isLoading && uiState.occurrencesByDate.isEmpty() -> {
-                    PharosLoadingListSkeleton(
-                        rowCount = 6,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    PharosLoadingListSkeleton(rowCount = 6, modifier = Modifier.fillMaxSize())
                 }
 
                 isSearching && agendaModel.totalFilteredEvents == 0 -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         PharosEmptyState(
                             icon = Icons.Rounded.SearchOff,
                             title = stringResource(R.string.agenda_search_empty_title),
                             description = stringResource(R.string.agenda_search_empty_description),
                             actionLabel = stringResource(R.string.agenda_clear_search),
-                            onAction = {
-                                haptics.tick()
-                                onSearchQueryChange("")
-                            }
+                            onAction = { haptics.tick(); onSearchQueryChange("") }
                         )
                     }
                 }
@@ -246,62 +241,54 @@ fun AgendaScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = ListBottomPadding)
                     ) {
-                        agendaModel.sections.forEach { section ->
-                            stickyHeader(key = "header_${section.date}") {
+                        agendaModel.sections.forEachIndexed { sectionIndex, section ->
+                            val showHeaderAdd = shouldShowAgendaHeaderAddAction(
+                                section, agendaModel.hasUpcomingEvents, isSearching
+                            )
+                            stickyHeader(key = agendaHeaderKey(section.date), contentType = AGENDA_CONTENT_TYPE_HEADER) {
                                 AgendaDayHeader(
                                     date = section.date,
                                     today = today,
                                     isToday = section.isToday,
                                     locale = locale,
-                                    fullSameYearFormatter = daySameYearFormatter,
-                                    fullOtherYearFormatter = dayOtherYearFormatter,
-                                    shortSameYearFormatter = shortSameYearFormatter,
-                                    shortOtherYearFormatter = shortOtherYearFormatter,
-                                    onAddClick = {
-                                        onAddEventForDate(section.date)
-                                    }
+                                    dateFormatters = dateFormatters,
+                                    showAddAction = showHeaderAdd,
+                                    onAddClick = { onAddEventForDate(section.date) }
                                 )
                             }
 
                             if (section.occurrences.isEmpty()) {
-                                item(key = "empty_${section.date}") {
-                                    if (!agendaModel.hasUpcomingEvents && !isSearching) {
+                                val isFullEmptyState = !agendaModel.hasUpcomingEvents && !isSearching
+                                val emptyType = if (isFullEmptyState) {
+                                    AGENDA_CONTENT_TYPE_EMPTY_STATE
+                                } else {
+                                    AGENDA_CONTENT_TYPE_EMPTY_DAY
+                                }
+                                item(key = agendaEmptyKey(section.date), contentType = emptyType) {
+                                    if (isFullEmptyState) {
                                         PharosEmptyState(
                                             icon = Icons.Rounded.CalendarToday,
                                             title = stringResource(R.string.agenda_empty_title),
                                             description = stringResource(R.string.agenda_empty_description),
                                             actionLabel = stringResource(R.string.agenda_add_event),
-                                            onAction = {
-                                                onAddEventForDate(today)
-                                            }
+                                            onAction = { onAddEventForDate(today) }
                                         )
                                     } else {
-                                        EmptyTodayRow(
-                                            onClick = {
-                                                onAddEventForDate(section.date)
-                                            }
-                                        )
+                                        EmptyDayStatusRow()
                                     }
                                 }
                             } else {
                                 itemsIndexed(
                                     items = section.occurrences,
-                                    key = { _, occurrence ->
-                                        "${section.date}_${occurrence.instanceKey}"
-                                    }
+                                    key = { index, _ -> section.rowKeys[index] },
+                                    contentType = { _, occurrence -> agendaEventContentType(occurrence) }
                                 ) { index, occurrence ->
                                     AgendaEventRow(
                                         occurrence = occurrence,
                                         displayZone = displayZone,
                                         timeFormatter = timeFormatter,
-                                        onEventClick = {
-                                            haptics.tick()
-                                            onEventClick(occurrence)
-                                        },
-                                        onToggleTask = { event ->
-                                            haptics.tick()
-                                            onToggleTask(event)
-                                        }
+                                        onEventClick = { haptics.tick(); onEventClick(occurrence) },
+                                        onToggleTask = { event -> haptics.tick(); onToggleTask(event) }
                                     )
                                     if (index < section.occurrences.lastIndex) {
                                         PharosInsetDivider(startIndent = EventDividerIndent)
@@ -309,12 +296,14 @@ fun AgendaScreen(
                                 }
                             }
 
-                            item(key = "divider_after_${section.date}") {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(top = PharosSpacing.xxs),
-                                    thickness = HairlineThickness,
-                                    color = PharosTheme.colors.hairline.copy(alpha = DAY_HEADER_DIVIDER_ALPHA)
-                                )
+                            if (sectionIndex < agendaModel.sections.lastIndex) {
+                                item(key = agendaDividerKey(section.date), contentType = AGENDA_CONTENT_TYPE_DIVIDER) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(top = PharosSpacing.xxs),
+                                        thickness = HairlineThickness,
+                                        color = PharosTheme.colors.hairline.copy(alpha = DAY_HEADER_DIVIDER_ALPHA)
+                                    )
+                                }
                             }
                         }
                     }
@@ -325,9 +314,7 @@ fun AgendaScreen(
                 visible = showJumpToTodayPill,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
                 exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = PharosSpacing.md)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PharosSpacing.md)
             ) {
                 JumpToTodayPill(
                     direction = todayDirection,
@@ -336,9 +323,7 @@ fun AgendaScreen(
                         onJumpToToday()
                         val targetIndex = agendaModel.todayHeaderIndex
                         if (targetIndex >= 0) {
-                            coroutineScope.launch {
-                                listState.animateScrollToItem(targetIndex)
-                            }
+                            coroutineScope.launch { listState.animateScrollToItem(targetIndex) }
                         }
                     }
                 )
@@ -353,10 +338,8 @@ private fun AgendaDayHeader(
     today: LocalDate,
     isToday: Boolean,
     locale: Locale,
-    fullSameYearFormatter: DateTimeFormatter,
-    fullOtherYearFormatter: DateTimeFormatter,
-    shortSameYearFormatter: DateTimeFormatter,
-    shortOtherYearFormatter: DateTimeFormatter,
+    dateFormatters: AgendaDateFormatters,
+    showAddAction: Boolean,
     onAddClick: () -> Unit
 ) {
     val relativeLabel = when (date) {
@@ -365,109 +348,87 @@ private fun AgendaDayHeader(
         today.minusDays(1) -> stringResource(R.string.agenda_yesterday)
         else -> null
     }
-    val dateLabel = remember(date, today, relativeLabel, locale) {
-        val formatter = when {
-            relativeLabel != null && date.year == today.year -> shortSameYearFormatter
-            relativeLabel != null -> shortOtherYearFormatter
-            date.year == today.year -> fullSameYearFormatter
-            else -> fullOtherYearFormatter
-        }
-        formatSentenceCase(formatter.format(date), locale)
+    val dateLabel = remember(date, today, relativeLabel, locale, dateFormatters) {
+        dateFormatters.format(date, today, relativeLabel != null, locale)
     }
+    val headingStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            .padding(start = PharosSpacing.screenHorizontal, end = PharosSpacing.xxs),
+            .padding(
+                start = PharosSpacing.screenHorizontal,
+                end = if (showAddAction) PharosSpacing.xxs else PharosSpacing.screenHorizontal
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .semantics { heading() },
+            modifier = Modifier.weight(1f).semantics { heading() },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
-            if (isToday) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            if (relativeLabel != null) {
+                val badgeModifier = if (isToday) {
+                    Modifier.clip(RoundedCornerShape(PharosCornerRadius.pill))
                         .background(PharosTheme.colors.accentSoft)
                         .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xxs)
-                ) {
-                    Text(
-                        text = relativeLabel.orEmpty(),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                } else {
+                    Modifier
                 }
                 Text(
-                    text = dateLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (relativeLabel != null) {
-                Text(
                     text = relativeLabel,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = headingStyle,
+                    color = if (isToday) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = badgeModifier
                 )
                 Text(
                     text = dateLabel,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = onSurfaceVariant,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
             } else {
                 Text(
                     text = dateLabel,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = headingStyle,
+                    color = onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        IconButton(
-            onClick = onAddClick,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.agenda_add_event),
-                tint = if (isToday) {
-                    PharosTheme.colors.accentInk
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(AddIconSize)
-            )
+        if (showAddAction) {
+            IconButton(onClick = onAddClick, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = stringResource(R.string.agenda_add_event),
+                    tint = if (isToday) PharosTheme.colors.accentInk else onSurfaceVariant,
+                    modifier = Modifier.size(AddIconSize)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun EmptyTodayRow(onClick: () -> Unit) {
-    Row(
+private fun EmptyDayStatusRow() {
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.CenterStart
     ) {
         Text(
-            text = stringResource(R.string.agenda_no_events_today),
+            text = stringResource(R.string.calendar_month_no_events),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
@@ -486,21 +447,12 @@ private fun AgendaEventRow(
 ) {
     val event = occurrence.event
     val isCompletedTask = event.isTask && event.isCompleted
-    val fallbackColor = MaterialTheme.colorScheme.primary
-    val accentBarColor = remember(event.colorArgb, fallbackColor, isCompletedTask) {
-        val baseColor = resolveEventColor(event.colorArgb, fallbackColor)
-        if (isCompletedTask) baseColor.copy(alpha = COMPLETED_BAR_ALPHA) else baseColor
+    val colors = MaterialTheme.colorScheme
+    val accentBarColor = remember(event.colorArgb, colors.primary, isCompletedTask) {
+        val base = resolveEventColor(event.colorArgb, colors.primary)
+        if (isCompletedTask) base.copy(alpha = COMPLETED_BAR_ALPHA) else base
     }
     val titleText = event.title.ifBlank { stringResource(R.string.agenda_event_untitled) }
-    val titleColor = if (isCompletedTask) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val titleDecoration = if (isCompletedTask) TextDecoration.LineThrough else TextDecoration.None
-    val hasLocation = event.location.isNotBlank()
-    val hasRecurrence = !event.rrule.isNullOrBlank()
-    val endHorizontalPadding = if (event.isTask) PharosSpacing.xxs else PharosSpacing.screenHorizontal
 
     Row(
         modifier = Modifier
@@ -510,20 +462,14 @@ private fun AgendaEventRow(
             .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
             .padding(
                 start = PharosSpacing.screenHorizontal,
-                end = endHorizontalPadding,
+                end = if (event.isTask) PharosSpacing.xxs else PharosSpacing.screenHorizontal,
                 top = PharosSpacing.sm,
                 bottom = PharosSpacing.sm
             ),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
-        EventTimeColumn(
-            occurrence = occurrence,
-            displayZone = displayZone,
-            timeFormatter = timeFormatter,
-            isMuted = isCompletedTask
-        )
-
-        Spacer(modifier = Modifier.width(PharosSpacing.sm))
+        EventTimeColumn(occurrence, displayZone, timeFormatter, isMuted = isCompletedTask)
 
         Box(
             modifier = Modifier
@@ -534,12 +480,7 @@ private fun AgendaEventRow(
                 .background(accentBarColor)
         )
 
-        Spacer(modifier = Modifier.width(PharosSpacing.sm))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
@@ -548,38 +489,38 @@ private fun AgendaEventRow(
                     text = titleText,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.Medium,
-                        textDecoration = titleDecoration
+                        textDecoration = if (isCompletedTask) TextDecoration.LineThrough else TextDecoration.None
                     ),
-                    color = titleColor,
-                    maxLines = 3,
+                    color = if (isCompletedTask) colors.onSurfaceVariant else colors.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (hasRecurrence) {
+                if (!event.rrule.isNullOrBlank()) {
                     Icon(
-                        imageVector = Icons.Rounded.Repeat,
+                        Icons.Rounded.Repeat,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(RepeatIconSize)
                     )
                 }
             }
 
-            if (hasLocation) {
+            if (event.location.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LocationOn,
+                        Icons.Rounded.LocationOn,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(LocationIconSize)
                     )
                     Text(
                         text = event.location.trim(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -589,18 +530,17 @@ private fun AgendaEventRow(
 
         if (event.isTask) {
             val toggleDescription = stringResource(R.string.agenda_task_toggle_cd)
-            Spacer(modifier = Modifier.width(PharosSpacing.xxs))
             Checkbox(
                 checked = event.isCompleted,
                 onCheckedChange = { onToggleTask(event) },
                 colors = CheckboxDefaults.colors(
-                    checkedColor = MaterialTheme.colorScheme.primary,
-                    checkmarkColor = MaterialTheme.colorScheme.onPrimary,
-                    uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    checkedColor = colors.primary,
+                    checkmarkColor = colors.onPrimary,
+                    uncheckedColor = colors.onSurfaceVariant
                 ),
-                modifier = Modifier.semantics {
-                    contentDescription = toggleDescription
-                }
+                modifier = Modifier
+                    .defaultMinSize(PharosSpacing.minTouchTarget, PharosSpacing.minTouchTarget)
+                    .semantics { contentDescription = toggleDescription }
             )
         }
     }
@@ -613,62 +553,40 @@ private fun EventTimeColumn(
     timeFormatter: DateTimeFormatter,
     isMuted: Boolean
 ) {
-    val primaryColor = if (isMuted) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
-
+    val colors = MaterialTheme.colorScheme
+    val primaryColor = if (isMuted) colors.onSurfaceVariant else colors.onSurface
     val startZoned = remember(occurrence.startEpochMillis, displayZone) {
         Instant.ofEpochMilli(occurrence.startEpochMillis).atZone(displayZone)
     }
     val endZoned = remember(occurrence.endEpochMillis, displayZone) {
         Instant.ofEpochMilli(occurrence.endEpochMillis).atZone(displayZone)
     }
-    val startDate = startZoned.toLocalDate()
-    val endDate = endZoned.toLocalDate()
+    val startsBefore = occurrence.isMultiDay && startZoned.toLocalDate().isBefore(occurrence.displayDate)
+    val endsAfter = occurrence.isMultiDay && endZoned.toLocalDate().isAfter(occurrence.displayDate)
 
-    val showAllDayChip = occurrence.isAllDay ||
-        (occurrence.isMultiDay && startDate.isBefore(occurrence.displayDate) && endDate.isAfter(occurrence.displayDate))
-
-    Box(
-        modifier = Modifier.width(TimeColumnWidth),
-        contentAlignment = Alignment.CenterStart
-    ) {
+    Box(modifier = Modifier.width(TimeColumnWidth), contentAlignment = Alignment.CenterStart) {
         when {
-            showAllDayChip -> {
-                Box(
+            occurrence.isAllDay || (startsBefore && endsAfter) -> {
+                Text(
+                    text = stringResource(R.string.agenda_all_day),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .clip(RoundedCornerShape(PharosCornerRadius.chip))
                         .background(PharosTheme.colors.surfaceSubtle)
                         .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
-                ) {
-                    Text(
-                        text = stringResource(R.string.agenda_all_day),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            occurrence.isMultiDay && startDate.isBefore(occurrence.displayDate) -> {
-                val endLabel = stringResource(R.string.agenda_until_time, timeFormatter.format(endZoned))
-                Text(
-                    text = endLabel,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = primaryColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            occurrence.isMultiDay && endDate.isAfter(occurrence.displayDate) -> {
-                val startLabel = stringResource(R.string.agenda_from_time, timeFormatter.format(startZoned))
+            startsBefore || endsAfter -> {
+                val label = stringResource(
+                    if (startsBefore) R.string.agenda_until_time else R.string.agenda_from_time,
+                    timeFormatter.format(if (startsBefore) endZoned else startZoned)
+                )
                 Text(
-                    text = startLabel,
+                    text = label,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = primaryColor,
                     maxLines = 2,
@@ -682,17 +600,15 @@ private fun EventTimeColumn(
                         text = timeFormatter.format(startZoned),
                         style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
                         color = primaryColor,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (occurrence.endEpochMillis > occurrence.startEpochMillis) {
                         Text(
                             text = timeFormatter.format(endZoned),
                             style = PharosTextStyles.tabularNumberCaption,
-                            color = secondaryColor,
-                            maxLines = 1,
-                            softWrap = false,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -703,60 +619,82 @@ private fun EventTimeColumn(
 }
 
 @Composable
-private fun JumpToTodayPill(
-    direction: TodayDirection,
-    onClick: () -> Unit
-) {
+private fun JumpToTodayPill(direction: AgendaTodayDirection, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     val icon = when (direction) {
-        TodayDirection.ABOVE -> Icons.Rounded.KeyboardArrowUp
-        TodayDirection.BELOW -> Icons.Rounded.KeyboardArrowDown
-        TodayDirection.VISIBLE -> Icons.Rounded.CalendarToday
+        AgendaTodayDirection.ABOVE -> Icons.Rounded.KeyboardArrowUp
+        AgendaTodayDirection.BELOW -> Icons.Rounded.KeyboardArrowDown
+        AgendaTodayDirection.VISIBLE -> Icons.Rounded.CalendarToday
     }
+    val jumpDescription = stringResource(R.string.action_jump_today)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(PharosCornerRadius.pill),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
         tonalElevation = 0.dp,
         shadowElevation = TodayPillElevation,
-        border = BorderStroke(
-            width = HairlineThickness,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = TODAY_PILL_BORDER_ALPHA)
-        ),
-        modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget)
+        border = BorderStroke(HairlineThickness, colors.primary.copy(alpha = TODAY_PILL_BORDER_ALPHA)),
+        modifier = Modifier
+            .defaultMinSize(PharosSpacing.minTouchTarget, PharosSpacing.minTouchTarget)
+            .semantics { contentDescription = jumpDescription }
     ) {
         Row(
-            modifier = Modifier.padding(
-                start = PharosSpacing.md,
-                end = PharosSpacing.sm,
-                top = PharosSpacing.xs,
-                bottom = PharosSpacing.xs
-            ),
+            modifier = Modifier.padding(start = PharosSpacing.md, end = PharosSpacing.sm, top = PharosSpacing.xs, bottom = PharosSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
             Text(
                 text = stringResource(R.string.agenda_today),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = colors.onPrimaryContainer,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(PillIconSize)
-            )
+            Icon(icon, contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(PillIconSize))
         }
     }
 }
 
-private fun buildAgendaModel(
+internal fun agendaHeaderKey(date: LocalDate): String = "header_$date"
+internal fun agendaEmptyKey(date: LocalDate): String = "empty_$date"
+internal fun agendaDividerKey(date: LocalDate): String = "divider_after_$date"
+
+internal fun agendaEventRowKey(
+    date: LocalDate,
+    occurrence: ExpandedOccurrence,
+    duplicateOrdinal: Int = 0
+): String {
+    val base = occurrence.instanceKey.ifBlank {
+        "${occurrence.event.id}@${occurrence.startEpochMillis}:${occurrence.endEpochMillis}"
+    }
+    return if (duplicateOrdinal == 0) "event_${date}_$base" else "event_${date}_${base}#$duplicateOrdinal"
+}
+
+internal fun buildAgendaRowKeys(date: LocalDate, occurrences: List<ExpandedOccurrence>): List<String> {
+    val seenCounts = HashMap<String, Int>(occurrences.size)
+    return occurrences.map { occurrence ->
+        val rawKey = agendaEventRowKey(date, occurrence)
+        val ordinal = seenCounts[rawKey] ?: 0
+        seenCounts[rawKey] = ordinal + 1
+        if (ordinal == 0) rawKey else agendaEventRowKey(date, occurrence, ordinal)
+    }
+}
+
+internal fun agendaEventContentType(occurrence: ExpandedOccurrence): String =
+    if (occurrence.event.isTask) AGENDA_CONTENT_TYPE_TASK else AGENDA_CONTENT_TYPE_EVENT
+
+internal fun shouldShowAgendaHeaderAddAction(
+    section: AgendaDaySection,
+    hasUpcomingEvents: Boolean,
+    isSearching: Boolean
+): Boolean = !(section.occurrences.isEmpty() && !hasUpcomingEvents && !isSearching)
+
+internal fun buildAgendaLayoutModel(
     occurrencesByDate: Map<LocalDate, List<ExpandedOccurrence>>,
     normalizedQuery: String,
     today: LocalDate,
-    locale: Locale
+    locale: Locale = Locale.getDefault()
 ): AgendaLayoutModel {
     val filteredByDate = sortedMapOf<LocalDate, List<ExpandedOccurrence>>()
     var totalEvents = 0
@@ -766,22 +704,18 @@ private fun buildAgendaModel(
         val matching = if (normalizedQuery.isEmpty()) {
             occurrences
         } else {
-            occurrences.filter { occurrence -> matchesQuery(occurrence.event, normalizedQuery, locale) }
+            occurrences.filter { matchesQuery(it.event, normalizedQuery, locale) }
         }
         if (matching.isEmpty()) continue
         val sorted = matching.sortedWith(
             compareBy<ExpandedOccurrence>(
-                { !it.isAllDay },
-                { it.startEpochMillis },
-                { it.endEpochMillis },
-                { it.event.title.lowercase(locale) }
+                { !it.isAllDay }, { it.startEpochMillis }, { it.endEpochMillis },
+                { it.event.title.lowercase(locale) }, { it.instanceKey }
             )
         )
         filteredByDate[date] = sorted
         totalEvents += sorted.size
-        if (!date.isBefore(today)) {
-            hasUpcomingEvents = true
-        }
+        if (!date.isBefore(today)) hasUpcomingEvents = true
     }
 
     if (normalizedQuery.isEmpty() && !filteredByDate.containsKey(today)) {
@@ -789,61 +723,49 @@ private fun buildAgendaModel(
     }
 
     val sections = filteredByDate.entries.map { (date, occurrences) ->
-        AgendaDaySection(
-            date = date,
-            occurrences = occurrences,
-            isToday = date == today
-        )
+        AgendaDaySection(date = date, occurrences = occurrences, isToday = date == today)
     }
 
     var cursor = 0
     var todayHeaderIndex = -1
-    for (section in sections) {
+    var todaySectionEndIndex = -1
+    sections.forEachIndexed { index, section ->
+        val rowCount = if (section.occurrences.isEmpty()) 1 else section.occurrences.size
         if (section.isToday) {
             todayHeaderIndex = cursor
+            todaySectionEndIndex = cursor + rowCount
         }
-        val rowCount = if (section.occurrences.isEmpty()) 1 else section.occurrences.size
-        cursor += 1 + rowCount + 1
+        cursor += 1 + rowCount + if (index < sections.lastIndex) 1 else 0
     }
 
-    return AgendaLayoutModel(
-        sections = sections,
-        todayHeaderIndex = todayHeaderIndex,
-        hasUpcomingEvents = hasUpcomingEvents,
-        totalFilteredEvents = totalEvents
-    )
+    return AgendaLayoutModel(sections, todayHeaderIndex, todaySectionEndIndex, hasUpcomingEvents, totalEvents)
 }
 
-private fun matchesQuery(
-    event: CalendarEvent,
-    normalizedQuery: String,
-    locale: Locale
-): Boolean =
+internal fun resolveAgendaTodayDirection(
+    firstVisibleIndex: Int,
+    lastVisibleIndex: Int,
+    todayHeaderIndex: Int,
+    todaySectionEndIndex: Int = todayHeaderIndex
+): AgendaTodayDirection {
+    if (todayHeaderIndex < 0 || firstVisibleIndex < 0 || lastVisibleIndex < firstVisibleIndex) {
+        return AgendaTodayDirection.VISIBLE
+    }
+    val sectionEnd = maxOf(todayHeaderIndex, todaySectionEndIndex)
+    return when {
+        firstVisibleIndex <= sectionEnd && lastVisibleIndex >= todayHeaderIndex -> AgendaTodayDirection.VISIBLE
+        sectionEnd < firstVisibleIndex -> AgendaTodayDirection.ABOVE
+        else -> AgendaTodayDirection.BELOW
+    }
+}
+
+private fun matchesQuery(event: CalendarEvent, normalizedQuery: String, locale: Locale): Boolean =
     event.title.lowercase(locale).contains(normalizedQuery) ||
         event.location.lowercase(locale).contains(normalizedQuery) ||
         event.description.lowercase(locale).contains(normalizedQuery) ||
-        event.attendees.any { attendee -> attendee.lowercase(locale).contains(normalizedQuery) }
-
-private fun resolveTodayDirection(
-    listState: LazyListState,
-    todayHeaderIndex: Int
-): TodayDirection {
-    if (todayHeaderIndex < 0) return TodayDirection.VISIBLE
-    val visibleItems = listState.layoutInfo.visibleItemsInfo
-    if (visibleItems.isEmpty()) return TodayDirection.VISIBLE
-    val firstVisible = visibleItems.first().index
-    val lastVisible = visibleItems.last().index
-    return when {
-        todayHeaderIndex in firstVisible..lastVisible -> TodayDirection.VISIBLE
-        todayHeaderIndex < firstVisible -> TodayDirection.ABOVE
-        else -> TodayDirection.BELOW
-    }
-}
+        event.attendees.any { it.lowercase(locale).contains(normalizedQuery) }
 
 private fun resolveEventColor(colorArgb: Int, fallback: Color): Color =
     if ((colorArgb ushr 24) == 0) fallback else Color(colorArgb)
 
 private fun formatSentenceCase(value: String, locale: Locale): String =
-    value.replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-    }
+    value.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString() }
