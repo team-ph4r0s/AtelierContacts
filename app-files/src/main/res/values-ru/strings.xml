@@ -71,17 +71,20 @@
     <string name="files_interop_app_unavailable">Приложение %1$s не установлено</string>
     <string name="files_interop_note_read_failed">Не удалось прочитать фрагмент файла</string>
     <string name="files_arca_dialog_missing_title">Для открытия нужен Arca</string>
-    <string name="files_arca_dialog_missing_body">Для безопасности устройства PharosFiles открывает документы только через Arca. Просмотр идёт в изолированной песочнице Safe Rust + Wasm без разрешений и доступа к сети.</string>
+    <string name="files_arca_dialog_missing_body">Для безопасности устройства PharosFiles открывает документы в Arca. Просмотрщик работает изолированно, без разрешений и доступа к сети.</string>
     <string name="files_arca_dialog_untrusted_title">Подпись Arca не подтверждена</string>
     <string name="files_arca_dialog_untrusted_body">Установленное приложение Arca подписано неофициальным сертификатом. В целях безопасности файл не открыт. Переустановите официальный Arca через PharosSuite.</string>
     <string name="files_arca_dialog_file_label">Файл: %1$s</string>
     <string name="files_arca_dialog_settings_note">Изменить режим «Открывать файлы только через Arca» можно в настройках.</string>
     <string name="files_arca_dialog_install_cta">Установить Arca через PharosSuite</string>
+    <string name="files_arca_dialog_reinstall_cta">Переустановить Arca</string>
     <string name="files_arca_dialog_open_settings">Настройки</string>
     <string name="files_arca_dialog_dismiss">Закрыть</string>
     <string name="files_arca_open_failed">Не удалось открыть файл в Arca</string>
     <string name="files_arca_invalid_uri">Не удалось подготовить безопасную ссылку на файл</string>
     <string name="files_arca_install_open_failed">Не удалось открыть PharosSuite или страницу релизов</string>
+    <string name="files_preview_arca_image_title">Безопасный просмотр в Arca</string>
+    <string name="files_preview_arca_image_hint">Встроенный показ изображений отключён в режиме «Только в Arca». Откройте файл в Arca для безопасного просмотра.</string>
     <string name="files_action_more_cd">Другие действия для %1$s</string>
     <string name="files_sheet_details_title">Сведения</string>
     <string name="files_sheet_actions_title">Действия</string>
@@ -204,18 +207,16 @@
     <string name="files_settings_saf_folders_desc">Предоставить доступ к папке через системный диалог</string>
     <string name="files_settings_arca_section">Открытие файлов через Arca</string>
     <string name="files_settings_arca_status_title">Просмотрщик Arca</string>
-    <string name="files_settings_arca_status_installed">Установлен</string>
-    <string name="files_settings_arca_status_installed_version">Установлен (%1$s)</string>
     <string name="files_settings_arca_status_not_installed">Не установлен</string>
     <string name="files_settings_arca_status_untrusted">Неофициальная подпись</string>
     <string name="files_settings_arca_status_untrusted_version">Неофициальная подпись (%1$s)</string>
-    <string name="files_settings_arca_status_desc_official">Официальная подпись подтверждена. Файлы открываются в песочнице без разрешений.</string>
-    <string name="files_settings_arca_status_desc_missing">Требуется для режима открытия только через Arca. Без разрешений, песочница Safe Rust + Wasm.</string>
-    <string name="files_settings_arca_status_desc_untrusted">Сертификат приложения не совпадает с официальным ключом. Переустановите Arca через PharosSuite.</string>
+    <string name="files_settings_arca_status_desc_official">Официальный просмотрщик Arca готов к работе. Файлы открываются изолированно, без разрешений и доступа к сети.</string>
+    <string name="files_settings_arca_status_desc_missing">Нужен для режима «Открывать файлы только через Arca». Открывает файлы изолированно, без разрешений и доступа к сети.</string>
+    <string name="files_settings_arca_status_desc_untrusted">Установленная версия Arca не совпадает с официальной подписью Pharos. Переустановите Arca через PharosSuite.</string>
     <string name="files_settings_arca_only_toggle_title">Открывать файлы только через Arca</string>
     <string name="files_settings_arca_only_toggle_desc">Не передаёт документы сторонним просмотрщикам при открытии из PharosFiles.</string>
     <string name="files_settings_arca_disable_title">Отключить режим только через Arca?</string>
-    <string name="files_settings_arca_disable_body">Открытие неизвестных файлов в обычных приложениях повышает риск из-за уязвимостей парсеров, телеметрии или лишних разрешений. Пункт «Открыть в Arca» останется доступен в меню файла.</string>
+    <string name="files_settings_arca_disable_body">Открытие неизвестных файлов в обычных приложениях может быть небезопасным из-за ошибок в приложениях, слежки или лишних разрешений. Пункт «Открыть в Arca» останется в меню любого файла.</string>
     <string name="files_settings_arca_disable_confirm">Отключить</string>
     <string name="files_settings_arca_disable_keep">Оставить включённым</string>
     <string name="files_settings_section_privacy">Приватность и сеть</string>
@@ -253,8 +254,12 @@
     <string name="files_all_access_granted">Доступ ко всем файлам разрешён</string>
     <string name="files_all_access_settings_title">Доступ ко всем файлам</string>
     <string name="files_all_access_settings_desc">Показывать память телефона, SD-карты и USB-накопители</string>
+    <string name="files_all_access_status_granted_desc">Разрешён. Показаны память телефона, SD-карты и USB-накопители.</string>
+    <string name="files_all_access_status_limited_desc">Сейчас доступны только выбранные папки и память приложения. Нажмите, чтобы открыть доступ ко всем файлам.</string>
     <string name="files_all_access_limited_hint">Сейчас показана только память приложения. Разрешите доступ ко всем файлам или добавьте папку вручную.</string>
     <string name="files_all_access_open_settings_failed">Не удалось открыть настройки доступа к файлам</string>
+    <string name="files_downloads_all_access_hint">Чтобы открыть «Загрузки», разрешите доступ ко всем файлам</string>
+    <string name="files_downloads_all_access_action">Разрешить</string>
 
     <!-- Recents -->
     <string name="files_recents_title">Недавние</string>
@@ -275,14 +280,28 @@
 
     <!-- Trash -->
     <string name="files_trash_title">Корзина</string>
+    <string name="files_trash_back_cd">Назад</string>
     <string name="files_trash_empty_title">Корзина пуста</string>
-    <string name="files_trash_empty_desc">Удалённые файлы хранятся здесь, пока вы не восстановите их или не очистите корзину.</string>
+    <string name="files_trash_empty_desc">Удалённые файлы хранятся в корзине 30 дней, после чего удаляются автоматически.</string>
+    <string name="files_trash_back_to_files">Вернуться к файлам</string>
+    <string name="files_trash_retention_note">Файлы хранятся в корзине 30 дней, затем удаляются автоматически.</string>
     <string name="files_trash_action_restore">Восстановить</string>
     <string name="files_trash_action_empty">Очистить корзину</string>
     <string name="files_trash_action_delete_forever">Удалить навсегда</string>
     <string name="files_trash_move_to_trash">Переместить в корзину</string>
+    <string name="files_trash_move_single_confirm_title">Переместить «%1$s» в корзину?</string>
+    <string name="files_trash_move_multi_confirm_title">Переместить выбранные элементы (%1$d) в корзину?</string>
+    <string name="files_trash_move_confirm_body">Файлы можно восстановить в течение 30 дней. После этого они удаляются автоматически.</string>
     <string name="files_trash_empty_confirm_title">Очистить корзину?</string>
     <string name="files_trash_empty_confirm_body">Все файлы в корзине будут удалены без возможности восстановления.</string>
+    <string name="files_trash_empty_confirm_count_body">Все файлы в корзине (%1$d) будут удалены навсегда. Это действие нельзя отменить.</string>
+    <string name="files_trash_empty_confirm_action">Очистить</string>
+    <string name="files_trash_delete_forever_confirm_title">Удалить навсегда?</string>
+    <string name="files_trash_delete_forever_confirm_body">«%1$s» будет удалён без возможности восстановления.</string>
+    <string name="files_trash_expiring_soon">Удаление скоро</string>
+    <string name="files_trash_days_left_one">Остался %1$d день</string>
+    <string name="files_trash_days_left_few">Осталось %1$d дня</string>
+    <string name="files_trash_days_left_many">Осталось %1$d дней</string>
     <string name="files_trash_restored">Восстановлено</string>
     <string name="files_trash_emptied">Корзина очищена</string>
 

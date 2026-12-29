@@ -353,19 +353,13 @@ private fun FilesAndArchivesSection(
     val safeRootsCount = safRootsCount.coerceAtLeast(0)
     val hasAllFilesAccess = storageAccessStatus == StorageAccessStatus.ALL_FILES_GRANTED ||
         storageAccessStatus == StorageAccessStatus.LEGACY_STORAGE_GRANTED
-    val storageAccessSubtitle = if (hasAllFilesAccess) {
-        settingsText(
-            isRu,
-            "Разрешён. Показаны память телефона, SD-карты и USB-накопители.",
-            "Granted. Phone storage, SD cards, and USB drives are shown."
-        )
-    } else {
-        settingsText(
-            isRu,
-            "Только папки SAF и память приложения. Нажмите, чтобы открыть доступ ко всем файлам.",
-            "SAF folders and app storage only. Tap to allow access to all files."
-        )
-    }
+    val storageAccessSubtitle = stringResource(
+        if (hasAllFilesAccess) {
+            R.string.files_all_access_status_granted_desc
+        } else {
+            R.string.files_all_access_status_limited_desc
+        }
+    )
 
     PharosGroupedSection(
         title = settingsText(isRu, "Файлы, папки и архивы", "Files, folders & archives")
@@ -395,7 +389,7 @@ private fun FilesAndArchivesSection(
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = settingsText(isRu, "Внешние папки", "Linked folders"),
+            title = stringResource(R.string.files_settings_saf_folders),
             subtitle = settingsText(
                 isRu,
                 "Выберите папки через системный диалог без полного доступа к памяти",
@@ -428,38 +422,7 @@ private fun ArcaOpeningSection(
     onToggleArcaOnly: (Boolean) -> Unit,
     onInstallArca: () -> Unit
 ) {
-    val (statusLabel, statusDesc, statusColor) = when (arcaStatus) {
-        is ArcaInstallStatus.InstalledOfficial -> Triple(
-            if (arcaStatus.versionName.isNotBlank()) {
-                stringResource(R.string.files_settings_arca_status_installed_version, arcaStatus.versionName)
-            } else {
-                stringResource(R.string.files_settings_arca_status_installed)
-            },
-            stringResource(R.string.files_settings_arca_status_desc_official),
-            PharosTheme.colors.success
-        )
-
-        ArcaInstallStatus.NotInstalled -> Triple(
-            stringResource(R.string.files_settings_arca_status_not_installed),
-            stringResource(R.string.files_settings_arca_status_desc_missing),
-            MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        is ArcaInstallStatus.InstalledUntrustedSignature -> Triple(
-            if (arcaStatus.versionName.isNotBlank()) {
-                stringResource(R.string.files_settings_arca_status_untrusted_version, arcaStatus.versionName)
-            } else {
-                stringResource(R.string.files_settings_arca_status_untrusted)
-            },
-            stringResource(R.string.files_settings_arca_status_desc_untrusted),
-            PharosTheme.colors.danger
-        )
-    }
-    val statusBgColor = when (arcaStatus) {
-        is ArcaInstallStatus.InstalledOfficial -> PharosTheme.colors.success.copy(alpha = STATUS_PILL_BG_ALPHA)
-        ArcaInstallStatus.NotInstalled -> PharosTheme.colors.surfaceSubtle
-        is ArcaInstallStatus.InstalledUntrustedSignature -> PharosTheme.colors.danger.copy(alpha = STATUS_PILL_BG_ALPHA)
-    }
+    val isUntrusted = arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature
     val needsInstallAction = arcaStatus !is ArcaInstallStatus.InstalledOfficial
 
     PharosGroupedSection(title = stringResource(R.string.files_settings_arca_section)) {
@@ -469,43 +432,115 @@ private fun ArcaOpeningSection(
                 .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.files_settings_arca_status_title),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+            when (arcaStatus) {
+                is ArcaInstallStatus.InstalledOfficial -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.files_settings_arca_status_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (arcaStatus.versionName.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                            Text(
+                                text = arcaStatus.versionName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.files_settings_arca_status_desc_official),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                ArcaInstallStatus.NotInstalled -> {
+                    Text(
+                        text = stringResource(R.string.files_settings_arca_status_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(PharosCornerRadius.pill),
+                        color = PharosTheme.colors.surfaceSubtle,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
+                    ) {
+                        Text(
+                            text = stringResource(R.string.files_settings_arca_status_not_installed),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.files_settings_arca_status_desc_missing),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                is ArcaInstallStatus.InstalledUntrustedSignature -> {
+                    Text(
+                        text = stringResource(R.string.files_settings_arca_status_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(PharosCornerRadius.pill),
+                        color = PharosTheme.colors.danger.copy(alpha = STATUS_PILL_BG_ALPHA),
+                        contentColor = PharosTheme.colors.danger,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
+                    ) {
+                        Text(
+                            text = if (arcaStatus.versionName.isNotBlank()) {
+                                stringResource(
+                                    R.string.files_settings_arca_status_untrusted_version,
+                                    arcaStatus.versionName
+                                )
+                            } else {
+                                stringResource(R.string.files_settings_arca_status_untrusted)
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = PharosTheme.colors.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.files_settings_arca_status_desc_untrusted),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Surface(
-                shape = RoundedCornerShape(PharosCornerRadius.pill),
-                color = statusBgColor,
-                contentColor = statusColor,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp
-            ) {
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = statusColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 4.dp)
-                )
-            }
-            Text(
-                text = statusDesc,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 6,
-                overflow = TextOverflow.Ellipsis
-            )
+
             if (needsInstallAction) {
                 Spacer(modifier = Modifier.height(2.dp))
                 FilledTonalButton(
@@ -525,7 +560,13 @@ private fun ArcaOpeningSection(
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
-                        text = stringResource(R.string.files_arca_dialog_install_cta),
+                        text = stringResource(
+                            if (isUntrusted) {
+                                R.string.files_arca_dialog_reinstall_cta
+                            } else {
+                                R.string.files_arca_dialog_install_cta
+                            }
+                        ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center

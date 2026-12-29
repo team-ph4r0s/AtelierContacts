@@ -346,6 +346,21 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openDownloadsDirectory(): Boolean {
+        val stateSnapshot = _uiState.value
+        val hasAllFilesAccess = stateSnapshot.storageAccessStatus != StorageAccessStatus.SAF_OR_SANDBOX_ONLY
+        val internalRoot = stateSnapshot.storageRoots.firstOrNull {
+            it.type == StorageRootType.INTERNAL && it.isPrimary
+        } ?: stateSnapshot.storageRoots.firstOrNull {
+            it.type == StorageRootType.INTERNAL
+        }
+        if (!hasAllFilesAccess || internalRoot == null) {
+            return false
+        }
+        openCategoryDirectory(RecentMediaFilter.ALL)
+        return true
+    }
+
     fun openCategoryDirectory(filter: RecentMediaFilter) {
         val stateSnapshot = _uiState.value
         val candidates = publicFolderCandidatesFor(filter)
@@ -356,7 +371,18 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (internalRoot == null || candidates.isEmpty()) {
-            switchToRecentsWithFilter(filter)
+            if (filter == RecentMediaFilter.ALL &&
+                stateSnapshot.storageAccessStatus == StorageAccessStatus.SAF_OR_SANDBOX_ONLY
+            ) {
+                showMessage(
+                    msg(
+                        "Чтобы открыть «Загрузки», разрешите доступ ко всем файлам",
+                        "Allow access to all files to open Downloads"
+                    )
+                )
+            } else {
+                switchToRecentsWithFilter(filter)
+            }
             return
         }
 
@@ -388,6 +414,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     safeDir = accessibleFolder,
                     explicitRootId = internalRoot.id,
                     switchToBrowseTab = true
+                )
+            } else if (filter == RecentMediaFilter.ALL) {
+                showMessage(
+                    msg(
+                        "Папка «Загрузки» недоступна",
+                        "Downloads folder is unavailable"
+                    )
                 )
             } else {
                 switchToRecentsWithFilter(filter)

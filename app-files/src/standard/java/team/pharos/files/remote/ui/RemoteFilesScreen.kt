@@ -266,6 +266,7 @@ fun RemoteFilesScreen(
     val auditAdapter = remember(appContext) { RemoteAuditAdapter.create(appContext) }
 
     var profiles by remember { mutableStateOf<List<RemoteProfile>>(emptyList()) }
+    var profilesLoaded by remember { mutableStateOf(false) }
     var activeProfile by remember { mutableStateOf<RemoteProfile?>(null) }
     var connectingProfile by remember { mutableStateOf<RemoteProfile?>(null) }
     var currentPath by remember { mutableStateOf("/") }
@@ -273,6 +274,7 @@ fun RemoteFilesScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isDeletingProfile by remember { mutableStateOf(false) }
+    var pinningHostKey by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var transferStatus by remember { mutableStateOf<String?>(null) }
     var transferBytes by remember { mutableLongStateOf(0L) }
@@ -342,6 +344,7 @@ fun RemoteFilesScreen(
                 runCatching { connectionStore.listProfiles() }.getOrElse { emptyList() }
             }
             profiles = loaded
+            profilesLoaded = true
         }
     }
 
@@ -489,6 +492,11 @@ fun RemoteFilesScreen(
                                 }
                             )
                         }
+                    } catch (_: SecurityException) {
+                        RemoteOpResult.Failure(
+                            RemoteErrorCode.PERMISSION_DENIED,
+                            if (isRu) "Нет доступа к выбранному файлу." else "Permission denied reading file."
+                        )
                     } catch (_: IOException) {
                         RemoteOpResult.Failure(
                             RemoteErrorCode.IO_ERROR,
@@ -505,7 +513,11 @@ fun RemoteFilesScreen(
                     is RemoteOpResult.Success -> {
                         haptics.confirm()
                         onStatusMessage(
-                            if (isRu) "Файл «$safeName» загружен" else "Uploaded '$safeName'"
+                            if (isRu) {
+                                "Файл «$safeName» загружен на «${profile.label}»"
+                            } else {
+                                "Uploaded '$safeName' to '${profile.label}'"
+                            }
                         )
                         listDirectory(profile, dirPath)
                     }
@@ -565,6 +577,11 @@ fun RemoteFilesScreen(
                                 }
                             )
                         }
+                    } catch (_: SecurityException) {
+                        RemoteOpResult.Failure(
+                            RemoteErrorCode.PERMISSION_DENIED,
+                            if (isRu) "Нет доступа для сохранения файла." else "Permission denied writing file."
+                        )
                     } catch (_: IOException) {
                         RemoteOpResult.Failure(
                             RemoteErrorCode.IO_ERROR,
@@ -581,7 +598,11 @@ fun RemoteFilesScreen(
                     is RemoteOpResult.Success -> {
                         haptics.confirm()
                         onStatusMessage(
-                            if (isRu) "Файл «${entry.name}» скачан" else "Downloaded '${entry.name}'"
+                            if (isRu) {
+                                "Файл «${entry.name}» сохранён на устройство"
+                            } else {
+                                "Saved '${entry.name}' to device"
+                            }
                         )
                     }
 
@@ -814,6 +835,7 @@ fun RemoteFilesScreen(
         if (connectedProfile == null) {
             RemoteProfilesListView(
                 profiles = profiles,
+                profilesLoaded = profilesLoaded,
                 connectingProfile = connectingProfile,
                 isBusy = isLoading || isRefreshing || isDeletingProfile,
                 isRu = isRu,
@@ -971,9 +993,9 @@ fun RemoteFilesScreen(
             text = {
                 Text(
                     text = if (isRu) {
-                        "Профиль «${deleteProfileTarget.label}» и его сохранённые учётные данные будут удалены."
+                        "Подключение «${deleteProfileTarget.label}» и сохранённые данные для входа будут удалены. Файлы на сервере не затронуты."
                     } else {
-                        "Profile '${deleteProfileTarget.label}' and its saved credentials will be removed."
+                        "Connection '${deleteProfileTarget.label}' and its saved login details will be removed. Files on the server are not affected."
                     }
                 )
             },
@@ -985,14 +1007,21 @@ fun RemoteFilesScreen(
                         profileToDelete = null
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    connectionStore.deleteProfile(deleteProfileTarget.id)
+                                val deleteResult = withContext(Dispatchers.IO) {
+                                    runCatching { connectionStore.deleteProfile(deleteProfileTarget.id) }
                                 }
-                                haptics.warning()
-                                reloadProfiles()
-                                onStatusMessage(
-                                    if (isRu) "Подключение удалено" else "Connection removed"
-                                )
+                                deleteResult.onSuccess {
+                                    haptics.warning()
+                                    reloadProfiles()
+                                    onStatusMessage(
+                                        if (isRu) "Подключение удалено" else "Connection removed"
+                                    )
+                                }.onFailure {
+                                    haptics.warning()
+                                    onStatusMessage(
+                                        if (isRu) "Не удалось удалить подключение" else "Could not remove connection"
+                                    )
+                                }
                             } finally {
                                 isDeletingProfile = false
                             }
@@ -1000,7 +1029,10 @@ fun RemoteFilesScreen(
                     },
                     enabled = !isDeletingProfile,
                     colors = ButtonDefaults.buttonColors(containerColor = PharosTheme.colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(text = if (isRu) "Удалить" else "Delete")
                 }
@@ -1008,7 +1040,10 @@ fun RemoteFilesScreen(
             dismissButton = {
                 TextButton(
                     onClick = { profileToDelete = null },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(text = if (isRu) "Отмена" else "Cancel")
                 }
@@ -1053,17 +1088,29 @@ fun RemoteFilesScreen(
             onDismissRequest = { entryToDelete = null },
             title = {
                 Text(
-                    text = if (isRu) "Удалить элемент?" else "Delete item?",
+                    text = if (deleteEntryTarget.isDirectory) {
+                        if (isRu) "Удалить папку?" else "Delete folder?"
+                    } else {
+                        if (isRu) "Удалить файл?" else "Delete file?"
+                    },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
                 Text(
-                    text = if (isRu) {
-                        "«${deleteEntryTarget.name}» будет удалён с удалённого сервера."
+                    text = if (deleteEntryTarget.isDirectory) {
+                        if (isRu) {
+                            "Папка «${deleteEntryTarget.name}» будет безвозвратно удалена с сервера «${connectedProfile.label}»."
+                        } else {
+                            "Folder '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
+                        }
                     } else {
-                        "'${deleteEntryTarget.name}' will be deleted from the remote server."
+                        if (isRu) {
+                            "Файл «${deleteEntryTarget.name}» будет безвозвратно удалён с сервера «${connectedProfile.label}»."
+                        } else {
+                            "File '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
+                        }
                     }
                 )
             },
@@ -1076,7 +1123,10 @@ fun RemoteFilesScreen(
                     },
                     enabled = !isLoading && !isRefreshing,
                     colors = ButtonDefaults.buttonColors(containerColor = PharosTheme.colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(text = if (isRu) "Удалить" else "Delete")
                 }
@@ -1084,7 +1134,10 @@ fun RemoteFilesScreen(
             dismissButton = {
                 TextButton(
                     onClick = { entryToDelete = null },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(text = if (isRu) "Отмена" else "Cancel")
                 }
@@ -1097,6 +1150,8 @@ fun RemoteFilesScreen(
         TofuPromptDialog(
             verification = challenge,
             onTrustUnknown = { unknown ->
+                if (pinningHostKey) return@TofuPromptDialog
+                pinningHostKey = true
                 val retry = pendingRetryAction
                 pendingChallenge = null
                 pendingRetryAction = null
@@ -1111,6 +1166,7 @@ fun RemoteFilesScreen(
                             )
                         }
                     }
+                    pinningHostKey = false
                     pinned.onSuccess {
                         retry?.invoke()
                     }.onFailure {
@@ -1123,6 +1179,8 @@ fun RemoteFilesScreen(
                 }
             },
             onReplaceMismatch = { mismatch ->
+                if (pinningHostKey) return@TofuPromptDialog
+                pinningHostKey = true
                 val retry = pendingRetryAction
                 pendingChallenge = null
                 pendingRetryAction = null
@@ -1137,6 +1195,7 @@ fun RemoteFilesScreen(
                             )
                         }
                     }
+                    pinningHostKey = false
                     replaced.onSuccess {
                         retry?.invoke()
                     }.onFailure {
@@ -1160,6 +1219,7 @@ fun RemoteFilesScreen(
 @Composable
 private fun RemoteProfilesListView(
     profiles: List<RemoteProfile>,
+    profilesLoaded: Boolean,
     connectingProfile: RemoteProfile?,
     isBusy: Boolean,
     isRu: Boolean,
@@ -1175,45 +1235,51 @@ private fun RemoteProfilesListView(
         contentPadding = PaddingValues(top = PharosSpacing.sm, bottom = ListBottomPadding),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
-        item(key = "remote_profiles_actions", contentType = "actions") {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Button(
-                    onClick = onAddConnection,
-                    enabled = !isBusy,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+        if (!profilesLoaded) {
+            item(key = "remote_profiles_loading", contentType = "loading") {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        } else if (profiles.isNotEmpty()) {
+            item(key = "remote_profiles_actions", contentType = "actions") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(SmallIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-                    Text(
-                        text = if (isRu) "Добавить сервер" else "Add server",
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    Button(
+                        onClick = onAddConnection,
+                        enabled = !isBusy,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        Text(
+                            text = if (isRu) "Добавить сервер" else "Add server",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                OutlinedButton(
-                    onClick = onOpenSshKeys,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = null,
-                        modifier = Modifier.size(SmallIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-                    Text(
-                        text = if (isRu) "SSH-ключи" else "SSH Keys",
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    OutlinedButton(
+                        onClick = onOpenSshKeys,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        Text(
+                            text = if (isRu) "SSH-ключи" else "SSH Keys",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1251,7 +1317,10 @@ private fun RemoteProfilesListView(
                             )
                             TextButton(
                                 onClick = onCancelConnect,
-                                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = PharosSpacing.minTouchTarget,
+                                    minHeight = PharosSpacing.minTouchTarget
+                                )
                             ) {
                                 Text(text = if (isRu) "Отмена" else "Cancel")
                             }
@@ -1262,21 +1331,43 @@ private fun RemoteProfilesListView(
             }
         }
 
-        if (profiles.isEmpty()) {
+        if (profilesLoaded && profiles.isEmpty()) {
             item(key = "remote_profiles_empty", contentType = "empty") {
-                PharosEmptyState(
-                    icon = Icons.Rounded.Cloud,
-                    title = if (isRu) "Нет удалённых подключений" else "No remote connections",
-                    description = if (isRu) {
-                        "Добавьте сервер SFTP, FTPS, WebDAV или SMB для просмотра и обмена файлами."
-                    } else {
-                        "Add an SFTP, FTPS, WebDAV, or SMB server to browse and transfer files."
-                    },
-                    actionLabel = if (isRu) "Добавить сервер" else "Add server",
-                    onAction = onAddConnection
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    PharosEmptyState(
+                        icon = Icons.Rounded.Cloud,
+                        title = if (isRu) "Нет сетевых подключений" else "No network connections",
+                        description = if (isRu) {
+                            "Добавьте сервер SFTP, FTPS, WebDAV или SMB для просмотра и обмена файлами."
+                        } else {
+                            "Add an SFTP, FTPS, WebDAV, or SMB server to browse and transfer files."
+                        },
+                        actionLabel = if (isRu) "Добавить сервер" else "Add server",
+                        onAction = onAddConnection
+                    )
+                    OutlinedButton(
+                        onClick = onOpenSshKeys,
+                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            modifier = Modifier.size(SmallIconSize)
+                        )
+                        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
+                        Text(
+                            text = if (isRu) "SSH-ключи" else "SSH Keys",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
-        } else {
+        } else if (profilesLoaded) {
             item(key = "remote_profiles_section", contentType = "profiles_section") {
                 PharosGroupedSection(
                     title = if (isRu) "Подключения" else "Connections"
@@ -1606,7 +1697,7 @@ private fun RemoteBrowserView(
                 )
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
-                    text = if (isRu) "Папка" else "New folder",
+                    text = if (isRu) "Новая папка" else "New folder",
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1624,7 +1715,7 @@ private fun RemoteBrowserView(
                 )
                 Spacer(modifier = Modifier.width(PharosSpacing.xxs))
                 Text(
-                    text = if (isRu) "Загрузить" else "Upload",
+                    text = if (isRu) "Загрузить файл" else "Upload file",
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1666,7 +1757,10 @@ private fun RemoteBrowserView(
                     }
                     TextButton(
                         onClick = onCancelOperation,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Text(text = if (isRu) "Отмена" else "Cancel")
                     }
@@ -1704,7 +1798,10 @@ private fun RemoteBrowserView(
                     TextButton(
                         onClick = onRetry,
                         enabled = !isBusy,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Text(text = if (isRu) "Повтор" else "Retry")
                     }
@@ -1881,7 +1978,7 @@ private fun RemoteEntryRow(
             ) {
                 if (!entry.isDirectory) {
                     DropdownMenuItem(
-                        text = { Text(if (isRu) "Скачать" else "Download") },
+                        text = { Text(if (isRu) "Скачать на устройство" else "Download to device") },
                         leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
                         enabled = enabled,
                         onClick = {
@@ -1994,7 +2091,10 @@ private fun RemoteNameInputDialog(
                     onConfirm(submittedName)
                 },
                 enabled = valid && !submitted,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(text = confirmLabel)
             }
@@ -2005,7 +2105,10 @@ private fun RemoteNameInputDialog(
                     valueState.value = ""
                     onDismiss()
                 },
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(text = if (isRu) "Отмена" else "Cancel")
             }
@@ -2044,57 +2147,57 @@ private fun resolveUploadMetadata(context: Context, uri: Uri): Pair<String, Long
 
 internal fun localizedRemoteErrorMessage(code: RemoteErrorCode, isRu: Boolean): String = when (code) {
     RemoteErrorCode.AUTH_FAILED -> if (isRu) {
-        "Не удалось выполнить вход. Проверьте учётные данные."
+        "Не удалось войти. Проверьте логин, пароль или ключ."
     } else {
-        "Authentication failed. Check your credentials."
+        "Sign-in failed. Check your login, password, or key."
     }
 
     RemoteErrorCode.HOST_KEY_UNKNOWN -> if (isRu) {
-        "Ключ сервера ещё не подтверждён."
+        "Ключ сервера ещё не подтверждён. Повторите подключение и проверьте отпечаток."
     } else {
-        "Server host key has not been verified yet."
+        "This server's key has not been verified yet. Reconnect to check its fingerprint."
     }
 
     RemoteErrorCode.HOST_KEY_MISMATCH -> if (isRu) {
-        "Ключ сервера изменился. Проверьте подключение."
+        "Ключ сервера изменился — соединение остановлено для вашей защиты."
     } else {
-        "Server host key changed. Verify the connection."
+        "The server's key changed — connection stopped for your protection."
     }
 
     RemoteErrorCode.PLAINTEXT_BLOCKED -> if (isRu) {
-        "Незашифрованное подключение заблокировано настройками профиля."
+        "Незашифрованное подключение отключено в настройках профиля."
     } else {
-        "Unencrypted connection is blocked by profile settings."
+        "Unencrypted connection is turned off in this profile's settings."
     }
 
     RemoteErrorCode.TLS_ERROR -> if (isRu) {
-        "Не удалось установить защищённое соединение."
+        "Не удалось установить защищённое соединение. Проверьте сертификат или шифрование сервера."
     } else {
-        "Could not establish a secure connection."
+        "Could not establish a secure connection. Check the server's certificate or encryption settings."
     }
 
     RemoteErrorCode.CONNECTION_FAILED -> if (isRu) {
-        "Не удалось подключиться к серверу."
+        "Не удалось подключиться к серверу. Проверьте адрес, порт и интернет."
     } else {
-        "Could not connect to the server."
+        "Could not reach the server. Check the address, port, and network connection."
     }
 
     RemoteErrorCode.TIMEOUT -> if (isRu) {
-        "Время ожидания ответа сервера истекло."
+        "Сервер не отвечает. Проверьте сеть и попробуйте ещё раз."
     } else {
-        "The server timed out."
+        "The server did not respond in time. Check your connection and try again."
     }
 
     RemoteErrorCode.NOT_FOUND -> if (isRu) {
-        "Файл или папка не найдены."
+        "Файл или папка на сервере не найдены."
     } else {
-        "File or folder not found."
+        "File or folder was not found on the server."
     }
 
     RemoteErrorCode.PERMISSION_DENIED -> if (isRu) {
-        "Недостаточно прав для выполнения операции."
+        "Нет прав для выполнения этого действия."
     } else {
-        "Permission denied for this operation."
+        "You don't have permission for this action."
     }
 
     RemoteErrorCode.INVALID_PATH -> if (isRu) {
@@ -2104,20 +2207,20 @@ internal fun localizedRemoteErrorMessage(code: RemoteErrorCode, isRu: Boolean): 
     }
 
     RemoteErrorCode.UNSUPPORTED -> if (isRu) {
-        "Операция не поддерживается для этого подключения."
+        "Сервер не поддерживает это действие."
     } else {
-        "This operation is not supported for this connection."
+        "This server does not support that action."
     }
 
     RemoteErrorCode.SIZE_LIMIT_EXCEEDED -> if (isRu) {
-        "Файл превышает допустимый размер передачи."
+        "Файл слишком большой для передачи."
     } else {
-        "File exceeds the maximum transfer size."
+        "This file is too large to transfer."
     }
 
     RemoteErrorCode.IO_ERROR -> if (isRu) {
-        "Ошибка передачи данных."
+        "Ошибка при передаче данных. Попробуйте ещё раз."
     } else {
-        "Data transfer failed."
+        "Transfer failed. Please try again."
     }
 }

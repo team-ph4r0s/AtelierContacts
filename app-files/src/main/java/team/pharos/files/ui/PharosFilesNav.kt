@@ -67,8 +67,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -447,8 +449,9 @@ private fun PharosFilesAppImpl(
     val vaultLabel = stringResource(R.string.files_nav_vault)
     val remoteLabel = stringResource(R.string.files_nav_network)
     val settingsLabel = stringResource(R.string.files_nav_settings)
-    val trashLabel = stringResource(R.string.files_trash_title)
     val allFilesAccessFailedMsg = stringResource(R.string.files_all_access_open_settings_failed)
+    val downloadsAllAccessHint = stringResource(R.string.files_downloads_all_access_hint)
+    val downloadsAllAccessAction = stringResource(R.string.files_downloads_all_access_action)
     val shareChooserTitle = stringResource(R.string.files_share_chooser_title)
     val shareFailedMessage = stringResource(R.string.files_share_failed)
     val copiedMessage = stringResource(R.string.files_snackbar_copied)
@@ -778,7 +781,6 @@ private fun PharosFilesAppImpl(
 
     val topBarTitle = when {
         remoteTabActive -> remoteLabel
-        uiState.activeTab == PharosFilesTab.BROWSE && uiState.showTrashView -> trashLabel
         uiState.activeTab == PharosFilesTab.BROWSE -> browseLabel
         uiState.activeTab == PharosFilesTab.SEARCH -> searchLabel
         uiState.activeTab == PharosFilesTab.VAULT -> vaultLabel
@@ -789,6 +791,21 @@ private fun PharosFilesAppImpl(
         haptics.tick()
         if (!launchAllFilesAccess(context)) {
             showInfoMessage(allFilesAccessFailedMsg)
+        }
+    }
+
+    val showDownloadsAccessSnackbar: () -> Unit = {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = downloadsAllAccessHint,
+                actionLabel = downloadsAllAccessAction,
+                withDismissAction = true,
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onRequestAllFilesAccess()
+            }
         }
     }
 
@@ -1074,12 +1091,13 @@ private fun PharosFilesAppImpl(
                         val isBrowseTab = !remoteTabActive && uiState.activeTab == PharosFilesTab.BROWSE
                         val isVaultTab = !remoteTabActive && uiState.activeTab == PharosFilesTab.VAULT
                         val isLiveVaultOpen = isVaultTab && uiState.activeVaultId != null
+                        val isTrashOpen = isBrowseTab && uiState.showTrashView
                         when {
-                            isLiveVaultOpen -> Unit
+                            isLiveVaultOpen || isTrashOpen -> Unit
                             isBrowseTab || isVaultTab -> {
                                 FilesBrowseTopBar(
                                     title = topBarTitle,
-                                    showBottomHairline = isVaultTab || uiState.showTrashView,
+                                    showBottomHairline = isVaultTab,
                                     onOpenDrawer = openDrawer
                                 )
                             }
@@ -1196,6 +1214,12 @@ private fun PharosFilesAppImpl(
                                     onOpenCategory = { filter ->
                                         isRemoteTabSelected = false
                                         viewModel.openCategoryDirectory(filter)
+                                    },
+                                    onOpenDownloads = {
+                                        isRemoteTabSelected = false
+                                        if (!viewModel.openDownloadsDirectory()) {
+                                            showDownloadsAccessSnackbar()
+                                        }
                                     },
                                     onOpenTrash = {
                                         isRemoteTabSelected = false
@@ -1699,7 +1723,13 @@ private fun ArcaRequiredDialog(
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
-                        text = stringResource(R.string.files_arca_dialog_install_cta),
+                        text = stringResource(
+                            if (isUntrustedSignature) {
+                                R.string.files_arca_dialog_reinstall_cta
+                            } else {
+                                R.string.files_arca_dialog_install_cta
+                            }
+                        ),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis

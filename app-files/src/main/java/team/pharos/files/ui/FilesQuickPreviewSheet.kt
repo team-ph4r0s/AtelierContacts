@@ -17,27 +17,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.outlined.Archive
@@ -51,7 +44,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
@@ -60,12 +52,9 @@ import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -117,18 +107,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import team.pharos.common.SafFileHelper
-import team.pharos.design.components.PharosEmptyState
-import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.files.R
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileTransferTask
 import team.pharos.files.core.TransferKind
 import team.pharos.files.core.TransferStatus
-import team.pharos.files.data.TrashEntry
 
 const val MAX_QUICK_PREVIEW_TEXT_BYTES = 256L * 1024L
 const val MAX_QUICK_PREVIEW_IMAGE_DIM_PX = 2048
@@ -142,16 +130,12 @@ private const val COPY_FEEDBACK_DURATION_MS = 1800L
 private const val TRANSFER_PROGRESS_ANIM_MS = 220
 private const val MAX_VISIBLE_TRANSFER_CARDS = 3
 private const val PREVIEW_SOFT_TINT_ALPHA = 0.12f
-private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
 
 private val PreviewHairlineWidth = 0.5.dp
 private val PreviewHeaderIconPlate = 44.dp
 private val TransferIconPlateSize = 34.dp
-private val TrashIconPlateSize = 40.dp
 private val PreviewActionMinWidth = 68.dp
 private val PreviewActionMinHeight = 52.dp
-private val TrashHeaderMinHeight = 56.dp
-private val TrashListBottomPadding = 88.dp
 
 private val QUICK_PREVIEW_TEXT_EXTENSIONS = setOf(
     "txt", "md", "log", "json", "xml", "yaml", "yml", "csv",
@@ -322,6 +306,11 @@ private fun extractPreviewExtension(nameOrPath: String): String {
     return base.substring(dot + 1).lowercase(Locale.ROOT)
 }
 
+fun shouldDecodeImagePreviewInProcess(
+    previewKind: QuickPreviewKind,
+    openFilesOnlyInArca: Boolean
+): Boolean = previewKind == QuickPreviewKind.IMAGE && !openFilesOnlyInArca
+
 private sealed interface TextPreviewState {
     data object Loading : TextPreviewState
     data class Ready(val text: String, val wasTruncated: Boolean) : TextPreviewState
@@ -330,6 +319,7 @@ private sealed interface TextPreviewState {
 
 private sealed interface ImagePreviewState {
     data object Loading : ImagePreviewState
+    data object BlockedByArcaPolicy : ImagePreviewState
     data class Ready(val bitmap: Bitmap, val width: Int, val height: Int) : ImagePreviewState
     data object Failed : ImagePreviewState
 }
@@ -342,7 +332,8 @@ fun FilesQuickPreviewSheet(
     onOpenInArca: (FileEntry) -> Unit,
     onShare: (FileEntry) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    openFilesOnlyInArca: Boolean = true
 ) {
     val context = LocalContext.current
     val haptics = rememberPharosHaptics()
@@ -355,8 +346,14 @@ fun FilesQuickPreviewSheet(
     var textState by remember(entry.path, entry.lastModifiedMillis, entry.sizeBytes) {
         mutableStateOf<TextPreviewState>(TextPreviewState.Loading)
     }
-    var imageState by remember(entry.path, entry.lastModifiedMillis, entry.sizeBytes) {
-        mutableStateOf<ImagePreviewState>(ImagePreviewState.Loading)
+    var imageState by remember(entry.path, entry.lastModifiedMillis, entry.sizeBytes, openFilesOnlyInArca) {
+        mutableStateOf<ImagePreviewState>(
+            if (openFilesOnlyInArca) {
+                ImagePreviewState.BlockedByArcaPolicy
+            } else {
+                ImagePreviewState.Loading
+            }
+        )
     }
     var copiedFeedback by remember(entry.path) { mutableStateOf(false) }
 
@@ -391,31 +388,39 @@ fun FilesQuickPreviewSheet(
         }
     }
 
-    LaunchedEffect(entry.path, entry.lastModifiedMillis, entry.sizeBytes, previewKind) {
-        if (previewKind == QuickPreviewKind.IMAGE) {
-            imageState = ImagePreviewState.Loading
-            val decoded = try {
-                withContext(Dispatchers.IO) {
-                    decodeDownsampledPreviewBitmap(entry.path, MAX_QUICK_PREVIEW_IMAGE_DIM_PX)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            } catch (_: OutOfMemoryError) {
-                null
+    LaunchedEffect(entry.path, entry.lastModifiedMillis, entry.sizeBytes, previewKind, openFilesOnlyInArca) {
+        if (!shouldDecodeImagePreviewInProcess(previewKind, openFilesOnlyInArca)) {
+            if (previewKind == QuickPreviewKind.IMAGE) {
+                imageState = ImagePreviewState.BlockedByArcaPolicy
             }
-            if (!isActive) {
-                decoded?.let { if (!it.isRecycled) it.recycle() }
-            } else if (decoded != null) {
-                imageState = ImagePreviewState.Ready(
-                    bitmap = decoded,
-                    width = decoded.width,
-                    height = decoded.height
+            return@LaunchedEffect
+        }
+        imageState = ImagePreviewState.Loading
+        val decoded = try {
+            withContext(Dispatchers.IO) {
+                decodeDownsampledPreviewBitmap(
+                    path = entry.path,
+                    maxDimPx = MAX_QUICK_PREVIEW_IMAGE_DIM_PX,
+                    allowInProcessDecode = !openFilesOnlyInArca
                 )
-            } else {
-                imageState = ImagePreviewState.Failed
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (!isActive) {
+            decoded?.let { if (!it.isRecycled) it.recycle() }
+        } else if (decoded != null) {
+            imageState = ImagePreviewState.Ready(
+                bitmap = decoded,
+                width = decoded.width,
+                height = decoded.height
+            )
+        } else {
+            imageState = ImagePreviewState.Failed
         }
     }
 
@@ -465,11 +470,18 @@ fun FilesQuickPreviewSheet(
                     }
                 )
 
-                QuickPreviewKind.IMAGE -> ImagePreviewBody(
-                    entryName = entry.name,
-                    state = imageState,
-                    isRu = isRu
-                )
+                QuickPreviewKind.IMAGE -> if (openFilesOnlyInArca) {
+                    ArcaSafeImageMetadataCard(
+                        entry = entry,
+                        locale = locale
+                    )
+                } else {
+                    ImagePreviewBody(
+                        entryName = entry.name,
+                        state = imageState,
+                        isRu = isRu
+                    )
+                }
 
                 QuickPreviewKind.UNSUPPORTED -> UnsupportedPreviewBody(isRu = isRu)
             }
@@ -495,7 +507,7 @@ fun FilesQuickPreviewSheet(
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
-                        text = previewText(isRu, "Открыть в Arca", "Open in Arca"),
+                        text = stringResource(R.string.files_action_open_in_arca),
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -518,7 +530,7 @@ fun FilesQuickPreviewSheet(
                     )
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
-                        text = previewText(isRu, "Поделиться", "Share"),
+                        text = stringResource(R.string.files_action_share),
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -765,6 +777,130 @@ private fun TextPreviewBody(
 }
 
 @Composable
+private fun ArcaSafeImageMetadataCard(
+    entry: FileEntry,
+    locale: Locale
+) {
+    val colors = PharosTheme.colors
+    val sizeText = remember(entry.sizeBytes, locale) {
+        SafFileHelper.formatFileSize(entry.sizeBytes, locale)
+    }
+    val typeText = remember(entry.name, entry.mimeType) {
+        val ext = extractPreviewExtension(entry.name).uppercase(Locale.ROOT)
+        val mime = entry.mimeType.substringBefore(';').trim()
+        when {
+            ext.isNotBlank() && mime.isNotBlank() -> "$ext · $mime"
+            ext.isNotBlank() -> ext
+            mime.isNotBlank() -> mime
+            else -> "—"
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(PharosCornerRadius.control),
+        color = colors.surfaceSubtle,
+        border = BorderStroke(PreviewHairlineWidth, colors.hairline),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                        .background(colors.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = colors.accentInk,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.files_preview_arca_image_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider(thickness = PreviewHairlineWidth, color = colors.hairline)
+
+            PreviewMetadataRow(
+                label = stringResource(R.string.files_dialog_name_label),
+                value = entry.name
+            )
+            PreviewMetadataRow(
+                label = stringResource(R.string.files_detail_size),
+                value = sizeText,
+                tabularValue = true
+            )
+            PreviewMetadataRow(
+                label = stringResource(R.string.files_detail_type),
+                value = typeText
+            )
+
+            HorizontalDivider(thickness = PreviewHairlineWidth, color = colors.hairline)
+
+            Text(
+                text = stringResource(R.string.files_preview_arca_image_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewMetadataRow(
+    label: String,
+    value: String,
+    tabularValue: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.35f)
+        )
+        Text(
+            text = value,
+            style = if (tabularValue) {
+                PharosTextStyles.tabularNumberBody
+            } else {
+                MaterialTheme.typography.bodySmall
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.65f)
+        )
+    }
+}
+
+@Composable
 private fun ImagePreviewBody(
     entryName: String,
     state: ImagePreviewState,
@@ -772,6 +908,8 @@ private fun ImagePreviewBody(
 ) {
     val colors = PharosTheme.colors
     when (state) {
+        ImagePreviewState.BlockedByArcaPolicy -> Unit
+
         ImagePreviewState.Loading -> {
             PreviewPlaceholderBox {
                 CircularProgressIndicator(
@@ -1394,498 +1532,12 @@ private fun MultiSelectActionButton(
     }
 }
 
-@Composable
-fun FilesTrashScreen(
-    entries: List<TrashEntry>,
-    isRu: Boolean,
-    onRestore: (TrashEntry) -> Unit,
-    onDeletePermanently: (TrashEntry) -> Unit,
-    onEmptyTrash: () -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = PharosTheme.colors
-    val haptics = rememberPharosHaptics()
-    val locale = rememberPreviewLocale(isRu)
-    val nowMillis = remember(entries) { System.currentTimeMillis() }
-
-    var showEmptyConfirm by remember { mutableStateOf(false) }
-    var pendingDeleteEntry by remember { mutableStateOf<TrashEntry?>(null) }
-
-    LaunchedEffect(entries) {
-        if (entries.isEmpty()) {
-            showEmptyConfirm = false
-            pendingDeleteEntry = null
-        } else {
-            val targetId = pendingDeleteEntry?.id
-            if (targetId != null && entries.none { it.id == targetId }) {
-                pendingDeleteEntry = null
-            }
-        }
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = TrashHeaderMinHeight)
-                .padding(start = PharosSpacing.xxs, end = PharosSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = {
-                    haptics.tick()
-                    onBack()
-                },
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = previewText(isRu, "Назад", "Back"),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = PharosSpacing.xxs),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = previewText(isRu, "Корзина", "Trash"),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (entries.isNotEmpty()) {
-                    Text(
-                        text = formatTrashCountLabel(entries.size, isRu),
-                        style = PharosTextStyles.tabularNumberCaption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            if (entries.isNotEmpty()) {
-                TextButton(
-                    onClick = {
-                        haptics.tick()
-                        showEmptyConfirm = true
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = previewText(isRu, "Очистить корзину", "Empty trash"),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(thickness = PreviewHairlineWidth, color = colors.hairline)
-
-        if (entries.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                PharosEmptyState(
-                    icon = Icons.Outlined.DeleteOutline,
-                    title = previewText(isRu, "Корзина пуста", "Trash is empty"),
-                    description = previewText(
-                        isRu,
-                        "Удалённые файлы хранятся здесь 30 дней, после чего удаляются автоматически.",
-                        "Deleted items stay in Trash for 30 days before automatic removal."
-                    ),
-                    actionLabel = previewText(isRu, "Вернуться к файлам", "Back to files"),
-                    onAction = {
-                        haptics.tick()
-                        onBack()
-                    }
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = TrashListBottomPadding)
-            ) {
-                item(key = "trash_retention_note") {
-                    Text(
-                        text = previewText(
-                            isRu,
-                            "Объекты хранятся в корзине 30 дней, затем удаляются автоматически.",
-                            "Items stay in Trash for 30 days, then are removed automatically."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = PharosSpacing.screenHorizontal,
-                                vertical = PharosSpacing.sm
-                            )
-                    )
-                    HorizontalDivider(thickness = PreviewHairlineWidth, color = colors.hairline)
-                }
-
-                items(items = entries, key = { it.id }) { entry ->
-                    TrashEntryRow(
-                        entry = entry,
-                        nowMillis = nowMillis,
-                        locale = locale,
-                        isRu = isRu,
-                        onRestore = {
-                            haptics.confirm()
-                            onRestore(entry)
-                        },
-                        onRequestPermanentDelete = {
-                            haptics.tick()
-                            pendingDeleteEntry = entry
-                        }
-                    )
-                    PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-                }
-            }
-        }
-    }
-
-    if (showEmptyConfirm) {
-        AlertDialog(
-            onDismissRequest = { showEmptyConfirm = false },
-            title = {
-                Text(
-                    text = previewText(isRu, "Очистить корзину?", "Empty trash?"),
-                    style = MaterialTheme.typography.titleMedium
-                )
-            },
-            text = {
-                Text(
-                    text = previewText(
-                        isRu,
-                        "Все объекты в корзине (${entries.size}) будут удалены навсегда. Это действие нельзя отменить.",
-                        "All items in Trash (${entries.size}) will be permanently deleted. This cannot be undone."
-                    ),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showEmptyConfirm = false
-                        haptics.warning()
-                        onEmptyTrash()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = previewText(isRu, "Очистить", "Empty"),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showEmptyConfirm = false },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = previewText(isRu, "Отмена", "Cancel"),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-        )
-    }
-
-    pendingDeleteEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteEntry = null },
-            title = {
-                Text(
-                    text = previewText(isRu, "Удалить навсегда?", "Delete permanently?"),
-                    style = MaterialTheme.typography.titleMedium
-                )
-            },
-            text = {
-                Text(
-                    text = previewText(
-                        isRu,
-                        "Объект «${entry.originalName}» будет удалён без возможности восстановления.",
-                        "\"${entry.originalName}\" will be permanently deleted and cannot be recovered."
-                    ),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeleteEntry = null
-                        haptics.warning()
-                        onDeletePermanently(entry)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = previewText(isRu, "Удалить навсегда", "Delete permanently"),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { pendingDeleteEntry = null },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = previewText(isRu, "Отмена", "Cancel"),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TrashEntryRow(
-    entry: TrashEntry,
-    nowMillis: Long,
-    locale: Locale,
-    isRu: Boolean,
-    onRestore: () -> Unit,
-    onRequestPermanentDelete: () -> Unit
-) {
-    val colors = PharosTheme.colors
-    val sizeText = remember(entry.sizeBytes, locale) {
-        SafFileHelper.formatFileSize(entry.sizeBytes, locale)
-    }
-    val remainingLabel = remember(entry.expiresAtMillis, nowMillis, isRu) {
-        formatRemainingDaysLabel(
-            days = remainingDaysBeforePurge(entry.expiresAtMillis, nowMillis),
-            isRu = isRu
-        )
-    }
-    val primaryMeta = remember(entry.isDirectory, entry.sizeBytes, sizeText, isRu) {
-        if (entry.isDirectory) {
-            val folderLabel = previewText(isRu, "Папка", "Folder")
-            if (entry.sizeBytes > 0L) "$folderLabel · $sizeText" else folderLabel
-        } else {
-            sizeText
-        }
-    }
-    val subtitle = remember(primaryMeta, remainingLabel) {
-        "$primaryMeta · $remainingLabel"
-    }
-
-    val (icon, iconTint, plateColor) = resolveTrashVisual(entry)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = PharosSpacing.screenHorizontal,
-                end = PharosSpacing.screenHorizontal,
-                top = PharosSpacing.sm,
-                bottom = PharosSpacing.xs
-            ),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(TrashIconPlateSize)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(plateColor),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(PharosSpacing.sm))
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = entry.originalName,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = TrashIconPlateSize + PharosSpacing.sm),
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-        ) {
-            FilledTonalButton(
-                onClick = onRestore,
-                shape = RoundedCornerShape(PharosCornerRadius.chip),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.accentSoft,
-                    contentColor = colors.accentInk
-                ),
-                contentPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.RestoreFromTrash,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = previewText(isRu, "Восстановить", "Restore"),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-
-            TextButton(
-                onClick = onRequestPermanentDelete,
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
-                contentPadding = PaddingValues(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteForever,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = previewText(isRu, "Удалить навсегда", "Delete permanently"),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun resolveTrashVisual(entry: TrashEntry): Triple<ImageVector, Color, Color> {
-    val colors = PharosTheme.colors
-    if (entry.isDirectory) {
-        return Triple(Icons.Rounded.Folder, colors.accentInk, colors.accentSoft)
-    }
-    val ext = extractPreviewExtension(entry.originalName)
-    return when {
-        ext == "phvault" -> Triple(
-            Icons.Rounded.Lock,
-            colors.warning,
-            colors.warning.copy(alpha = PREVIEW_SOFT_TINT_ALPHA)
-        )
-        ext == "pdf" -> Triple(
-            Icons.Rounded.PictureAsPdf,
-            colors.danger,
-            colors.danger.copy(alpha = PREVIEW_SOFT_TINT_ALPHA)
-        )
-        ext in QUICK_PREVIEW_ARCHIVE_EXTENSIONS -> Triple(
-            Icons.Rounded.FolderZip,
-            colors.accentInk,
-            colors.surfaceSubtle
-        )
-        ext in QUICK_PREVIEW_IMAGE_EXTENSIONS -> Triple(
-            Icons.Rounded.Image,
-            colors.accentInk,
-            colors.surfaceSubtle
-        )
-        ext in QUICK_PREVIEW_CODE_EXTENSIONS -> Triple(
-            Icons.Rounded.Code,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            colors.surfaceSubtle
-        )
-        ext in QUICK_PREVIEW_TEXT_EXTENSIONS -> Triple(
-            Icons.Rounded.Description,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            colors.surfaceSubtle
-        )
-        else -> Triple(
-            Icons.AutoMirrored.Rounded.InsertDriveFile,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            colors.surfaceSubtle
-        )
-    }
-}
-
-private fun remainingDaysBeforePurge(expiresAtMillis: Long, nowMillis: Long): Int {
-    val remainingMillis = (expiresAtMillis - nowMillis).coerceAtLeast(0L)
-    if (remainingMillis == 0L) return 0
-    return ((remainingMillis + MILLIS_PER_DAY - 1L) / MILLIS_PER_DAY).toInt()
-}
-
-private fun formatRemainingDaysLabel(days: Int, isRu: Boolean): String {
-    if (days <= 0) {
-        return previewText(isRu, "Удаление скоро", "Expiring soon")
-    }
-    if (!isRu) {
-        return if (days == 1) "1 day left" else "$days days left"
-    }
-    val mod100 = days % 100
-    val mod10 = days % 10
-    return when {
-        mod100 in 11..14 -> "Осталось $days дней"
-        mod10 == 1 -> "Остался $days день"
-        mod10 in 2..4 -> "Осталось $days дня"
-        else -> "Осталось $days дней"
-    }
-}
-
-private fun formatTrashCountLabel(count: Int, isRu: Boolean): String {
-    if (!isRu) {
-        return if (count == 1) "1 item" else "$count items"
-    }
-    val mod100 = count % 100
-    val mod10 = count % 10
-    return when {
-        mod100 in 11..14 -> "$count объектов"
-        mod10 == 1 -> "$count объект"
-        mod10 in 2..4 -> "$count объекта"
-        else -> "$count объектов"
-    }
-}
-
-private fun decodeDownsampledPreviewBitmap(path: String, maxDimPx: Int): Bitmap? {
+private fun decodeDownsampledPreviewBitmap(
+    path: String,
+    maxDimPx: Int,
+    allowInProcessDecode: Boolean
+): Bitmap? {
+    if (!allowInProcessDecode) return null
     val file = File(path)
     if (!file.exists() || !file.isFile || !file.canRead()) return null
     if (Files.isSymbolicLink(file.toPath())) return null

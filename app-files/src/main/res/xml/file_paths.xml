@@ -2,4 +2,5 @@
 <paths>
     <files-path name="workspace_files" path="workspace/" />
     <cache-path name="shared_files" path="shared/" />
+    <external-path name="external_storage" path="." />
 </paths>

@@ -75,6 +75,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -487,7 +488,7 @@ fun ConversationDetailScreen(
                         tint = if (threadAddress.isNotBlank()) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                         }
                     )
                 }
@@ -1274,7 +1275,7 @@ private fun MessageBubbleItem(
                     color = if (canRetry) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     }
                 )
             }
@@ -1695,11 +1696,20 @@ private fun MessageComposerBar(
                     } else {
                         PharosTheme.colors.surfaceSubtle
                     },
+                    border = if (canSend) {
+                        null
+                    } else {
+                        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
+                    },
                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
                 ) {
                     IconButton(
                         onClick = onSend,
                         enabled = canSend,
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Icon(
@@ -1708,7 +1718,7 @@ private fun MessageComposerBar(
                             tint = if (canSend) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier.size(20.dp)
                         )

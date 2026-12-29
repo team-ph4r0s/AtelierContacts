@@ -1,6 +1,7 @@
 package team.pharos.messages.core
 
 import java.util.Locale
+import team.pharos.common.PhoneNormalizer
 
 sealed interface SpamVerdict {
     val matchedRule: SpamRule?
@@ -66,7 +67,9 @@ object SpamFilterEngine {
                 matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
         }
         if (senderBlockMatch != null) {
-            val reason = senderBlockMatch.note.ifBlank { "${senderBlockMatch.type.name}: ${senderBlockMatch.pattern.trim()}" }
+            val reason = senderBlockMatch.note.trim().ifEmpty {
+                formatMatchReason(senderBlockMatch.type, senderBlockMatch.pattern)
+            }
             return SpamVerdict.Blocked(matchedRule = senderBlockMatch, reason = reason)
         }
 
@@ -85,12 +88,64 @@ object SpamFilterEngine {
                 matchesRule(rule, normalizedSender, senderLower, senderDigits, bodyLower)
         }
         if (keywordBlockMatch != null) {
-            val reason = keywordBlockMatch.note.ifBlank { "${keywordBlockMatch.type.name}: ${keywordBlockMatch.pattern.trim()}" }
+            val reason = keywordBlockMatch.note.trim().ifEmpty {
+                formatMatchReason(keywordBlockMatch.type, keywordBlockMatch.pattern)
+            }
             return SpamVerdict.Blocked(matchedRule = keywordBlockMatch, reason = reason)
         }
 
         return SpamVerdict.Pass
     }
+
+    fun formatRuleTypeLabel(type: SpamRuleType, isRussian: Boolean): String = when (type) {
+        SpamRuleType.EXACT -> if (isRussian) "Номер" else "Number"
+        SpamRuleType.PREFIX -> if (isRussian) "Начало номера" else "Number prefix"
+        SpamRuleType.KEYWORD -> if (isRussian) "Слово" else "Word"
+    }
+
+    fun formatMatchReason(
+        type: SpamRuleType,
+        pattern: String,
+        isRussian: Boolean = isRussianDefaultLocale(),
+    ): String {
+        val label = formatRuleTypeLabel(type, isRussian)
+        val cleanPattern = pattern.trim()
+        if (cleanPattern.isEmpty()) return label
+        val displayPattern = if (type == SpamRuleType.EXACT && isPhoneLike(cleanPattern)) {
+            PhoneNormalizer.format(cleanPattern).trim().ifEmpty { cleanPattern }
+        } else {
+            cleanPattern
+        }
+        return "$label: $displayPattern"
+    }
+
+    fun humanizeMatchReason(
+        rawReason: String,
+        isRussian: Boolean = isRussianDefaultLocale(),
+    ): String {
+        val trimmed = rawReason.trim()
+        if (trimmed.isEmpty()) return ""
+        val colonIndex = trimmed.indexOf(':')
+        if (colonIndex <= 0) {
+            val bareType = parseReasonPrefixType(trimmed) ?: return trimmed
+            return formatRuleTypeLabel(bareType, isRussian)
+        }
+        val prefix = trimmed.substring(0, colonIndex).trim()
+        val value = trimmed.substring(colonIndex + 1).trim()
+        val matchedType = parseReasonPrefixType(prefix) ?: return trimmed
+        return formatMatchReason(matchedType, value, isRussian)
+    }
+
+    private fun parseReasonPrefixType(prefix: String): SpamRuleType? =
+        when (prefix.trim().lowercase(Locale.ROOT)) {
+            "exact", "number", "номер" -> SpamRuleType.EXACT
+            "prefix", "number prefix", "начало номера" -> SpamRuleType.PREFIX
+            "keyword", "word", "слово" -> SpamRuleType.KEYWORD
+            else -> null
+        }
+
+    private fun isRussianDefaultLocale(): Boolean =
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
 
     /**
      * Normalizes phone numbers (including RU `+7`, `8`, and 10-digit national formats)

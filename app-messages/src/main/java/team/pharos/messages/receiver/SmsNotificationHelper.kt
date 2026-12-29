@@ -13,6 +13,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
@@ -21,6 +22,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import team.pharos.common.PhoneNormalizer
+import team.pharos.messages.data.SmsRepository
 
 /**
  * Privacy-first notification builder and shared SMS helpers for incoming messages.
@@ -133,7 +136,12 @@ object SmsNotificationHelper {
         val notificationId = notificationIdForSms(threadId, messageId, safeSender)
         val ru = isRussian(appContext)
 
-        val title = safeSender.ifEmpty { if (ru) "Сообщение" else "Message" }
+        val contactDisplayName = resolveContactDisplayNameSafely(appContext, safeSender)
+        val title = resolveNotificationTitle(
+            sender = safeSender,
+            contactDisplayName = contactDisplayName,
+            isRussian = ru
+        )
         val contentIntent = buildContentPendingIntent(
             context = appContext,
             sender = safeSender,
@@ -296,6 +304,78 @@ object SmsNotificationHelper {
         runCatching {
             Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
         }.getOrDefault(false)
+
+    internal fun resolveNotificationTitle(
+        sender: String,
+        contactDisplayName: String?,
+        isRussian: Boolean
+    ): String {
+        val cleanContactName = contactDisplayName
+            ?.let(SmsRepository::sanitizeMmsDisplayText)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (cleanContactName != null) return cleanContactName
+
+        val formattedSender = formatSenderForNotification(sender)
+        if (formattedSender.isNotEmpty()) return formattedSender
+        return if (isRussian) "Сообщение" else "Message"
+    }
+
+    internal fun formatSenderForNotification(rawSender: String): String {
+        val safeSender = sanitizeRecipient(rawSender)
+        if (safeSender.isEmpty()) return ""
+        if (SmsRepository.isMultiRecipientAddress(safeSender)) {
+            return SmsRepository.formatDisplayAddress(safeSender).trim().ifEmpty { safeSender }
+        }
+        return PhoneNormalizer.format(safeSender).trim().ifEmpty { safeSender }
+    }
+
+    private fun resolveContactDisplayNameSafely(context: Context, address: String): String? {
+        if (address.isEmpty() || !address.any(Char::isDigit)) return null
+        val hasContactsPermission = runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (!hasContactsPermission) return null
+
+        queryContactDisplayName(context, address)?.let { return it }
+        val canonical = PhoneNormalizer.normalize(address)
+        if (canonical != null && canonical != address) {
+            return queryContactDisplayName(context, canonical)
+        }
+        return null
+    }
+
+    private fun queryContactDisplayName(context: Context, queryNumber: String): String? =
+        try {
+            val lookupUri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(queryNumber)
+            )
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+                if (nameIdx >= 0 && cursor.moveToFirst() && !cursor.isNull(nameIdx)) {
+                    cursor.getString(nameIdx)
+                        ?.let(SmsRepository::sanitizeMmsDisplayText)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
 
     internal fun sanitizeRecipient(raw: String): String {
         val trimmed = raw.trim()

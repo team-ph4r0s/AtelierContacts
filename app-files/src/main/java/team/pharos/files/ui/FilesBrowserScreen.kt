@@ -180,6 +180,7 @@ import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
 import team.pharos.files.core.FileTab
 import team.pharos.files.core.RecentMediaFilter
+import team.pharos.files.core.StorageAccessStatus
 import team.pharos.files.core.StorageRoot
 import team.pharos.files.data.TrashEntry
 
@@ -190,7 +191,8 @@ private val GridIconPlateSize = 44.dp
 private val FileIconSize = 20.dp
 private val TinyIconSize = 14.dp
 private val ListBottomPadding = 88.dp
-private val TabPillHeight = 32.dp
+private val TabPillHeight = 44.dp
+private val TabCloseTouchTargetSize = 44.dp
 private val SpinnerSize = 18.dp
 private const val MAX_FILE_NAME_LENGTH = 120
 private const val HIDDEN_ITEM_ALPHA = 0.68f
@@ -300,6 +302,7 @@ fun FilesBrowserScreen(
     onSelectStorageRoot: (StorageRoot) -> Unit = {},
     onSelectRecentFilter: (RecentMediaFilter) -> Unit = {},
     onOpenCategory: (RecentMediaFilter) -> Unit = {},
+    onOpenDownloads: (() -> Unit)? = null,
     onOpenTrash: () -> Unit = {},
     onCloseTrash: () -> Unit = {},
     onOpenVault: () -> Unit = {},
@@ -487,34 +490,44 @@ fun FilesBrowserScreen(
         }
     }
 
+    val downloadsAccessHint = stringResource(R.string.files_downloads_all_access_hint)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(visible = uiState.transferTasks.isNotEmpty()) {
-                FilesTransferBanner(
-                    tasks = uiState.transferTasks,
-                    isRu = isRu,
-                    onCancelTask = onCancelTransfer,
-                    onDismissTask = onDismissTransfer
-                )
-            }
+        if (uiState.showTrashView) {
+            FilesTrashScreen(
+                entries = uiState.trashEntries,
+                isRu = isRu,
+                onRestore = onRestoreTrash,
+                onDeletePermanently = onDeleteTrashPermanently,
+                onEmptyTrash = onEmptyTrash,
+                onBack = onCloseTrash,
+                bannerContent = {
+                    AnimatedVisibility(visible = uiState.transferTasks.isNotEmpty()) {
+                        FilesTransferBanner(
+                            tasks = uiState.transferTasks,
+                            isRu = isRu,
+                            onCancelTask = onCancelTransfer,
+                            onDismissTask = onDismissTransfer
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(visible = uiState.transferTasks.isNotEmpty()) {
+                    FilesTransferBanner(
+                        tasks = uiState.transferTasks,
+                        isRu = isRu,
+                        onCancelTask = onCancelTransfer,
+                        onDismissTask = onDismissTransfer
+                    )
+                }
 
-            if (uiState.showTrashView) {
-                FilesTrashScreen(
-                    entries = uiState.trashEntries,
-                    isRu = isRu,
-                    onRestore = onRestoreTrash,
-                    onDeletePermanently = onDeleteTrashPermanently,
-                    onEmptyTrash = onEmptyTrash,
-                    onBack = onCloseTrash,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
-            } else {
                 if (isAtRoot && !isSelectionMode) {
                     RootModeSwitchBar(
                         showRecents = showRecentsAtRoot,
@@ -556,7 +569,15 @@ fun FilesBrowserScreen(
                         onOpenTrash = onOpenTrash,
                         onOpenVault = onOpenVault,
                         onOpenNetwork = onOpenNetwork,
-                        onOpenDownloads = { onOpenCategory(RecentMediaFilter.ALL) },
+                        onOpenDownloads = {
+                            when {
+                                onOpenDownloads != null -> onOpenDownloads()
+                                uiState.storageAccessStatus == StorageAccessStatus.SAF_OR_SANDBOX_ONLY -> {
+                                    onShowMessage(downloadsAccessHint)
+                                }
+                                else -> onOpenCategory(RecentMediaFilter.ALL)
+                            }
+                        },
                         showNetworkCategory = showNetworkCategory,
                         modifier = Modifier
                             .weight(1f)
@@ -1082,6 +1103,7 @@ fun FilesBrowserScreen(
         FilesQuickPreviewSheet(
             entry = previewTarget,
             isRu = isRu,
+            openFilesOnlyInArca = uiState.openFilesOnlyInArca,
             onOpenInArca = { target ->
                 onDismissQuickPreview()
                 onOpenInArca?.invoke(target)
@@ -1131,7 +1153,6 @@ fun FilesBrowserScreen(
     if (deleteTargets.isNotEmpty()) {
         DeleteConfirmDialog(
             entries = deleteTargets,
-            isRu = isRu,
             isBusy = uiState.isBusy,
             onDismiss = { deleteTargets = emptyList() },
             onConfirm = {
@@ -1390,7 +1411,7 @@ private fun InlineTabsAndBreadcrumbBar(
                                 Spacer(modifier = Modifier.width(2.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(TabCloseTouchTargetSize)
                                         .clip(CircleShape)
                                         .clickable(
                                             role = Role.Button,
@@ -2672,31 +2693,18 @@ private fun NameEntryDialog(
 @Composable
 private fun DeleteConfirmDialog(
     entries: List<FileEntry>,
-    isRu: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
     isBusy: Boolean = false
 ) {
     var submitted by remember(entries) { mutableStateOf(false) }
     val title = if (entries.size == 1) {
-        if (isRu) {
-            "Переместить «${entries.first().name}» в корзину?"
-        } else {
-            "Move \"${entries.first().name}\" to Trash?"
-        }
+        stringResource(R.string.files_trash_move_single_confirm_title, entries.first().name)
     } else {
-        if (isRu) {
-            "Переместить выбранные объекты (${entries.size}) в корзину?"
-        } else {
-            "Move ${entries.size} items to Trash?"
-        }
+        stringResource(R.string.files_trash_move_multi_confirm_title, entries.size)
     }
-    val body = if (isRu) {
-        "Можно восстановить в течение 30 дней. После этого объекты удаляются автоматически."
-    } else {
-        "Can be restored within 30 days. After that, items are removed automatically."
-    }
-    val confirmLabel = if (isRu) "В корзину" else "Move to Trash"
+    val body = stringResource(R.string.files_trash_move_confirm_body)
+    val confirmLabel = stringResource(R.string.files_trash_move_to_trash)
 
     AlertDialog(
         onDismissRequest = { if (!isBusy && !submitted) onDismiss() },

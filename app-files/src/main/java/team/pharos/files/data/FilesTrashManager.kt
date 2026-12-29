@@ -29,10 +29,22 @@ data class TrashEntry(
  * Thread-safe, pure-JVM local recoverable Trash manager with strict canonical
  * containment, symbolic-link rejection, and atomic UTF-8 manifest persistence.
  */
-class FilesTrashManager(
+class FilesTrashManager private constructor(
     private val trashBaseDir: File,
-    private val retentionMillis: Long = DEFAULT_RETENTION_MILLIS
+    private val retentionMillis: Long,
+    private val usableSpaceProvider: (File) -> Long,
+    private val directMoveAttempt: (File, File) -> Boolean
 ) {
+    constructor(
+        trashBaseDir: File,
+        retentionMillis: Long = DEFAULT_RETENTION_MILLIS
+    ) : this(
+        trashBaseDir = trashBaseDir,
+        retentionMillis = retentionMillis,
+        usableSpaceProvider = { dir -> dir.usableSpace },
+        directMoveAttempt = { source, dest -> WorkspaceFileOps.moveNoReplace(source, dest) }
+    )
+
     init {
         require(retentionMillis >= 0L) { "Retention duration must not be negative" }
     }
@@ -63,17 +75,21 @@ class FilesTrashManager(
         }
 
         val isDirectory = canonicalSource.isDirectory
-        val sizeBytes = if (isDirectory) {
-            walkDirectorySizeNoSymlinks(owningRoot, canonicalSource)
-        } else {
-            canonicalSource.length().coerceAtLeast(0L)
-        }
+        val sizeMeasurement = measureSourceSizeNoSymlinks(owningRoot, canonicalSource)
+        val sizeBytes = sizeMeasurement.totalBytes
 
         val existingEntries = readManifestEntries(dirs)
         val id = allocateUniqueId(dirs.payloadDir, existingEntries)
         val payloadTarget = resolvePayloadFile(dirs, id)
 
-        moveIntoTrashPayload(canonicalRoots, owningRoot, canonicalSource, dirs, payloadTarget)
+        moveIntoTrashPayload(
+            canonicalRoots = canonicalRoots,
+            owningRoot = owningRoot,
+            canonicalSource = canonicalSource,
+            dirs = dirs,
+            payloadTarget = payloadTarget,
+            sizeMeasurement = sizeMeasurement
+        )
 
         val entry = TrashEntry(
             id = id,
@@ -146,7 +162,7 @@ class FilesTrashManager(
                 throw IOException("Trash payload is missing")
             }
             if (payload.isDirectory) {
-                walkDirectorySizeNoSymlinks(dirs.payloadDir, payload)
+                measureSourceSizeNoSymlinks(dirs.payloadDir, payload)
             }
 
             val destinationDir = tryResolveOriginalParent(entry.originalPath, canonicalRoots, dirs.baseDir)
@@ -327,9 +343,18 @@ class FilesTrashManager(
         owningRoot: File,
         canonicalSource: File,
         dirs: TrashDirs,
-        payloadTarget: File
+        payloadTarget: File,
+        sizeMeasurement: SourceSizeMeasurement
     ) {
-        if (WorkspaceFileOps.moveNoReplace(canonicalSource, payloadTarget)) return
+        if (directMoveAttempt(canonicalSource, payloadTarget)) return
+        if (sizeMeasurement.truncated) {
+            throw IOException("Item is too large to move to trash across storage volumes")
+        }
+        ensureCrossVolumeTrashSpace(
+            trashDir = dirs.payloadDir,
+            requiredBytes = sizeMeasurement.totalBytes,
+            usableSpaceProvider = usableSpaceProvider
+        )
         val staging = createStagingTarget(dirs.payloadDir)
         var finalized = false
         var sourceRemoved = false
@@ -509,41 +534,6 @@ class FilesTrashManager(
             owningRoot.isDirectory &&
             !WorkspaceFileOps.isSymbolicLink(owningRoot) &&
             isDirectoryWritable(owningRoot)
-    }
-
-    private fun walkDirectorySizeNoSymlinks(owningRoot: File, rootDir: File): Long {
-        var totalBytes = 0L
-        var visitedEntries = 0
-        val visitedDirs = HashSet<String>()
-        val queue = ArrayDeque<Pair<File, Int>>()
-        visitedDirs.add(rootDir.path)
-        queue.addLast(rootDir to 0)
-
-        while (queue.isNotEmpty()) {
-            val (dir, depth) = queue.removeFirst()
-            for (child in dir.listFiles() ?: continue) {
-                if (WorkspaceFileOps.isSymbolicLink(child)) {
-                    throw SecurityException("Symbolic links are not allowed")
-                }
-                if (!WorkspaceFileOps.isFileContained(owningRoot, child)) {
-                    throw SecurityException("Path escapes allowed roots")
-                }
-                visitedEntries++
-                if (visitedEntries > MAX_WALK_ENTRIES) return totalBytes
-                if (child.isDirectory) {
-                    if (depth < MAX_WALK_DEPTH) {
-                        val canonicalChild = child.canonicalFile
-                        if (visitedDirs.add(canonicalChild.path)) {
-                            queue.addLast(canonicalChild to (depth + 1))
-                        }
-                    }
-                } else if (child.isFile) {
-                    val fileLen = child.length().coerceAtLeast(0L)
-                    totalBytes = if (Long.MAX_VALUE - fileLen < totalBytes) Long.MAX_VALUE else totalBytes + fileLen
-                }
-            }
-        }
-        return totalBytes
     }
 
     private fun copyDirectoryVerified(
@@ -759,8 +749,14 @@ class FilesTrashManager(
         val manifestFile: File
     )
 
+    private data class SourceSizeMeasurement(
+        val totalBytes: Long,
+        val truncated: Boolean
+    )
+
     companion object {
         const val DEFAULT_RETENTION_MILLIS: Long = 30L * 24L * 60L * 60L * 1000L
+        const val CROSS_VOLUME_SPACE_RESERVE_BYTES: Long = 4L * 1024L * 1024L
 
         private const val TRASH_PAYLOAD_DIR = "payload"
         private const val TRASH_META_FILE = "manifest.tsv"
@@ -773,6 +769,118 @@ class FilesTrashManager(
         private const val MAX_WALK_DEPTH = 64
         private const val MAX_WALK_ENTRIES = 100_000
         private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+        internal fun createForTest(
+            trashBaseDir: File,
+            retentionMillis: Long = DEFAULT_RETENTION_MILLIS,
+            usableSpaceProvider: (File) -> Long = { dir -> dir.usableSpace },
+            directMoveAttempt: (File, File) -> Boolean = { source, dest ->
+                WorkspaceFileOps.moveNoReplace(source, dest)
+            }
+        ): FilesTrashManager = FilesTrashManager(
+            trashBaseDir = trashBaseDir,
+            retentionMillis = retentionMillis,
+            usableSpaceProvider = usableSpaceProvider,
+            directMoveAttempt = directMoveAttempt
+        )
+
+        internal fun hasSufficientCrossVolumeSpace(
+            usableSpaceBytes: Long,
+            requiredBytes: Long,
+            reserveBytes: Long = CROSS_VOLUME_SPACE_RESERVE_BYTES
+        ): Boolean {
+            if (usableSpaceBytes < 0L || requiredBytes < 0L || reserveBytes < 0L) return false
+            if (Long.MAX_VALUE - requiredBytes < reserveBytes) return false
+            return usableSpaceBytes >= requiredBytes + reserveBytes
+        }
+
+        internal fun ensureCrossVolumeTrashSpace(
+            trashDir: File,
+            requiredBytes: Long,
+            reserveBytes: Long = CROSS_VOLUME_SPACE_RESERVE_BYTES,
+            usableSpaceProvider: (File) -> Long = { dir -> dir.usableSpace }
+        ) {
+            val usableSpace = usableSpaceProvider(trashDir)
+            if (!hasSufficientCrossVolumeSpace(usableSpace, requiredBytes, reserveBytes)) {
+                throw IOException("Insufficient storage space to move item to trash")
+            }
+        }
+
+        internal fun computeSourceSizeBytes(
+            owningRoot: File,
+            source: File,
+            maxEntries: Int = MAX_WALK_ENTRIES,
+            maxDepth: Int = MAX_WALK_DEPTH
+        ): Long {
+            val canonicalRoot = owningRoot.canonicalFile
+            val canonicalSource = WorkspaceFileOps.ensureContained(canonicalRoot, source)
+            return measureSourceSizeNoSymlinks(
+                owningRoot = canonicalRoot,
+                canonicalSource = canonicalSource,
+                maxEntries = maxEntries,
+                maxDepth = maxDepth
+            ).totalBytes
+        }
+
+        private fun measureSourceSizeNoSymlinks(
+            owningRoot: File,
+            canonicalSource: File,
+            maxEntries: Int = MAX_WALK_ENTRIES,
+            maxDepth: Int = MAX_WALK_DEPTH
+        ): SourceSizeMeasurement {
+            require(maxEntries >= 0) { "maxEntries must not be negative" }
+            require(maxDepth >= 0) { "maxDepth must not be negative" }
+            if (WorkspaceFileOps.isSymbolicLink(canonicalSource)) {
+                throw SecurityException("Symbolic links are not allowed")
+            }
+            if (!canonicalSource.isDirectory) {
+                return SourceSizeMeasurement(
+                    totalBytes = canonicalSource.length().coerceAtLeast(0L),
+                    truncated = false
+                )
+            }
+            var totalBytes = 0L
+            var visitedEntries = 0
+            var truncated = false
+            val visitedDirs = HashSet<String>()
+            val queue = ArrayDeque<Pair<File, Int>>()
+            visitedDirs.add(canonicalSource.path)
+            queue.addLast(canonicalSource to 0)
+
+            while (queue.isNotEmpty()) {
+                val (dir, depth) = queue.removeFirst()
+                for (child in dir.listFiles() ?: continue) {
+                    if (WorkspaceFileOps.isSymbolicLink(child)) {
+                        throw SecurityException("Symbolic links are not allowed")
+                    }
+                    if (!WorkspaceFileOps.isFileContained(owningRoot, child)) {
+                        throw SecurityException("Path escapes allowed roots")
+                    }
+                    visitedEntries++
+                    if (visitedEntries > maxEntries) {
+                        return SourceSizeMeasurement(totalBytes = totalBytes, truncated = true)
+                    }
+                    if (child.isDirectory) {
+                        if (depth < maxDepth) {
+                            val canonicalChild = child.canonicalFile
+                            if (visitedDirs.add(canonicalChild.path)) {
+                                queue.addLast(canonicalChild to (depth + 1))
+                            }
+                        } else {
+                            truncated = true
+                        }
+                    } else if (child.isFile) {
+                        val fileLen = child.length().coerceAtLeast(0L)
+                        totalBytes = if (Long.MAX_VALUE - fileLen < totalBytes) {
+                            Long.MAX_VALUE
+                        } else {
+                            totalBytes + fileLen
+                        }
+                    }
+                }
+            }
+            return SourceSizeMeasurement(totalBytes = totalBytes, truncated = truncated)
+        }
 
         private fun isValidTrashId(id: String): Boolean =
             id.isNotEmpty() && SAFE_ID_REGEX.matches(id)

@@ -87,6 +87,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     private val attachmentOpenGuard = IdempotentActionGuard()
 
     private val contactCacheLock = Any()
+    private val observerLock = Any()
     private val contactNameCache = LinkedHashMap<String, String>()
     @Volatile
     private var metadataByAddressKey: Map<String, ThreadMetadataEntity> = emptyMap()
@@ -99,6 +100,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     private var contactsContentObserver: ContentObserver? = null
     @Volatile
     private var activeThreadIds: List<Long> = emptyList()
+    private val threadsLoadGeneration = AtomicLong(0L)
     private val filterGeneration = AtomicLong(0L)
     private val contactSuggestionsGeneration = AtomicLong(0L)
 
@@ -120,20 +122,28 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        refreshJob?.cancel()
         liveRefreshJob?.cancel()
-        runCatching {
-            smsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
+        filterJob?.cancel()
+        contactSuggestionsJob?.cancel()
+        synchronized(observerLock) {
+            runCatching {
+                smsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
+            }
+            runCatching {
+                contactsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
+            }
+            smsContentObserver = null
+            contactsContentObserver = null
         }
-        runCatching {
-            contactsContentObserver?.let { appContext.contentResolver.unregisterContentObserver(it) }
-        }
-        smsContentObserver = null
-        contactsContentObserver = null
         super.onCleared()
     }
 
     fun refreshEnvironmentAndThreads() {
         refreshJob?.cancel()
+        liveRefreshJob?.cancel()
+        liveRefreshJob = null
+        val loadGeneration = threadsLoadGeneration.incrementAndGet()
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
 
@@ -161,7 +171,18 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 )
             }
 
+            if (envSnapshot.hasReadSms || envSnapshot.hasReadContacts) {
+                ensureContentObserversRegistered()
+            }
+
             metadataByAddressKey = envSnapshot.metadataMap
+
+            val quarantinedSnapshot = _uiState.value.quarantinedMessages
+            val resolvedQuarantineNames = if (envSnapshot.hasReadContacts && quarantinedSnapshot.isNotEmpty()) {
+                repository.resolveContactNamesBatch(quarantinedSnapshot.map { it.sender })
+            } else {
+                emptyMap()
+            }
 
             val enrichedThreads = if (envSnapshot.hasReadSms) {
                 loadEnrichedThreads(envSnapshot.metadataMap, envSnapshot.hasReadContacts)
@@ -201,12 +222,30 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             } else {
                 null
             }
-            if (matchedActive != null) {
-                activeThreadIds = matchedActive.allThreadIds
-            }
 
+            var appliedThreads = false
             var needsRefilter = false
             _uiState.update { state ->
+                appliedThreads = false
+                needsRefilter = false
+                val isLatestThreadsLoad = threadsLoadGeneration.get() == loadGeneration
+                if (!isLatestThreadsLoad) {
+                    return@update state.copy(
+                        isLoading = false,
+                        isDefaultSmsApp = envSnapshot.isDefaultSms,
+                        hasReadSmsPermission = envSnapshot.hasReadSms,
+                        hasSendSmsPermission = envSnapshot.hasSendSms,
+                        hasReadContactsPermission = envSnapshot.hasReadContacts,
+                        simSlots = envSnapshot.simSlots,
+                        selectedSubscriptionId = resolvedSubId,
+                        quarantinedSenderNames = if (envSnapshot.hasReadContacts) {
+                            resolvedQuarantineNames.ifEmpty { state.quarantinedSenderNames }
+                        } else {
+                            emptyMap()
+                        },
+                    )
+                }
+                appliedThreads = true
                 val filtersUnchanged = state.selectedCategory == targetCategory &&
                     state.searchQuery == targetQuery
                 if (!filtersUnchanged) {
@@ -237,12 +276,18 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                     selectedThreadIds = state.selectedThreadIds.intersect(activeIds),
                     activeThreadId = syncedActiveId,
                     activeThreadDisplayName = syncedActiveDisplayName,
+                    quarantinedSenderNames = resolvedQuarantineNames,
                 )
             }
-            if (needsRefilter) {
-                scheduleFilterAndSort(debounced = false)
-            } else {
-                cancelPendingFilterAndAdvanceGeneration()
+            if (appliedThreads) {
+                if (matchedActive != null) {
+                    activeThreadIds = matchedActive.allThreadIds
+                }
+                if (needsRefilter) {
+                    scheduleFilterAndSort(debounced = false)
+                } else {
+                    cancelPendingFilterAndAdvanceGeneration()
+                }
             }
 
             val activeThreadId = _uiState.value.activeThreadId
@@ -641,6 +686,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 val result = repository.sendSms(sendRecipient, body, subId)
                 result.onSuccess {
                     repository.deleteDraft(cleanRecipient)
+                    val loadGeneration = threadsLoadGeneration.incrementAndGet()
                     val refreshedThreads = if (repository.hasReadSmsPermission()) {
                         loadEnrichedThreads(metadataByAddressKey, repository.hasReadContactsPermission())
                     } else {
@@ -664,8 +710,18 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
 
+                    var appliedThreads = false
                     var needsRefilter = false
                     _uiState.update { state ->
+                        appliedThreads = false
+                        needsRefilter = false
+                        if (threadsLoadGeneration.get() != loadGeneration) {
+                            return@update state.copy(
+                                isBusy = false,
+                                pendingSendResultThreadId = matchedThreadId,
+                            )
+                        }
+                        appliedThreads = true
                         val filtersUnchanged = state.selectedCategory == targetCategory &&
                             state.searchQuery == targetQuery
                         if (!filtersUnchanged) {
@@ -678,10 +734,12 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                             pendingSendResultThreadId = matchedThreadId,
                         )
                     }
-                    if (needsRefilter) {
-                        scheduleFilterAndSort(debounced = false)
-                    } else {
-                        cancelPendingFilterAndAdvanceGeneration()
+                    if (appliedThreads) {
+                        if (needsRefilter) {
+                            scheduleFilterAndSort(debounced = false)
+                        } else {
+                            cancelPendingFilterAndAdvanceGeneration()
+                        }
                     }
                     onSuccess(matchedThreadId, cleanRecipient)
                 }.onFailure { error ->
@@ -843,7 +901,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             pattern = cleanAddress,
             matchType = SpamRuleEntity.MATCH_TYPE_EXACT,
             action = SpamRuleEntity.ACTION_BLOCK,
-            label = label.ifBlank { cleanAddress },
+            label = label.trim(),
         )
     }
 
@@ -1401,7 +1459,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     // --- Internal observers & loaders ---
 
     private fun observeLiveChanges() {
-        registerContentObservers()
+        ensureContentObserversRegistered()
         viewModelScope.launch {
             MessagesChangeBus.changes.collect {
                 scheduleLiveRefresh(clearContactCache = false)
@@ -1409,43 +1467,53 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun registerContentObservers() {
-        runCatching {
-            val handler = Handler(Looper.getMainLooper())
-            val smsObserver = object : ContentObserver(handler) {
-                override fun onChange(selfChange: Boolean) {
-                    scheduleLiveRefresh(clearContactCache = false)
-                }
+    private fun ensureContentObserversRegistered() {
+        val canReadSms = repository.hasReadSmsPermission()
+        val canReadContacts = repository.hasReadContactsPermission()
+        if (!canReadSms && !canReadContacts) return
 
-                override fun onChange(selfChange: Boolean, uri: Uri?) {
-                    scheduleLiveRefresh(clearContactCache = false)
-                }
-            }
-            val contactsObserver = object : ContentObserver(handler) {
-                override fun onChange(selfChange: Boolean) {
-                    scheduleLiveRefresh(clearContactCache = true)
-                }
-
-                override fun onChange(selfChange: Boolean, uri: Uri?) {
-                    scheduleLiveRefresh(clearContactCache = true)
-                }
-            }
+        synchronized(observerLock) {
             val resolver = appContext.contentResolver
-            var smsRegistered = false
-            runCatching {
-                resolver.registerContentObserver(Uri.parse(MMS_SMS_CONTENT_URI_STRING), true, smsObserver)
-                smsRegistered = true
+            val handler = Handler(Looper.getMainLooper())
+
+            if (canReadSms && smsContentObserver == null) {
+                val smsObserver = object : ContentObserver(handler) {
+                    override fun onChange(selfChange: Boolean) {
+                        scheduleLiveRefresh(clearContactCache = false)
+                    }
+
+                    override fun onChange(selfChange: Boolean, uri: Uri?) {
+                        scheduleLiveRefresh(clearContactCache = false)
+                    }
+                }
+                var smsRegistered = false
+                runCatching {
+                    resolver.registerContentObserver(Uri.parse(MMS_SMS_CONTENT_URI_STRING), true, smsObserver)
+                    smsRegistered = true
+                }
+                runCatching {
+                    resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
+                    smsRegistered = true
+                }
+                if (smsRegistered) {
+                    smsContentObserver = smsObserver
+                }
             }
-            runCatching {
-                resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
-                smsRegistered = true
-            }
-            if (smsRegistered) {
-                smsContentObserver = smsObserver
-            }
-            runCatching {
-                resolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver)
-                contactsContentObserver = contactsObserver
+
+            if (canReadContacts && contactsContentObserver == null) {
+                val contactsObserver = object : ContentObserver(handler) {
+                    override fun onChange(selfChange: Boolean) {
+                        scheduleLiveRefresh(clearContactCache = true)
+                    }
+
+                    override fun onChange(selfChange: Boolean, uri: Uri?) {
+                        scheduleLiveRefresh(clearContactCache = true)
+                    }
+                }
+                runCatching {
+                    resolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver)
+                    contactsContentObserver = contactsObserver
+                }
             }
         }
     }
@@ -1478,8 +1546,18 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.observeQuarantinedMessages()
                 .catch { emit(emptyList()) }
-                .collect { quarantined ->
-                    _uiState.update { it.copy(quarantinedMessages = quarantined) }
+                .collectLatest { quarantined ->
+                    val resolvedNames = if (quarantined.isNotEmpty() && repository.hasReadContactsPermission()) {
+                        repository.resolveContactNamesBatch(quarantined.map { it.sender })
+                    } else {
+                        emptyMap()
+                    }
+                    _uiState.update {
+                        it.copy(
+                            quarantinedMessages = quarantined,
+                            quarantinedSenderNames = resolvedNames,
+                        )
+                    }
                 }
         }
 
@@ -1585,8 +1663,11 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun refreshThreadsOnly() {
         if (!repository.hasReadSmsPermission()) return
+        val loadGeneration = threadsLoadGeneration.incrementAndGet()
         val canReadContacts = repository.hasReadContactsPermission()
         val enriched = loadEnrichedThreads(metadataByAddressKey, canReadContacts)
+        if (threadsLoadGeneration.get() != loadGeneration) return
+
         val querySnapshot = _uiState.value
         val targetCategory = querySnapshot.selectedCategory
         val targetQuery = querySnapshot.searchQuery
@@ -1599,6 +1680,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             )
             activeIds to filtered
         }
+        if (threadsLoadGeneration.get() != loadGeneration) return
         val activeIds = computedFiltered.first
         val filteredThreads = computedFiltered.second
 
@@ -1614,12 +1696,16 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         } else {
             null
         }
-        if (matchedActive != null) {
-            activeThreadIds = matchedActive.allThreadIds
-        }
 
+        var applied = false
         var needsRefilter = false
         _uiState.update { state ->
+            applied = false
+            needsRefilter = false
+            if (threadsLoadGeneration.get() != loadGeneration) {
+                return@update state
+            }
+            applied = true
             val filtersUnchanged = state.selectedCategory == targetCategory &&
                 state.searchQuery == targetQuery
             if (!filtersUnchanged) {
@@ -1638,6 +1724,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 else -> state.activeThreadDisplayName
             }
             state.copy(
+                isLoading = false,
                 hasReadContactsPermission = canReadContacts,
                 threads = enriched,
                 filteredThreads = if (filtersUnchanged) filteredThreads else state.filteredThreads,
@@ -1645,6 +1732,10 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 activeThreadId = syncedActiveId,
                 activeThreadDisplayName = syncedActiveDisplayName,
             )
+        }
+        if (!applied) return
+        if (matchedActive != null) {
+            activeThreadIds = matchedActive.allThreadIds
         }
         if (needsRefilter) {
             scheduleFilterAndSort(debounced = false)
@@ -1691,13 +1782,17 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             val resolved = repository.resolveContactNamesBatch(rawThreads.map { it.address })
             synchronized(contactCacheLock) {
                 for (raw in rawThreads) {
-                    val key = raw.addressKey.ifBlank { SmsRepository.canonicalAddressKey(raw.address) }
-                    if (key.isEmpty()) continue
-                    val cleanName = resolved[key]?.trim().orEmpty()
-                    if (cleanName.isNotEmpty()) {
-                        putContactCacheLocked(key, cleanName)
-                    } else {
-                        contactNameCache.remove(key)
+                    val participants = SmsRepository.splitGroupAddresses(raw.address)
+                    if (participants.isEmpty()) continue
+                    for (participant in participants) {
+                        val key = SmsRepository.canonicalAddressKey(participant)
+                        if (key.isEmpty()) continue
+                        val cleanName = resolved[key]?.trim().orEmpty()
+                        if (cleanName.isNotEmpty()) {
+                            putContactCacheLocked(key, cleanName)
+                        } else {
+                            contactNameCache.remove(key)
+                        }
                     }
                 }
             }
@@ -1712,13 +1807,18 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 currentCoroutineContext().ensureActive()
                 val key = raw.addressKey.ifBlank { SmsRepository.canonicalAddressKey(raw.address) }
                 val meta = metadataMap[key]
-                val displayName = if (canReadContacts && key.isNotEmpty()) {
+                val formattedAddress = repository.formatDisplayAddress(raw.address)
+                    .ifBlank { raw.address.trim() }
+                val displayName = if (!canReadContacts) {
+                    null
+                } else if (SmsRepository.isMultiRecipientAddress(raw.address)) {
+                    val groupTitle = SmsRepository.formatGroupDisplayTitle(raw.address, batchNames)
+                    groupTitle.takeIf { it.isNotEmpty() && !it.equals(formattedAddress, ignoreCase = true) }
+                } else if (key.isNotEmpty()) {
                     batchNames[key]?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
                     null
                 }
-                val formattedAddress = repository.formatDisplayAddress(raw.address)
-                    .ifBlank { raw.address.trim() }
                 SmsThreadSummary(
                     threadId = raw.threadId,
                     address = formattedAddress,
@@ -1743,6 +1843,26 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
             clearContactNameCache()
             return null
         }
+        if (SmsRepository.isMultiRecipientAddress(address)) {
+            val participants = SmsRepository.splitGroupAddresses(address)
+            if (participants.isEmpty()) return null
+            val resolvedMap = LinkedHashMap<String, String>(participants.size)
+            for (participant in participants) {
+                val name = resolveCachedSingleContactName(participant) ?: continue
+                val key = SmsRepository.canonicalAddressKey(participant)
+                if (key.isNotEmpty()) {
+                    resolvedMap[key] = name
+                }
+            }
+            if (resolvedMap.isEmpty()) return null
+            val formattedAddress = repository.formatDisplayAddress(address)
+            val groupTitle = SmsRepository.formatGroupDisplayTitle(address, resolvedMap)
+            return groupTitle.takeIf { it.isNotEmpty() && !it.equals(formattedAddress, ignoreCase = true) }
+        }
+        return resolveCachedSingleContactName(address)
+    }
+
+    private suspend fun resolveCachedSingleContactName(address: String): String? {
         val key = SmsRepository.canonicalAddressKey(address)
         if (key.isEmpty()) return null
         synchronized(contactCacheLock) {

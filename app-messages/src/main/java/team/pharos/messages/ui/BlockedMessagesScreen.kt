@@ -84,7 +84,9 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.messages.core.SpamFilterEngine
 import team.pharos.messages.data.QuarantinedMessageEntity
+import team.pharos.messages.data.SmsRepository
 import team.pharos.messages.data.SpamRuleEntity
 
 private const val MAX_RULE_PATTERN_LENGTH = 128
@@ -158,6 +160,24 @@ fun BlockedMessagesScreen(
 
     val activeQuarantineIds = remember(uiState.quarantinedMessages) {
         uiState.quarantinedMessages.mapTo(HashSet(uiState.quarantinedMessages.size)) { it.id }
+    }
+    val senderNamesByKey = remember(uiState.quarantinedSenderNames, uiState.threads) {
+        buildMap {
+            for (thread in uiState.threads) {
+                val name = thread.displayName?.trim().orEmpty()
+                if (name.isEmpty() || SmsRepository.isMultiRecipientAddress(thread.address)) continue
+                val key = SmsRepository.canonicalAddressKey(thread.address)
+                if (key.isNotEmpty() && key !in this) {
+                    put(key, name)
+                }
+            }
+            for ((key, name) in uiState.quarantinedSenderNames) {
+                val cleanName = name.trim()
+                if (key.isNotEmpty() && cleanName.isNotEmpty()) {
+                    put(key, cleanName)
+                }
+            }
+        }
     }
 
     // Clear in-flight guards once items leave the list or after a short timeout on failure.
@@ -407,8 +427,12 @@ fun BlockedMessagesScreen(
                             ) { message ->
                                 val isActionPending = message.id in pendingRestoreIds ||
                                     message.id in pendingDeleteQuarantineIds
+                                val senderKey = remember(message.sender) {
+                                    SmsRepository.canonicalAddressKey(message.sender)
+                                }
                                 QuarantinedMessageCard(
                                     message = message,
+                                    resolvedSenderName = senderNamesByKey[senderKey],
                                     formatter = quarantineFormatter,
                                     zone = zone,
                                     isActionPending = isActionPending,
@@ -786,8 +810,15 @@ private fun SpamRuleCard(
                     )
                 }
 
+                val displayPattern = remember(rule.pattern, rule.matchType) {
+                    if (rule.matchType.equals(SpamRuleEntity.MATCH_TYPE_EXACT, ignoreCase = true)) {
+                        SmsRepository.formatDisplayAddress(rule.pattern).ifBlank { rule.pattern }
+                    } else {
+                        rule.pattern
+                    }
+                }
                 Text(
-                    text = rule.pattern,
+                    text = displayPattern,
                     style = PharosTextStyles.tabularNumberBody.copy(
                         fontWeight = FontWeight.Medium
                     ),
@@ -838,6 +869,7 @@ private fun SpamRuleCard(
 @Composable
 private fun QuarantinedMessageCard(
     message: QuarantinedMessageEntity,
+    resolvedSenderName: String?,
     formatter: DateTimeFormatter,
     zone: ZoneId,
     isActionPending: Boolean,
@@ -848,6 +880,33 @@ private fun QuarantinedMessageCard(
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val formattedTime = remember(message.receivedAtMillis, formatter, zone) {
         formatQuarantineTimestamp(message.receivedAtMillis, formatter, zone)
+    }
+    val formattedSender = remember(message.sender) {
+        SmsRepository.formatDisplayAddress(message.sender)
+            .trim()
+            .ifEmpty { message.sender.trim() }
+    }
+    val distinctSenderName = remember(resolvedSenderName, formattedSender, message.sender) {
+        val cleanName = resolvedSenderName?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
+        val duplicatesAddress = cleanName.equals(formattedSender, ignoreCase = true) ||
+            cleanName.equals(message.sender.trim(), ignoreCase = true)
+        if (duplicatesAddress) null else cleanName
+    }
+    val primarySenderLabel = distinctSenderName
+        ?: formattedSender.ifEmpty {
+            blockedText(isRu, en = "Unknown sender", ru = "Неизвестный номер")
+        }
+    val subtitleText = remember(distinctSenderName, formattedSender, formattedTime) {
+        when {
+            distinctSenderName != null && formattedSender.isNotEmpty() && formattedTime.isNotEmpty() ->
+                "$formattedSender · $formattedTime"
+            distinctSenderName != null && formattedSender.isNotEmpty() ->
+                formattedSender
+            else -> formattedTime
+        }
+    }
+    val humanizedReason = remember(message.matchedRuleLabel, isRu) {
+        SpamFilterEngine.humanizeMatchReason(message.matchedRuleLabel, isRussian = isRu)
     }
     val border = if (!PharosTheme.colors.isDark) {
         BorderStroke(HAIRLINE_BORDER_WIDTH.dp, PharosTheme.colors.hairline)
@@ -875,7 +934,7 @@ private fun QuarantinedMessageCard(
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
                 PharosAvatar(
-                    name = message.sender,
+                    name = primarySenderLabel,
                     size = QuarantineAvatarSize
                 )
                 Column(
@@ -883,7 +942,7 @@ private fun QuarantinedMessageCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = message.sender,
+                        text = primarySenderLabel,
                         style = PharosTextStyles.tabularNumberBody.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
@@ -891,26 +950,28 @@ private fun QuarantinedMessageCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = formattedTime,
-                        style = PharosTextStyles.tabularNumberCaption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (subtitleText.isNotEmpty()) {
+                        Text(
+                            text = subtitleText,
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                if (message.matchedRuleLabel.isNotBlank() && !isLargeFontScale) {
+                if (humanizedReason.isNotBlank() && !isLargeFontScale) {
                     StatusPill(
-                        text = message.matchedRuleLabel,
+                        text = humanizedReason,
                         containerColor = PharosTheme.colors.danger.copy(alpha = BADGE_BG_ALPHA),
                         contentColor = PharosTheme.colors.danger
                     )
                 }
             }
 
-            if (message.matchedRuleLabel.isNotBlank() && isLargeFontScale) {
+            if (humanizedReason.isNotBlank() && isLargeFontScale) {
                 StatusPill(
-                    text = message.matchedRuleLabel,
+                    text = humanizedReason,
                     containerColor = PharosTheme.colors.danger.copy(alpha = BADGE_BG_ALPHA),
                     contentColor = PharosTheme.colors.danger
                 )

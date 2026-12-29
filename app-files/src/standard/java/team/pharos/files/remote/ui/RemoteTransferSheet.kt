@@ -106,6 +106,7 @@ fun RemoteTransferSheet(
     val auditAdapter = remember(appContext) { RemoteAuditAdapter.create(appContext) }
 
     var profiles by remember { mutableStateOf<List<RemoteProfile>>(emptyList()) }
+    var profilesLoaded by remember { mutableStateOf(false) }
     var selectedProfile by remember { mutableStateOf<RemoteProfile?>(null) }
     var profileMenuExpanded by remember { mutableStateOf(false) }
     var targetDir by remember { mutableStateOf("/") }
@@ -140,6 +141,7 @@ fun RemoteTransferSheet(
             runCatching { connectionStore.listProfiles() }.getOrElse { emptyList() }
         }
         profiles = loaded
+        profilesLoaded = true
         if (selectedProfile == null && loaded.isNotEmpty()) {
             selectedProfile = loaded.first()
             targetDir = loaded.first().basePath
@@ -175,9 +177,9 @@ fun RemoteTransferSheet(
         if (uploading || cancelling || pinningHostKey) return
         if (!localFile.exists() || !localFile.isFile) {
             errorMessage = if (isRu) {
-                "Локальный файл недоступен."
+                "Файл на устройстве недоступен."
             } else {
-                "Local file is unavailable."
+                "The selected file is unavailable."
             }
             return
         }
@@ -231,10 +233,15 @@ fun RemoteTransferSheet(
                                 }
                             )
                         }
+                    } catch (_: SecurityException) {
+                        RemoteOpResult.Failure(
+                            RemoteErrorCode.PERMISSION_DENIED,
+                            if (isRu) "Нет доступа к выбранному файлу." else "Permission denied reading file."
+                        )
                     } catch (_: IOException) {
                         RemoteOpResult.Failure(
                             RemoteErrorCode.IO_ERROR,
-                            if (isRu) "Ошибка чтения локального файла." else "Failed to read local file."
+                            if (isRu) "Не удалось прочитать файл с устройства." else "Could not read the file from this device."
                         )
                     }
                 }
@@ -277,7 +284,7 @@ fun RemoteTransferSheet(
     }
     val previewTargetLabel = remember(previewTargetPath, isRu) {
         previewTargetPath?.let { path ->
-            if (isRu) "Путь: $path" else "Destination: $path"
+            if (isRu) "Путь на сервере: $path" else "Server path: $path"
         }
     }
     val targetFraction = if (uploading && fileSize > 0L) {
@@ -325,7 +332,7 @@ fun RemoteTransferSheet(
                     modifier = Modifier.size(IconSize)
                 )
                 Text(
-                    text = if (isRu) "Загрузить на сервер" else "Upload to Remote",
+                    text = if (isRu) "Загрузить в сеть" else "Upload to Network",
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -358,12 +365,14 @@ fun RemoteTransferSheet(
                 }
             }
 
-            if (profiles.isEmpty()) {
+            if (!profilesLoaded) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else if (profiles.isEmpty()) {
                 Text(
                     text = if (isRu) {
-                        "Нет сохранённых подключений. Сначала добавьте сервер во вкладке «Удалённо»."
+                        "Нет сохранённых подключений. Сначала добавьте сервер во вкладке «Сеть»."
                     } else {
-                        "No saved remote connections. Add a server in the Remote tab first."
+                        "No saved network connections. Add a server in the Network tab first."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -378,7 +387,7 @@ fun RemoteTransferSheet(
                         onValueChange = {},
                         readOnly = true,
                         enabled = !uploading,
-                        label = { Text(if (isRu) "Сервер" else "Remote server") },
+                        label = { Text(if (isRu) "Сервер" else "Server") },
                         trailingIcon = {
                             ExposedDropdownMenuDefaults.TrailingIcon(expanded = profileMenuExpanded)
                         },
@@ -424,11 +433,26 @@ fun RemoteTransferSheet(
                     }
                 }
 
+                val targetDirInvalid = targetDir.isNotBlank() && previewTargetPath == null
                 OutlinedTextField(
                     value = targetDir,
                     onValueChange = { targetDir = it.take(MAX_PATH_LENGTH) },
-                    label = { Text(if (isRu) "Целевая папка" else "Target directory") },
+                    label = { Text(if (isRu) "Папка на сервере" else "Folder on server") },
                     placeholder = { Text("/") },
+                    isError = targetDirInvalid,
+                    supportingText = if (targetDirInvalid) {
+                        {
+                            Text(
+                                text = if (isRu) {
+                                    "Недопустимый путь папки на сервере."
+                                } else {
+                                    "Invalid server folder path."
+                                }
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     enabled = !uploading,
                     modifier = Modifier.fillMaxWidth()
@@ -480,51 +504,80 @@ fun RemoteTransferSheet(
 
             Spacer(modifier = Modifier.height(PharosSpacing.xxs))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                TextButton(
-                    onClick = { cancelUpload() },
-                    enabled = !cancelling,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            if (profilesLoaded && profiles.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    Text(
-                        text = if (uploading) {
-                            if (isRu) "Отменить" else "Cancel upload"
-                        } else {
-                            if (isRu) "Отмена" else "Cancel"
-                        }
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        if (uploading || cancelling || pinningHostKey) return@Button
-                        val profile = selectedProfile ?: return@Button
-                        startUpload(profile, targetDir)
-                    },
-                    enabled = !uploading && !cancelling && !pinningHostKey &&
-                        selectedProfile != null && previewTargetPath != null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    if (uploading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(ProgressSize),
-                            strokeWidth = ProgressStroke,
-                            color = MaterialTheme.colorScheme.onPrimary
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
                         )
-                        Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                    ) {
+                        Text(
+                            text = if (isRu) "Закрыть" else "Close",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Text(
-                        text = if (isRu) "Загрузить" else "Upload",
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    TextButton(
+                        onClick = { cancelUpload() },
+                        enabled = !cancelling,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
+                    ) {
+                        Text(
+                            text = if (uploading) {
+                                if (isRu) "Отменить" else "Cancel upload"
+                            } else {
+                                if (isRu) "Отмена" else "Cancel"
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            if (uploading || cancelling || pinningHostKey) return@Button
+                            val profile = selectedProfile ?: return@Button
+                            startUpload(profile, targetDir)
+                        },
+                        enabled = profilesLoaded && !uploading && !cancelling && !pinningHostKey &&
+                            selectedProfile != null && previewTargetPath != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
+                    ) {
+                        if (uploading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(ProgressSize),
+                                strokeWidth = ProgressStroke,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+                        }
+                        Text(
+                            text = if (isRu) "Загрузить" else "Upload",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

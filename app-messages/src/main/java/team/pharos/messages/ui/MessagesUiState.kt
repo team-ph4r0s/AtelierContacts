@@ -63,4 +63,5 @@ data class MessagesUiState(
     val isGuestInspecting: Boolean = false,
     val showArcaRequiredSheet: Boolean = false,
     val arcaUntrustedSignature: Boolean = false,
+    val quarantinedSenderNames: Map<String, String> = emptyMap(),
 )

@@ -228,9 +228,9 @@ fun RemoteConnectionEditorSheet(
             return Result.failure(
                 IllegalArgumentException(
                     if (isRu) {
-                        "Для незашифрованного FTP требуется явное подтверждение риска."
+                        "Подтвердите, что согласны использовать незашифрованный FTP."
                     } else {
-                        "Plaintext FTP requires explicitly checking the risk acknowledgement."
+                        "Confirm that you accept the risk of unencrypted FTP."
                     }
                 )
             )
@@ -256,9 +256,9 @@ fun RemoteConnectionEditorSheet(
         return runCatching { validateProfile(rawProfile) }.recoverCatching {
             throw IllegalArgumentException(
                 if (isRu) {
-                    "Проверьте поля подключения (название, хост, порт, путь)."
+                    "Проверьте название, адрес сервера, порт и папку."
                 } else {
-                    "Check connection fields (label, host, port, path)."
+                    "Check the name, server address, port, and folder path."
                 }
             )
         }
@@ -532,7 +532,7 @@ fun RemoteConnectionEditorSheet(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it.take(MAX_HOST_LENGTH) },
-                    label = { Text(if (isRu) "Хост" else "Host") },
+                    label = { Text(if (isRu) "Адрес сервера (хост)" else "Server address (host)") },
                     placeholder = { Text("files.example.org") },
                     singleLine = true,
                     enabled = !isBusy,
@@ -558,7 +558,7 @@ fun RemoteConnectionEditorSheet(
             OutlinedTextField(
                 value = basePath,
                 onValueChange = { basePath = it.take(MAX_PATH_LENGTH) },
-                label = { Text(if (isRu) "Базовый путь" else "Base path") },
+                label = { Text(if (isRu) "Начальная папка" else "Starting folder") },
                 placeholder = { Text("/") },
                 singleLine = true,
                 enabled = !isBusy,
@@ -573,7 +573,7 @@ fun RemoteConnectionEditorSheet(
                 OutlinedTextField(
                     value = shareName,
                     onValueChange = { shareName = it.take(MAX_SHARE_NAME_LENGTH) },
-                    label = { Text(if (isRu) "Общая папка (share)" else "SMB share name") },
+                    label = { Text(if (isRu) "Имя общей папки" else "Shared folder name") },
                     singleLine = true,
                     enabled = !isBusy,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
@@ -582,7 +582,7 @@ fun RemoteConnectionEditorSheet(
                 OutlinedTextField(
                     value = domain,
                     onValueChange = { domain = it.take(MAX_DOMAIN_LENGTH) },
-                    label = { Text(if (isRu) "Домен (необяз.)" else "Domain (optional)") },
+                    label = { Text(if (isRu) "Домен (необязательно)" else "Domain (optional)") },
                     singleLine = true,
                     enabled = !isBusy,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
@@ -591,7 +591,18 @@ fun RemoteConnectionEditorSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
+                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                        .toggleable(
+                            value = requireSmbEncryption,
+                            enabled = !isBusy,
+                            role = Role.Switch,
+                            onValueChange = {
+                                haptics.tick()
+                                requireSmbEncryption = it
+                            }
+                        )
+                        .padding(vertical = PharosSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -603,10 +614,7 @@ fun RemoteConnectionEditorSheet(
                     Spacer(modifier = Modifier.width(PharosSpacing.sm))
                     Switch(
                         checked = requireSmbEncryption,
-                        onCheckedChange = {
-                            haptics.tick()
-                            requireSmbEncryption = it
-                        },
+                        onCheckedChange = null,
                         enabled = !isBusy
                     )
                 }
@@ -618,7 +626,7 @@ fun RemoteConnectionEditorSheet(
             HorizontalDivider(color = PharosTheme.colors.hairline)
 
             Text(
-                text = if (isRu) "Аутентификация" else "Authentication",
+                text = if (isRu) "Способ входа" else "Sign-in method",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -654,7 +662,7 @@ fun RemoteConnectionEditorSheet(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it.take(MAX_USERNAME_LENGTH) },
-                    label = { Text(if (isRu) "Пользователь" else "Username") },
+                    label = { Text(if (isRu) "Имя пользователя" else "Username") },
                     singleLine = true,
                     enabled = !isBusy,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
@@ -674,19 +682,15 @@ fun RemoteConnectionEditorSheet(
                         },
                         label = if (isRu) "Пароль" else "Password",
                         placeholder = if (hasStoredPassword) {
-                            if (isRu) {
-                                "Сохранено в хранилище · введите новый для замены"
-                            } else {
-                                "Stored in keystore · enter new to replace"
-                            }
+                            if (isRu) "Без изменений" else "Unchanged"
                         } else {
                             null
                         },
                         helperText = if (hasStoredPassword) {
                             if (isRu) {
-                                "Сохранено в хранилище · введите новый для замены."
+                                "Пароль уже сохранён на устройстве. Оставьте поле пустым, чтобы не менять его."
                             } else {
-                                "Stored in keystore · enter new to replace."
+                                "Password is already saved on this device. Leave blank to keep it."
                             }
                         } else {
                             null
@@ -707,21 +711,17 @@ fun RemoteConnectionEditorSheet(
                             Arrays.fill(tokenBuf, '\u0000')
                             tokenBuf = next
                         },
-                        label = if (isRu) "Bearer-токен" else "Bearer token",
+                        label = if (isRu) "Токен доступа (Bearer)" else "Access token (Bearer)",
                         placeholder = if (hasStoredToken) {
-                            if (isRu) {
-                                "Сохранено в хранилище · введите новый для замены"
-                            } else {
-                                "Stored in keystore · enter new to replace"
-                            }
+                            if (isRu) "Без изменений" else "Unchanged"
                         } else {
                             null
                         },
                         helperText = if (hasStoredToken) {
                             if (isRu) {
-                                "Сохранено в хранилище · введите новый для замены."
+                                "Токен уже сохранён на устройстве. Оставьте поле пустым, чтобы не менять его."
                             } else {
-                                "Stored in keystore · enter new to replace."
+                                "Token is already saved on this device. Leave blank to keep it."
                             }
                         } else {
                             null
@@ -799,21 +799,17 @@ fun RemoteConnectionEditorSheet(
                             Arrays.fill(passphraseBuf, '\u0000')
                             passphraseBuf = next
                         },
-                        label = if (isRu) "Парольная фраза ключа (необяз.)" else "Key passphrase (optional)",
+                        label = if (isRu) "Парольная фраза ключа (необязательно)" else "Key passphrase (optional)",
                         placeholder = if (editingSshKey) {
-                            if (isRu) {
-                                "Сохранено в хранилище · введите новую для замены"
-                            } else {
-                                "Stored in keystore · enter new to replace"
-                            }
+                            if (isRu) "Без изменений" else "Unchanged"
                         } else {
                             null
                         },
                         helperText = if (editingSshKey) {
                             if (isRu) {
-                                "Если фраза задана, оставьте поле пустым, чтобы не менять её."
+                                "Оставьте поле пустым, чтобы сохранить текущую фразу."
                             } else {
-                                "Leave blank to keep the stored passphrase, if set."
+                                "Leave blank to keep the saved passphrase, if set."
                             }
                         } else {
                             null
@@ -845,9 +841,9 @@ fun RemoteConnectionEditorSheet(
                 )
                 Text(
                     text = if (isRu) {
-                        "Пароли и закрытые SSH-ключи шифруются через Android Keystore и исключены из резервных копий, экспорта и журналов."
+                        "Пароли и закрытые SSH-ключи хранятся в зашифрованном хранилище устройства и не попадают в резервные копии, экспорт и журналы."
                     } else {
-                        "Passwords and SSH private keys are encrypted via Android Keystore and excluded from backups, exports, and logs."
+                        "Passwords and SSH private keys are encrypted in this device's secure storage and excluded from backups, exports, and logs."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -944,7 +940,7 @@ fun RemoteConnectionEditorSheet(
                         Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     }
                     Text(
-                        text = if (isRu) "Проверить" else "Test Connection",
+                        text = if (isRu) "Проверить" else "Test connection",
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -988,9 +984,9 @@ fun RemoteConnectionEditorSheet(
                                         is RemoteSaveResult.KeyInvalidated -> {
                                             haptics.warning()
                                             validationError = if (isRu) {
-                                                "Ключ хранения устарел. Повторите ввод данных входа."
+                                                "Системный ключ шифрования обновился. Введите данные для входа ещё раз."
                                             } else {
-                                                "Encryption key was invalidated. Please re-enter credentials."
+                                                "Device encryption key was reset. Please re-enter your login details."
                                             }
                                         }
 
@@ -1051,7 +1047,10 @@ fun RemoteConnectionEditorSheet(
                 enabled = (testing && !saving) || !isBusy,
                 modifier = Modifier
                     .align(Alignment.End)
-                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    .defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
             ) {
                 Text(
                     text = if (testing && !saving) {
@@ -1088,7 +1087,7 @@ fun RemoteConnectionEditorSheet(
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {
                         testBanner = ConnectionTestBanner.Error(
-                            if (isRu) "Не удалось сохранить ключ хоста." else "Failed to pin host key."
+                            if (isRu) "Не удалось сохранить ключ сервера." else "Could not save server key."
                         )
                     }
                 }
@@ -1113,7 +1112,7 @@ fun RemoteConnectionEditorSheet(
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {
                         testBanner = ConnectionTestBanner.Error(
-                            if (isRu) "Не удалось заменить ключ хоста." else "Failed to replace host key pin."
+                            if (isRu) "Не удалось обновить ключ сервера." else "Could not update server key."
                         )
                     }
                 }
@@ -1178,7 +1177,11 @@ private fun SecretTextField(
             ) {
                 Icon(
                     imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = if (isRu) "Показать или скрыть" else "Toggle visibility"
+                    contentDescription = if (visible) {
+                        if (isRu) "Скрыть" else "Hide"
+                    } else {
+                        if (isRu) "Показать" else "Show"
+                    }
                 )
             }
         },
@@ -1189,6 +1192,6 @@ private fun SecretTextField(
 private fun authModeLabel(mode: RemoteAuthMode, isRu: Boolean): String = when (mode) {
     RemoteAuthMode.PASSWORD -> if (isRu) "Пароль" else "Password"
     RemoteAuthMode.SSH_KEY -> if (isRu) "SSH-ключ" else "SSH key"
-    RemoteAuthMode.BEARER_TOKEN -> "Bearer"
+    RemoteAuthMode.BEARER_TOKEN -> if (isRu) "Токен" else "Token"
     RemoteAuthMode.GUEST -> if (isRu) "Гость" else "Guest"
 }

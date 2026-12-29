@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,7 +56,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,7 +65,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import java.util.Locale
 import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
@@ -76,6 +75,8 @@ import team.pharos.messages.R
 import team.pharos.messages.core.MmsAttachmentItem
 import team.pharos.messages.sandbox.GuestInspectionReport
 import team.pharos.messages.sandbox.GuestSafetyLevel
+import team.pharos.messages.sandbox.GuestWarningKind
+import team.pharos.messages.sandbox.classifyGuestWarning
 
 private val DialogMaxWidth = 420.dp
 private val DialogCornerRadius = 24.dp
@@ -89,21 +90,61 @@ private const val MAX_PREVIEW_IMAGE_BYTES = 16 * 1024 * 1024
 private const val MAX_SANITIZED_FILENAME_LENGTH = 120
 private const val TABULAR_NUMBERS = "tnum"
 
-@Composable
-private fun rememberDialogIsRussian(): Boolean {
-    val configuration = LocalConfiguration.current
-    return remember(configuration) {
-        val locale = if (configuration.locales.isEmpty) {
-            Locale.getDefault()
-        } else {
-            configuration.locales[0]
-        }
-        locale.language.equals("ru", ignoreCase = true)
-    }
+@StringRes
+internal fun guestWarningStringRes(kind: GuestWarningKind): Int = when (kind) {
+    GuestWarningKind.OVERSIZED -> R.string.guest_warning_oversized
+    GuestWarningKind.EMPTY_PAYLOAD -> R.string.guest_warning_empty_payload
+    GuestWarningKind.EXECUTABLE_BINARY -> R.string.guest_warning_executable_binary
+    GuestWarningKind.ANDROID_BYTECODE -> R.string.guest_warning_android_bytecode
+    GuestWarningKind.LEGACY_OFFICE_USE_ARCA -> R.string.guest_warning_legacy_office_use_arca
+    GuestWarningKind.LEGACY_OFFICE_MACRO -> R.string.guest_warning_legacy_office_macro
+    GuestWarningKind.BMP_USE_ARCA -> R.string.guest_warning_bmp_use_arca
+    GuestWarningKind.RIFF_USE_ARCA -> R.string.guest_warning_riff_use_arca
+    GuestWarningKind.APK_MANIFEST -> R.string.guest_warning_apk_manifest
+    GuestWarningKind.APK_BYTECODE -> R.string.guest_warning_apk_bytecode
+    GuestWarningKind.OOXML_MACRO -> R.string.guest_warning_ooxml_macro
+    GuestWarningKind.OFFICE_USE_ARCA -> R.string.guest_warning_office_use_arca
+    GuestWarningKind.ARCHIVE_USE_ARCA -> R.string.guest_warning_archive_use_arca
+    GuestWarningKind.ARCHIVE_TOO_MANY_ENTRIES -> R.string.guest_warning_archive_too_many_entries
+    GuestWarningKind.POLYGLOT_ACTIVE_SCRIPT -> R.string.guest_warning_polyglot_active_script
+    GuestWarningKind.POLYGLOT_APPENDED_ARCHIVE -> R.string.guest_warning_polyglot_appended_archive
+    GuestWarningKind.PDF_NONZERO_OFFSET -> R.string.guest_warning_pdf_nonzero_offset
+    GuestWarningKind.PDF_ACTIVE_TRIGGERS -> R.string.guest_warning_pdf_active_triggers
+    GuestWarningKind.PDF_LARGE_QUICK_SCAN -> R.string.guest_warning_pdf_large_quick_scan
+    GuestWarningKind.PDF_USE_ARCA -> R.string.guest_warning_pdf_use_arca
+    GuestWarningKind.ACTIVE_SCRIPT_DETECTED -> R.string.guest_warning_active_script_detected
+    GuestWarningKind.MARKUP_NOT_RENDERED -> R.string.guest_warning_markup_not_rendered
+    GuestWarningKind.UNKNOWN_BINARY_USE_ARCA -> R.string.guest_warning_unknown_binary_use_arca
+    GuestWarningKind.XML_RESTRICTED -> R.string.guest_warning_xml_restricted
+    GuestWarningKind.TEXT_TRUNCATED -> R.string.guest_warning_text_truncated
+    GuestWarningKind.FILENAME_BIDI -> R.string.guest_warning_filename_bidi
+    GuestWarningKind.FILENAME_ZERO_WIDTH -> R.string.guest_warning_filename_zero_width
+    GuestWarningKind.FILENAME_CONTROL_CHARS -> R.string.guest_warning_filename_control_chars
+    GuestWarningKind.FILENAME_DOUBLE_EXT -> R.string.guest_warning_filename_double_ext
+    GuestWarningKind.FILENAME_BIDI_RISKY_EXT -> R.string.guest_warning_filename_bidi_risky_ext
+    GuestWarningKind.MISMATCH_DOC_CONTAINS_EXEC -> R.string.guest_warning_mismatch_doc_exec
+    GuestWarningKind.MISMATCH_IMAGE -> R.string.guest_warning_mismatch_image
+    GuestWarningKind.MISMATCH_PDF -> R.string.guest_warning_mismatch_pdf
+    GuestWarningKind.MISMATCH_TEXT -> R.string.guest_warning_mismatch_text
+    GuestWarningKind.MISMATCH_IMAGE_FORMAT -> R.string.guest_warning_mismatch_image_format
+    GuestWarningKind.RASTER_REENCODE_FAILED -> R.string.guest_warning_raster_reencode_failed
+    GuestWarningKind.SANDBOX_FILE_MISSING -> R.string.guest_warning_sandbox_file_missing
+    GuestWarningKind.SANDBOX_OPEN_FAILED -> R.string.guest_warning_sandbox_open_failed
+    GuestWarningKind.SANDBOX_TIMEOUT -> R.string.guest_warning_sandbox_timeout
+    GuestWarningKind.SANDBOX_UNAVAILABLE -> R.string.guest_warning_sandbox_unavailable
+    GuestWarningKind.GENERIC_FALLBACK -> R.string.guest_warning_generic
 }
 
-private fun dialogText(isRu: Boolean, ru: String, en: String): String =
-    if (isRu) ru else en
+@Composable
+private fun localizedGuestWarning(rawWarning: String): String {
+    val descriptor = remember(rawWarning) { classifyGuestWarning(rawWarning) }
+    val resId = guestWarningStringRes(descriptor.kind)
+    return when {
+        descriptor.arg2.isNotEmpty() -> stringResource(resId, descriptor.arg1, descriptor.arg2)
+        descriptor.arg1.isNotEmpty() -> stringResource(resId, descriptor.arg1)
+        else -> stringResource(resId)
+    }
+}
 
 /**
  * Strips bidi overrides/isolates, zero-width characters, control chars, and path separators
@@ -150,8 +191,6 @@ fun ArcaRequiredDialog(
     onDismiss: () -> Unit,
     onOpenSettings: (() -> Unit)? = null
 ) {
-    val isRu = rememberDialogIsRussian()
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -231,11 +270,7 @@ fun ArcaRequiredDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = dialogText(
-                                isRu = isRu,
-                                ru = "Arca установлена не из PharosSuite. Переустановите её, чтобы безопасно открывать вложения.",
-                                en = "Arca wasn't installed from PharosSuite. Reinstall it to open attachments safely."
-                            ),
+                            text = stringResource(R.string.arca_untrusted_body),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(PharosSpacing.sm)
@@ -243,11 +278,7 @@ fun ArcaRequiredDialog(
                     }
                 } else {
                     Text(
-                        text = dialogText(
-                            isRu = isRu,
-                            ru = "Вложения открываются в Arca — отдельном просмотрщике без доступа к сети и вашим данным. Установите Arca через PharosSuite, чтобы открыть файл.",
-                            en = "Attachments open in Arca, a separate viewer with no network or data access. Install Arca via PharosSuite to open this file."
-                        ),
+                        text = stringResource(R.string.arca_required_body),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -271,11 +302,13 @@ fun ArcaRequiredDialog(
                             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     ) {
                         Text(
-                            text = if (untrustedSignature) {
-                                dialogText(isRu, "Переустановить Arca", "Reinstall Arca")
-                            } else {
-                                stringResource(R.string.arca_install_via_suite)
-                            },
+                            text = stringResource(
+                                if (untrustedSignature) {
+                                    R.string.arca_reinstall_short
+                                } else {
+                                    R.string.arca_install_via_suite
+                                }
+                            ),
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -321,8 +354,6 @@ fun DisableArcaWarningDialog(
     onConfirmAllowGuest: () -> Unit,
     onKeepArcaOnly: () -> Unit
 ) {
-    val isRu = rememberDialogIsRussian()
-
     Dialog(
         onDismissRequest = onKeepArcaOnly,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -373,11 +404,7 @@ fun DisableArcaWarningDialog(
                 }
 
                 Text(
-                    text = dialogText(
-                        isRu = isRu,
-                        ru = "Без Arca вложения проходят упрощённую проверку прямо в приложении. Документы, PDF, архивы и подозрительные файлы по-прежнему не будут открываться.",
-                        en = "Without Arca, attachments get a basic check inside Messages. Documents, PDFs, archives, and suspicious files remain blocked."
-                    ),
+                    text = stringResource(R.string.arca_disable_body),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -424,7 +451,6 @@ fun GuestAttachmentViewerDialog(
     onNotify: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val isRu = rememberDialogIsRussian()
     val unnamedFallback = stringResource(R.string.attachment_unnamed_file)
     val hashCopiedMessage = stringResource(R.string.guest_hash_copied)
     val safeFileName = remember(attachment?.fileName, unnamedFallback) {
@@ -508,8 +534,7 @@ fun GuestAttachmentViewerDialog(
                 }
 
                 IsolationProcessBanner(
-                    ranInIsolatedProcess = report.ranInIsolatedProcess,
-                    isRu = isRu
+                    ranInIsolatedProcess = report.ranInIsolatedProcess
                 )
 
                 GuestVerdictChip(level = report.level)
@@ -627,7 +652,7 @@ fun GuestAttachmentViewerDialog(
                                         .size(16.dp)
                                 )
                                 Text(
-                                    text = warningText,
+                                    text = localizedGuestWarning(warningText),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -724,21 +749,13 @@ fun GuestAttachmentViewerDialog(
 
                     else -> {
                         GuestBlockedNotice(
-                            text = dialogText(
-                                isRu = isRu,
-                                ru = "Документы, PDF, архивы и неизвестные файлы не открываются внутри Сообщений. Откройте этот файл в Arca.",
-                                en = "Documents, PDFs, archives, and unknown files are not rendered inside Messages. Open this file in Arca."
-                            )
+                            text = stringResource(R.string.guest_unsupported_explanation)
                         )
                     }
                 }
 
                 Text(
-                    text = dialogText(
-                        isRu = isRu,
-                        ru = "Без Arca вложения проходят упрощённую проверку и не заменяют полноценный просмотр в Arca. Открывайте только ожидаемые файлы.",
-                        en = "Without Arca, attachments get a basic check instead of full viewing in Arca. Only open files you expect."
-                    ),
+                    text = stringResource(R.string.guest_threat_boundary_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -788,11 +805,13 @@ fun GuestAttachmentViewerDialog(
                             modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                         ) {
                             Text(
-                                text = if (arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature) {
-                                    dialogText(isRu, "Переустановить Arca", "Reinstall Arca")
-                                } else {
-                                    stringResource(R.string.arca_install_short)
-                                },
+                                text = stringResource(
+                                    if (arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature) {
+                                        R.string.arca_reinstall_short
+                                    } else {
+                                        R.string.arca_install_short
+                                    }
+                                ),
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -805,8 +824,7 @@ fun GuestAttachmentViewerDialog(
 
 @Composable
 private fun IsolationProcessBanner(
-    ranInIsolatedProcess: Boolean,
-    isRu: Boolean
+    ranInIsolatedProcess: Boolean
 ) {
     val tint = if (ranInIsolatedProcess) PharosTheme.colors.success else PharosTheme.colors.warning
     Surface(
@@ -828,15 +846,13 @@ private fun IsolationProcessBanner(
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = if (ranInIsolatedProcess) {
-                    dialogText(
-                        isRu = isRu,
-                        ru = "Проверка в изолированном режиме",
-                        en = "Checked in isolated mode"
-                    )
-                } else {
-                    stringResource(R.string.guest_isolated_fallback_warning)
-                },
+                text = stringResource(
+                    if (ranInIsolatedProcess) {
+                        R.string.guest_isolated_badge
+                    } else {
+                        R.string.guest_isolated_fallback_warning
+                    }
+                ),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )

@@ -21,6 +21,9 @@ import androidx.core.content.edit
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
@@ -287,13 +290,33 @@ class SmsRepository(
 
     suspend fun resolveContactName(address: String): String? = withContext(Dispatchers.IO) {
         if (!hasReadContactsPermission()) return@withContext null
-        val trimmed = sanitizeMmsDisplayText(address).trim()
-        if (trimmed.isEmpty() || trimmed.length > MAX_ADDRESS_LENGTH || !trimmed.any(Char::isDigit)) {
-            return@withContext null
+        val sanitized = sanitizeMmsDisplayText(address).trim()
+        if (sanitized.isEmpty()) return@withContext null
+        if (isMultiRecipientAddress(sanitized)) {
+            val participants = splitGroupAddresses(sanitized)
+            if (participants.isEmpty()) return@withContext null
+            val resolvedMap = LinkedHashMap<String, String>(participants.size)
+            for (participant in participants) {
+                val name = resolveSingleContactName(participant) ?: continue
+                val key = canonicalAddressKey(participant)
+                if (key.isNotEmpty()) {
+                    resolvedMap[key] = name
+                }
+            }
+            if (resolvedMap.isEmpty()) return@withContext null
+            return@withContext formatGroupDisplayTitle(sanitized, resolvedMap).takeIf { it.isNotEmpty() }
         }
-        queryContactNameByPhoneLookup(trimmed)?.let { return@withContext it }
+        resolveSingleContactName(sanitized)
+    }
+
+    private fun resolveSingleContactName(rawAddress: String): String? {
+        val trimmed = sanitizeMmsDisplayText(rawAddress).trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_ADDRESS_LENGTH || !trimmed.any(Char::isDigit)) {
+            return null
+        }
+        queryContactNameByPhoneLookup(trimmed)?.let { return it }
         val canonical = canonicalAddressKey(trimmed)
-        if (canonical.startsWith('+') && canonical != trimmed) {
+        return if (canonical.startsWith('+') && canonical != trimmed) {
             queryContactNameByPhoneLookup(canonical)
         } else {
             null
@@ -308,13 +331,14 @@ class SmsRepository(
         }
         val wantedKeys = HashSet<String>(addresses.size)
         for (address in addresses) {
-            val trimmed = sanitizeMmsDisplayText(address).trim()
-            if (trimmed.isEmpty() || trimmed.length > MAX_ADDRESS_LENGTH || !trimmed.any(Char::isDigit)) {
-                continue
-            }
-            val key = canonicalAddressKey(trimmed)
-            if (key.isNotEmpty()) {
-                wantedKeys.add(key)
+            for (participant in splitGroupAddresses(address)) {
+                if (participant.isEmpty() || participant.length > MAX_ADDRESS_LENGTH || !participant.any(Char::isDigit)) {
+                    continue
+                }
+                val key = canonicalAddressKey(participant)
+                if (key.isNotEmpty()) {
+                    wantedKeys.add(key)
+                }
             }
         }
         if (wantedKeys.isEmpty()) return@withContext emptyMap()
@@ -760,6 +784,7 @@ class SmsRepository(
             val idIdx = it.getColumnIndex("_id")
             val dateIdx = it.getColumnIndex("date")
             val snippetIdx = it.getColumnIndex("snippet")
+            val snippetCsIdx = it.getColumnIndex(COLUMN_SNIPPET_CHARSET)
             val messageCountIdx = it.getColumnIndex("message_count")
             val readIdx = it.getColumnIndex("read")
             val recipientIdsIdx = it.getColumnIndex("recipient_ids")
@@ -767,11 +792,16 @@ class SmsRepository(
 
             while (it.moveToNext() && rows.size < limit) {
                 val threadId = it.longOrZero(idIdx)
-                if (threadId <= 0L || !seenThreadIds.add(threadId)) continue
+                if (threadId <= 0L || threadId in seenThreadIds) continue
 
-                val timestampMillis = normalizeTimestampMillis(it.longOrZero(dateIdx))
-                val snippet = it.stringOrNull(snippetIdx).orEmpty()
+                val rawSnippet = it.stringOrNull(snippetIdx).orEmpty()
+                val snippetCharset = it.intOrZero(snippetCsIdx)
+                val snippet = decodeMmsSnippet(rawSnippet, snippetCharset)
                 val messageCount = it.intOrZero(messageCountIdx).coerceAtLeast(0)
+                if (isGhostEmptyThread(messageCount, snippet)) continue
+
+                seenThreadIds.add(threadId)
+                val timestampMillis = normalizeTimestampMillis(it.longOrZero(dateIdx))
                 val isRead = if (readIdx >= 0 && !it.isNull(readIdx)) {
                     it.getInt(readIdx) != 0
                 } else {
@@ -1062,8 +1092,7 @@ class SmsRepository(
             mergeMmsIntoThreads(builders, limit)
         }
 
-        return builders.values
-            .map { it.build() }
+        return filterGhostThreads(builders.values.map { it.build() })
             .sortedByDescending { it.timestampMillis }
             .take(limit)
     }
@@ -1613,6 +1642,8 @@ class SmsRepository(
         private const val MMS_HANDOFF_DIR_NAME = "mms_handoff"
         private const val CONVERSATIONS_SIMPLE_URI_STRING = "content://mms-sms/conversations?simple=true"
         private const val CANONICAL_ADDRESSES_URI_STRING = "content://mms-sms/canonical-addresses"
+        private const val COLUMN_SNIPPET_CHARSET = "snippet_cs"
+        internal const val MMS_CHARSET_UTF_8 = 106
         private const val SECONDS_TIMESTAMP_THRESHOLD = 10_000_000_000L
         private const val SQLITE_IN_CLAUSE_CHUNK_SIZE = 100
         private const val MMS_PART_URI_PREFIX = "content://mms/part"
@@ -1708,6 +1739,76 @@ class SmsRepository(
             '\u00A0', '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212'
         )
 
+        internal fun decodeMmsSnippet(raw: String, charset: Int): String {
+            if (raw.isEmpty() || charset != MMS_CHARSET_UTF_8) return raw
+            var hasHighLatin1 = false
+            for (i in 0 until raw.length) {
+                val code = raw[i].code
+                if (code > 0xFF) return raw
+                if (code >= 0x80) hasHighLatin1 = true
+            }
+            if (!hasHighLatin1) return raw
+
+            val latin1Bytes = raw.toByteArray(Charsets.ISO_8859_1)
+            val decoded = try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(latin1Bytes))
+                    .toString()
+            } catch (_: CharacterCodingException) {
+                return raw
+            }
+
+            if (decoded.isEmpty() || decoded == raw || decoded.contains('\uFFFD')) return raw
+            return if (decoded.toByteArray(Charsets.UTF_8).contentEquals(latin1Bytes)) {
+                decoded
+            } else {
+                raw
+            }
+        }
+
+        internal fun isGhostEmptyThread(messageCount: Int, snippet: String): Boolean =
+            messageCount <= 0 && snippet.isBlank()
+
+        internal fun filterGhostThreads(threads: List<RawThreadRecord>): List<RawThreadRecord> =
+            threads.filterNot { isGhostEmptyThread(it.messageCount, it.snippet) }
+
+        internal fun isMultiRecipientAddress(address: String): Boolean =
+            address.contains(',') || address.contains(';')
+
+        internal fun splitGroupAddresses(address: String): List<String> {
+            val sanitized = sanitizeMmsDisplayText(address).trim()
+            if (sanitized.isEmpty()) return emptyList()
+            if (!isMultiRecipientAddress(sanitized)) return listOf(sanitized)
+            val seenKeys = LinkedHashSet<String>()
+            val participants = ArrayList<String>()
+            for (rawPart in sanitized.split(',', ';')) {
+                val part = rawPart.trim()
+                if (part.isEmpty()) continue
+                val key = canonicalAddressKey(part).ifEmpty { part.lowercase(Locale.ROOT) }
+                if (seenKeys.add(key)) {
+                    participants.add(part)
+                }
+            }
+            return participants
+        }
+
+        internal fun formatGroupDisplayTitle(
+            rawAddress: String,
+            contactNamesByKey: Map<String, String> = emptyMap(),
+        ): String {
+            val participants = splitGroupAddresses(rawAddress)
+            if (participants.isEmpty()) return ""
+            return participants.joinToString(", ") { participant ->
+                val key = canonicalAddressKey(participant)
+                val resolvedName = (if (key.isNotEmpty()) contactNamesByKey[key] else null)
+                    ?: contactNamesByKey[participant]
+                val cleanName = resolvedName?.let { sanitizeMmsDisplayText(it).trim() }?.takeIf { it.isNotEmpty() }
+                cleanName ?: formatSingleDisplayAddress(participant)
+            }
+        }
+
         fun canonicalAddressKey(address: String): String {
             val trimmed = sanitizeMmsDisplayText(address).trim()
             if (trimmed.isEmpty()) return ""
@@ -1719,6 +1820,14 @@ class SmsRepository(
             val rawTrimmed = address.trim()
             if (rawTrimmed.isEmpty()) return ""
             val cleaned = sanitizeMmsDisplayText(rawTrimmed).trim().ifEmpty { rawTrimmed }
+            if (isMultiRecipientAddress(cleaned)) {
+                val participants = splitGroupAddresses(cleaned)
+                return if (participants.isEmpty()) "" else participants.joinToString(", ") { formatSingleDisplayAddress(it) }
+            }
+            return formatSingleDisplayAddress(cleaned)
+        }
+
+        private fun formatSingleDisplayAddress(cleaned: String): String {
             if (!looksPhoneLike(cleaned)) return cleaned
             return PhoneNormalizer.format(cleaned).trim().ifEmpty { cleaned }
         }
@@ -1754,6 +1863,7 @@ class SmsRepository(
             "_id",
             "date",
             "snippet",
+            COLUMN_SNIPPET_CHARSET,
             "message_count",
             "read",
             "recipient_ids"

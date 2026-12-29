@@ -13,8 +13,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
@@ -636,12 +639,13 @@ class FilesRepository(
     }
 
     fun getShareableUri(path: String): Uri {
-        val file = resolveContained(path)
-        if (!file.exists() || !file.isFile) {
-            throw IOException("Only existing files can be shared")
-        }
         val authority = "${appContext.packageName}.fileprovider"
-        return FileProvider.getUriForFile(appContext, authority, file)
+        return resolveShareableTarget(
+            path = path,
+            allowedRoots = getAllowedRootsSnapshot(),
+            cacheDir = appContext.cacheDir,
+            uriResolver = { target -> FileProvider.getUriForFile(appContext, authority, target) }
+        )
     }
 
     fun getSafRoots(): List<SafRootBookmark> {
@@ -984,8 +988,17 @@ class FilesRepository(
         const val DEFAULT_MAX_IMPORT_BYTES = 128L * 1024L * 1024L
         const val DEFAULT_TEXT_EXCERPT_MAX_CHARS = 256
         const val KEY_OPEN_FILES_ONLY_IN_ARCA = "open_files_only_in_arca"
+        const val SHARED_CACHE_DIR_NAME = "shared"
+        const val EXT_HANDOFF_DIR_NAME = "ext_handoff"
+        const val EXT_HANDOFF_TTL_MILLIS = 15L * 60L * 1000L
+        const val DEFAULT_MAX_EXT_HANDOFF_BYTES = 256L * 1024L * 1024L
+        const val EXT_HANDOFF_SPACE_HEADROOM_BYTES = 4L * 1024L * 1024L
 
         private const val UTF8_MAX_BYTES_PER_CHAR = 4
+        private const val EXT_HANDOFF_BUFFER_BYTES = 64 * 1024
+        private const val MAX_EXT_HANDOFF_SLOT_ATTEMPTS = 16
+        private const val MAX_EXT_HANDOFF_SWEEP_DEPTH = 4
+        private const val DEFAULT_EXT_HANDOFF_NAME = "shared_file"
 
         private const val MAX_SEARCH_DEPTH = 12
         private const val MAX_SEARCH_VISITED_DIRS = 5000
@@ -1045,6 +1058,451 @@ class FilesRepository(
                 }
             }
             return fallbackRootPath
+        }
+
+        internal fun <T> resolveShareableTarget(
+            path: String,
+            allowedRoots: Collection<File>,
+            cacheDir: File?,
+            uriResolver: (File) -> T,
+            maxBytes: Long = DEFAULT_MAX_EXT_HANDOFF_BYTES,
+            ttlMillis: Long = EXT_HANDOFF_TTL_MILLIS,
+            headroomBytes: Long = EXT_HANDOFF_SPACE_HEADROOM_BYTES,
+            nowMillis: Long = System.currentTimeMillis(),
+            usableSpaceProvider: (File) -> Long = { dir -> dir.usableSpace }
+        ): T {
+            val file = WorkspaceFileOps.ensureContained(allowedRoots, File(path))
+            if (WorkspaceFileOps.isSymbolicLink(file)) {
+                throw SecurityException("Symbolic links cannot be shared")
+            }
+            val filePath = try {
+                file.toPath()
+            } catch (_: InvalidPathException) {
+                throw SecurityException("Invalid file path")
+            }
+            if (!Files.exists(filePath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isRegularFile(filePath, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                throw IOException("Only existing files can be shared")
+            }
+            return try {
+                uriResolver(file)
+            } catch (_: IllegalArgumentException) {
+                val resolvedCacheDir = cacheDir
+                    ?: throw IOException("Application cache directory is unavailable")
+                val stagedFile = stageExternalHandoffFile(
+                    sourceFile = file,
+                    cacheDir = resolvedCacheDir,
+                    maxBytes = maxBytes,
+                    ttlMillis = ttlMillis,
+                    headroomBytes = headroomBytes,
+                    nowMillis = nowMillis,
+                    usableSpaceProvider = usableSpaceProvider
+                )
+                try {
+                    uriResolver(stagedFile)
+                } catch (error: Throwable) {
+                    cleanupStagedEntryQuietly(resolvedCacheDir, stagedFile)
+                    throw error
+                }
+            }
+        }
+
+        internal fun stageExternalHandoffFile(
+            sourceFile: File,
+            cacheDir: File,
+            maxBytes: Long = DEFAULT_MAX_EXT_HANDOFF_BYTES,
+            ttlMillis: Long = EXT_HANDOFF_TTL_MILLIS,
+            headroomBytes: Long = EXT_HANDOFF_SPACE_HEADROOM_BYTES,
+            nowMillis: Long = System.currentTimeMillis(),
+            usableSpaceProvider: (File) -> Long = { dir -> dir.usableSpace }
+        ): File {
+            require(maxBytes >= 0L) { "maxBytes must be non-negative" }
+            require(ttlMillis >= 0L) { "ttlMillis must be non-negative" }
+            require(headroomBytes >= 0L) { "headroomBytes must be non-negative" }
+
+            if (WorkspaceFileOps.isSymbolicLink(sourceFile)) {
+                throw SecurityException("Symbolic links cannot be shared")
+            }
+            val sourcePath = try {
+                sourceFile.toPath()
+            } catch (_: InvalidPathException) {
+                throw SecurityException("Invalid source file path")
+            }
+            if (!Files.exists(sourcePath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isRegularFile(sourcePath, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                throw IOException("Only existing files can be shared")
+            }
+
+            val canonicalCacheDir = ensureCanonicalDirectoryNoSymlink(cacheDir)
+            val sharedDir = ensureContainedChildDirectory(canonicalCacheDir, SHARED_CACHE_DIR_NAME)
+            val handoffRoot = ensureContainedChildDirectory(sharedDir, EXT_HANDOFF_DIR_NAME)
+
+            sweepHandoffDirectory(
+                rootCanonical = handoffRoot,
+                currentDir = handoffRoot,
+                maxAgeMillis = ttlMillis,
+                nowMillis = nowMillis
+            )
+
+            val declaredSize = sourceFile.length().coerceAtLeast(0L)
+            if (declaredSize > maxBytes) {
+                throw IOException("File exceeds maximum size for sharing")
+            }
+            val usableSpace = usableSpaceProvider(canonicalCacheDir)
+            if (!hasSufficientHandoffSpace(usableSpace, declaredSize, headroomBytes)) {
+                throw IOException("Insufficient cache space to prepare file for sharing")
+            }
+            val availableBudget = (usableSpace - headroomBytes).coerceAtLeast(0L)
+            val effectiveCopyLimit = minOf(maxBytes, availableBudget)
+
+            val entryDir = createUniqueHandoffSlotDir(handoffRoot)
+            var succeeded = false
+            try {
+                val sanitizedName = sanitizeHandoffFileName(sourceFile.name)
+                val stagedFile = File(entryDir, sanitizedName)
+                val stagedPath = stagedFile.toPath()
+                if (Files.isSymbolicLink(stagedPath) || stagedFile.canonicalFile.parentFile != entryDir) {
+                    throw SecurityException("Staged handoff path escapes staging directory")
+                }
+                copyFileBoundedNoFollow(
+                    sourceFile = sourceFile,
+                    stagedFile = stagedFile,
+                    maxBytes = maxBytes,
+                    effectiveCopyLimit = effectiveCopyLimit
+                )
+                if (Files.isSymbolicLink(stagedPath)) {
+                    throw SecurityException("Staged handoff file cannot be a symbolic link")
+                }
+                val canonicalStaged = stagedFile.canonicalFile
+                if (canonicalStaged.parentFile != entryDir) {
+                    throw SecurityException("Staged handoff file escapes staging directory")
+                }
+                if (nowMillis > 0L) {
+                    canonicalStaged.setLastModified(nowMillis)
+                    entryDir.setLastModified(nowMillis)
+                }
+                markStagedFileReadOnly(canonicalStaged)
+                succeeded = true
+                return canonicalStaged
+            } finally {
+                if (!succeeded) {
+                    cleanupDirectoryQuietly(handoffRoot, entryDir)
+                }
+            }
+        }
+
+        internal fun sweepExternalHandoffCache(
+            cacheDir: File,
+            maxAgeMillis: Long = EXT_HANDOFF_TTL_MILLIS,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Int {
+            require(maxAgeMillis >= 0L) { "maxAgeMillis must be non-negative" }
+            val handoffRoot = resolveExistingHandoffRoot(cacheDir) ?: return 0
+            return sweepHandoffDirectory(
+                rootCanonical = handoffRoot,
+                currentDir = handoffRoot,
+                maxAgeMillis = maxAgeMillis,
+                nowMillis = nowMillis
+            )
+        }
+
+        internal fun hasSufficientHandoffSpace(
+            usableSpaceBytes: Long,
+            requiredBytes: Long,
+            headroomBytes: Long = EXT_HANDOFF_SPACE_HEADROOM_BYTES
+        ): Boolean {
+            if (usableSpaceBytes < 0L || requiredBytes < 0L || headroomBytes < 0L) return false
+            if (Long.MAX_VALUE - requiredBytes < headroomBytes) return false
+            return usableSpaceBytes >= requiredBytes + headroomBytes
+        }
+
+        private fun ensureCanonicalDirectoryNoSymlink(dir: File): File {
+            val dirPath = try {
+                dir.toPath()
+            } catch (_: InvalidPathException) {
+                throw SecurityException("Invalid cache directory path")
+            }
+            if (Files.isSymbolicLink(dirPath)) {
+                throw SecurityException("Cache directory cannot be a symbolic link")
+            }
+            if (!Files.exists(dirPath, LinkOption.NOFOLLOW_LINKS)) {
+                if (!dir.mkdirs() && !dir.isDirectory) {
+                    throw IOException("Unable to initialize cache directory")
+                }
+            }
+            if (Files.isSymbolicLink(dirPath) || !Files.isDirectory(dirPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw SecurityException("Cache directory is invalid")
+            }
+            return dir.canonicalFile
+        }
+
+        private fun ensureContainedChildDirectory(parentCanonical: File, childName: String): File {
+            val child = File(parentCanonical, childName)
+            val childPath = child.toPath()
+            if (Files.isSymbolicLink(childPath)) {
+                throw SecurityException("Staging directory cannot be a symbolic link")
+            }
+            if (!Files.exists(childPath, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Files.createDirectory(childPath)
+                } catch (_: FileAlreadyExistsException) {
+                    // Created concurrently; validated below.
+                }
+            }
+            if (Files.isSymbolicLink(childPath) || !Files.isDirectory(childPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw IOException("Staging path is not a directory")
+            }
+            val canonicalChild = child.canonicalFile
+            if (canonicalChild.parentFile != parentCanonical) {
+                throw SecurityException("Staging directory escapes parent directory")
+            }
+            return canonicalChild
+        }
+
+        private fun createUniqueHandoffSlotDir(handoffRoot: File): File {
+            for (attempt in 0 until MAX_EXT_HANDOFF_SLOT_ATTEMPTS) {
+                val candidate = File(handoffRoot, UUID.randomUUID().toString())
+                val candidatePath = candidate.toPath()
+                if (Files.isSymbolicLink(candidatePath)) {
+                    throw SecurityException("Staging directory cannot be a symbolic link")
+                }
+                try {
+                    Files.createDirectory(candidatePath)
+                } catch (_: FileAlreadyExistsException) {
+                    continue
+                }
+                val canonical = candidate.canonicalFile
+                if (canonical.parentFile != handoffRoot) {
+                    cleanupDirectoryQuietly(handoffRoot, canonical)
+                    throw SecurityException("Staging directory escapes handoff root")
+                }
+                return canonical
+            }
+            throw IOException("Unable to allocate staging directory")
+        }
+
+        private fun sanitizeHandoffFileName(rawName: String): String {
+            val sanitized = SafFileHelper.sanitizeFileName(
+                raw = rawName,
+                fallback = DEFAULT_EXT_HANDOFF_NAME
+            )
+            if (sanitized.isBlank() ||
+                sanitized == "." ||
+                sanitized == ".." ||
+                sanitized.contains('/') ||
+                sanitized.contains('\\') ||
+                sanitized.any { it < ' ' }
+            ) {
+                return DEFAULT_EXT_HANDOFF_NAME
+            }
+            return sanitized
+        }
+
+        private fun copyFileBoundedNoFollow(
+            sourceFile: File,
+            stagedFile: File,
+            maxBytes: Long,
+            effectiveCopyLimit: Long
+        ) {
+            val sourcePath = sourceFile.toPath()
+            if (Files.isSymbolicLink(sourcePath) ||
+                !Files.isRegularFile(sourcePath, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                throw SecurityException("Symbolic links cannot be shared")
+            }
+            val stagedPath = stagedFile.toPath()
+            sourceFile.inputStream().use { input ->
+                Files.newOutputStream(
+                    stagedPath,
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE
+                ).use { output ->
+                    val buffer = ByteArray(EXT_HANDOFF_BUFFER_BYTES)
+                    var totalCopied = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        val readLong = read.toLong()
+                        if (readLong > maxBytes - totalCopied) {
+                            throw IOException("File exceeds maximum size for sharing")
+                        }
+                        if (readLong > effectiveCopyLimit - totalCopied) {
+                            throw IOException("Insufficient cache space to prepare file for sharing")
+                        }
+                        output.write(buffer, 0, read)
+                        totalCopied += readLong
+                    }
+                    output.flush()
+                }
+            }
+        }
+
+        private fun markStagedFileReadOnly(file: File) {
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(false, false)
+        }
+
+        private fun resolveExistingHandoffRoot(cacheDir: File): File? {
+            val cachePath = try {
+                cacheDir.toPath()
+            } catch (_: InvalidPathException) {
+                return null
+            }
+            if (Files.isSymbolicLink(cachePath) ||
+                !Files.exists(cachePath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isDirectory(cachePath, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                return null
+            }
+            val canonicalCache = try {
+                cacheDir.canonicalFile
+            } catch (_: IOException) {
+                return null
+            }
+            val sharedDir = resolveExistingContainedChildDir(canonicalCache, SHARED_CACHE_DIR_NAME)
+                ?: return null
+            return resolveExistingContainedChildDir(sharedDir, EXT_HANDOFF_DIR_NAME)
+        }
+
+        private fun resolveExistingContainedChildDir(parentCanonical: File, childName: String): File? {
+            val child = File(parentCanonical, childName)
+            val childPath = child.toPath()
+            if (Files.isSymbolicLink(childPath) ||
+                !Files.exists(childPath, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.isDirectory(childPath, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                return null
+            }
+            val canonicalChild = try {
+                child.canonicalFile
+            } catch (_: IOException) {
+                return null
+            }
+            return if (canonicalChild.parentFile == parentCanonical) canonicalChild else null
+        }
+
+        private fun sweepHandoffDirectory(
+            rootCanonical: File,
+            currentDir: File,
+            maxAgeMillis: Long,
+            nowMillis: Long,
+            depth: Int = 0
+        ): Int {
+            val children = currentDir.listFiles() ?: return 0
+            var deletedCount = 0
+            for (child in children) {
+                val childPath = child.toPath()
+                if (Files.isSymbolicLink(childPath)) continue
+                val canonicalChild = try {
+                    child.canonicalFile
+                } catch (_: IOException) {
+                    continue
+                }
+                if (canonicalChild == rootCanonical ||
+                    !WorkspaceFileOps.isSameOrChildCanonical(rootCanonical, canonicalChild)
+                ) {
+                    continue
+                }
+                if (Files.isDirectory(childPath, LinkOption.NOFOLLOW_LINKS)) {
+                    val removedInside = if (depth < MAX_EXT_HANDOFF_SWEEP_DEPTH) {
+                        sweepHandoffDirectory(
+                            rootCanonical = rootCanonical,
+                            currentDir = canonicalChild,
+                            maxAgeMillis = maxAgeMillis,
+                            nowMillis = nowMillis,
+                            depth = depth + 1
+                        )
+                    } else {
+                        0
+                    }
+                    deletedCount += removedInside
+                    val remaining = canonicalChild.listFiles()
+                    if (remaining != null &&
+                        remaining.isEmpty() &&
+                        (removedInside > 0 || isHandoffTimestampStale(canonicalChild.lastModified(), maxAgeMillis, nowMillis))
+                    ) {
+                        if (deleteEntryReadOnlySafe(canonicalChild)) {
+                            deletedCount++
+                        }
+                    }
+                } else if (Files.isRegularFile(childPath, LinkOption.NOFOLLOW_LINKS) &&
+                    isHandoffTimestampStale(canonicalChild.lastModified(), maxAgeMillis, nowMillis)
+                ) {
+                    if (deleteEntryReadOnlySafe(canonicalChild)) {
+                        deletedCount++
+                    }
+                }
+            }
+            return deletedCount
+        }
+
+        private fun isHandoffTimestampStale(
+            lastModified: Long,
+            maxAgeMillis: Long,
+            nowMillis: Long
+        ): Boolean {
+            if (lastModified <= 0L || lastModified > nowMillis) return false
+            return (nowMillis - lastModified) >= maxAgeMillis
+        }
+
+        private fun deleteEntryReadOnlySafe(target: File): Boolean = try {
+            val targetPath = target.toPath()
+            if (Files.isSymbolicLink(targetPath)) {
+                false
+            } else {
+                target.setWritable(true, true)
+                Files.deleteIfExists(targetPath)
+            }
+        } catch (_: IOException) {
+            target.setWritable(true, true)
+            target.delete()
+        } catch (_: SecurityException) {
+            false
+        }
+
+        private fun cleanupStagedEntryQuietly(cacheDir: File, stagedFile: File) {
+            try {
+                val handoffRoot = resolveExistingHandoffRoot(cacheDir) ?: return
+                val slotDir = stagedFile.parentFile ?: return
+                if (slotDir.canonicalFile.parentFile == handoffRoot) {
+                    cleanupDirectoryQuietly(handoffRoot, slotDir)
+                } else {
+                    cleanupDirectoryQuietly(handoffRoot, stagedFile)
+                }
+            } catch (_: IOException) {
+                // Best-effort cleanup of staged entry.
+            } catch (_: SecurityException) {
+                // Best-effort cleanup of staged entry.
+            }
+        }
+
+        private fun cleanupDirectoryQuietly(rootCanonical: File, target: File, depth: Int = 0) {
+            try {
+                val targetPath = target.toPath()
+                if (Files.isSymbolicLink(targetPath)) return
+                val canonicalTarget = target.canonicalFile
+                if (canonicalTarget == rootCanonical ||
+                    !WorkspaceFileOps.isSameOrChildCanonical(rootCanonical, canonicalTarget)
+                ) {
+                    return
+                }
+                if (Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS) &&
+                    depth < MAX_EXT_HANDOFF_SWEEP_DEPTH
+                ) {
+                    for (child in canonicalTarget.listFiles() ?: emptyArray()) {
+                        cleanupDirectoryQuietly(rootCanonical, child, depth + 1)
+                    }
+                }
+                deleteEntryReadOnlySafe(canonicalTarget)
+            } catch (_: IOException) {
+                // Best-effort cleanup of staging directory.
+            } catch (_: SecurityException) {
+                // Best-effort cleanup of staging directory.
+            }
         }
     }
 }

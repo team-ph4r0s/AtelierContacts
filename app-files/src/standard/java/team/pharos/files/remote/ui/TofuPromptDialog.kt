@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +65,10 @@ private const val BORDER_ALPHA = 0.45f
 private const val MAX_UI_ERROR_LENGTH = 200
 private val STACK_TRACE_FRAME_REGEX = Regex("^at\\s+[\\w.$]+\\(")
 private val RAW_EXCEPTION_PREFIX_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[A-Za-z0-9_]+)+(Exception|Error)\\b")
+private val SENSITIVE_KEY_MATERIAL_REGEX = Regex(
+    "(?:-----BEGIN|PRIVATE\\s+KEY|Caused\\s+by:|ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-)",
+    RegexOption.IGNORE_CASE
+)
 
 @Composable
 internal fun isRussianLocale(): Boolean {
@@ -76,9 +79,9 @@ internal fun isRussianLocale(): Boolean {
 
 internal fun protocolDisplayName(protocol: RemoteProtocol, isRu: Boolean): String = when (protocol) {
     RemoteProtocol.SFTP -> "SFTP"
-    RemoteProtocol.FTPS_EXPLICIT -> if (isRu) "FTPS (явный TLS)" else "FTPS (explicit)"
-    RemoteProtocol.FTPS_IMPLICIT -> if (isRu) "FTPS (неявный TLS)" else "FTPS (implicit)"
-    RemoteProtocol.FTP -> if (isRu) "FTP (без шифр.)" else "FTP (plaintext)"
+    RemoteProtocol.FTPS_EXPLICIT -> if (isRu) "FTPS (явный TLS)" else "FTPS (explicit TLS)"
+    RemoteProtocol.FTPS_IMPLICIT -> if (isRu) "FTPS (неявный TLS)" else "FTPS (implicit TLS)"
+    RemoteProtocol.FTP -> if (isRu) "FTP (без шифр.)" else "FTP (unencrypted)"
     RemoteProtocol.WEBDAV -> "WebDAV"
     RemoteProtocol.SMB -> "SMB"
 }
@@ -110,7 +113,7 @@ internal fun transportSecurityInfo(
         TransportSecurityInfo(label = "SMB3", isEncrypted = true)
     } else {
         TransportSecurityInfo(
-            label = if (isRu) "SMB · без шифр." else "SMB · signed only",
+            label = if (isRu) "SMB · без шифр." else "SMB · unencrypted",
             isEncrypted = false
         )
     }
@@ -170,7 +173,8 @@ internal fun sanitizeUiErrorText(raw: String?, fallback: String): String {
         ?.firstOrNull { it.isNotEmpty() }
         ?: return fallback
     if (STACK_TRACE_FRAME_REGEX.containsMatchIn(firstLine) ||
-        RAW_EXCEPTION_PREFIX_REGEX.containsMatchIn(firstLine)
+        RAW_EXCEPTION_PREFIX_REGEX.containsMatchIn(firstLine) ||
+        SENSITIVE_KEY_MATERIAL_REGEX.containsMatchIn(firstLine)
     ) {
         return fallback
     }
@@ -222,7 +226,7 @@ internal fun PlaintextFtpWarningBanner(
                     text = if (isRu) {
                         "Логин, пароль и файлы передаются без шифрования. Используйте SFTP или FTPS, если сервер их поддерживает."
                     } else {
-                        "Credentials and files travel unencrypted unless you use FTPS or SFTP."
+                        "Credentials and files are sent without encryption. Use SFTP or FTPS if your server supports them."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
@@ -263,7 +267,7 @@ internal fun SmbSigningOnlyNoticeBanner(
                 text = if (isRu) {
                     "Шифрование SMB3 выключено: пакеты подписываются, но содержимое файлов передаётся без шифрования."
                 } else {
-                    "SMB3 encryption is off: packets are signed, but file contents travel unencrypted."
+                    "SMB3 encryption is off: packets are signed, but file contents are sent without encryption."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -337,7 +341,7 @@ private fun UnknownHostKeyDialog(
         },
         title = {
             Text(
-                text = if (isRu) "Доверять ключу хоста?" else "Trust host key?",
+                text = if (isRu) "Первый вход на этот сервер" else "First connection to this server",
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -351,9 +355,9 @@ private fun UnknownHostKeyDialog(
             ) {
                 Text(
                     text = if (isRu) {
-                        "Это первое подключение к данному серверу. Сверьте отпечаток SHA-256 перед сохранением."
+                        "Первый вход на этот сервер — проверьте отпечаток ключа, чтобы убедиться, что вы подключаетесь к нужному серверу. После подтверждения приложение запомнит его."
                     } else {
-                        "This is your first connection to this server. Verify the SHA-256 fingerprint before trusting it."
+                        "First time connecting to this server — check the key fingerprint to make sure you are reaching the right server. Once confirmed, the app will remember it."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -367,7 +371,7 @@ private fun UnknownHostKeyDialog(
                 )
 
                 FingerprintBlock(
-                    label = if (isRu) "Отпечаток SHA-256" else "SHA-256 fingerprint",
+                    label = if (isRu) "Отпечаток ключа" else "Key fingerprint",
                     fingerprint = verification.fingerprintSha256,
                     accentColor = MaterialTheme.colorScheme.primary
                 )
@@ -376,10 +380,13 @@ private fun UnknownHostKeyDialog(
         confirmButton = {
             Button(
                 onClick = onTrust,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(
-                    text = if (isRu) "Доверять и подключить" else "Trust & Connect",
+                    text = if (isRu) "Доверять и подключиться" else "Trust & connect",
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -388,7 +395,10 @@ private fun UnknownHostKeyDialog(
         dismissButton = {
             TextButton(
                 onClick = onCancel,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
@@ -422,7 +432,7 @@ private fun MismatchHostKeyDialog(
         },
         title = {
             Text(
-                text = if (isRu) "Ключ хоста изменился!" else "Host key changed!",
+                text = if (isRu) "Ключ сервера изменился" else "Server key changed",
                 color = danger,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -458,9 +468,9 @@ private fun MismatchHostKeyDialog(
                         Spacer(modifier = Modifier.width(PharosSpacing.xs))
                         Text(
                             text = if (isRu) {
-                                "Внимание: возможна атака посредника (MITM) или переустановка сервера. Не продолжайте, если не подтвердили новый ключ у администратора."
+                                "Ключ сервера изменился — соединение остановлено для вашей защиты. Это бывает после переустановки сервера или при попытке перехвата подключения. Продолжайте, только если вы точно знаете о смене ключа."
                             } else {
-                                "Warning: a man-in-the-middle (MITM) attack may be in progress, or the server was rebuilt. Do not continue unless you verified the new key."
+                                "The server's key changed — the connection was stopped for your protection. This can happen after a server reinstall or if someone is intercepting the connection. Continue only if you know the key changed."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
@@ -476,13 +486,13 @@ private fun MismatchHostKeyDialog(
                 )
 
                 FingerprintBlock(
-                    label = if (isRu) "ОЖИДАЕМЫЙ (сохранён)" else "EXPECTED (pinned)",
+                    label = if (isRu) "Сохранённый отпечаток" else "Saved key fingerprint",
                     fingerprint = verification.expectedFingerprint,
                     accentColor = PharosTheme.colors.success
                 )
 
                 FingerprintBlock(
-                    label = if (isRu) "ПОЛУЧЕННЫЙ (от сервера)" else "ACTUAL (presented)",
+                    label = if (isRu) "Новый отпечаток сервера" else "New server fingerprint",
                     fingerprint = verification.actualFingerprint,
                     accentColor = danger
                 )
@@ -507,9 +517,9 @@ private fun MismatchHostKeyDialog(
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
                         text = if (isRu) {
-                            "Я проверил новый отпечаток и хочу заменить ключ"
+                            "Я проверил новый отпечаток и хочу обновить ключ сервера"
                         } else {
-                            "I verified the new fingerprint and want to replace the pin"
+                            "I checked the new fingerprint and want to update the saved server key"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
@@ -518,10 +528,13 @@ private fun MismatchHostKeyDialog(
             }
         },
         confirmButton = {
-            // Safe action (Cancel) is primary; destructive pin replacement requires checkbox opt-in.
+            // Safe action (Cancel) is primary; destructive key replacement requires checkbox opt-in.
             Button(
                 onClick = onCancel,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
@@ -537,10 +550,13 @@ private fun MismatchHostKeyDialog(
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = danger
                 ),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(
-                    text = if (isRu) "Заменить ключ" else "Replace pin",
+                    text = if (isRu) "Обновить ключ" else "Update key",
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -579,7 +595,7 @@ private fun HostIdentityCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = if (isRu) "Алгоритм: $algorithm" else "Algorithm: $algorithm",
+                text = if (isRu) "Тип ключа: $algorithm" else "Key type: $algorithm",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,

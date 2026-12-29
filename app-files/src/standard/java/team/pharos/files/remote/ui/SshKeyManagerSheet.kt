@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Arrays
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,8 +90,6 @@ import team.pharos.files.remote.SshKeyMetadata
 
 private val KeyCardBorderWidth = 0.5.dp
 private val ActionIconSize = 18.dp
-private val SmallProgressSize = 18.dp
-private val ProgressStroke = 2.dp
 private const val PUB_EXTENSION = ".pub"
 private const val MIME_ANY = "*/*"
 private const val MIME_TEXT_PLAIN = "text/plain"
@@ -116,6 +115,7 @@ fun SshKeyManagerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var keys by remember { mutableStateOf<List<SshKeyMetadata>>(emptyList()) }
+    var keysLoaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var activeStatusLabel by remember { mutableStateOf<String?>(null) }
     var copyingKeyId by remember { mutableStateOf<String?>(null) }
@@ -132,6 +132,7 @@ fun SshKeyManagerSheet(
                 runCatching { sshKeyManager.listKeys() }.getOrElse { emptyList() }
             }
             keys = loaded
+            keysLoaded = true
         }
     }
 
@@ -212,19 +213,13 @@ fun SshKeyManagerSheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(SmallProgressSize),
-                                strokeWidth = ProgressStroke
-                            )
-                        }
                     }
 
                     Text(
                         text = if (isRu) {
-                            "Закрытые ключи зашифрованы в Android Keystore. Экспорт доступен только для открытых ключей (.pub)."
+                            "Закрытые ключи хранятся в зашифрованном хранилище устройства. Скопировать или экспортировать можно только открытый ключ (.pub)."
                         } else {
-                            "Private keys are encrypted in Android Keystore. Only public keys (.pub) can be copied or exported."
+                            "Private keys are stored encrypted on this device. Only public keys (.pub) can be copied or exported."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -339,7 +334,11 @@ fun SshKeyManagerSheet(
                 HorizontalDivider(color = PharosTheme.colors.hairline)
             }
 
-            if (keys.isEmpty()) {
+            if (!keysLoaded) {
+                item(key = "ssh_loading", contentType = "loading") {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            } else if (keys.isEmpty()) {
                 item(key = "ssh_empty", contentType = "empty") {
                     Text(
                         text = if (isRu) {
@@ -411,7 +410,10 @@ fun SshKeyManagerSheet(
                         onClick = onDismiss,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                     ) {
                         Text(text = if (isRu) "Закрыть" else "Close")
                     }
@@ -460,11 +462,7 @@ fun SshKeyManagerSheet(
                         } else {
                             "Failed to generate SSH key."
                         }
-                        errorMessage = if (err is SshKeyException) {
-                            sanitizeUiErrorText(err.message, fallback)
-                        } else {
-                            fallback
-                        }
+                        errorMessage = localizedSshKeyErrorMessage(err, isRu, fallback)
                     }
                 }
             }
@@ -518,11 +516,7 @@ fun SshKeyManagerSheet(
                         } else {
                             "Failed to import private key."
                         }
-                        errorMessage = if (err is SshKeyException) {
-                            sanitizeUiErrorText(err.message, fallback)
-                        } else {
-                            fallback
-                        }
+                        errorMessage = localizedSshKeyErrorMessage(err, isRu, fallback)
                     }
                 }
             }
@@ -569,6 +563,13 @@ fun SshKeyManagerSheet(
                                 onStatusMessage(
                                     if (isRu) "SSH-ключ удалён" else "SSH key deleted"
                                 )
+                            } else {
+                                haptics.warning()
+                                errorMessage = if (isRu) {
+                                    "Не удалось удалить SSH-ключ."
+                                } else {
+                                    "Could not delete SSH key."
+                                }
                             }
                         }
                     },
@@ -643,13 +644,15 @@ private fun SshKeyRowCard(
                 }
             }
 
-            Text(
-                text = keyMeta.fingerprintSha256,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
+            SelectionContainer {
+                Text(
+                    text = keyMeta.fingerprintSha256,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -659,7 +662,10 @@ private fun SshKeyRowCard(
                 TextButton(
                     onClick = onCopyPub,
                     enabled = enabled,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
@@ -676,7 +682,10 @@ private fun SshKeyRowCard(
                 TextButton(
                     onClick = onExportPub,
                     enabled = enabled,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FileDownload,
@@ -696,7 +705,10 @@ private fun SshKeyRowCard(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
                     ),
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
@@ -748,7 +760,7 @@ private fun GenerateSshKeyDialog(
                     text = if (algorithm == SshKeyAlgorithm.ED25519) {
                         if (isRu) "Рекомендуемый быстрый и современный ключ." else "Recommended fast, modern SSH key."
                     } else {
-                        if (isRu) "Для совместимости со старыми серверами." else "For compatibility with legacy servers."
+                        if (isRu) "Для совместимости со старыми серверами." else "For compatibility with older servers."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -831,7 +843,7 @@ private fun ImportSshKeyDialog(
                     text = if (isRu) {
                         "Файл будет проверен и сохранён в зашифрованном виде."
                     } else {
-                        "The key file will be validated and stored encrypted in Android Keystore."
+                        "The key file will be validated and stored encrypted on this device."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -849,7 +861,7 @@ private fun ImportSshKeyDialog(
                         Arrays.fill(passphraseBuf, '\u0000')
                         passphraseBuf = next.toCharArray()
                     },
-                    label = { Text(if (isRu) "Парольная фраза (необяз.)" else "Passphrase (optional)") },
+                    label = { Text(if (isRu) "Парольная фраза (необязательно)" else "Passphrase (optional)") },
                     singleLine = true,
                     visualTransformation = if (passphraseVisible) {
                         VisualTransformation.None
@@ -874,7 +886,11 @@ private fun ImportSshKeyDialog(
                                 } else {
                                     Icons.Rounded.Visibility
                                 },
-                                contentDescription = if (isRu) "Показать или скрыть" else "Toggle visibility"
+                                contentDescription = if (passphraseVisible) {
+                                    if (isRu) "Скрыть" else "Hide"
+                                } else {
+                                    if (isRu) "Показать" else "Show"
+                                }
                             )
                         }
                     },
@@ -913,6 +929,79 @@ private fun ImportSshKeyDialog(
             }
         }
     )
+}
+
+private fun localizedSshKeyErrorMessage(
+    err: Throwable,
+    isRu: Boolean,
+    fallback: String
+): String {
+    if (err !is SshKeyException) return fallback
+    val lower = err.message?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        "limit reached" in lower -> if (isRu) {
+            "Достигнут лимит сохранённых ключей."
+        } else {
+            "Maximum number of saved SSH keys reached."
+        }
+
+        "is empty" in lower || "payload is empty" in lower -> if (isRu) {
+            "Выбранный файл ключа пуст."
+        } else {
+            "The selected key file is empty."
+        }
+
+        "exceeds maximum size" in lower -> if (isRu) {
+            "Файл ключа слишком большой."
+        } else {
+            "The key file is too large."
+        }
+
+        "passphrase required" in lower -> if (isRu) {
+            "Для этого зашифрованного ключа требуется парольная фраза."
+        } else {
+            "A passphrase is required for this encrypted key."
+        }
+
+        "failed to decrypt" in lower -> if (isRu) {
+            "Не удалось расшифровать ключ. Проверьте парольную фразу."
+        } else {
+            "Could not decrypt the key. Check the passphrase and try again."
+        }
+
+        "not supported for import" in lower -> if (isRu) {
+            "Этот формат шифрования ключа не поддерживается. Сохраните ключ в PKCS#8 или без пароля."
+        } else {
+            "This encrypted key format is not supported. Convert it to PKCS#8 or import an unencrypted key."
+        }
+
+        "at least" in lower -> if (isRu) {
+            "Ключ RSA должен быть не короче 2048 бит."
+        } else {
+            "RSA keys must be at least 2048 bits."
+        }
+
+        "unsupported" in lower -> if (isRu) {
+            "Этот тип или формат SSH-ключа не поддерживается. Поддерживаются Ed25519 и RSA."
+        } else {
+            "This SSH key type or format is not supported. Use Ed25519 or RSA."
+        }
+
+        "pem or openssh" in lower ||
+            "encoding" in lower ||
+            "malformed" in lower ||
+            "invalid" in lower ||
+            "truncated" in lower ||
+            "unexpected" in lower ||
+            "overflowing" in lower ||
+            "safe limit" in lower -> if (isRu) {
+            "Файл не похож на корректный закрытый SSH-ключ."
+        } else {
+            "The file does not look like a valid SSH private key."
+        }
+
+        else -> fallback
+    }
 }
 
 private fun copyPublicKeyToClipboard(context: Context, publicKeyOpenSsh: String) {
