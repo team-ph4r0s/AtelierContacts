@@ -1245,7 +1245,6 @@ object DirectoryVaultEngine {
                 out.flush()
             }
             moveFileWithoutOverwrite(staged, targetPhdPath)
-            tempPath = null
         } catch (error: Throwable) {
             deleteQuietly(tempPath)
             throw error
@@ -1375,7 +1374,6 @@ object DirectoryVaultEngine {
             ensureNotSymlink(staged)
             ensureNotSymlink(configPath)
             atomicReplaceFile(staged, configPath)
-            tempPath = null
         } catch (error: Throwable) {
             deleteQuietly(tempPath)
             throw error

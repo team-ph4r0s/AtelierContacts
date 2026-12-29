@@ -23,8 +23,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -116,7 +116,7 @@ internal fun TimeGridHeaderBar(
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronLeft,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.timegrid_prev_period),
                 tint = MaterialTheme.colorScheme.onSurface
             )
@@ -160,7 +160,7 @@ internal fun TimeGridHeaderBar(
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = stringResource(R.string.timegrid_next_period),
                 tint = MaterialTheme.colorScheme.onSurface
             )

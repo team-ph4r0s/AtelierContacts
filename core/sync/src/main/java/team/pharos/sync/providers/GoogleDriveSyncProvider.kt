@@ -15,6 +15,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -366,7 +367,7 @@ class GoogleDriveSyncProvider(
                     '\r' -> sb.append("\\r")
                     '\t' -> sb.append("\\t")
                     else -> if (ch.code < 0x20) {
-                        sb.append("\\u%04x".format(ch.code))
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", ch.code))
                     } else {
                         sb.append(ch)
                     }

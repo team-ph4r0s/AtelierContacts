@@ -99,7 +99,6 @@ object T9Matcher {
                 if (s > bestPhoneScore) bestPhoneScore = s
             }
             if (bestPhoneScore > bestScore) {
-                bestScore = bestPhoneScore
                 bestMatch = T9Match(matched = true, score = bestPhoneScore, highlightRanges = emptyList())
             }
         }

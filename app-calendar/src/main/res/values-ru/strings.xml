@@ -63,7 +63,6 @@
     <string name="action_jump_today">К сегодняшнему дню</string>
     <string name="action_close">Закрыть</string>
 
-    <string name="settings_appearance">Оформление</string>
     <string name="settings_theme_mode">Тема</string>
     <string name="settings_theme_system">Системная</string>
     <string name="settings_theme_light">Светлая</string>
@@ -71,14 +70,11 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Динамические цвета</string>
     <string name="settings_haptics">Тактильный отклик</string>
-    <string name="settings_calendar_section">Календарь</string>
     <string name="settings_start_monday">Неделя с понедельника</string>
     <string name="settings_show_week_numbers">Показывать номера недель</string>
     <string name="settings_show_birthdays">Дни рождения из контактов</string>
     <string name="settings_about_support">О приложении и лицензия</string>
     <string name="settings_support_link">Поддержать Pharos Team</string>
-    <string name="settings_version_row">Версия</string>
-    <string name="settings_edition_row">Издание</string>
 
     <string name="snackbar_link_copied">Ссылка скопирована</string>
     <string name="snackbar_copied">Скопировано</string>
@@ -297,27 +293,13 @@
     <string name="cal_settings_reminder_minutes_short">%1$d мин</string>
     <string name="cal_settings_reminder_hours_short">%1$d ч</string>
     <string name="cal_settings_reminder_days_short">%1$d д</string>
-    <string name="cal_settings_data_section">Календари и данные</string>
     <string name="cal_settings_manage_calendars">Управление календарями</string>
-    <string name="cal_settings_manage_calendars_desc">Настроено: %1$d</string>
     <string name="cal_settings_import_ics">Импорт файла .ics</string>
     <string name="cal_settings_import_ics_desc">Добавить события из файла календаря (.ics)</string>
     <string name="cal_settings_export_ics">Экспорт файла .ics</string>
     <string name="cal_settings_export_ics_desc">Сохранить %1$s в файл календаря (.ics)</string>
-    <string name="cal_settings_privacy_section">Приватность и резервные копии</string>
     <string name="cal_settings_vault_backup">Зашифрованная копия</string>
     <string name="cal_settings_vault_backup_desc">Архив .phvault под парольной фразой</string>
-    <string name="cal_settings_cloud_sync">Зашифрованная облачная синхронизация</string>
-    <string name="cal_settings_cloud_sync_desc">Синхронизация через локальную папку или облако</string>
-    <string name="cal_settings_cloud_sync_offline_desc">Отключено в офлайн-версии</string>
-    <string name="cal_settings_audit_log">Журнал сети</string>
-    <string name="cal_settings_audit_log_desc">Без телеметрии. Локальный журнал исходящих запросов.</string>
-    <string name="cal_settings_support_section">Поддержка и о приложении</string>
-    <string name="cal_settings_support_banner_title">Поддержать Pharos Team</string>
-    <string name="cal_settings_support_banner_body">PharosCalendar остаётся бесплатным, приватным и без рекламы. Если он помогает планировать дни, можно поддержать его развитие.</string>
-    <string name="cal_settings_support_banner_cta">Поддержать</string>
-    <string name="cal_settings_support_banner_dismiss_forever">Больше не показывать</string>
-    <string name="cal_settings_support_banner_later">Позже</string>
     <string name="cal_settings_support_desc">Добровольная поддержка независимой разработки</string>
     <string name="cal_settings_about_license_desc">Лицензия GPL-3.0 §7(b), исходный код и гарантии приватности</string>
 
@@ -332,7 +314,6 @@
     <string name="cal_passphrase_import_title">Расшифровка копии</string>
     <string name="cal_passphrase_import_body">Введите парольную фразу для расшифровки файла .phvault.</string>
     <string name="cal_passphrase_sync_title">Парольная фраза</string>
-    <string name="cal_passphrase_sync_body">Хранится только в памяти для шифрования данных синхронизации (минимум %1$d символов).</string>
     <string name="cal_passphrase_label">Парольная фраза</string>
     <string name="cal_passphrase_confirm_label">Подтвердите фразу</string>
     <string name="cal_passphrase_mismatch">Парольные фразы не совпадают</string>

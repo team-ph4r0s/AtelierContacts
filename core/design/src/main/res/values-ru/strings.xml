@@ -1,21 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="pharos_guide_search_placeholder">Поиск по руководству</string>
-    <string name="pharos_guide_no_results_title">Ничего не найдено</string>
-    <string name="pharos_guide_no_results_desc">Попробуйте другой запрос или очистите поиск.</string>
     <string name="pharos_guide_copy_action">Копировать</string>
-    <string name="pharos_guide_copied_feedback">Скопировано</string>
-
-    <string name="pharos_lock_title">Заблокировано</string>
-    <string name="pharos_lock_subtitle">Разблокируйте, чтобы продолжить</string>
-    <string name="pharos_lock_unlock_action">Разблокировать</string>
-
-    <string name="pharos_edition_label">Сборка</string>
-    <string name="pharos_about_license_label">О приложении и лицензия</string>
-    <string name="pharos_support_section_label">Поддержка и о приложении</string>
-    <string name="pharos_help_guide_label">Справка и руководство</string>
-    <string name="pharos_passphrase_label">Парольная фраза</string>
-    <string name="pharos_irreversible_delete_warning">Отменить это действие нельзя.</string>
 
     <string name="pharos_updates_section">Обновления</string>
     <string name="pharos_updates_auto_check">Проверка обновлений</string>
@@ -34,9 +19,7 @@
     <string name="pharos_updates_dialog_open">Открыть релиз</string>
     <string name="pharos_updates_dialog_skip">Пропустить версию</string>
     <string name="pharos_updates_dialog_close">Закрыть</string>
-    <string name="pharos_updates_up_to_date">У вас последняя версия (%1$s).</string>
     <string name="pharos_updates_last_checked_never">Ещё не проверялось</string>
-    <string name="pharos_updates_error_generic">Не удалось проверить обновления.</string>
 
     <string name="pharos_settings_screen_protection_title">Защита от скриншотов</string>
     <string name="pharos_settings_screen_protection_desc">Блокировать скриншоты и скрывать экран в списке недавних</string>

@@ -1,6 +1,7 @@
 package team.pharos.suite.work
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -57,6 +58,7 @@ object SuiteNotificationHelper {
         return NotificationManagerCompat.from(appContext).areNotificationsEnabled()
     }
 
+    @SuppressLint("MissingPermission")
     fun showUpdatesAvailable(context: Context, updateCount: Int): Boolean {
         if (updateCount <= 0) return false
         val appContext = context.applicationContext ?: context

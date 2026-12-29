@@ -2,6 +2,7 @@ package team.pharos.sync.update
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 private const val MILLIS_PER_DAY = 86_400_000L
 
@@ -41,7 +42,7 @@ class UpdatePreferences(context: Context) {
     fun getInterval(): UpdateCheckInterval = UpdateCheckInterval.fromDays(getIntervalDays())
 
     fun setInterval(interval: UpdateCheckInterval) {
-        prefs.edit().putInt(KEY_INTERVAL_DAYS, interval.days).apply()
+        prefs.edit { putInt(KEY_INTERVAL_DAYS, interval.days) }
     }
 
     fun setIntervalDays(days: Int) {
@@ -51,17 +52,17 @@ class UpdatePreferences(context: Context) {
     fun getLastCheckEpochMs(): Long = prefs.getLong(KEY_LAST_CHECK_EPOCH_MS, 0L)
 
     fun setLastCheckEpochMs(epochMs: Long) {
-        prefs.edit().putLong(KEY_LAST_CHECK_EPOCH_MS, epochMs.coerceAtLeast(0L)).apply()
+        prefs.edit { putLong(KEY_LAST_CHECK_EPOCH_MS, epochMs.coerceAtLeast(0L)) }
     }
 
     fun getDismissedTag(): String = prefs.getString(KEY_DISMISSED_TAG, "").orEmpty()
 
     fun setDismissedTag(tag: String) {
-        prefs.edit().putString(KEY_DISMISSED_TAG, tag.trim()).apply()
+        prefs.edit { putString(KEY_DISMISSED_TAG, tag.trim()) }
     }
 
     fun clearDismissedTag() {
-        prefs.edit().putString(KEY_DISMISSED_TAG, "").apply()
+        prefs.edit { putString(KEY_DISMISSED_TAG, "") }
     }
 
     fun shouldRunScheduledCheck(nowEpochMs: Long = System.currentTimeMillis()): Boolean {

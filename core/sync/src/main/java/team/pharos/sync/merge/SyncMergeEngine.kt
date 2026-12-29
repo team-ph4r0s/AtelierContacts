@@ -1,6 +1,7 @@
 package team.pharos.sync.merge
 
 import java.security.MessageDigest
+import java.util.Locale
 import team.pharos.sync.hlc.HlcTimestamp
 import team.pharos.sync.model.ConflictResolution
 import team.pharos.sync.model.SyncConflict
@@ -328,7 +329,7 @@ object SyncMergeEngine {
             ConflictResolution.MERGE_CUSTOM -> {
                 val raw = requireNotNull(customValue) {
                     "customValue is required for MERGE_CUSTOM tombstone resolution"
-                }.trim().lowercase()
+                }.trim().lowercase(Locale.ROOT)
                 when (raw) {
                     "true" -> true
                     "false" -> false

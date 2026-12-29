@@ -63,7 +63,6 @@
     <string name="action_jump_today">Jump to today</string>
     <string name="action_close">Close</string>
 
-    <string name="settings_appearance">Appearance</string>
     <string name="settings_theme_mode">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
@@ -71,14 +70,11 @@
     <string name="settings_theme_amoled">AMOLED</string>
     <string name="settings_dynamic_color">Dynamic color</string>
     <string name="settings_haptics">Haptic feedback</string>
-    <string name="settings_calendar_section">Calendar</string>
     <string name="settings_start_monday">Start week on Monday</string>
     <string name="settings_show_week_numbers">Show week numbers</string>
     <string name="settings_show_birthdays">Contact birthdays</string>
     <string name="settings_about_support">About &amp; license</string>
     <string name="settings_support_link">Support Pharos Team</string>
-    <string name="settings_version_row">Version</string>
-    <string name="settings_edition_row">Edition</string>
 
     <string name="snackbar_link_copied">Link copied</string>
     <string name="snackbar_copied">Copied</string>
@@ -297,27 +293,13 @@
     <string name="cal_settings_reminder_minutes_short">%1$dm</string>
     <string name="cal_settings_reminder_hours_short">%1$dh</string>
     <string name="cal_settings_reminder_days_short">%1$dd</string>
-    <string name="cal_settings_data_section">Calendars &amp; data</string>
     <string name="cal_settings_manage_calendars">Manage calendars</string>
-    <string name="cal_settings_manage_calendars_desc">%1$d configured</string>
     <string name="cal_settings_import_ics">Import .ics file</string>
     <string name="cal_settings_import_ics_desc">Add events from a calendar file (.ics)</string>
     <string name="cal_settings_export_ics">Export .ics file</string>
     <string name="cal_settings_export_ics_desc">Save %1$s to a calendar file (.ics)</string>
-    <string name="cal_settings_privacy_section">Privacy &amp; backup</string>
     <string name="cal_settings_vault_backup">Encrypted backup</string>
     <string name="cal_settings_vault_backup_desc">Passphrase-protected .phvault archive</string>
-    <string name="cal_settings_cloud_sync">Encrypted cloud sync</string>
-    <string name="cal_settings_cloud_sync_desc">Sync via a local folder or cloud storage</string>
-    <string name="cal_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
-    <string name="cal_settings_audit_log">Network log</string>
-    <string name="cal_settings_audit_log_desc">Zero telemetry. Review outbound requests locally.</string>
-    <string name="cal_settings_support_section">Support &amp; about</string>
-    <string name="cal_settings_support_banner_title">Support Pharos Team</string>
-    <string name="cal_settings_support_banner_body">PharosCalendar is free, private, and ad-free. If it helps you plan your days, you can support its development.</string>
-    <string name="cal_settings_support_banner_cta">Support</string>
-    <string name="cal_settings_support_banner_dismiss_forever">Don\'t show again</string>
-    <string name="cal_settings_support_banner_later">Later</string>
     <string name="cal_settings_support_desc">Voluntary support for independent development</string>
     <string name="cal_settings_about_license_desc">GPL-3.0 §7(b) terms, source code, and privacy guarantees</string>
 
@@ -332,7 +314,6 @@
     <string name="cal_passphrase_import_title">Decrypt backup</string>
     <string name="cal_passphrase_import_body">Enter the passphrase used to encrypt this .phvault file.</string>
     <string name="cal_passphrase_sync_title">Sync passphrase</string>
-    <string name="cal_passphrase_sync_body">Kept in memory only to encrypt synced data (at least %1$d characters).</string>
     <string name="cal_passphrase_label">Passphrase</string>
     <string name="cal_passphrase_confirm_label">Confirm passphrase</string>
     <string name="cal_passphrase_mismatch">Passphrases do not match</string>

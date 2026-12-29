@@ -201,6 +201,7 @@ object ApkIntegrityVerifier {
             )
             packageManager.getPackageArchiveInfo(archivePath, flags)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
             packageManager.getPackageArchiveInfo(
                 archivePath,
                 PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_PERMISSIONS,

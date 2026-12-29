@@ -124,8 +124,7 @@ fun CatalogScreen(
             locale = locale
         )
     }
-    val hubState = uiState.hubState
-    val showSelfUpdateBanner = hubState != null && (hubState.hasUpdate || hubState.installStage.isActive())
+    val selfUpdateHubState = uiState.hubState?.takeIf { it.hasUpdate || it.installStage.isActive() }
     val releaseCheckIssue = remember(uiState.apps, uiState.hubState) {
         resolveReleaseCheckIssue(uiState)
     }
@@ -200,19 +199,19 @@ fun CatalogScreen(
                 )
             }
 
-            if (showSelfUpdateBanner && hubState != null) {
+            if (selfUpdateHubState != null) {
                 item(key = "hub_self_update", contentType = CatalogListItemType.SELF_UPDATE) {
-                    val onBannerClickStable = remember(hubState.entry.id, onAppClick) {
-                        { onAppClick(hubState.entry.id) }
+                    val onBannerClickStable = remember(selfUpdateHubState.entry.id, onAppClick) {
+                        { onAppClick(selfUpdateHubState.entry.id) }
                     }
-                    val onUpdateClickStable = remember(hubState, onPrimaryAction) {
-                        { onPrimaryAction(hubState) }
+                    val onUpdateClickStable = remember(selfUpdateHubState, onPrimaryAction) {
+                        { onPrimaryAction(selfUpdateHubState) }
                     }
-                    val onCancelClickStable = remember(hubState.entry.id, onCancelInstall) {
-                        { onCancelInstall(hubState.entry.id) }
+                    val onCancelClickStable = remember(selfUpdateHubState.entry.id, onCancelInstall) {
+                        { onCancelInstall(selfUpdateHubState.entry.id) }
                     }
                     SelfUpdateBanner(
-                        hubState = hubState,
+                        hubState = selfUpdateHubState,
                         isRu = isRu,
                         onBannerClick = onBannerClickStable,
                         onUpdateClick = onUpdateClickStable,

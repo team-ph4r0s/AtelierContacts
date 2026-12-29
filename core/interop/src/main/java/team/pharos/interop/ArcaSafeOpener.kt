@@ -1,5 +1,6 @@
 package team.pharos.interop
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -212,6 +213,7 @@ object ArcaSafeOpener {
         }
     }
 
+    @SuppressLint("PackageManagerGetSignatures")
     private fun getArcaPackageInfo(packageManager: PackageManager): PackageInfo? {
         return try {
             when {

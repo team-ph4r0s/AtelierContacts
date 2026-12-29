@@ -33,9 +33,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -259,7 +259,7 @@ private fun MonthHeaderRow(
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronLeft,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.calendar_month_prev),
                 tint = MaterialTheme.colorScheme.onSurface
             )
@@ -300,7 +300,7 @@ private fun MonthHeaderRow(
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = stringResource(R.string.calendar_month_next),
                 tint = MaterialTheme.colorScheme.onSurface
             )

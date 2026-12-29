@@ -31,7 +31,6 @@ import team.pharos.sync.merge.SyncMergeEngine
 import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
 import team.pharos.sync.model.SyncFailureReason
-import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.model.SyncSnapshot
 

@@ -18,7 +18,7 @@ PharosSuite/
 │   │                    PBKDF2-HMAC-SHA256, Keystore wrapper, biometric helper, buffer hygiene
 │   ├── :core:design     Material 3 themes, app accents, typography, spacing, shapes,
 │   │                    haptics, adaptive navigation, 120Hz motion & overlay hosts,
-│   │                    privacy shield, app-lock gate, update/help/about UI
+│   │                    privacy shield, update/help/about UI
 │   ├── :core:interop    suite registry (7 apps + hub), pharos:// & pharos-*:// deep-link
 │   │                    parser/router, PHSTE1 binary suite backup codec (PHAR02-wrapped)
 │   └── :core:sync       opt-in E2EE sync engine, WorkManager worker, HLC merge & conflicts,
@@ -46,7 +46,7 @@ PharosSuite/
 | --- | --- | --- | --- |
 | `:core:common` | `team.pharos.common` | — | Shared domain models, phone/name normalization, RU/EN transliteration, `T9Matcher`, `DuplicateDetector`, `ContactHealthAnalyzer`, `SafFileHelper`, `DateTimeFormatters`, `SupportLinks`, `PharosStrictMode` |
 | `:core:crypto` | `team.pharos.crypto` | — | `PharosVaultStream` (`PHAR02` / `PHAR03` / `PHRK01`), `VaultCipherSuite`, `KuznyechikEngine` (GOST R 34.12-2015 / RFC 7801), `CryptoVaultEngine` (legacy `ATEL01` read compat), `KeystoreKeyManager`, `BiometricVaultHelper`, `VaultFileManager` (app-private `stagingDir`) |
-| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent` (incl. `BEACON`), WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosSupportBanner`, `PharosUpdateComponents` |
+| `:core:design` | `team.pharos.design` | `:core:common` | `PharosTheme` (`Mineral Light`, `Deep Harbor Dark`, `AMOLED`, optional Android 12+ dynamic color), `PharosAppAccent` (incl. `BEACON`), WCAG 2.1 AA contrast helper, `PharosMotion`, `PharosTabContainer`, `PharosOverlayHost`, `PharosStateOverlayHost`, `PharosBottomBar`, `PharosNavRail`, `PharosAboutSupportSheet`, `PharosUpdateComponents` |
 | `:core:interop` | `team.pharos.interop` | `:core:common`, `:core:crypto` | `PharosSuiteApps` (`SUITE` / `hub` / `allWithHub` + 7 apps), `ArcaSafeOpener` (signature-pinned `org.arca.viewer` bridge), `PharosDeepLink`, `PharosDeepLinkParser`, `PharosInteropRouter`, `PharosSuiteBackupCodec` (`PHSTE1`) |
 | `:core:sync` | `team.pharos.sync` | `:core:common`, `:core:crypto`, `:core:design` | `SyncEngine`, `PharosSyncWorker`, `SyncScheduler`, `SyncMergeEngine`, `HybridLogicalClock`, Room `SyncDatabase`, `HostAllowlist`, `PharosHttpClient`, `NetworkAuditLogger`, `PersistentNetworkAudit` (`redactSensitiveUrlAndText`), `PharosOAuthManager`, `PkceUtils`, `OAuthTokenStore`, cloud providers, `GitHubReleaseUpdateChecker` (`checkForUpdate`, `fetchRecentReleases`), `GitHubReleaseParser` (`parseReleaseList`), `UpdatePreferences`, shared setup/conflict/audit UI |
 

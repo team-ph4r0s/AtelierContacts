@@ -3,6 +3,7 @@ package team.pharos.sync.update
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Outcome of parsing a GitHub latest-release JSON document.
@@ -158,7 +159,7 @@ object GitHubReleaseParser {
         if (rawUrl.isBlank() || rawUrl.length > MAX_URL_LENGTH) return false
         if (rawUrl.any { it.code <= 0x20 || it.code == 0x7F || it == '\\' }) return false
 
-        val lower = rawUrl.lowercase()
+        val lower = rawUrl.lowercase(Locale.ROOT)
         if ("%2f" in lower || "%5c" in lower || "%00" in lower || "%2e" in lower) return false
 
         val expectedPath = "/$GITHUB_REPO_OWNER/$repoName/releases/download/$expectedTag/$expectedFileName"
@@ -196,7 +197,7 @@ object GitHubReleaseParser {
         val expectedPrefix = "https://github.com/$GITHUB_REPO_OWNER/$repoName/releases/"
         if (!rawUrl.startsWith(expectedPrefix)) return false
 
-        val lower = rawUrl.lowercase()
+        val lower = rawUrl.lowercase(Locale.ROOT)
         if ("%2f" in lower || "%5c" in lower || "%00" in lower || "%2e" in lower) return false
 
         val uri = try {

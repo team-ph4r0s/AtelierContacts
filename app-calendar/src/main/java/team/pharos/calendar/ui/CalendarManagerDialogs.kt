@@ -77,7 +77,7 @@ private val CalendarManagerFieldShape by lazy {
 @Immutable
 internal data class CalendarManagerColorSwatch(
     val argb: Int,
-    @StringRes val labelResId: Int
+    @param:StringRes @get:StringRes val labelResId: Int
 )
 
 internal val CalendarManagerColorPalette: List<CalendarManagerColorSwatch> by lazy {

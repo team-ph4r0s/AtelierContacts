@@ -118,7 +118,7 @@ private val SlotDurationPillStyle = PharosTextStyles.tabularNumberCaption.copy(
 
 @Immutable
 private enum class WorkHoursPreset(
-    @StringRes val labelResId: Int,
+    @param:StringRes @get:StringRes val labelResId: Int,
     val startHour: Int,
     val endHour: Int
 ) {

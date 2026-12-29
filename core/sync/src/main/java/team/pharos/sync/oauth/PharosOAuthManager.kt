@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -112,7 +113,7 @@ class PharosOAuthManager(
      */
     fun launchSignIn(context: Context, authorizeUrl: String) {
         requireHttpsEndpoint(authorizeUrl, "authorization")
-        val uri = Uri.parse(authorizeUrl)
+        val uri = authorizeUrl.toUri()
         val customTabsIntent = CustomTabsIntent.Builder()
             .setShowTitle(true)
             .build()

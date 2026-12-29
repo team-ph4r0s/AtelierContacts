@@ -5,7 +5,6 @@
     <string name="edition_standard">Standard edition</string>
 
     <!-- Navigation & sub-tabs -->
-    <string name="clock_tab_clock">Clock</string>
     <string name="clock_tab_timers">Timers</string>
     <string name="clock_tab_stopwatch">Stopwatch</string>
     <string name="clock_tab_settings">Settings</string>
@@ -29,10 +28,6 @@
     <string name="clock_alarms_badge_ramp">Fade in %1$d s</string>
     <string name="clock_alarms_empty_description">Set repeating days, gradual volume, or a dismissal check to wake up on time.</string>
     <string name="clock_alarms_empty_title">No alarms yet</string>
-    <string name="clock_alarms_in_hours">In %1$d h</string>
-    <string name="clock_alarms_in_hours_minutes">In %1$d h %2$d min</string>
-    <string name="clock_alarms_in_less_than_minute">In less than a minute</string>
-    <string name="clock_alarms_in_minutes">In %1$d min</string>
     <string name="clock_alarms_next_none">No upcoming alarms</string>
     <string name="clock_alarms_next_title">Next alarm at %1$s</string>
     <string name="clock_alarms_skip_next">Skip next</string>
@@ -157,30 +152,15 @@
     <string name="clock_settings_about">About &amp; license</string>
     <string name="clock_settings_about_license_desc">Open-source license, links, and version details</string>
     <string name="clock_settings_alarms_count">Saved alarms</string>
-    <string name="clock_settings_audit_log">Network log</string>
-    <string name="clock_settings_audit_log_desc">Review outbound requests made by this app</string>
-    <string name="clock_settings_cloud_sync">Encrypted sync</string>
-    <string name="clock_settings_cloud_sync_desc">Sync with a local folder or cloud service</string>
-    <string name="clock_settings_cloud_sync_offline_desc">Offline edition syncs only with a local folder</string>
     <string name="clock_settings_default_snooze">Default snooze</string>
     <string name="clock_settings_dynamic_color">Dynamic color</string>
-    <string name="clock_settings_edition">Edition</string>
     <string name="clock_settings_gradual_volume">Gradual volume</string>
     <string name="clock_settings_gradual_volume_desc">Raise volume gently when new alarms ring</string>
     <string name="clock_settings_gradual_volume_off">Off</string>
     <string name="clock_settings_haptics">Haptic feedback</string>
     <string name="clock_settings_minutes_short">%1$d min</string>
     <string name="clock_settings_seconds_short">%1$d s</string>
-    <string name="clock_settings_section_alarms">Alarms</string>
-    <string name="clock_settings_section_appearance">Appearance</string>
-    <string name="clock_settings_section_privacy">Privacy &amp; backup</string>
-    <string name="clock_settings_section_support">Project</string>
     <string name="clock_settings_support">Support Pharos Team</string>
-    <string name="clock_settings_support_banner_body">PharosClock has no ads or tracking. Voluntary support keeps development independent.</string>
-    <string name="clock_settings_support_banner_cta">Support</string>
-    <string name="clock_settings_support_banner_dismiss_forever">Don\'t show again</string>
-    <string name="clock_settings_support_banner_later">Later</string>
-    <string name="clock_settings_support_banner_title">Enjoying PharosClock?</string>
     <string name="clock_settings_support_desc">Optional support to keep the project independent</string>
     <string name="clock_settings_theme_amoled">AMOLED</string>
     <string name="clock_settings_theme_dark">Dark</string>
@@ -189,7 +169,6 @@
     <string name="clock_settings_theme_system">System</string>
     <string name="clock_settings_vault_backup">Encrypted backup</string>
     <string name="clock_settings_vault_backup_desc">Save or restore a .phvault backup</string>
-    <string name="clock_settings_version">Version</string>
 
     <!-- Vault & passphrase dialogs -->
     <string name="clock_vault_dialog_title">Encrypted backup</string>
@@ -203,7 +182,6 @@
     <string name="clock_passphrase_sync_title">Sync passphrase</string>
     <string name="clock_passphrase_export_body">Choose a passphrase of at least %1$d characters to encrypt this backup. It cannot be recovered if lost.</string>
     <string name="clock_passphrase_import_body">Enter the passphrase used to protect this .phvault file.</string>
-    <string name="clock_passphrase_sync_body">Enter a passphrase of at least %1$d characters to encrypt synced data. It stays in memory only.</string>
     <string name="clock_passphrase_export_confirm">Save</string>
     <string name="clock_passphrase_import_confirm">Restore</string>
     <string name="clock_passphrase_continue">Continue</string>
@@ -223,7 +201,6 @@
     <string name="clock_msg_alarm_skipped_next">Next alarm skipped</string>
     <string name="clock_msg_audit_clear_failed">Could not clear network log</string>
     <string name="clock_msg_audit_cleared">Network log cleared</string>
-    <string name="clock_msg_oauth_not_configured">Cloud sync is not set up. Use a local folder instead.</string>
     <string name="clock_msg_oauth_offline_disabled">Cloud sync is disabled in the offline edition</string>
     <string name="clock_msg_passphrase_required">Enter a passphrase to continue</string>
     <string name="clock_msg_passphrase_too_short">Passphrase must be at least %1$d characters</string>

@@ -25,7 +25,6 @@ import team.pharos.clock.core.FRI_BIT
 import team.pharos.clock.core.MON_BIT
 import team.pharos.clock.core.SAT_BIT
 import team.pharos.clock.core.SUN_BIT
-import team.pharos.clock.core.StopwatchLap
 import team.pharos.clock.core.WED_BIT
 import team.pharos.clock.core.WEEKDAYS_MASK
 import team.pharos.clock.core.WEEKENDS_MASK
