@@ -26,8 +26,8 @@
 
     <!-- Alarms -->
     <string name="clock_alarms_add_action">Add alarm</string>
-    <string name="clock_alarms_badge_ramp">Ramp %1$d s</string>
-    <string name="clock_alarms_empty_description">Create an alarm with custom repeat days, gentle volume ramp, or a quick math dismissal check.</string>
+    <string name="clock_alarms_badge_ramp">Fade in %1$d s</string>
+    <string name="clock_alarms_empty_description">Set repeating days, gradual volume, or a dismissal check to wake up on time.</string>
     <string name="clock_alarms_empty_title">No alarms yet</string>
     <string name="clock_alarms_in_hours">In %1$d h</string>
     <string name="clock_alarms_in_hours_minutes">In %1$d h %2$d min</string>
@@ -37,7 +37,7 @@
     <string name="clock_alarms_next_title">Next alarm at %1$s</string>
     <string name="clock_alarms_skip_next">Skip next</string>
     <string name="clock_alarms_skipped_undo">Skipped once · Undo</string>
-    <string name="clock_alarms_test_math">Test math</string>
+    <string name="clock_alarms_test_math">Test challenge</string>
     <string name="clock_alarms_toggle_cd">Toggle alarm at %1$s</string>
     <string name="clock_alarms_untitled">Alarm</string>
     <string name="clock_alarms_more_actions_cd">More alarm actions</string>
@@ -61,14 +61,14 @@
 
     <!-- Dismiss modes & alarm editor -->
     <string name="clock_dismiss_none">Standard</string>
-    <string name="clock_dismiss_math_easy">Math (Easy)</string>
-    <string name="clock_dismiss_math_medium">Math (Medium)</string>
-    <string name="clock_dismiss_math_hard">Math (Hard)</string>
+    <string name="clock_dismiss_math_easy">Math (easy)</string>
+    <string name="clock_dismiss_math_medium">Math (medium)</string>
+    <string name="clock_dismiss_math_hard">Math (hard)</string>
     <string name="clock_dismiss_shake">Shake</string>
     <string name="clock_editor_dismiss_mode">Dismiss challenge</string>
     <string name="clock_editor_gradual_volume">Gradual volume</string>
     <string name="clock_editor_label">Label</string>
-    <string name="clock_editor_label_placeholder">Wake up, medicine, workout…</string>
+    <string name="clock_editor_label_placeholder">Wake up, medicine, or workout</string>
     <string name="clock_editor_repeat">Repeat</string>
     <string name="clock_editor_repeat_everyday">Every day</string>
     <string name="clock_editor_repeat_once">Once</string>
@@ -84,13 +84,13 @@
     <string name="clock_math_tester_correct">Correct answer</string>
     <string name="clock_math_tester_incorrect">Try again</string>
     <string name="clock_math_tester_new">New problem</string>
-    <string name="clock_math_tester_title">Math dismissal preview</string>
+    <string name="clock_math_tester_title">Dismiss challenge preview</string>
 
     <!-- World clock -->
     <string name="clock_world_add_action">Add city</string>
     <string name="clock_world_already_added">Already added</string>
-    <string name="clock_world_empty_description">Add cities to compare local times and day offsets completely offline.</string>
-    <string name="clock_world_empty_title">No cities added</string>
+    <string name="clock_world_empty_description">Compare local time and day differences across time zones offline.</string>
+    <string name="clock_world_empty_title">No cities yet</string>
     <string name="clock_world_local_time">Local time</string>
     <string name="clock_world_minus_days">-%1$d d</string>
     <string name="clock_world_no_results">No matching cities</string>
@@ -119,7 +119,7 @@
     <string name="clock_timers_default_label">Timer</string>
     <string name="clock_timers_delete_preset_cd">Delete preset %1$s</string>
     <string name="clock_timers_duration_error">Enter a duration greater than zero</string>
-    <string name="clock_timers_empty_desc">Tap a quick preset above or create a custom countdown timer.</string>
+    <string name="clock_timers_empty_desc">Pick a preset above or tap Custom to start a timer.</string>
     <string name="clock_timers_empty_title">No active timers</string>
     <string name="clock_timers_label_hint">Label (optional)</string>
     <string name="clock_timers_percent_format">%1$d%%</string>
@@ -157,16 +157,16 @@
     <string name="clock_settings_about">About &amp; license</string>
     <string name="clock_settings_about_license_desc">Open-source license, links, and version details</string>
     <string name="clock_settings_alarms_count">Saved alarms</string>
-    <string name="clock_settings_audit_log">Network audit log</string>
-    <string name="clock_settings_audit_log_desc">Inspect recorded outbound requests</string>
+    <string name="clock_settings_audit_log">Network log</string>
+    <string name="clock_settings_audit_log_desc">Review outbound requests made by this app</string>
     <string name="clock_settings_cloud_sync">Encrypted sync</string>
-    <string name="clock_settings_cloud_sync_desc">Sync via local folder or configured provider</string>
-    <string name="clock_settings_cloud_sync_offline_desc">Offline edition uses local folder sync only</string>
+    <string name="clock_settings_cloud_sync_desc">Sync with a local folder or cloud service</string>
+    <string name="clock_settings_cloud_sync_offline_desc">Offline edition syncs only with a local folder</string>
     <string name="clock_settings_default_snooze">Default snooze</string>
     <string name="clock_settings_dynamic_color">Dynamic color</string>
     <string name="clock_settings_edition">Edition</string>
     <string name="clock_settings_gradual_volume">Gradual volume</string>
-    <string name="clock_settings_gradual_volume_desc">Smoothly raise alarm volume for new alarms</string>
+    <string name="clock_settings_gradual_volume_desc">Raise volume gently when new alarms ring</string>
     <string name="clock_settings_gradual_volume_off">Off</string>
     <string name="clock_settings_haptics">Haptic feedback</string>
     <string name="clock_settings_minutes_short">%1$d min</string>
@@ -181,30 +181,30 @@
     <string name="clock_settings_support_banner_dismiss_forever">Don\'t show again</string>
     <string name="clock_settings_support_banner_later">Later</string>
     <string name="clock_settings_support_banner_title">Enjoying PharosClock?</string>
-    <string name="clock_settings_support_desc">Optional donation to keep the project open</string>
+    <string name="clock_settings_support_desc">Optional support to keep the project independent</string>
     <string name="clock_settings_theme_amoled">AMOLED</string>
     <string name="clock_settings_theme_dark">Dark</string>
     <string name="clock_settings_theme_label">Theme</string>
     <string name="clock_settings_theme_light">Light</string>
     <string name="clock_settings_theme_system">System</string>
     <string name="clock_settings_vault_backup">Encrypted backup</string>
-    <string name="clock_settings_vault_backup_desc">Export or restore a .phvault archive</string>
+    <string name="clock_settings_vault_backup_desc">Save or restore a .phvault backup</string>
     <string name="clock_settings_version">Version</string>
 
     <!-- Vault & passphrase dialogs -->
     <string name="clock_vault_dialog_title">Encrypted backup</string>
-    <string name="clock_vault_dialog_body">Export alarms, world clocks, and timer presets to an encrypted .phvault file or restore from one.</string>
-    <string name="clock_vault_action_export">Export backup</string>
-    <string name="clock_vault_action_export_desc">Save an encrypted .phvault archive</string>
+    <string name="clock_vault_dialog_body">Save your alarms, world clocks, and timer presets to an encrypted .phvault file, or restore them from one.</string>
+    <string name="clock_vault_action_export">Save backup</string>
+    <string name="clock_vault_action_export_desc">Create an encrypted .phvault file</string>
     <string name="clock_vault_action_import">Restore backup</string>
-    <string name="clock_vault_action_import_desc">Load data from a .phvault archive</string>
+    <string name="clock_vault_action_import_desc">Load data from a .phvault file</string>
     <string name="clock_passphrase_export_title">Protect backup</string>
     <string name="clock_passphrase_import_title">Unlock backup</string>
     <string name="clock_passphrase_sync_title">Sync passphrase</string>
     <string name="clock_passphrase_export_body">Choose a passphrase of at least %1$d characters to encrypt this backup. It cannot be recovered if lost.</string>
-    <string name="clock_passphrase_import_body">Enter the passphrase that was used to encrypt this .phvault archive.</string>
+    <string name="clock_passphrase_import_body">Enter the passphrase used to protect this .phvault file.</string>
     <string name="clock_passphrase_sync_body">Enter a passphrase of at least %1$d characters to encrypt synced data. It stays in memory only.</string>
-    <string name="clock_passphrase_export_confirm">Export</string>
+    <string name="clock_passphrase_export_confirm">Save</string>
     <string name="clock_passphrase_import_confirm">Restore</string>
     <string name="clock_passphrase_continue">Continue</string>
     <string name="clock_passphrase_label">Passphrase</string>
@@ -220,14 +220,14 @@
     <string name="clock_msg_alarm_save_failed">Could not save alarm</string>
     <string name="clock_msg_alarm_saved">Alarm saved</string>
     <string name="clock_msg_alarm_skip_cleared">Next alarm restored</string>
-    <string name="clock_msg_alarm_skipped_next">Next occurrence skipped</string>
-    <string name="clock_msg_audit_clear_failed">Could not clear audit log</string>
-    <string name="clock_msg_audit_cleared">Audit log cleared</string>
+    <string name="clock_msg_alarm_skipped_next">Next alarm skipped</string>
+    <string name="clock_msg_audit_clear_failed">Could not clear network log</string>
+    <string name="clock_msg_audit_cleared">Network log cleared</string>
     <string name="clock_msg_oauth_not_configured">Cloud sync is not set up. Use a local folder instead.</string>
-    <string name="clock_msg_oauth_offline_disabled">Cloud providers are disabled in the offline edition</string>
+    <string name="clock_msg_oauth_offline_disabled">Cloud sync is disabled in the offline edition</string>
     <string name="clock_msg_passphrase_required">Enter a passphrase to continue</string>
     <string name="clock_msg_passphrase_too_short">Passphrase must be at least %1$d characters</string>
-    <string name="clock_msg_sync_completed">Sync completed (%1$d items)</string>
+    <string name="clock_msg_sync_completed">Sync completed (%1$d entries)</string>
     <string name="clock_msg_sync_disconnected">Sync disconnected</string>
     <string name="clock_msg_sync_folder_selected">Sync folder selected</string>
     <string name="clock_msg_timer_default_label">Timer</string>
@@ -236,10 +236,10 @@
     <string name="clock_msg_timer_preset_deleted">Preset deleted</string>
     <string name="clock_msg_timer_preset_save_failed">Could not save preset</string>
     <string name="clock_msg_timer_preset_saved">Preset saved</string>
-    <string name="clock_msg_vault_export_failed">Could not export backup</string>
-    <string name="clock_msg_vault_exported">Backup exported (%1$d items)</string>
+    <string name="clock_msg_vault_export_failed">Could not save backup</string>
+    <string name="clock_msg_vault_exported">Backup saved (%1$d entries)</string>
     <string name="clock_msg_vault_import_failed">Could not restore backup</string>
-    <string name="clock_msg_vault_imported">Backup restored (%1$d items)</string>
+    <string name="clock_msg_vault_imported">Backup restored (%1$d entries)</string>
     <string name="clock_msg_vault_wrong_passphrase">Incorrect passphrase</string>
     <string name="clock_msg_world_city_add_failed">Could not add city</string>
     <string name="clock_msg_world_city_added">City added</string>

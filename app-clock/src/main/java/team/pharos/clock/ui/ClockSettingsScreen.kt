@@ -1,6 +1,11 @@
 package team.pharos.clock.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -28,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,13 +44,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.net.URI
 import java.util.Locale
 import team.pharos.clock.R
 import team.pharos.common.SupportLinks
@@ -64,29 +76,45 @@ private val SegmentedTrackPadding = 3.dp
 private val SegmentedItemSpacing = 2.dp
 private val SegmentedItemVerticalPadding = 6.dp
 
-private val DEFAULT_SNOOZE_OPTIONS_MINUTES: List<Int> = listOf(5, 10, 15, 20)
-private val DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS: List<Int> = listOf(0, 15, 30, 60)
+internal const val CLOCK_SETTINGS_LARGE_FONT_SCALE: Float = 1.3f
+internal val CLOCK_SETTINGS_DEFAULT_SNOOZE_OPTIONS_MINUTES: List<Int> = listOf(5, 10, 15, 20)
+internal val CLOCK_SETTINGS_DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS: List<Int> = listOf(0, 15, 30, 60)
 
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 private const val SUPPORT_DOMAIN_PREFIX = "app."
 
-@Composable
-private fun rememberIsRussian(): Boolean {
-    val configuration = LocalConfiguration.current
-    return remember(configuration) {
-        val locale = if (configuration.locales.isEmpty) {
-            Locale.getDefault()
-        } else {
-            configuration.locales[0]
-        }
-        locale.language.equals("ru", ignoreCase = true)
-    }
+internal fun clockSettingsIsRussianLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
+
+internal fun clockSettingsNormalizeSnoozeMinutes(minutes: Int): Int =
+    minutes.coerceIn(CLOCK_VM_MIN_SNOOZE_MINUTES, CLOCK_VM_MAX_SNOOZE_MINUTES)
+
+internal fun clockSettingsNormalizeGradualVolumeSeconds(seconds: Int): Int =
+    seconds.coerceIn(CLOCK_VM_MIN_GRADUAL_VOLUME_SECONDS, CLOCK_VM_MAX_GRADUAL_VOLUME_SECONDS)
+
+internal fun clockSettingsSnoozeOptions(selectedMinutes: Int): List<Int> {
+    val normalized = clockSettingsNormalizeSnoozeMinutes(selectedMinutes)
+    return if (normalized in CLOCK_SETTINGS_DEFAULT_SNOOZE_OPTIONS_MINUTES) CLOCK_SETTINGS_DEFAULT_SNOOZE_OPTIONS_MINUTES
+    else (CLOCK_SETTINGS_DEFAULT_SNOOZE_OPTIONS_MINUTES + normalized).sorted()
 }
 
-private fun settingsText(isRu: Boolean, ru: String, en: String): String =
-    if (isRu) ru else en
+internal fun clockSettingsGradualVolumeOptions(selectedSeconds: Int): List<Int> {
+    val normalized = clockSettingsNormalizeGradualVolumeSeconds(selectedSeconds)
+    return if (normalized in CLOCK_SETTINGS_DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS) CLOCK_SETTINGS_DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS
+    else (CLOCK_SETTINGS_DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS + normalized).sorted()
+}
 
-private fun shortEditionLabel(editionLabel: String): String {
+internal fun clockSettingsSupportHost(url: String = SupportLinks.DONATION_URL): String =
+    runCatching { URI(url.trim()).host }
+        .getOrNull()
+        ?.let { host ->
+            if (host.startsWith(SUPPORT_DOMAIN_PREFIX, ignoreCase = true)) host.drop(SUPPORT_DOMAIN_PREFIX.length)
+            else host
+        }
+        ?.takeIf(String::isNotBlank)
+        ?: SUPPORT_DOMAIN_FALLBACK
+
+internal fun clockSettingsShortEditionLabel(editionLabel: String): String {
     val trimmed = editionLabel.trim()
     val suffix = when {
         trimmed.endsWith(" версия", ignoreCase = true) -> " версия"
@@ -99,6 +127,38 @@ private fun shortEditionLabel(editionLabel: String): String {
         ?.takeIf(String::isNotEmpty)
         ?: trimmed
 }
+
+internal fun clockSettingsBuildMeta(versionName: String, editionLabel: String): String {
+    val cleanVersion = versionName.trim()
+    val cleanEdition = clockSettingsShortEditionLabel(editionLabel)
+    return when {
+        cleanVersion.isNotEmpty() && cleanEdition.isNotEmpty() -> "$cleanVersion · $cleanEdition"
+        cleanVersion.isNotEmpty() -> cleanVersion
+        else -> cleanEdition
+    }
+}
+
+internal fun clockSettingsThemeSelectorColumns(fontScale: Float): Int =
+    if (fontScale.isFinite() && fontScale >= CLOCK_SETTINGS_LARGE_FONT_SCALE) 2 else 4
+
+internal fun clockSettingsShouldShowPermissionsSection(
+    hasNotificationPermission: Boolean,
+    canScheduleExactAlarms: Boolean
+): Boolean = !hasNotificationPermission || !canScheduleExactAlarms
+
+@Composable
+private fun resolveIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    val locale = if (configuration.locales.isEmpty) {
+        Locale.getDefault()
+    } else {
+        configuration.locales[0] ?: Locale.getDefault()
+    }
+    return clockSettingsIsRussianLocale(locale)
+}
+
+private fun settingsText(isRu: Boolean, ru: String, en: String): String =
+    if (isRu) ru else en
 
 @Composable
 fun ClockSettingsScreen(
@@ -133,37 +193,44 @@ fun ClockSettingsScreen(
     screenProtectionEnabled: Boolean = true,
     onScreenProtectionChange: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = rememberPharosHaptics()
-    val isRu = rememberIsRussian()
+    val isRu = resolveIsRussian()
+
+    var hasNotificationPermission by remember(context) {
+        mutableStateOf(hasClockNotificationPermission(context))
+    }
+    var canScheduleExactAlarms by remember(context) {
+        mutableStateOf(hasClockExactAlarmPermission(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = hasClockNotificationPermission(context)
+                canScheduleExactAlarms = hasClockExactAlarmPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(
-                horizontal = PharosSpacing.screenHorizontal,
-                vertical = PharosSpacing.md
-            ),
+            .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.md),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.lg)
     ) {
         // (1) Appearance
         AppearanceSection(
             isRu = isRu,
             themeMode = themeMode,
-            onThemeModeChange = { mode ->
-                haptics.tick()
-                onThemeModeChange(mode)
-            },
+            onThemeModeChange = { haptics.tick(); onThemeModeChange(it) },
             dynamicColor = dynamicColor,
-            onDynamicColorChange = { enabled ->
-                haptics.tick()
-                onDynamicColorChange(enabled)
-            },
+            onDynamicColorChange = { haptics.tick(); onDynamicColorChange(it) },
             hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = { enabled ->
-                haptics.tick()
-                onHapticsEnabledChange(enabled)
-            }
+            onHapticsEnabledChange = { haptics.tick(); onHapticsEnabledChange(it) }
         )
 
         // (2) Alarms, timers & clock settings
@@ -171,33 +238,36 @@ fun ClockSettingsScreen(
             isRu = isRu,
             alarmsCount = alarmsCount,
             defaultSnoozeMinutes = defaultSnoozeMinutes,
-            onDefaultSnoozeChange = { minutes ->
-                haptics.tick()
-                onDefaultSnoozeChange(minutes)
-            },
+            onDefaultSnoozeChange = { haptics.tick(); onDefaultSnoozeChange(it) },
             defaultGradualVolumeSeconds = defaultGradualVolumeSeconds,
-            onDefaultGradualVolumeChange = { seconds ->
-                haptics.tick()
-                onDefaultGradualVolumeChange(seconds)
-            }
+            onDefaultGradualVolumeChange = { haptics.tick(); onDefaultGradualVolumeChange(it) }
         )
+
+        if (clockSettingsShouldShowPermissionsSection(hasNotificationPermission, canScheduleExactAlarms)) {
+            PermissionsSection(
+                isRu = isRu,
+                hasNotificationPermission = hasNotificationPermission,
+                canScheduleExactAlarms = canScheduleExactAlarms,
+                onOpenNotificationSettings = {
+                    haptics.tick()
+                    openClockNotificationSettings(context, unavailableMessage = "", onShowMessage = {})
+                },
+                onOpenExactAlarmSettings = {
+                    haptics.tick()
+                    openClockExactAlarmSettings(context, unavailableMessage = "") {
+                        openAppDetailsSettingsFallback(context)
+                    }
+                }
+            )
+        }
 
         // (3) Privacy & data + Updates
         PrivacyAndDataSection(
             isRu = isRu,
             isOfflineFlavor = isOfflineFlavor,
-            onOpenVaultBackup = {
-                haptics.tick()
-                onOpenVaultBackup()
-            },
-            onOpenCloudSync = {
-                haptics.tick()
-                onOpenCloudSync()
-            },
-            onOpenAuditLog = {
-                haptics.tick()
-                onOpenAuditLog()
-            },
+            onOpenVaultBackup = { haptics.tick(); onOpenVaultBackup() },
+            onOpenCloudSync = { haptics.tick(); onOpenCloudSync() },
+            onOpenAuditLog = { haptics.tick(); onOpenAuditLog() },
             screenProtectionEnabled = screenProtectionEnabled,
             onScreenProtectionChange = onScreenProtectionChange
         )
@@ -208,18 +278,9 @@ fun ClockSettingsScreen(
             lastCheckedMillis = updateLastCheckedMillis,
             isChecking = isCheckingUpdate,
             statusMessage = updateStatusMessage,
-            onIntervalChange = { days ->
-                haptics.tick()
-                onUpdateIntervalChange(days)
-            },
-            onCheckNow = {
-                haptics.tick()
-                onCheckUpdateNow()
-            },
-            onOpenReleasesPage = {
-                haptics.tick()
-                onOpenReleasesPage()
-            }
+            onIntervalChange = { haptics.tick(); onUpdateIntervalChange(it) },
+            onCheckNow = { haptics.tick(); onCheckUpdateNow() },
+            onOpenReleasesPage = { haptics.tick(); onOpenReleasesPage() }
         )
 
         // (4) Support & about
@@ -227,18 +288,9 @@ fun ClockSettingsScreen(
             isRu = isRu,
             editionLabel = editionLabel,
             versionName = versionName,
-            onOpenHelpGuide = {
-                haptics.tick()
-                onOpenHelpGuide()
-            },
-            onOpenDonation = {
-                haptics.tick()
-                onOpenDonation()
-            },
-            onOpenAbout = {
-                haptics.tick()
-                onOpenAbout()
-            }
+            onOpenHelpGuide = { haptics.tick(); onOpenHelpGuide() },
+            onOpenDonation = { haptics.tick(); onOpenDonation() },
+            onOpenAbout = { haptics.tick(); onOpenAbout() }
         )
     }
 }
@@ -299,17 +351,26 @@ private fun AlarmsDefaultsSection(
     onDefaultGradualVolumeChange: (Int) -> Unit
 ) {
     val safeAlarmsCount = alarmsCount.coerceAtLeast(0)
+    val normalizedSnoozeMinutes = clockSettingsNormalizeSnoozeMinutes(defaultSnoozeMinutes)
+    val snoozeOptions = remember(normalizedSnoozeMinutes) {
+        clockSettingsSnoozeOptions(normalizedSnoozeMinutes)
+    }
+    val normalizedGradualSeconds = clockSettingsNormalizeGradualVolumeSeconds(defaultGradualVolumeSeconds)
+    val gradualVolumeOptions = remember(normalizedGradualSeconds) {
+        clockSettingsGradualVolumeOptions(normalizedGradualSeconds)
+    }
 
     PharosGroupedSection(title = settingsText(isRu, "Будильники и часы", "Alarms & clock")) {
         PharosListRow(
             title = stringResource(R.string.clock_settings_alarms_count),
-            meta = safeAlarmsCount.toString()
+            meta = safeAlarmsCount.toString(),
+            subtitleMaxLines = 6
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         DropdownPreferenceRow(
             title = stringResource(R.string.clock_settings_default_snooze),
-            selectedValue = defaultSnoozeMinutes,
-            options = DEFAULT_SNOOZE_OPTIONS_MINUTES,
+            selectedValue = normalizedSnoozeMinutes,
+            options = snoozeOptions,
             optionLabel = { minutes ->
                 stringResource(R.string.clock_settings_minutes_short, minutes)
             },
@@ -319,8 +380,8 @@ private fun AlarmsDefaultsSection(
         DropdownPreferenceRow(
             title = stringResource(R.string.clock_settings_gradual_volume),
             subtitle = stringResource(R.string.clock_settings_gradual_volume_desc),
-            selectedValue = defaultGradualVolumeSeconds.coerceAtLeast(0),
-            options = DEFAULT_GRADUAL_VOLUME_OPTIONS_SECONDS,
+            selectedValue = normalizedGradualSeconds,
+            options = gradualVolumeOptions,
             optionLabel = { seconds ->
                 if (seconds <= 0) {
                     stringResource(R.string.clock_settings_gradual_volume_off)
@@ -330,6 +391,49 @@ private fun AlarmsDefaultsSection(
             },
             onSelect = onDefaultGradualVolumeChange
         )
+    }
+}
+
+@Composable
+private fun PermissionsSection(
+    isRu: Boolean,
+    hasNotificationPermission: Boolean,
+    canScheduleExactAlarms: Boolean,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit
+) {
+    val showNotifications = !hasNotificationPermission
+    val showExactAlarms = !canScheduleExactAlarms
+    if (!showNotifications && !showExactAlarms) return
+
+    PharosGroupedSection(title = settingsText(isRu, "Разрешения", "Permissions")) {
+        if (showNotifications) {
+            PharosListRow(
+                title = settingsText(isRu, "Уведомления отключены", "Notifications turned off"),
+                subtitle = settingsText(
+                    isRu,
+                    "Разрешите уведомления, чтобы сигналы будильников и таймеров отображались вовремя.",
+                    "Allow notifications so alarm and timer alerts appear reliably."
+                ),
+                subtitleMaxLines = 6,
+                meta = stringResource(R.string.clock_exact_alarm_banner_action),
+                trailing = { RowChevronIcon() },
+                onClick = onOpenNotificationSettings
+            )
+        }
+        if (showNotifications && showExactAlarms) {
+            PharosInsetDivider(startIndent = PharosSpacing.md)
+        }
+        if (showExactAlarms) {
+            PharosListRow(
+                title = stringResource(R.string.clock_exact_alarm_banner_title),
+                subtitle = stringResource(R.string.clock_exact_alarm_banner_body),
+                subtitleMaxLines = 6,
+                meta = stringResource(R.string.clock_exact_alarm_banner_action),
+                trailing = { RowChevronIcon() },
+                onClick = onOpenExactAlarmSettings
+            )
+        }
     }
 }
 
@@ -361,6 +465,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.clock_settings_vault_backup),
             subtitle = stringResource(R.string.clock_settings_vault_backup_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenVaultBackup
         )
@@ -368,6 +473,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = settingsText(isRu, "Синхронизация и папка", "Sync & folder"),
             subtitle = syncSubtitle,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
@@ -379,6 +485,7 @@ private fun PrivacyAndDataSection(
                 "Без телеметрии. Локальная проверка запросов.",
                 "Zero telemetry. Review outbound requests locally."
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -399,14 +506,7 @@ private fun ProjectAndSupportSection(
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
-    val supportHost = remember {
-        SupportLinks.DONATION_URL
-            .toUri()
-            .host
-            ?.removePrefix(SUPPORT_DOMAIN_PREFIX)
-            ?.takeIf(String::isNotBlank)
-            ?: SUPPORT_DOMAIN_FALLBACK
-    }
+    val supportHost = remember { clockSettingsSupportHost() }
 
     PharosGroupedSection(
         title = settingsText(isRu, "Поддержка и о приложении", "Support & about")
@@ -415,9 +515,10 @@ private fun ProjectAndSupportSection(
             title = settingsText(isRu, "Справка и руководство", "Help & guide"),
             subtitle = settingsText(
                 isRu,
-                "Будильники, таймеры, секундомер и приватность",
-                "Alarms, timers, stopwatch, world clock, and privacy"
+                "Будильники, мировое время, таймеры, секундомер и приватность",
+                "Alarms, world clock, timers, stopwatch, and privacy"
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -425,6 +526,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.clock_settings_support),
             subtitle = stringResource(R.string.clock_settings_support_desc),
+            subtitleMaxLines = 6,
             meta = supportHost,
             trailing = {
                 Icon(
@@ -440,13 +542,15 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.clock_settings_about),
             subtitle = stringResource(R.string.clock_settings_about_license_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAbout
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
-            meta = "$versionName · ${shortEditionLabel(editionLabel)}"
+            subtitleMaxLines = 6,
+            meta = clockSettingsBuildMeta(versionName, editionLabel)
         )
     }
 }
@@ -466,6 +570,7 @@ private fun DropdownPreferenceRow(
         PharosListRow(
             title = title,
             subtitle = subtitle,
+            subtitleMaxLines = 6,
             meta = optionLabel(selectedValue),
             trailing = {
                 Icon(
@@ -485,17 +590,14 @@ private fun DropdownPreferenceRow(
             options.forEach { option ->
                 val isSelected = option == selectedValue
                 DropdownMenuItem(
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                     text = {
                         Text(
                             text = optionLabel(option),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (isSelected) {
-                                PharosTheme.colors.accentInk
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
+                            color = if (isSelected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -509,9 +611,7 @@ private fun DropdownPreferenceRow(
                                 modifier = Modifier.size(ExternalIconSize)
                             )
                         }
-                    } else {
-                        null
-                    },
+                    } else null,
                     onClick = {
                         expanded = false
                         onSelect(option)
@@ -532,13 +632,20 @@ private fun SettingsToggleRow(
     PharosListRow(
         title = title,
         subtitle = subtitle,
+        subtitleMaxLines = 6,
         trailing = {
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange
+                onCheckedChange = null
             )
         },
-        onClick = { onCheckedChange(!checked) }
+        modifier = Modifier
+            .heightIn(min = PharosSpacing.minTouchTarget)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
     )
 }
 
@@ -559,60 +666,70 @@ private fun ThemeModeSegmentedSelector(
             PharosThemeMode.AMOLED to amoledLabel
         )
     }
+    val columns = clockSettingsThemeSelectorColumns(LocalDensity.current.fontScale)
+    val rows = remember(options, columns) { options.chunked(columns) }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .selectableGroup()
             .clip(RoundedCornerShape(PharosCornerRadius.control))
             .background(PharosTheme.colors.surfaceSubtle)
             .padding(SegmentedTrackPadding),
-        horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
+        verticalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
     ) {
-        options.forEach { (mode, label) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(
-                        if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(
-                        horizontal = PharosSpacing.xxs,
-                        vertical = SegmentedItemVerticalPadding
-                    ),
-                contentAlignment = Alignment.Center
+        rows.forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                rowOptions.forEach { (mode, label) ->
+                    val isSelected = mode == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = PharosSpacing.minTouchTarget)
+                            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+                            .background(if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent)
+                            .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(mode) })
+                            .padding(horizontal = PharosSpacing.xxs, vertical = SegmentedItemVerticalPadding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+private fun openAppDetailsSettingsFallback(context: Context) {
+    val detailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    )
+    try {
+        context.startActivity(detailsIntent)
+    } catch (_: ActivityNotFoundException) {
+        // Device does not expose an app details settings screen.
+    } catch (_: SecurityException) {
+        // System restricted opening app details settings.
     }
 }
 
 @Composable
 private fun RowChevronIcon() {
     Icon(
-        imageVector = Icons.Rounded.ChevronRight,
+        imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(TrailingIconSize)

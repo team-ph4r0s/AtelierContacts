@@ -9,6 +9,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.format.DateFormat
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -24,7 +25,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,7 +61,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,23 +69,32 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 import kotlin.random.Random
 import kotlinx.coroutines.delay
@@ -100,51 +113,155 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
 private const val DEFAULT_SNOOZE_MINUTES = 10
+private const val MIN_SNOOZE_MINUTES = 1
+private const val MAX_SNOOZE_MINUTES = 60
+private const val MAX_RINGING_LABEL_LENGTH = 120
 private const val CLOCK_TICK_MS = 1_000L
+private const val MILLIS_PER_MINUTE = 60_000L
 private const val REQUIRED_SHAKES = 5
 private const val SHAKE_THRESHOLD_G = 2.2f
 private const val SHAKE_DEBOUNCE_MS = 450L
 private const val SHAKE_FALLBACK_DELAY_SECONDS = 15
 private const val PULSE_DURATION_MS = 950
-private const val BORDER_WIDTH_DP = 0.5f
+private const val RINGING_BUTTON_COOLDOWN_MS = 300L
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val STANDARD_GRAVITY = 9.80665f
+private const val TABULAR_NUMBERS = "tnum"
+internal const val RINGING_ACTION_DEBOUNCE_MS = 600L
 
-private val TIME_FORMAT_24H: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
-private val TIME_FORMAT_12H: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
-private val AM_PM_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("a", Locale.US)
+private val RingingPillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val RingingCardShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val RingingButtonPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
+private val PrimaryActionMinHeight = 56.dp
+private val CardActionMinHeight = 52.dp
+private val RingingTimeNormalStyle = PharosTextStyles.tabularNumberLarge.copy(
+    fontSize = 68.sp, lineHeight = 74.sp, letterSpacing = (-1.5).sp,
+    fontWeight = FontWeight.SemiBold, fontFeatureSettings = TABULAR_NUMBERS
+)
+private val RingingTimeLargeStyle = PharosTextStyles.tabularNumberLarge.copy(
+    fontSize = 50.sp, lineHeight = 56.sp, letterSpacing = (-1.0).sp,
+    fontWeight = FontWeight.SemiBold, fontFeatureSettings = TABULAR_NUMBERS
+)
+private val ChallengeValueStyle = PharosTextStyles.tabularNumberLarge.copy(
+    fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = TABULAR_NUMBERS
+)
+private val FORMATTER_CACHE = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+
+internal data class RingingClockSnapshot(val timeText: String, val periodText: String?, val dateText: String)
+
+internal fun isRussianRingingLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
+
+internal fun shouldAcceptRingingAction(
+    lastActionElapsedMs: Long?,
+    nowElapsedMs: Long,
+    actionDispatched: Boolean,
+    cooldownMs: Long = RINGING_ACTION_DEBOUNCE_MS
+): Boolean {
+    if (actionDispatched) return false
+    if (lastActionElapsedMs == null || nowElapsedMs < lastActionElapsedMs) return true
+    return (nowElapsedMs - lastActionElapsedMs) >= cooldownMs.coerceAtLeast(0L)
+}
+
+internal fun formatRingingClockSnapshot(
+    epochMillis: Long,
+    zoneId: ZoneId,
+    use24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): RingingClockSnapshot {
+    val zoned = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+    val timeText = zoned.format(cachedFormatter(if (use24Hour) "HH:mm" else "h:mm", locale))
+    val periodText = if (use24Hour) null else zoned.format(cachedFormatter("a", locale))
+    val dateText = zoned.format(cachedFormatter("EEEE, d MMMM", locale))
+        .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString() }
+    return RingingClockSnapshot(timeText, periodText, dateText)
+}
+
+internal fun formatRingingAlarmTitle(rawLabel: String?, locale: Locale = Locale.getDefault()): String {
+    val sanitized = rawLabel.orEmpty()
+        .replace('\r', ' ').replace('\n', ' ')
+        .filterNot { it.isISOControl() }.trim().take(MAX_RINGING_LABEL_LENGTH)
+    return sanitized.ifEmpty { if (isRussianRingingLocale(locale)) "Будильник" else "Alarm" }
+}
+
+internal fun formatRingingSnoozeLabel(snoozeMinutes: Int, locale: Locale = Locale.getDefault()): String {
+    val minutes = snoozeMinutes.coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES)
+    return if (isRussianRingingLocale(locale)) "Отложить · $minutes мин" else "Snooze · $minutes min"
+}
+
+internal fun sanitizeRingingMathInput(raw: String, maxLength: Int = 6): String {
+    val limit = maxLength.coerceAtLeast(1)
+    val out = StringBuilder(limit)
+    for (ch in raw) {
+        if (out.length >= limit) break
+        if ((ch == '-' && out.isEmpty()) || ch.isDigit()) out.append(ch)
+    }
+    return out.toString()
+}
+
+internal fun computeShakeGForce(ax: Float, ay: Float, az: Float): Float {
+    val gx = ax / STANDARD_GRAVITY
+    val gy = ay / STANDARD_GRAVITY
+    val gz = az / STANDARD_GRAVITY
+    return sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
+}
+
+internal fun buildRingingMathChallenge(rawDismissMode: String?, seed: Long): MathChallenge =
+    when (rawDismissMode?.trim()?.uppercase(Locale.US)) {
+        DismissMode.MATH_MEDIUM.name -> generateMathChallenge(DismissMode.MATH_MEDIUM, seed)
+        DismissMode.MATH_HARD.name -> generateMathChallenge(DismissMode.MATH_HARD, seed)
+        else -> {
+            val rng = Random(seed)
+            when (rng.nextInt(3)) {
+                0 -> { val a = rng.nextInt(6, 29); val b = rng.nextInt(4, 25); MathChallenge("$a + $b", a + b) }
+                1 -> { val a = rng.nextInt(15, 50); val b = rng.nextInt(4, a - 1); MathChallenge("$a − $b", a - b) }
+                else -> { val a = rng.nextInt(2, 10); val b = rng.nextInt(2, 10); MathChallenge("$a × $b", a * b) }
+            }
+        }
+    }
+
+private fun cachedFormatter(pattern: String, locale: Locale): DateTimeFormatter {
+    val key = pattern to locale
+    FORMATTER_CACHE[key]?.let { return it }
+    val created = DateTimeFormatter.ofPattern(pattern, locale)
+    return FORMATTER_CACHE.putIfAbsent(key, created) ?: created
+}
 
 private data class RingingAlarmPayload(
-    val alarmId: Long,
-    val label: String,
-    val ringtoneUri: String?,
-    val snoozeMinutes: Int,
-    val vibrate: Boolean,
-    val gradualVolume: Boolean,
-    val challengeType: String,
-    val rawDismissMode: String?
+    val alarmId: Long = -1L,
+    val label: String = "",
+    val ringtoneUri: String? = null,
+    val snoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES,
+    val vibrate: Boolean = true,
+    val gradualVolume: Boolean = false,
+    val challengeType: String = AlarmRingingService.CHALLENGE_NONE,
+    val rawDismissMode: String? = null
 )
 
 class AlarmRingingActivity : ComponentActivity() {
-    private var payloadState by mutableStateOf(emptyPayload())
+    private var payloadState by mutableStateOf(RingingAlarmPayload())
+    private var actionDispatched by mutableStateOf(false)
+    private var lastActionAtElapsedMs: Long? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         configureLockScreenWindow()
         super.onCreate(savedInstanceState)
         payloadState = parsePayload(intent)
+        actionDispatched = false
+        lastActionAtElapsedMs = null
         enableEdgeToEdge()
 
         setContent {
             val context = LocalContext.current
             val prefs = remember(context) { PharosDesignPreferences(context) }
             val payload = payloadState
+            val isActionPending = actionDispatched
 
             LaunchedEffect(payload.alarmId) {
                 var observedActive = false
                 AlarmRingingService.activeAlarmId.collectLatest { activeId ->
-                    if (activeId == payload.alarmId) {
-                        observedActive = true
-                    } else if (observedActive && activeId == null) {
-                        finish()
-                    }
+                    if (activeId == payload.alarmId) observedActive = true
+                    else if (observedActive && activeId == null) finishSafely()
                 }
             }
 
@@ -155,11 +272,7 @@ class AlarmRingingActivity : ComponentActivity() {
                 hapticsEnabled = prefs.hapticsEnabled
             ) {
                 PharosPrivacyShield(enabled = prefs.screenProtectionEnabled)
-                AlarmRingingScreen(
-                    payload = payload,
-                    onSnooze = { sendSnoozeAndFinish(payload) },
-                    onDismissComplete = { sendDismissAndFinish(payload) }
-                )
+                AlarmRingingScreen(payload, isActionPending, { sendSnoozeAndFinish(payload) }, { sendDismissAndFinish(payload) })
             }
         }
     }
@@ -168,20 +281,30 @@ class AlarmRingingActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         payloadState = parsePayload(intent)
+        actionDispatched = false
+        lastActionAtElapsedMs = null
+    }
+
+    override fun onDestroy() {
+        runCatching { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching { setShowWhenLocked(false); setTurnScreenOn(false) }
+        }
+        actionDispatched = false
+        lastActionAtElapsedMs = null
+        super.onDestroy()
     }
 
     private fun configureLockScreenWindow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
+            runCatching { setShowWhenLocked(true); setTurnScreenOn(true) }
         } else {
             @Suppress("DEPRECATION")
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-            )
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        runCatching { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     private fun parsePayload(intent: Intent?): RingingAlarmPayload {
@@ -190,21 +313,26 @@ class AlarmRingingActivity : ComponentActivity() {
             alarmId = intent?.getLongExtra(AlarmRingingService.EXTRA_ALARM_ID, -1L) ?: -1L,
             label = intent?.getStringExtra(AlarmRingingService.EXTRA_LABEL).orEmpty().trim(),
             ringtoneUri = intent?.getStringExtra(AlarmRingingService.EXTRA_RINGTONE_URI),
-            snoozeMinutes = (intent?.getIntExtra(
-                AlarmRingingService.EXTRA_SNOOZE_MINUTES,
-                DEFAULT_SNOOZE_MINUTES
-            ) ?: DEFAULT_SNOOZE_MINUTES).coerceIn(1, 60),
+            snoozeMinutes = (intent?.getIntExtra(AlarmRingingService.EXTRA_SNOOZE_MINUTES, DEFAULT_SNOOZE_MINUTES)
+                ?: DEFAULT_SNOOZE_MINUTES).coerceIn(MIN_SNOOZE_MINUTES, MAX_SNOOZE_MINUTES),
             vibrate = intent?.getBooleanExtra(AlarmRingingService.EXTRA_VIBRATE, true) ?: true,
-            gradualVolume = intent?.getBooleanExtra(
-                AlarmRingingService.EXTRA_GRADUAL_VOLUME,
-                false
-            ) ?: false,
+            gradualVolume = intent?.getBooleanExtra(AlarmRingingService.EXTRA_GRADUAL_VOLUME, false) ?: false,
             challengeType = AlarmRingingService.normalizeChallengeType(rawChallenge),
             rawDismissMode = rawChallenge
         )
     }
 
+    private fun claimSingleAction(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!shouldAcceptRingingAction(lastActionAtElapsedMs, now, actionDispatched)) return false
+        actionDispatched = true
+        lastActionAtElapsedMs = now
+        return true
+    }
+
     private fun sendSnoozeAndFinish(payload: RingingAlarmPayload) {
+        if (!claimSingleAction()) return
+        val preservedChallenge = AlarmRingingService.preserveChallengeMode(payload.rawDismissMode ?: payload.challengeType)
         val intent = Intent(this, AlarmRingingService::class.java).apply {
             action = AlarmRingingService.ACTION_SNOOZE
             putExtra(AlarmRingingService.EXTRA_ALARM_ID, payload.alarmId)
@@ -213,63 +341,56 @@ class AlarmRingingActivity : ComponentActivity() {
             putExtra(AlarmRingingService.EXTRA_SNOOZE_MINUTES, payload.snoozeMinutes)
             putExtra(AlarmRingingService.EXTRA_VIBRATE, payload.vibrate)
             putExtra(AlarmRingingService.EXTRA_GRADUAL_VOLUME, payload.gradualVolume)
-            putExtra(AlarmRingingService.EXTRA_CHALLENGE_TYPE, payload.challengeType)
+            putExtra(AlarmRingingService.EXTRA_CHALLENGE_TYPE, preservedChallenge)
         }
         runCatching { startService(intent) }
-        finish()
+        finishSafely()
     }
 
     private fun sendDismissAndFinish(payload: RingingAlarmPayload) {
+        if (!claimSingleAction()) return
         val intent = Intent(this, AlarmRingingService::class.java).apply {
             action = AlarmRingingService.ACTION_DISMISS
             putExtra(AlarmRingingService.EXTRA_ALARM_ID, payload.alarmId)
         }
         runCatching { startService(intent) }
 
-        val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        if (keyguardManager != null &&
-            keyguardManager.isKeyguardLocked &&
-            !keyguardManager.isKeyguardSecure
-        ) {
-            keyguardManager.requestDismissKeyguard(
-                this,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() = finish()
-                    override fun onDismissCancelled() = finish()
-                    override fun onDismissError() = finish()
-                }
-            )
+        val keyguard = runCatching { getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager }.getOrNull()
+        if (keyguard != null && keyguard.isKeyguardLocked && !keyguard.isKeyguardSecure) {
+            runCatching {
+                keyguard.requestDismissKeyguard(
+                    this,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() = finishSafely()
+                        override fun onDismissCancelled() = finishSafely()
+                        override fun onDismissError() = finishSafely()
+                    }
+                )
+            }.onFailure { finishSafely() }
         } else {
-            finish()
+            finishSafely()
         }
     }
 
-    private fun emptyPayload(): RingingAlarmPayload = RingingAlarmPayload(
-        alarmId = -1L,
-        label = "",
-        ringtoneUri = null,
-        snoozeMinutes = DEFAULT_SNOOZE_MINUTES,
-        vibrate = true,
-        gradualVolume = false,
-        challengeType = AlarmRingingService.CHALLENGE_NONE,
-        rawDismissMode = null
-    )
+    private fun finishSafely() {
+        if (!isFinishing && !isDestroyed) finish()
+    }
 }
 
 @Composable
 private fun AlarmRingingScreen(
     payload: RingingAlarmPayload,
+    isActionPending: Boolean,
     onSnooze: () -> Unit,
     onDismissComplete: () -> Unit
 ) {
     val context = LocalContext.current
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
-    val locale = remember(configuration) {
-        if (!configuration.locales.isEmpty) configuration.locales[0] else Locale.getDefault()
-    }
-    val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val locale = Locale.getDefault()
+    val zoneId = ZoneId.systemDefault()
+    val isRu = isRussianRingingLocale(locale)
 
     var nowEpochMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -279,82 +400,58 @@ private fun AlarmRingingScreen(
         }
     }
 
-    val zonedNow = remember(nowEpochMillis) {
-        Instant.ofEpochMilli(nowEpochMillis).atZone(ZoneId.systemDefault())
+    val minuteBucket = nowEpochMillis / MILLIS_PER_MINUTE
+    val use24Hour = remember(context, configuration, minuteBucket) { DateFormat.is24HourFormat(context) }
+    val clockSnapshot = remember(minuteBucket, zoneId, use24Hour, locale) {
+        formatRingingClockSnapshot(nowEpochMillis, zoneId, use24Hour, locale)
     }
-    val timeText = remember(zonedNow, use24Hour) {
-        if (use24Hour) zonedNow.format(TIME_FORMAT_24H) else zonedNow.format(TIME_FORMAT_12H)
-    }
-    val periodText = remember(zonedNow, use24Hour) {
-        if (use24Hour) null else zonedNow.format(AM_PM_FORMAT)
-    }
-    val dateFormatter = remember(locale) {
-        DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)
-    }
-    val dateText = remember(zonedNow, dateFormatter) {
-        zonedNow.format(dateFormatter).replaceFirstChar { ch ->
-            if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
-        }
-    }
+    val alarmTitle = remember(payload.label, locale) { formatRingingAlarmTitle(payload.label, locale) }
+    val snoozeText = remember(payload.snoozeMinutes, locale) { formatRingingSnoozeLabel(payload.snoozeMinutes, locale) }
 
-    val alarmTitle = payload.label.ifEmpty { if (isRu) "Будильник" else "Alarm" }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface
-    ) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = PharosSpacing.xl, vertical = PharosSpacing.xxl),
+                .padding(
+                    horizontal = if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl,
+                    vertical = if (isLargeFontScale) PharosSpacing.lg else PharosSpacing.xxl
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                RingingPulseBadge()
-                Spacer(modifier = Modifier.height(PharosSpacing.xl))
+            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                RingingPulseBadge(compact = isLargeFontScale)
+                Spacer(Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.xl))
                 Text(
-                    text = timeText,
-                    style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontSize = 68.sp,
-                        lineHeight = 74.sp,
-                        letterSpacing = (-1.5).sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
+                    text = clockSnapshot.timeText,
+                    style = if (isLargeFontScale) RingingTimeLargeStyle else RingingTimeNormalStyle,
                     color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (periodText != null) {
-                    Text(
-                        text = periodText,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                clockSnapshot.periodText?.let { period ->
+                    Text(period, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                Text(
-                    text = dateText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(PharosSpacing.lg))
+                Spacer(Modifier.height(PharosSpacing.xs))
+                Text(clockSnapshot.dateText, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(if (isLargeFontScale) PharosSpacing.md else PharosSpacing.lg))
                 Text(
                     text = alarmTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() }
                 )
             }
 
-            Spacer(modifier = Modifier.height(PharosSpacing.xxl))
+            Spacer(Modifier.height(if (isLargeFontScale) PharosSpacing.lg else PharosSpacing.xxl))
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -363,74 +460,34 @@ private fun AlarmRingingScreen(
             ) {
                 when (payload.challengeType) {
                     AlarmRingingService.CHALLENGE_MATH -> MathDismissCard(
-                        rawDismissMode = payload.rawDismissMode,
-                        isRu = isRu,
-                        onSolved = {
-                            haptics.confirm()
-                            onDismissComplete()
-                        },
-                        onWrongAnswer = { haptics.warning() }
+                        rawDismissMode = payload.rawDismissMode, isRu = isRu, isActionPending = isActionPending,
+                        onSolved = { haptics.confirm(); onDismissComplete() }, onWrongAnswer = { haptics.warning() }
                     )
                     AlarmRingingService.CHALLENGE_SHAKE -> ShakeDismissCard(
-                        isRu = isRu,
-                        onShakeStep = { haptics.tick() },
-                        onComplete = {
-                            haptics.confirm()
-                            onDismissComplete()
-                        }
+                        isRu = isRu, isActionPending = isActionPending,
+                        onShakeStep = { haptics.tick() }, onComplete = { haptics.confirm(); onDismissComplete() }
                     )
-                    else -> Button(
-                        onClick = {
-                            haptics.confirm()
-                            onDismissComplete()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp),
-                        shape = RoundedCornerShape(PharosCornerRadius.pill),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AlarmOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                        Text(
-                            text = if (isRu) "Выключить" else "Dismiss",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
+                    else -> RingingDismissButton(
+                        label = if (isRu) "Выключить" else "Dismiss", enabled = !isActionPending,
+                        minHeight = PrimaryActionMinHeight, iconSize = 20.dp, onClick = { haptics.confirm(); onDismissComplete() }
+                    )
                 }
 
                 OutlinedButton(
-                    onClick = {
-                        haptics.tick()
-                        onSnooze()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(PharosCornerRadius.pill),
-                    border = BorderStroke(BORDER_WIDTH_DP.dp, MaterialTheme.colorScheme.outline)
+                    onClick = { haptics.tick(); onSnooze() },
+                    enabled = !isActionPending,
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(PharosSpacing.minTouchTarget, PrimaryActionMinHeight),
+                    shape = RingingPillShape,
+                    contentPadding = RingingButtonPadding,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.NotificationsPaused,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = if (isRu) {
-                            "Отложить · ${payload.snoozeMinutes} мин"
-                        } else {
-                            "Snooze · ${payload.snoozeMinutes} min"
-                        },
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Icon(Icons.Rounded.NotificationsPaused, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(PharosSpacing.xs))
+                    Text(snoozeText, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -438,46 +495,59 @@ private fun AlarmRingingScreen(
 }
 
 @Composable
-private fun RingingPulseBadge() {
-    val transition = rememberInfiniteTransition(label = "alarm_ring_pulse")
-    val haloScale by transition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.22f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = PULSE_DURATION_MS),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "alarm_halo_scale"
-    )
-
-    Box(
-        modifier = Modifier.size(96.dp),
-        contentAlignment = Alignment.Center
+private fun RingingChallengeCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RingingCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(PharosSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun RingingDismissButton(label: String, enabled: Boolean, minHeight: Dp, iconSize: Dp, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().defaultMinSize(PharosSpacing.minTouchTarget, minHeight),
+        shape = RingingPillShape,
+        contentPadding = RingingButtonPadding,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        )
+    ) {
+        Icon(Icons.Rounded.AlarmOff, contentDescription = null, modifier = Modifier.size(iconSize))
+        Spacer(Modifier.width(PharosSpacing.xs))
+        Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun RingingPulseBadge(compact: Boolean) {
+    val transition = rememberInfiniteTransition(label = "alarm_ring_pulse")
+    val haloScale = transition.animateFloat(
+        initialValue = 1.0f, targetValue = 1.20f,
+        animationSpec = infiniteRepeatable(tween(PULSE_DURATION_MS), RepeatMode.Reverse), label = "alarm_halo_scale"
+    )
+    Box(modifier = Modifier.size(if (compact) 76.dp else 96.dp), contentAlignment = Alignment.Center) {
         Box(
-            modifier = Modifier
-                .size(84.dp)
-                .scale(haloScale)
-                .background(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    shape = CircleShape
-                )
+            modifier = Modifier.size(if (compact) 64.dp else 84.dp)
+                .graphicsLayer { val s = haloScale.value; scaleX = s; scaleY = s }
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f), CircleShape)
         )
         Box(
-            modifier = Modifier
-                .size(64.dp)
-                .background(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = CircleShape
-                ),
+            modifier = Modifier.size(if (compact) 52.dp else 64.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Alarm,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(30.dp)
-            )
+            Icon(Icons.Rounded.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(if (compact) 26.dp else 30.dp))
         }
     }
 }
@@ -486,20 +556,22 @@ private fun RingingPulseBadge() {
 private fun MathDismissCard(
     rawDismissMode: String?,
     isRu: Boolean,
+    isActionPending: Boolean,
     onSolved: () -> Unit,
     onWrongAnswer: () -> Unit
 ) {
     var seed by remember { mutableLongStateOf(System.nanoTime()) }
     var answerInput by remember { mutableStateOf("") }
     var showError by remember { mutableStateOf(false) }
-
-    val challenge = remember(rawDismissMode, seed) {
-        buildDismissMathChallenge(rawDismissMode = rawDismissMode, seed = seed)
-    }
+    var lastSubmitAtMs by remember { mutableLongStateOf(0L) }
+    var lastRefreshAtMs by remember { mutableLongStateOf(0L) }
+    val challenge = remember(rawDismissMode, seed) { buildRingingMathChallenge(rawDismissMode, seed) }
 
     fun submitAnswer() {
-        val parsed = answerInput.trim().toIntOrNull()
-        if (parsed == challenge.answer) {
+        val now = SystemClock.elapsedRealtime()
+        if (!shouldAcceptRingingAction(lastSubmitAtMs.takeIf { it > 0L }, now, isActionPending, RINGING_BUTTON_COOLDOWN_MS)) return
+        lastSubmitAtMs = now
+        if (answerInput.trim().toIntOrNull() == challenge.answer) {
             showError = false
             onSolved()
         } else {
@@ -509,126 +581,96 @@ private fun MathDismissCard(
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PharosCornerRadius.surface),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(BORDER_WIDTH_DP.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(PharosSpacing.lg),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+    RingingChallengeCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Icon(
-                    imageVector = Icons.Rounded.Calculate,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .align(Alignment.CenterStart)
-                )
-                Text(
-                    text = if (isRu) "Решите пример" else "Solve to dismiss",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-                IconButton(
-                    onClick = {
+            Icon(Icons.Rounded.Calculate, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            Text(
+                text = if (isRu) "Решите пример" else "Solve to dismiss",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).semantics { heading() }
+            )
+            IconButton(
+                onClick = {
+                    val now = SystemClock.elapsedRealtime()
+                    if (shouldAcceptRingingAction(lastRefreshAtMs.takeIf { it > 0L }, now, isActionPending, RINGING_BUTTON_COOLDOWN_MS)) {
+                        lastRefreshAtMs = now
                         seed = System.nanoTime()
                         answerInput = ""
                         showError = false
-                    },
-                    modifier = Modifier
-                        .size(PharosSpacing.minTouchTarget)
-                        .align(Alignment.CenterEnd)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = if (isRu) "Другой пример" else "New problem",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Text(
-                text = "${challenge.prompt} = ?",
-                style = PharosTextStyles.tabularNumberLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 32.sp,
-                    lineHeight = 38.sp
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
-            )
-
-            OutlinedTextField(
-                value = answerInput,
-                onValueChange = { raw ->
-                    val filtered = raw.filter { ch -> ch.isDigit() || ch == '-' }.take(6)
-                    answerInput = filtered
-                    if (showError) showError = false
+                    }
                 },
-                label = { Text(if (isRu) "Ответ" else "Answer") },
-                isError = showError,
-                supportingText = if (showError) {
-                    { Text(if (isRu) "Неверный ответ" else "Incorrect answer") }
-                } else {
-                    null
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { submitAnswer() }),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-                onClick = { submitAnswer() },
-                enabled = answerInput.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(PharosCornerRadius.pill)
+                enabled = !isActionPending,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AlarmOff,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                Text(
-                    text = if (isRu) "Выключить" else "Dismiss",
-                    style = MaterialTheme.typography.titleMedium
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = if (isRu) "Другой пример" else "New problem",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+
+        Text("${challenge.prompt} = ?", style = ChallengeValueStyle, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+        OutlinedTextField(
+            value = answerInput,
+            onValueChange = { raw -> answerInput = sanitizeRingingMathInput(raw); if (showError) showError = false },
+            enabled = !isActionPending,
+            label = { Text(if (isRu) "Ответ" else "Answer", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            isError = showError,
+            supportingText = if (showError) {
+                {
+                    Text(
+                        text = if (isRu) "Неверный ответ" else "Incorrect answer",
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+            } else null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submitAnswer() }),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        RingingDismissButton(
+            label = if (isRu) "Выключить" else "Dismiss",
+            enabled = answerInput.isNotBlank() && !isActionPending,
+            minHeight = CardActionMinHeight,
+            iconSize = 18.dp,
+            onClick = { submitAnswer() }
+        )
     }
 }
 
 @Composable
 private fun ShakeDismissCard(
     isRu: Boolean,
+    isActionPending: Boolean,
     onShakeStep: () -> Unit,
     onComplete: () -> Unit
 ) {
     val context = LocalContext.current
     val sensorManager = remember(context) {
-        context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        runCatching { context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager }.getOrNull()
     }
     val accelerometer = remember(sensorManager) {
-        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        runCatching { sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }.getOrNull()
     }
     val hasAccelerometer = accelerometer != null
+    val latestOnShakeStep by rememberUpdatedState(onShakeStep)
+    val latestOnComplete by rememberUpdatedState(onComplete)
 
     var shakeCount by remember { mutableIntStateOf(0) }
-    var lastShakeTimeMs by remember { mutableLongStateOf(0L) }
+    var lastShakeElapsedMs by remember { mutableLongStateOf(0L) }
     var completed by remember { mutableStateOf(false) }
     var fallbackRemainingSeconds by remember(hasAccelerometer) {
         mutableIntStateOf(if (hasAccelerometer) SHAKE_FALLBACK_DELAY_SECONDS else 0)
@@ -643,156 +685,67 @@ private fun ShakeDismissCard(
     }
 
     DisposableEffect(sensorManager, accelerometer) {
-        if (sensorManager == null || accelerometer == null) {
-            return@DisposableEffect onDispose {}
-        }
+        if (sensorManager == null || accelerometer == null) return@DisposableEffect onDispose {}
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent?) {
                 val values = event?.values ?: return
                 if (values.size < 3 || completed) return
-                val gx = values[0] / SensorManager.GRAVITY_EARTH
-                val gy = values[1] / SensorManager.GRAVITY_EARTH
-                val gz = values[2] / SensorManager.GRAVITY_EARTH
-                val gForce = sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
-                if (gForce < SHAKE_THRESHOLD_G) return
-
-                val nowMs = System.currentTimeMillis()
-                if (nowMs - lastShakeTimeMs < SHAKE_DEBOUNCE_MS) return
-                lastShakeTimeMs = nowMs
-
+                if (computeShakeGForce(values[0], values[1], values[2]) < SHAKE_THRESHOLD_G) return
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs >= lastShakeElapsedMs && nowMs - lastShakeElapsedMs < SHAKE_DEBOUNCE_MS) return
+                lastShakeElapsedMs = nowMs
                 val nextCount = (shakeCount + 1).coerceAtMost(REQUIRED_SHAKES)
                 shakeCount = nextCount
                 if (nextCount >= REQUIRED_SHAKES) {
                     completed = true
-                    onComplete()
+                    latestOnComplete()
                 } else {
-                    onShakeStep()
+                    latestOnShakeStep()
                 }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-
-        sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_GAME)
-        onDispose {
-            runCatching { sensorManager.unregisterListener(listener) }
-        }
+        val registered = runCatching {
+            sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+        }.getOrDefault(false)
+        if (!registered) fallbackRemainingSeconds = 0
+        onDispose { runCatching { sensorManager.unregisterListener(listener) } }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(PharosCornerRadius.surface),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(BORDER_WIDTH_DP.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(PharosSpacing.lg),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Vibration,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp)
+    val progressCd = if (isRu) "Выполнено $shakeCount из $REQUIRED_SHAKES встряхиваний"
+    else "$shakeCount of $REQUIRED_SHAKES shakes completed"
+
+    RingingChallengeCard {
+        Icon(Icons.Rounded.Vibration, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        Text(
+            text = if (hasAccelerometer) { if (isRu) "Встряхните телефон" else "Shake to dismiss" }
+            else { if (isRu) "Датчик движения недоступен" else "Motion sensor unavailable" },
+            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.semantics { heading() }
+        )
+        if (hasAccelerometer) {
+            Text("$shakeCount / $REQUIRED_SHAKES", style = ChallengeValueStyle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            LinearProgressIndicator(
+                progress = { shakeCount.toFloat() / REQUIRED_SHAKES.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(8.dp).semantics { contentDescription = progressCd }
             )
+        }
+        if (fallbackRemainingSeconds <= 0) {
+            RingingDismissButton(
+                label = if (isRu) "Выключить вручную" else "Dismiss manually",
+                enabled = !completed && !isActionPending,
+                minHeight = CardActionMinHeight, iconSize = 18.dp,
+                onClick = { if (!completed && !isActionPending) { completed = true; onComplete() } }
+            )
+        } else {
             Text(
-                text = if (hasAccelerometer) {
-                    if (isRu) "Встряхните телефон" else "Shake to dismiss"
-                } else {
-                    if (isRu) "Датчик движения недоступен" else "Motion sensor unavailable"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
+                text = if (isRu) "Ручное выключение через $fallbackRemainingSeconds с" else "Manual dismiss in ${fallbackRemainingSeconds}s",
+                style = PharosTextStyles.tabularNumberCaption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(vertical = PharosSpacing.xs)
             )
-
-            if (hasAccelerometer) {
-                Text(
-                    text = "$shakeCount / $REQUIRED_SHAKES",
-                    style = PharosTextStyles.tabularNumberLarge.copy(
-                        fontSize = 30.sp,
-                        lineHeight = 36.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                LinearProgressIndicator(
-                    progress = { shakeCount.toFloat() / REQUIRED_SHAKES.toFloat() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                )
-            }
-
-            if (fallbackRemainingSeconds <= 0) {
-                Button(
-                    onClick = {
-                        if (!completed) {
-                            completed = true
-                            onComplete()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(PharosCornerRadius.pill)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AlarmOff,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                    Text(
-                        text = if (isRu) "Выключить вручную" else "Dismiss manually",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-            } else {
-                TextButton(
-                    onClick = {},
-                    enabled = false
-                ) {
-                    Text(
-                        text = if (isRu) {
-                            "Ручное выключение через $fallbackRemainingSeconds с"
-                        } else {
-                            "Manual dismiss in ${fallbackRemainingSeconds}s"
-                        },
-                        style = PharosTextStyles.tabularNumberCaption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun buildDismissMathChallenge(rawDismissMode: String?, seed: Long): MathChallenge {
-    return when (rawDismissMode?.trim()?.uppercase(Locale.US)) {
-        DismissMode.MATH_MEDIUM.name -> generateMathChallenge(DismissMode.MATH_MEDIUM, seed)
-        DismissMode.MATH_HARD.name -> generateMathChallenge(DismissMode.MATH_HARD, seed)
-        else -> {
-            val rng = Random(seed)
-            when (rng.nextInt(3)) {
-                0 -> {
-                    val a = rng.nextInt(6, 29)
-                    val b = rng.nextInt(4, 25)
-                    MathChallenge(prompt = "$a + $b", answer = a + b)
-                }
-                1 -> {
-                    val a = rng.nextInt(15, 50)
-                    val b = rng.nextInt(4, a - 1)
-                    MathChallenge(prompt = "$a − $b", answer = a - b)
-                }
-                else -> {
-                    val a = rng.nextInt(2, 10)
-                    val b = rng.nextInt(2, 10)
-                    MathChallenge(prompt = "$a × $b", answer = a * b)
-                }
-            }
         }
     }
 }
