@@ -30,11 +30,11 @@
     <string name="notes_list_delete_confirm_action">Delete</string>
     <string name="notes_list_delete_confirm_body">Permanently delete “%1$s”? This cannot be undone.</string>
     <string name="notes_list_delete_confirm_title">Delete note permanently?</string>
-    <string name="notes_list_empty_all_desc">Create your first Markdown note to start writing.</string>
+    <string name="notes_list_empty_all_desc">Tap + to write a note or checklist.</string>
     <string name="notes_list_empty_all_title">No notes yet</string>
     <string name="notes_list_empty_archived_desc">Archived notes stay out of your main list until restored.</string>
     <string name="notes_list_empty_archived_title">Archive is empty</string>
-    <string name="notes_list_empty_locked_desc">Passphrase-protected notes appear here.</string>
+    <string name="notes_list_empty_locked_desc">Password-protected notes appear here.</string>
     <string name="notes_list_empty_locked_title">No locked notes</string>
     <string name="notes_list_empty_pinned_desc">Pin important notes to keep them at the top.</string>
     <string name="notes_list_empty_pinned_title">No pinned notes</string>
@@ -68,7 +68,7 @@
     <string name="notes_editor_add_tag_title">Add tag</string>
     <string name="notes_editor_archive">Archive</string>
     <string name="notes_editor_back">Back</string>
-    <string name="notes_editor_body_placeholder">Write in Markdown…</string>
+    <string name="notes_editor_body_placeholder">Start writing…</string>
     <string name="notes_editor_callout_note">Note</string>
     <string name="notes_editor_callout_tip">Tip</string>
     <string name="notes_editor_callout_warn">Warning</string>
@@ -95,7 +95,7 @@
     <string name="notes_editor_fmt_h2">Heading 2</string>
     <string name="notes_editor_fmt_h3">Heading 3</string>
     <string name="notes_editor_fmt_italic">Italic</string>
-    <string name="notes_editor_fmt_link">Wikilink</string>
+    <string name="notes_editor_fmt_link">Link to note</string>
     <string name="notes_editor_fmt_numbered">Numbered list</string>
     <string name="notes_editor_fmt_quote">Quote</string>
     <string name="notes_editor_fmt_strike">Strikethrough</string>
@@ -103,23 +103,23 @@
     <string name="notes_editor_footer_read_min">%1$d min read</string>
     <string name="notes_editor_footer_words">%1$d words</string>
     <string name="notes_editor_link_empty">No other notes to link yet</string>
-    <string name="notes_editor_link_insert_empty">Insert [[]]</string>
-    <string name="notes_editor_link_picker_title">Insert wikilink</string>
+    <string name="notes_editor_link_insert_empty">Insert blank link</string>
+    <string name="notes_editor_link_picker_title">Link to note</string>
     <string name="notes_editor_link_search_placeholder">Search note titles</string>
-    <string name="notes_editor_lock">Lock note</string>
+    <string name="notes_editor_lock">Lock with password</string>
     <string name="notes_editor_lock_confirm">Lock</string>
-    <string name="notes_editor_lock_desc">Encrypt this note with a passphrase (at least %1$d characters). You will need it to open or edit this note.</string>
-    <string name="notes_editor_lock_title">Lock note with passphrase</string>
+    <string name="notes_editor_lock_desc">Protect this note with a password (at least %1$d characters). You will need it to open or edit this note.</string>
+    <string name="notes_editor_lock_title">Lock note with password</string>
     <string name="notes_editor_mode_edit">Edit</string>
     <string name="notes_editor_mode_preview">Preview</string>
     <string name="notes_editor_more">More options</string>
     <string name="notes_editor_notebook_fallback">Notebook</string>
     <string name="notes_editor_notebook_picker_title">Move to notebook</string>
-    <string name="notes_editor_passphrase_confirm_label">Confirm passphrase</string>
-    <string name="notes_editor_passphrase_hide">Hide passphrase</string>
-    <string name="notes_editor_passphrase_label">Passphrase</string>
-    <string name="notes_editor_passphrase_mismatch">Passphrases do not match</string>
-    <string name="notes_editor_passphrase_show">Show passphrase</string>
+    <string name="notes_editor_passphrase_confirm_label">Confirm password</string>
+    <string name="notes_editor_passphrase_hide">Hide password</string>
+    <string name="notes_editor_passphrase_label">Password</string>
+    <string name="notes_editor_passphrase_mismatch">Passwords do not match</string>
+    <string name="notes_editor_passphrase_show">Show password</string>
     <string name="notes_editor_passphrase_too_short">Use at least %1$d characters</string>
     <string name="notes_editor_pin">Pin</string>
     <string name="notes_editor_preview_empty">Nothing to preview yet</string>
@@ -134,7 +134,7 @@
     <string name="notes_editor_unarchive">Unarchive</string>
     <string name="notes_editor_unlock">Remove lock</string>
     <string name="notes_editor_unlock_confirm">Remove lock</string>
-    <string name="notes_editor_unlock_desc">Enter the current passphrase to decrypt and store this note without a lock.</string>
+    <string name="notes_editor_unlock_desc">Enter the current password to remove the lock from this note.</string>
     <string name="notes_editor_unlock_title">Remove note lock</string>
     <string name="notes_editor_unpin">Unpin</string>
     <string name="notes_editor_unsaved_status">Unsaved changes</string>
@@ -160,9 +160,9 @@
 
     <!-- Unlock dialog -->
     <string name="notes_unlock_dialog_title">Unlock note</string>
-    <string name="notes_unlock_dialog_desc">Enter the passphrase to decrypt “%1$s”.</string>
+    <string name="notes_unlock_dialog_desc">Enter the password to open “%1$s”.</string>
     <string name="notes_unlock_dialog_confirm">Unlock</string>
-    <string name="notes_unlock_dialog_wrong_passphrase">Incorrect passphrase</string>
+    <string name="notes_unlock_dialog_wrong_passphrase">Incorrect password</string>
     <string name="notes_unlock_dialog_error">Could not unlock note</string>
 
     <!-- Settings -->
@@ -344,13 +344,13 @@
     <string name="notes_graph_title">Knowledge graph</string>
     <string name="notes_graph_close">Close graph</string>
     <string name="notes_graph_empty_title">No notes to map yet</string>
-    <string name="notes_graph_empty_desc">Create notes and connect them with [[wikilinks]] to see your local graph.</string>
+    <string name="notes_graph_empty_desc">Create notes and connect them with note links to see your local graph.</string>
     <string name="notes_graph_select_prompt">Tap any node to inspect incoming backlinks and outgoing links.</string>
     <string name="notes_graph_nodes_count">%1$d notes</string>
     <string name="notes_graph_links_count">%1$d links</string>
     <string name="notes_graph_untitled">Untitled</string>
     <string name="notes_graph_canvas_cd">Note graph with %1$d notes and %2$d links</string>
-    <string name="notes_graph_no_links_hint">Use [[Note title]] inside notes to draw links between them.</string>
+    <string name="notes_graph_no_links_hint">Add a link to another note from the Formatting menu (Aa) to connect your notes.</string>
     <string name="notes_graph_hint">Pinch to zoom, drag to pan, tap a node to inspect.</string>
     <string name="notes_graph_reset_view">Reset view</string>
     <string name="notes_graph_incoming_count">%1$d incoming</string>
@@ -363,7 +363,7 @@
 
     <!-- Note templates -->
     <string name="notes_templates_title">Templates</string>
-    <string name="notes_templates_subtitle">Start a new note from a structured Markdown layout</string>
+    <string name="notes_templates_subtitle">Start a note from a ready-made template</string>
     <string name="notes_templates_close">Close templates</string>
     <string name="notes_templates_group_everyday">Everyday</string>
     <string name="notes_templates_group_work">Work &amp; engineering</string>
@@ -374,7 +374,7 @@
     <string name="notes_templates_project_title">Project brief</string>
     <string name="notes_templates_project_desc">Goal, scope, milestones, and open questions</string>
     <string name="notes_templates_checklist_title">Checklist</string>
-    <string name="notes_templates_checklist_desc">Clean grouped Markdown task list</string>
+    <string name="notes_templates_checklist_desc">Clean grouped task list</string>
     <string name="notes_templates_reading_title">Reading notes</string>
     <string name="notes_templates_reading_desc">Summary, highlights, quotes, and follow-up links</string>
     <string name="notes_templates_adr_title">Architecture decision</string>
@@ -385,7 +385,7 @@
     <string name="notes_settings_masonry_grid_desc">Display notes in a 2-column staggered layout</string>
     <string name="notes_settings_section_notes_export">Notes &amp; export</string>
     <string name="notes_settings_graph">Knowledge graph</string>
-    <string name="notes_settings_graph_desc">Explore wikilinks and backlinks locally</string>
+    <string name="notes_settings_graph_desc">Explore note connections and backlinks locally</string>
     <string name="notes_settings_export_zip">Export all as ZIP</string>
     <string name="notes_settings_export_zip_desc">Save unlocked notes as Markdown files (%1$s)</string>
     <string name="notes_settings_library_summary">Library breakdown</string>
@@ -434,7 +434,7 @@
     <!-- Arca attachment viewer -->
     <string name="notes_arca_dialog_title_missing">Open attachments in Arca</string>
     <string name="notes_arca_dialog_title_untrusted">Untrusted Arca signature</string>
-    <string name="notes_arca_dialog_body_missing">PharosNotes opens file attachments strictly in Arca — an isolated Safe Rust and Wasm viewer with zero permissions. Arca is not installed on this device, so this attachment was not handed to another app.</string>
+    <string name="notes_arca_dialog_body_missing">PharosNotes opens attachments only in Arca, an isolated viewer with no permissions or network access.</string>
     <string name="notes_arca_dialog_body_untrusted">The installed Arca package is not signed with the official release key. PharosNotes refuses to hand attachments to it. Reinstall the official Arca build via PharosSuite.</string>
     <string name="notes_arca_dialog_install_cta">Install Arca via PharosSuite</string>
     <string name="notes_arca_dialog_reinstall_cta">Reinstall Arca via PharosSuite</string>
@@ -444,7 +444,7 @@
     <string name="notes_arca_settings_status_installed_version">Installed · %1$s</string>
     <string name="notes_arca_settings_status_not_installed">Not installed</string>
     <string name="notes_arca_settings_status_untrusted">Untrusted signature</string>
-    <string name="notes_arca_settings_status_desc_installed">Official signature verified. Zero permissions, Safe Rust and Wasm sandbox.</string>
+    <string name="notes_arca_settings_status_desc_installed">Official signature verified. Isolated viewer with no permissions or network access.</string>
     <string name="notes_arca_settings_status_desc_missing">Isolated offline viewer for file attachments with zero permissions.</string>
     <string name="notes_arca_settings_status_desc_untrusted">Signing key does not match the official release. Reinstall from PharosSuite.</string>
     <string name="notes_arca_settings_install_action">Install</string>

@@ -393,24 +393,31 @@ private fun NotesAndExportSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_graph),
             subtitle = stringResource(R.string.notes_settings_graph_desc),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenGraph
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
-            title = settingsText(isRu, "Справочник Markdown", "Markdown cheat sheet"),
+            title = settingsText(isRu, "Справочник форматирования", "Formatting guide"),
             subtitle = settingsText(
                 isRu,
-                "Примеры заголовков, списков, врезок, таблиц и ссылок",
-                "Examples of headings, lists, callouts, tables, and links"
+                "Примеры заголовков, списков, цитат, таблиц и ссылок",
+                "Examples of headings, lists, quotes, tables, and links"
             ),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenMarkdownCheatSheet
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.notes_settings_export_zip),
-            subtitle = stringResource(R.string.notes_settings_export_zip_desc, notesLabel),
+            subtitle = settingsText(
+                isRu,
+                "Сохранить открытые заметки в ZIP-архив ($notesLabel)",
+                "Save unlocked notes as a ZIP archive ($notesLabel)"
+            ),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onExportAllZip
         )
@@ -463,13 +470,18 @@ private fun PrivacyAndDataSection(
     val cloudSyncSubtitle = if (isOfflineFlavor) {
         stringResource(R.string.notes_settings_cloud_sync_offline_desc)
     } else {
-        stringResource(R.string.notes_settings_cloud_sync_desc)
+        settingsText(
+            isRu,
+            "Локальная папка или облачное хранилище под вашим паролем",
+            "Local folder or cloud storage encrypted with your passphrase"
+        )
     }
 
     PharosGroupedSection(title = settingsText(isRu, "Приватность и данные", "Privacy & data")) {
         PharosListRow(
             title = stringResource(R.string.notes_settings_vault_backup),
             subtitle = stringResource(R.string.notes_settings_vault_backup_desc),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenVaultBackup
         )
@@ -477,6 +489,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_cloud_sync),
             subtitle = cloudSyncSubtitle,
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
@@ -484,6 +497,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_audit_log),
             subtitle = stringResource(R.string.notes_settings_audit_log_desc),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -501,6 +515,7 @@ private fun PrivacyAndDataSection(
         SettingsToggleRow(
             title = stringResource(R.string.notes_arca_settings_only_title),
             subtitle = stringResource(R.string.notes_arca_settings_only_desc),
+            subtitleMaxLines = 6,
             checked = openAttachmentsOnlyInArca,
             onCheckedChange = onArcaOnlyToggleRequest
         )
@@ -539,9 +554,10 @@ private fun ProjectAndSupportSection(
             title = settingsText(isRu, "Справка и руководство", "Help & guide"),
             subtitle = settingsText(
                 isRu,
-                "Markdown, вики-ссылки, защита заметок, экспорт и приватность",
-                "Markdown, wikilinks, locked notes, export, and privacy"
+                "Оформление текста, списки дел, защита паролем, копии и приватность",
+                "Formatting, checklists, password protection, backups, and privacy"
             ),
+            subtitleMaxLines = 4,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -610,6 +626,7 @@ private fun ArcaStatusSettingsRow(
             title = stringResource(R.string.notes_arca_settings_status_title),
             subtitle = subtitle,
             singleLineTitle = false,
+            subtitleMaxLines = 6,
             trailing = {
                 Text(
                     text = meta,
@@ -710,11 +727,13 @@ private fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null
+    subtitle: String? = null,
+    subtitleMaxLines: Int = 6
 ) {
     PharosListRow(
         title = title,
         subtitle = subtitle,
+        subtitleMaxLines = subtitleMaxLines,
         trailing = {
             Switch(
                 checked = checked,

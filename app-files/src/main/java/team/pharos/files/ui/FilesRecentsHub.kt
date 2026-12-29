@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -181,6 +182,9 @@ fun filterRecentFiles(
     }
 }
 
+internal fun shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca: Boolean): Boolean =
+    !openFilesOnlyInArca
+
 private fun resolveDateBucket(
     lastModifiedMillis: Long,
     today: LocalDate,
@@ -283,6 +287,7 @@ private object RecentThumbnailCache {
     private const val MAX_FAILED_KEYS = 64
 
     private val lock = Any()
+    private var generation = 0L
     private val bitmaps = object : LinkedHashMap<String, ImageBitmap>(MAX_CACHE_ENTRIES + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
             size > MAX_CACHE_ENTRIES
@@ -296,15 +301,26 @@ private object RecentThumbnailCache {
 
     fun getCached(key: String): ImageBitmap? = synchronized(lock) { bitmaps[key] }
 
-    suspend fun load(entry: FileEntry): ImageBitmap? {
-        val key = keyFor(entry)
+    fun clear() {
         synchronized(lock) {
+            generation++
+            bitmaps.clear()
+            failed.clear()
+        }
+    }
+
+    suspend fun load(entry: FileEntry, openFilesOnlyInArca: Boolean): ImageBitmap? {
+        if (!shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)) return null
+        val key = keyFor(entry)
+        val loadGeneration = synchronized(lock) {
             bitmaps[key]?.let { return it }
             if (failed.containsKey(key)) return null
+            generation
         }
 
         val decoded = withContext(Dispatchers.IO) { decodeSafeThumbnail(entry.path) }
         synchronized(lock) {
+            if (generation != loadGeneration) return null
             if (decoded != null) {
                 bitmaps[key] = decoded
                 failed.remove(key)
@@ -430,12 +446,20 @@ fun FilesRecentsHub(
     onOpenNetwork: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenDownloads: (() -> Unit)? = null,
-    showNetworkCategory: Boolean = true
+    showNetworkCategory: Boolean = true,
+    openFilesOnlyInArca: Boolean = true
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
     val listState = rememberLazyListState()
+    val allowInProcessThumbnails = shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)
+
+    LaunchedEffect(allowInProcessThumbnails) {
+        if (!allowInProcessThumbnails) {
+            RecentThumbnailCache.clear()
+        }
+    }
 
     val locale = remember(configuration, isRu) {
         val configLocale = ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
@@ -621,7 +645,7 @@ fun FilesRecentsHub(
                     items = group.entries,
                     key = { _, entry -> "${group.bucket.name}:${entry.path}" },
                     contentType = { _, entry ->
-                        if (isThumbnailCandidate(entry)) "recent_image" else "recent_file"
+                        if (allowInProcessThumbnails && isThumbnailCandidate(entry)) "recent_image" else "recent_file"
                     }
                 ) { entryIndex, entry ->
                     val isLast = entryIndex == group.entries.lastIndex
@@ -634,6 +658,7 @@ fun FilesRecentsHub(
                         currentYear = currentYear,
                         shape = groupedRowShape(isFirst = entryIndex == 0, isLast = isLast),
                         showDivider = !isLast,
+                        openFilesOnlyInArca = openFilesOnlyInArca,
                         onClick = { haptics.tick(); onEntryClick(entry) },
                         modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
                     )
@@ -1133,6 +1158,7 @@ private fun RecentFileRowItem(
     currentYear: Int,
     shape: RoundedCornerShape,
     showDivider: Boolean,
+    openFilesOnlyInArca: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1161,7 +1187,10 @@ private fun RecentFileRowItem(
                     .padding(horizontal = PharosSpacing.md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RecentEntryLeading(entry = entry)
+                RecentEntryLeading(
+                    entry = entry,
+                    openFilesOnlyInArca = openFilesOnlyInArca
+                )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1189,10 +1218,14 @@ private fun RecentFileRowItem(
 }
 
 @Composable
-private fun RecentEntryLeading(entry: FileEntry) {
+private fun RecentEntryLeading(
+    entry: FileEntry,
+    openFilesOnlyInArca: Boolean
+) {
     val visual = resolveRecentVisual(entry)
-    val canPreviewImage = remember(entry.path, entry.name, entry.mimeType, entry.isDirectory) {
-        isThumbnailCandidate(entry)
+    val allowInProcessThumbnail = shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)
+    val canPreviewImage = remember(entry.path, entry.name, entry.mimeType, entry.isDirectory, allowInProcessThumbnail) {
+        allowInProcessThumbnail && isThumbnailCandidate(entry)
     }
     val thumbShape = RoundedCornerShape(PharosCornerRadius.chip)
     val hairline = PharosTheme.colors.hairline
@@ -1218,9 +1251,17 @@ private fun RecentEntryLeading(entry: FileEntry) {
     val cacheKey = remember(entry.path, entry.lastModifiedMillis, entry.sizeBytes) {
         RecentThumbnailCache.keyFor(entry)
     }
-    val cachedThumb = remember(cacheKey) { RecentThumbnailCache.getCached(cacheKey) }
-    val thumbnail by produceState(initialValue = cachedThumb, key1 = cacheKey) {
-        if (value == null) value = RecentThumbnailCache.load(entry)
+    val cachedThumb = remember(cacheKey, openFilesOnlyInArca) {
+        if (shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)) {
+            RecentThumbnailCache.getCached(cacheKey)
+        } else {
+            null
+        }
+    }
+    val thumbnail by produceState(initialValue = cachedThumb, key1 = cacheKey, key2 = openFilesOnlyInArca) {
+        if (value == null && shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)) {
+            value = RecentThumbnailCache.load(entry, openFilesOnlyInArca)
+        }
     }
 
     Box(

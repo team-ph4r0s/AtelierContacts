@@ -10,10 +10,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,11 +58,13 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PostAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -92,6 +102,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -138,6 +151,7 @@ import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosMotion
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.ArcaSafeOpener
@@ -184,6 +198,83 @@ private val ExternalIconSize = 18.dp
 private val DialogChevronSize = 20.dp
 private val HairlineWidth = 0.5.dp
 private val SelectedRingWidth = 2.dp
+private val SpeedDialIconBadgeSize = 36.dp
+private val SpeedDialIconEndPadding = 10.dp
+private val SpeedDialOptionVerticalPadding = 6.dp
+private val SpeedDialShadowElevation = 4.dp
+private const val SPEED_DIAL_SCRIM_ALPHA = 0.36f
+private const val FAB_EXPANDED_ROTATION_DEG = 45f
+internal const val QUICK_CREATE_CHECKLIST_TEMPLATE = "- [ ] "
+
+@Immutable
+private data class PendingQuickVoiceAttachment(
+    val sessionKey: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val durationMillis: Long,
+)
+
+internal fun isNotesListEmptyStateCtaVisible(
+    activeTab: PharosNotesTab,
+    filterMode: NoteFilterMode,
+    searchQuery: String,
+    selectedTag: String?,
+    displayedNotesCount: Int,
+    isLoading: Boolean,
+): Boolean =
+    activeTab == PharosNotesTab.NOTES &&
+        !isLoading &&
+        displayedNotesCount == 0 &&
+        filterMode == NoteFilterMode.ALL &&
+        searchQuery.isBlank() &&
+        selectedTag == null
+
+internal fun shouldShowCreateFab(
+    activeTab: PharosNotesTab,
+    filterMode: NoteFilterMode,
+    searchQuery: String,
+    selectedTag: String?,
+    displayedNotesCount: Int,
+    notebooksCount: Int,
+    isLoading: Boolean,
+    isSelectionMode: Boolean = false,
+): Boolean {
+    if (isSelectionMode) return false
+    return when (activeTab) {
+        PharosNotesTab.NOTES -> {
+            if (filterMode == NoteFilterMode.TRASH) return false
+            val emptyCreateCtaVisible = isNotesListEmptyStateCtaVisible(
+                activeTab = activeTab,
+                filterMode = filterMode,
+                searchQuery = searchQuery,
+                selectedTag = selectedTag,
+                displayedNotesCount = displayedNotesCount,
+                isLoading = isLoading,
+            )
+            val loadingEmptyAll = isLoading &&
+                displayedNotesCount == 0 &&
+                filterMode == NoteFilterMode.ALL &&
+                searchQuery.isBlank() &&
+                selectedTag == null
+            !emptyCreateCtaVisible && !loadingEmptyAll
+        }
+        PharosNotesTab.NOTEBOOKS -> notebooksCount > 0
+        PharosNotesTab.ARCHIVE, PharosNotesTab.SETTINGS -> false
+    }
+}
+
+@Composable
+private fun rememberNavIsRussian(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
+}
 
 private enum class NotesPassphraseDialogMode {
     EXPORT_VAULT,
@@ -531,6 +622,12 @@ private fun PharosNotesAppImpl(
     var showVaultBackupDialog by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
+    var isSpeedDialExpanded by rememberSaveable { mutableStateOf(false) }
+    var showQuickVoiceLegalDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickVoiceSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingQuickVoiceAttachment by remember { mutableStateOf<PendingQuickVoiceAttachment?>(null) }
+    val isRu = rememberNavIsRussian()
+    val voiceNoteDefaultTitle = stringResource(R.string.notes_voice_title)
 
     var pendingCleartextExportKindName by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportNote by remember { mutableStateOf<NoteItem?>(null) }
@@ -591,6 +688,10 @@ private fun PharosNotesAppImpl(
             syncPassphrase = null
             pendingExportNote = null
             pendingExportPlaintext = ""
+            pendingQuickVoiceAttachment?.let { pending ->
+                viewModel.releaseAttachmentUsage(pending.relativePath)
+                pendingQuickVoiceAttachment = null
+            }
         }
     }
 
@@ -972,6 +1073,12 @@ private fun PharosNotesAppImpl(
         viewModel.closeEditorSession(currentEditingNoteId)
         previewAttachment = null
         showMarkdownCheatSheet = false
+        showQuickVoiceLegalDialog = false
+        showQuickVoiceSheet = false
+        pendingQuickVoiceAttachment?.let { pending ->
+            viewModel.releaseAttachmentUsage(pending.relativePath)
+            pendingQuickVoiceAttachment = null
+        }
         showEditor = false
         editingNoteId = null
         editingNote = null
@@ -981,6 +1088,7 @@ private fun PharosNotesAppImpl(
     }
 
     val clearAllOverlays: () -> Unit = {
+        isSpeedDialExpanded = false
         showAuditLog = false
         showCloudSync = false
         showHelpGuide = false
@@ -1014,8 +1122,49 @@ private fun PharosNotesAppImpl(
         PharosNotesTab.SETTINGS -> settingsLabel
     }
 
-    val showFab = uiState.activeTab == PharosNotesTab.NOTES ||
-        uiState.activeTab == PharosNotesTab.NOTEBOOKS
+    val showFab = shouldShowCreateFab(
+        activeTab = uiState.activeTab,
+        filterMode = uiState.filterMode,
+        searchQuery = uiState.searchQuery,
+        selectedTag = uiState.selectedTag,
+        displayedNotesCount = displayedNotes.size,
+        notebooksCount = uiState.notebooks.size,
+        isLoading = uiState.isLoading,
+        isSelectionMode = uiState.selectedNoteIds.isNotEmpty(),
+    )
+
+    LaunchedEffect(
+        showFab,
+        uiState.activeTab,
+        showEditor,
+        showGraph,
+        showTemplatesSheet,
+        showNotebookDialog,
+    ) {
+        if (!showFab || showEditor || showGraph || showTemplatesSheet || showNotebookDialog) {
+            isSpeedDialExpanded = false
+        }
+    }
+
+    LaunchedEffect(currentEditingNoteId, pendingQuickVoiceAttachment, showEditor, activeEditingNote?.uid) {
+        val pending = pendingQuickVoiceAttachment ?: return@LaunchedEffect
+        if (!showEditor) {
+            viewModel.releaseAttachmentUsage(pending.relativePath)
+            pendingQuickVoiceAttachment = null
+            return@LaunchedEffect
+        }
+        val targetId = currentEditingNoteId
+        if (targetId > 0L && activeEditingNote?.uid == pending.sessionKey) {
+            pendingQuickVoiceAttachment = null
+            viewModel.addVoiceMemoAttachment(
+                noteId = targetId,
+                relativePath = pending.relativePath,
+                sizeBytes = pending.sizeBytes,
+                durationMillis = pending.durationMillis,
+            )
+            viewModel.releaseAttachmentUsage(pending.relativePath)
+        }
+    }
 
     val defaultNotebookId = remember(uiState.notebooks, uiState.selectedNotebookId) {
         uiState.selectedNotebookId?.takeIf { id -> uiState.notebooks.any { it.id == id } }
@@ -1140,7 +1289,21 @@ private fun PharosNotesAppImpl(
         latestOnDeepLinkConsumed(event.id)
     }
 
+    val startQuickVoiceNote: () -> Unit = {
+        isSpeedDialExpanded = false
+        openNewNoteEditor(voiceNoteDefaultTitle, "", emptyList())
+        if (!uiState.voiceRecordingLegalConsentAcknowledged) {
+            showQuickVoiceLegalDialog = true
+        } else {
+            showQuickVoiceSheet = true
+        }
+    }
+
     val hasOverlayWithSnackbar = showEditor || showGraph || showCloudSync || showAuditLog
+    BackHandler(enabled = showFab && isSpeedDialExpanded) {
+        haptics.tick()
+        isSpeedDialExpanded = false
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         PharosScaffold(
             topBar = {
@@ -1152,6 +1315,7 @@ private fun PharosNotesAppImpl(
                             IconButton(
                                 onClick = {
                                     haptics.tick()
+                                    isSpeedDialExpanded = false
                                     showTemplatesSheet = true
                                 },
                                 modifier = Modifier.size(PharosSpacing.minTouchTarget),
@@ -1165,6 +1329,7 @@ private fun PharosNotesAppImpl(
                             IconButton(
                                 onClick = {
                                     haptics.tick()
+                                    isSpeedDialExpanded = false
                                     graphFocusNoteId = null
                                     showGraph = true
                                 },
@@ -1182,19 +1347,28 @@ private fun PharosNotesAppImpl(
             },
             floatingActionButton = {
                 if (showFab) {
-                    FloatingActionButton(
-                        onClick = {
+                    NotesQuickCreateSpeedDial(
+                        expanded = isSpeedDialExpanded,
+                        isRu = isRu,
+                        onToggleExpanded = {
                             haptics.tick()
+                            isSpeedDialExpanded = !isSpeedDialExpanded
+                        },
+                        onCreateNote = {
+                            haptics.tick()
+                            isSpeedDialExpanded = false
                             openNewNoteEditor("", "", emptyList())
                         },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = stringResource(R.string.notes_list_create_note),
-                        )
-                    }
+                        onCreateChecklist = {
+                            haptics.tick()
+                            isSpeedDialExpanded = false
+                            openNewNoteEditor("", QUICK_CREATE_CHECKLIST_TEMPLATE, emptyList())
+                        },
+                        onCreateVoiceNote = {
+                            haptics.tick()
+                            startQuickVoiceNote()
+                        },
+                    )
                 }
             },
             snackbarHost = {
@@ -1205,6 +1379,7 @@ private fun PharosNotesAppImpl(
             navItems = navItems,
             selectedNavId = uiState.activeTab.name,
             onNavSelect = { id ->
+                isSpeedDialExpanded = false
                 val target = PharosNotesTab.entries.firstOrNull { it.name == id }
                     ?: return@PharosScaffold
                 if (target != uiState.activeTab) {
@@ -1223,170 +1398,211 @@ private fun PharosNotesAppImpl(
                 }
             },
         ) { innerPadding ->
-            PharosTabContainer(
-                selectedTab = uiState.activeTab,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-            ) { tab ->
-                when (tab) {
-                    PharosNotesTab.NOTES, PharosNotesTab.ARCHIVE -> {
-                        NotesListScreen(
-                            uiState = uiState,
-                            displayedNotes = displayedNotes,
-                            onSearchQueryChange = viewModel::onSearchQueryChange,
-                            onSelectFilterMode = viewModel::selectFilterMode,
-                            onSelectNotebook = viewModel::selectNotebook,
-                            onSelectTag = viewModel::selectTag,
-                            onSelectSortOrder = viewModel::selectSortOrder,
-                            onNoteClick = openNoteForEditing,
-                            onTogglePin = viewModel::togglePin,
-                            onArchiveNote = { note ->
-                                if (note.isArchived) {
-                                    viewModel.unarchiveNote(note.id)
-                                } else {
-                                    viewModel.archiveNote(note.id)
-                                }
-                            },
-                            onTrashNote = { note -> viewModel.trashNote(note.id) },
-                            onRestoreNote = { note -> viewModel.restoreNote(note.id) },
-                            onDeletePermanently = { note -> viewModel.deleteNotePermanently(note.id) },
-                            onToggleSelection = viewModel::toggleSelection,
-                            onClearSelection = viewModel::clearSelection,
-                            onBulkTrash = viewModel::bulkTrashSelected,
-                            onCreateNote = { openNewNoteEditor("", "", emptyList()) },
-                            useMasonryGrid = useMasonryGrid,
-                            onToggleMasonryGrid = { viewModel.setUseMasonryGrid(!useMasonryGrid) },
-                        )
-                    }
+            ) {
+                PharosTabContainer(
+                    selectedTab = uiState.activeTab,
+                    modifier = Modifier.fillMaxSize(),
+                ) { tab ->
+                    when (tab) {
+                        PharosNotesTab.NOTES, PharosNotesTab.ARCHIVE -> {
+                            NotesListScreen(
+                                uiState = uiState,
+                                displayedNotes = displayedNotes,
+                                onSearchQueryChange = viewModel::onSearchQueryChange,
+                                onSelectFilterMode = viewModel::selectFilterMode,
+                                onSelectNotebook = viewModel::selectNotebook,
+                                onSelectTag = viewModel::selectTag,
+                                onSelectSortOrder = viewModel::selectSortOrder,
+                                onNoteClick = openNoteForEditing,
+                                onTogglePin = viewModel::togglePin,
+                                onArchiveNote = { note ->
+                                    if (note.isArchived) {
+                                        viewModel.unarchiveNote(note.id)
+                                    } else {
+                                        viewModel.archiveNote(note.id)
+                                    }
+                                },
+                                onTrashNote = { note -> viewModel.trashNote(note.id) },
+                                onRestoreNote = { note -> viewModel.restoreNote(note.id) },
+                                onDeletePermanently = { note -> viewModel.deleteNotePermanently(note.id) },
+                                onToggleSelection = viewModel::toggleSelection,
+                                onClearSelection = viewModel::clearSelection,
+                                onBulkTrash = viewModel::bulkTrashSelected,
+                                onCreateNote = { openNewNoteEditor("", "", emptyList()) },
+                                useMasonryGrid = useMasonryGrid,
+                                onToggleMasonryGrid = { viewModel.setUseMasonryGrid(!useMasonryGrid) },
+                                onToggleChecklistLine = { noteId, lineIndex ->
+                                    val targetNote = displayedNotes.firstOrNull { it.id == noteId }
+                                        ?: uiState.allNonTrashedNotes.firstOrNull { it.id == noteId }
+                                    if (targetNote != null) {
+                                        viewModel.toggleChecklistLine(targetNote, lineIndex)
+                                    }
+                                },
+                            )
+                        }
 
-                    PharosNotesTab.NOTEBOOKS -> {
-                        NotebooksTabContent(
-                            notebooks = uiState.notebooks,
-                            noteCounts = noteCountsByNotebook,
-                            onSelectNotebook = { notebook ->
-                                haptics.tick()
-                                viewModel.selectNotebook(notebook.id)
-                                viewModel.selectFilterMode(NoteFilterMode.ALL)
-                                viewModel.selectTab(PharosNotesTab.NOTES)
-                            },
-                            onCreateNotebook = {
-                                haptics.tick()
-                                editingNotebookId = null
-                                showNotebookDialog = true
-                            },
-                            onEditNotebook = { notebook ->
-                                haptics.tick()
-                                editingNotebookId = notebook.id
-                                showNotebookDialog = true
-                            },
-                            onRequestDeleteNotebook = { notebook ->
-                                haptics.warning()
-                                pendingDeleteNotebookId = notebook.id
-                            },
-                        )
-                    }
+                        PharosNotesTab.NOTEBOOKS -> {
+                            NotebooksTabContent(
+                                notebooks = uiState.notebooks,
+                                noteCounts = noteCountsByNotebook,
+                                onSelectNotebook = { notebook ->
+                                    haptics.tick()
+                                    viewModel.selectNotebook(notebook.id)
+                                    viewModel.selectFilterMode(NoteFilterMode.ALL)
+                                    viewModel.selectTab(PharosNotesTab.NOTES)
+                                },
+                                onCreateNotebook = {
+                                    haptics.tick()
+                                    editingNotebookId = null
+                                    showNotebookDialog = true
+                                },
+                                onEditNotebook = { notebook ->
+                                    haptics.tick()
+                                    editingNotebookId = notebook.id
+                                    showNotebookDialog = true
+                                },
+                                onRequestDeleteNotebook = { notebook ->
+                                    haptics.warning()
+                                    pendingDeleteNotebookId = notebook.id
+                                },
+                            )
+                        }
 
-                    PharosNotesTab.SETTINGS -> {
-                        NotesSettingsScreen(
-                            editionLabel = editionLabel,
-                            versionName = BuildConfig.VERSION_NAME,
-                            isOfflineFlavor = isOfflineFlavor,
-                            notesCount = uiState.activeNotes.size,
-                            archivedCount = uiState.archivedNotes.size,
-                            trashedCount = uiState.trashedNotes.size,
-                            lockedCount = uiState.lockedNotes.size,
-                            useMasonryGrid = useMasonryGrid,
-                            onUseMasonryGridChange = { enabled ->
-                                haptics.tick()
-                                viewModel.setUseMasonryGrid(enabled)
-                            },
-                            themeMode = themeMode,
-                            onThemeModeChange = onThemeModeChange,
-                            dynamicColor = dynamicColor,
-                            onDynamicColorChange = onDynamicColorChange,
-                            hapticsEnabled = hapticsEnabled,
-                            onHapticsEnabledChange = onHapticsEnabledChange,
-                            screenProtectionEnabled = screenProtectionEnabled,
-                            onScreenProtectionChange = onScreenProtectionChange,
-                            openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
-                            arcaStatus = uiState.arcaStatus,
-                            onOpenAttachmentsOnlyInArcaChange = { enabled ->
-                                haptics.tick()
-                                viewModel.setOpenAttachmentsOnlyInArca(enabled)
-                            },
-                            onInstallArcaInSuite = {
-                                haptics.tick()
-                                ArcaSafeOpener.openInstallArcaInSuite(context)
-                            },
-                            onOpenGraph = {
-                                haptics.tick()
-                                graphFocusNoteId = null
-                                showGraph = true
-                            },
-                            onExportAllZip = {
-                                haptics.tick()
-                                pendingCleartextExportKindName = CleartextExportKind.ZIP.name
-                            },
-                            onEmptyTrash = {
-                                haptics.warning()
-                                viewModel.emptyTrash()
-                            },
-                            onOpenCloudSync = {
-                                haptics.tick()
-                                viewModel.refreshSyncState(
-                                    passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
-                                )
-                                showCloudSync = true
-                            },
-                            onOpenVaultBackup = {
-                                haptics.tick()
-                                showVaultBackupDialog = true
-                            },
-                            onOpenAuditLog = {
-                                haptics.tick()
-                                showAuditLog = true
-                            },
-                            onOpenDonation = {
-                                openLinkWithFallback(SupportLinks.DONATION_URL)
-                            },
-                            onOpenAbout = { showAboutSheet = true },
-                            onOpenHelpGuide = { showHelpGuide = true },
-                            onOpenMarkdownCheatSheet = { showMarkdownCheatSheet = true },
-                            updateIntervalDays = updateIntervalDays,
-                            updateLastCheckedMillis = updateLastCheckedMillis,
-                            isCheckingUpdate = isCheckingUpdate,
-                            updateStatusMessage = updateStatusMessage,
-                            onUpdateIntervalChange = { days ->
-                                updatePreferences.setIntervalDays(days)
-                                updateIntervalDays = updatePreferences.getIntervalDays()
-                            },
-                            onCheckUpdateNow = {
-                                if (isOfflineFlavor) {
-                                    updateStatusMessage = updateOfflineDisabledMsg
-                                } else if (!isCheckingUpdate) {
-                                    scope.launch {
-                                        isCheckingUpdate = true
-                                        try {
-                                            val outcome = withContext(Dispatchers.IO) {
-                                                val result = updateChecker.checkForUpdate()
-                                                if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
-                                                    updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                        PharosNotesTab.SETTINGS -> {
+                            NotesSettingsScreen(
+                                editionLabel = editionLabel,
+                                versionName = BuildConfig.VERSION_NAME,
+                                isOfflineFlavor = isOfflineFlavor,
+                                notesCount = uiState.activeNotes.size,
+                                archivedCount = uiState.archivedNotes.size,
+                                trashedCount = uiState.trashedNotes.size,
+                                lockedCount = uiState.lockedNotes.size,
+                                useMasonryGrid = useMasonryGrid,
+                                onUseMasonryGridChange = { enabled ->
+                                    haptics.tick()
+                                    viewModel.setUseMasonryGrid(enabled)
+                                },
+                                themeMode = themeMode,
+                                onThemeModeChange = onThemeModeChange,
+                                dynamicColor = dynamicColor,
+                                onDynamicColorChange = onDynamicColorChange,
+                                hapticsEnabled = hapticsEnabled,
+                                onHapticsEnabledChange = onHapticsEnabledChange,
+                                screenProtectionEnabled = screenProtectionEnabled,
+                                onScreenProtectionChange = onScreenProtectionChange,
+                                openAttachmentsOnlyInArca = uiState.openAttachmentsOnlyInArca,
+                                arcaStatus = uiState.arcaStatus,
+                                onOpenAttachmentsOnlyInArcaChange = { enabled ->
+                                    haptics.tick()
+                                    viewModel.setOpenAttachmentsOnlyInArca(enabled)
+                                },
+                                onInstallArcaInSuite = {
+                                    haptics.tick()
+                                    ArcaSafeOpener.openInstallArcaInSuite(context)
+                                },
+                                onOpenGraph = {
+                                    haptics.tick()
+                                    graphFocusNoteId = null
+                                    showGraph = true
+                                },
+                                onExportAllZip = {
+                                    haptics.tick()
+                                    pendingCleartextExportKindName = CleartextExportKind.ZIP.name
+                                },
+                                onEmptyTrash = {
+                                    haptics.warning()
+                                    viewModel.emptyTrash()
+                                },
+                                onOpenCloudSync = {
+                                    haptics.tick()
+                                    viewModel.refreshSyncState(
+                                        passphraseConfigured = syncPassphrase?.isNotEmpty() == true,
+                                    )
+                                    showCloudSync = true
+                                },
+                                onOpenVaultBackup = {
+                                    haptics.tick()
+                                    showVaultBackupDialog = true
+                                },
+                                onOpenAuditLog = {
+                                    haptics.tick()
+                                    showAuditLog = true
+                                },
+                                onOpenDonation = {
+                                    openLinkWithFallback(SupportLinks.DONATION_URL)
+                                },
+                                onOpenAbout = { showAboutSheet = true },
+                                onOpenHelpGuide = { showHelpGuide = true },
+                                onOpenMarkdownCheatSheet = { showMarkdownCheatSheet = true },
+                                updateIntervalDays = updateIntervalDays,
+                                updateLastCheckedMillis = updateLastCheckedMillis,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusMessage = updateStatusMessage,
+                                onUpdateIntervalChange = { days ->
+                                    updatePreferences.setIntervalDays(days)
+                                    updateIntervalDays = updatePreferences.getIntervalDays()
+                                },
+                                onCheckUpdateNow = {
+                                    if (isOfflineFlavor) {
+                                        updateStatusMessage = updateOfflineDisabledMsg
+                                    } else if (!isCheckingUpdate) {
+                                        scope.launch {
+                                            isCheckingUpdate = true
+                                            try {
+                                                val outcome = withContext(Dispatchers.IO) {
+                                                    val result = updateChecker.checkForUpdate()
+                                                    if (result !is UpdateCheckOutcome.DisabledInOfflineEdition) {
+                                                        updatePreferences.setLastCheckEpochMs(System.currentTimeMillis())
+                                                    }
+                                                    result
                                                 }
-                                                result
+                                                latestHandleUpdateOutcome(outcome, true)
+                                            } finally {
+                                                isCheckingUpdate = false
                                             }
-                                            latestHandleUpdateOutcome(outcome, true)
-                                        } finally {
-                                            isCheckingUpdate = false
                                         }
                                     }
-                                }
-                            },
-                            onOpenReleasesPage = {
-                                openLinkWithFallback(PHAROS_NOTES_RELEASES_URL)
-                            },
-                        )
+                                },
+                                onOpenReleasesPage = {
+                                    openLinkWithFallback(PHAROS_NOTES_RELEASES_URL)
+                                },
+                            )
+                        }
                     }
+                }
+                AnimatedVisibility(
+                    visible = showFab && isSpeedDialExpanded,
+                    enter = fadeIn(
+                        animationSpec = tween(
+                            durationMillis = PharosMotion.OVERLAY_ENTER_MS,
+                            easing = PharosMotion.standardEasing,
+                        )
+                    ),
+                    exit = fadeOut(
+                        animationSpec = tween(
+                            durationMillis = PharosMotion.OVERLAY_EXIT_MS,
+                            easing = PharosMotion.exitEasing,
+                        )
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = SPEED_DIAL_SCRIM_ALPHA))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = if (isRu) "Закрыть меню создания" else "Close create menu",
+                                onClick = {
+                                    haptics.tick()
+                                    isSpeedDialExpanded = false
+                                },
+                            ),
+                    )
                 }
             }
         }
@@ -1828,6 +2044,56 @@ private fun PharosNotesAppImpl(
                 }
             },
         )
+    }
+
+    if (showQuickVoiceLegalDialog && showEditor) {
+        VoiceRecordingLegalDisclaimerDialog(
+            onAcknowledge = {
+                haptics.confirm()
+                viewModel.acknowledgeVoiceRecordingLegalConsent()
+                showQuickVoiceLegalDialog = false
+                showQuickVoiceSheet = true
+            },
+            onDismiss = {
+                haptics.tick()
+                showQuickVoiceLegalDialog = false
+            },
+        )
+    }
+
+    if (showQuickVoiceSheet && showEditor) {
+        ModalBottomSheet(
+            onDismissRequest = { showQuickVoiceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            VoiceMemoSheetContent(
+                hasAudioPermission = hasAudioPermission,
+                onRequestAudioPermission = {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onSaveMemo = { relativePath, sizeBytes, durationMillis ->
+                    showQuickVoiceSheet = false
+                    val noteId = currentEditingNoteId
+                    if (noteId > 0L) {
+                        viewModel.addVoiceMemoAttachment(noteId, relativePath, sizeBytes, durationMillis)
+                    } else {
+                        val targetDraft = latestEditorNote ?: activeEditingNote
+                        if (targetDraft != null && !targetDraft.isLocked && !targetDraft.hasEncryptedPayload) {
+                            viewModel.registerAttachmentUsage(relativePath)
+                            pendingQuickVoiceAttachment = PendingQuickVoiceAttachment(
+                                sessionKey = targetDraft.uid,
+                                relativePath = relativePath,
+                                sizeBytes = sizeBytes,
+                                durationMillis = durationMillis,
+                            )
+                            viewModel.saveNote(targetDraft, latestEditorPlaintext, createRevision = false)
+                        }
+                    }
+                },
+                onDismiss = { showQuickVoiceSheet = false },
+            )
+        }
     }
 
     if (showTemplatesSheet) {
@@ -2719,4 +2985,145 @@ private fun NotesVaultPassphraseDialog(
             }
         },
     )
+}
+
+@Composable
+private fun NotesQuickCreateSpeedDial(
+    expanded: Boolean,
+    isRu: Boolean,
+    onToggleExpanded: () -> Unit,
+    onCreateNote: () -> Unit,
+    onCreateChecklist: () -> Unit,
+    onCreateVoiceNote: () -> Unit,
+) {
+    val fabRotation by animateFloatAsState(
+        targetValue = if (expanded) FAB_EXPANDED_ROTATION_DEG else 0f,
+        animationSpec = PharosMotion.pillSpring,
+        label = "notesSpeedDialFabRotation",
+    )
+    val fabContentDesc = if (expanded) {
+        if (isRu) "Закрыть меню создания" else "Close create menu"
+    } else {
+        stringResource(R.string.notes_list_create_note)
+    }
+
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+    ) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = PharosMotion.OVERLAY_ENTER_MS,
+                    easing = PharosMotion.standardEasing,
+                )
+            ) + expandVertically(
+                animationSpec = tween(
+                    durationMillis = PharosMotion.OVERLAY_ENTER_MS,
+                    easing = PharosMotion.standardEasing,
+                ),
+                expandFrom = Alignment.Bottom,
+            ),
+            exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = PharosMotion.OVERLAY_EXIT_MS,
+                    easing = PharosMotion.exitEasing,
+                )
+            ) + shrinkVertically(
+                animationSpec = tween(
+                    durationMillis = PharosMotion.OVERLAY_EXIT_MS,
+                    easing = PharosMotion.exitEasing,
+                ),
+                shrinkTowards = Alignment.Bottom,
+            ),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            ) {
+                QuickCreateSpeedDialOption(
+                    label = if (isRu) "Голосовая" else "Voice note",
+                    icon = Icons.Rounded.Mic,
+                    onClick = onCreateVoiceNote,
+                )
+                QuickCreateSpeedDialOption(
+                    label = if (isRu) "Список дел" else "Checklist",
+                    icon = Icons.Rounded.CheckBox,
+                    onClick = onCreateChecklist,
+                )
+                QuickCreateSpeedDialOption(
+                    label = if (isRu) "Заметка" else "Note",
+                    icon = Icons.Outlined.Edit,
+                    onClick = onCreateNote,
+                )
+            }
+        }
+
+        FloatingActionButton(
+            onClick = onToggleExpanded,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = fabContentDesc,
+                modifier = Modifier.graphicsLayer { rotationZ = fabRotation },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickCreateSpeedDialOption(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val optionShape = RoundedCornerShape(PharosCornerRadius.surface)
+    Surface(
+        shape = optionShape,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
+        tonalElevation = 1.dp,
+        shadowElevation = SpeedDialShadowElevation,
+        modifier = Modifier
+            .heightIn(min = PharosSpacing.minTouchTarget)
+            .clip(optionShape)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = PharosSpacing.md,
+                end = SpeedDialIconEndPadding,
+                top = SpeedDialOptionVerticalPadding,
+                bottom = SpeedDialOptionVerticalPadding,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .size(SpeedDialIconBadgeSize)
+                    .clip(CircleShape)
+                    .background(PharosTheme.colors.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = PharosTheme.colors.accentInk,
+                    modifier = Modifier.size(ActionIconSize),
+                )
+            }
+        }
+    }
 }

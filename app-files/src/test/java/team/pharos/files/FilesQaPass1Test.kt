@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.w3c.dom.Element
 import team.pharos.files.data.FilesTrashManager
+import team.pharos.files.ui.shouldDecodeRecentThumbnailInProcess
 import team.pharos.files.vault.VaultDocumentIdCodec
 import team.pharos.files.vault.VaultDocumentRef
 
@@ -255,6 +256,55 @@ class FilesQaPass1Test {
             }
         }
         assertTrue("Forbidden crypto acronyms found in strings.xml: $violations", violations.isEmpty())
+    }
+
+    @Test
+    fun recentsHub_gatesInProcessThumbnailsBehindOpenFilesOnlyInArca() {
+        assertFalse(shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca = true))
+        assertTrue(shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca = false))
+
+        val recentsHub = readMainSource("ui/FilesRecentsHub.kt")
+        val browser = readMainSource("ui/FilesBrowserScreen.kt")
+
+        assertTrue(
+            "FilesRecentsHub must default openFilesOnlyInArca to true",
+            Regex("""openFilesOnlyInArca\s*:\s*Boolean\s*=\s*true""").containsMatchIn(recentsHub)
+        )
+        assertTrue(
+            "RecentThumbnailCache.load must gate decoding on shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)",
+            Regex(
+                """suspend\s+fun\s+load\s*\(\s*entry\s*:\s*FileEntry\s*,\s*openFilesOnlyInArca\s*:\s*Boolean\s*\)\s*:\s*ImageBitmap\?\s*\{\s*if\s*\(\s*!shouldDecodeRecentThumbnailInProcess\s*\(\s*openFilesOnlyInArca\s*\)\s*\)\s*return\s+null"""
+            ).containsMatchIn(recentsHub)
+        )
+        assertTrue(
+            "RecentEntryLeading must gate RecentThumbnailCache.load behind shouldDecodeRecentThumbnailInProcess(openFilesOnlyInArca)",
+            Regex(
+                """shouldDecodeRecentThumbnailInProcess\s*\(\s*openFilesOnlyInArca\s*\)[\s\S]{0,160}RecentThumbnailCache\.load\s*\(\s*entry\s*,\s*openFilesOnlyInArca\s*\)"""
+            ).containsMatchIn(recentsHub)
+        )
+        val callStart = browser.indexOf("FilesRecentsHub(")
+        assertTrue("FilesBrowserScreen must invoke FilesRecentsHub(...)", callStart >= 0)
+        val openParen = browser.indexOf('(', startIndex = callStart)
+        var depth = 0
+        var closeParen = -1
+        for (i in openParen until browser.length) {
+            when (browser[i]) {
+                '(' -> depth++
+                ')' -> {
+                    depth--
+                    if (depth == 0) {
+                        closeParen = i
+                        break
+                    }
+                }
+            }
+        }
+        assertTrue("FilesRecentsHub(...) call in FilesBrowserScreen must have balanced parentheses", closeParen > openParen)
+        val recentsCallArgs = browser.substring(openParen, closeParen + 1)
+        assertTrue(
+            "FilesBrowserScreen must pass openFilesOnlyInArca = uiState.openFilesOnlyInArca into FilesRecentsHub",
+            Regex("""openFilesOnlyInArca\s*=\s*uiState\.openFilesOnlyInArca""").containsMatchIn(recentsCallArgs)
+        )
     }
 
     private fun assertIllegalArg(label: String, block: () -> Unit) {

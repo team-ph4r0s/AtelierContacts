@@ -78,6 +78,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -97,7 +99,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -131,10 +135,15 @@ private val ColorRailWidth = 3.dp
 private val NotebookDotSize = 8.dp
 private val HairlineBorderWidth = 0.5.dp
 private val SelectedBorderWidth = 1.5.dp
-private val FilterChipMinHeight = 36.dp
+private val FilterChipVisualHeight = 36.dp
+private val FilterChipMinTouchTarget = 44.dp
 private val FilterDividerHeight = 20.dp
 private val SmallIconSize = 14.dp
 private val ActionIconSize = 18.dp
+private val ChecklistIconSize = 18.dp
+private val ChecklistRowMinHeight = 44.dp
+private val ChecklistRowCompactHeight = 32.dp
+private val ChecklistOverflowStartPadding = 28.dp
 private val SelectionBadgeSize = 22.dp
 private val SelectionIconSize = 14.dp
 private val ListBottomPadding = 88.dp
@@ -147,14 +156,22 @@ private const val ACTION_COOLDOWN_MS = 450L
 private const val EMPTY_STATE_SETTLE_DELAY_MS = 180L
 private const val MAX_DATE_FORMATTER_CACHE_ENTRIES = 16
 private const val MAX_VISIBLE_TAGS = 3
+private const val MAX_CARD_CHECKLIST_ITEMS = 3
 private const val SNIPPET_MAX_CHARS = 240
 private const val SUCCESS_TINT_ALPHA = 0.12f
+private const val CHECKED_ITEM_TEXT_ALPHA = 0.72f
+private const val TINTED_BORDER_LIGHT_ALPHA = 0.22f
+private const val TINTED_BORDER_DARK_ALPHA = 0.28f
+private const val TINTED_CHIP_LIGHT_ALPHA = 0.70f
+private const val TINTED_CHIP_DARK_ALPHA = 0.40f
 private const val TIME_PATTERN_24H = "HH:mm"
 private const val TIME_PATTERN_12H = "h:mm a"
 private const val SHORT_DATE_PATTERN = "d MMM"
 private const val FULL_DATE_PATTERN = "d MMM yyyy"
 
 private val fencedBlockRegex = Regex("""(?s)(`{3,}|~{3,}).*?\1""")
+private val cardFenceOpenRegex = Regex("""^[ \t]{0,3}(`{3,}|~{3,})(.*)$""")
+private val cardChecklistLineRegex = Regex("""^[ \t]*[-*+][ \t]+\[([ xX])][ \t]+(.*)$""")
 private val headingPrefixRegex = Regex("""^\s{0,3}#{1,6}\s+""")
 private val checklistPrefixRegex = Regex("""^\s*[-*+]\s+\[[ xX]]\s+""")
 private val bulletPrefixRegex = Regex("""^\s*(?:[-*+]|\d+\.)\s+""")
@@ -165,6 +182,68 @@ private val markdownLinkRegex = Regex("""\[([^\]]*)]\([^)]*\)""")
 private val wikilinkSyntaxRegex = Regex("""\[\[([^\]|]+)(?:\|([^\]]+))?]]""")
 private val inlineFormatRegex = Regex("""(\*\*|__|~~|\*|`)""")
 private val whitespaceRunRegex = Regex("""\s+""")
+
+internal data class CardChecklistPreviewItem(
+    val lineIndex: Int,
+    val text: String,
+    val checked: Boolean
+)
+
+internal fun extractCardChecklistItems(
+    markdown: String,
+    maxItems: Int = MAX_CARD_CHECKLIST_ITEMS
+): List<CardChecklistPreviewItem> {
+    if (markdown.isBlank() || maxItems <= 0) return emptyList()
+    val items = ArrayList<CardChecklistPreviewItem>(minOf(maxItems, MAX_CARD_CHECKLIST_ITEMS))
+    var activeFenceMarker: String? = null
+    for ((lineIndex, line) in markdown.lines().withIndex()) {
+        val openMarker = activeFenceMarker
+        if (openMarker != null) {
+            if (isCardFenceClose(line, openMarker)) {
+                activeFenceMarker = null
+            }
+            continue
+        }
+        val openedFence = matchCardFenceOpen(line)
+        if (openedFence != null) {
+            activeFenceMarker = openedFence
+            continue
+        }
+        val match = cardChecklistLineRegex.matchEntire(line) ?: continue
+        val text = match.groupValues[2].trim()
+        if (text.isEmpty()) continue
+        val marker = match.groupValues[1]
+        items.add(
+            CardChecklistPreviewItem(
+                lineIndex = lineIndex,
+                text = text,
+                checked = marker == "x" || marker == "X"
+            )
+        )
+        if (items.size >= maxItems) break
+    }
+    return items
+}
+
+private fun matchCardFenceOpen(line: String): String? {
+    val match = cardFenceOpenRegex.matchEntire(line) ?: return null
+    val marker = match.groupValues[1]
+    val info = match.groupValues[2].trim()
+    if (marker[0] == '`' && info.contains('`')) return null
+    return marker
+}
+
+private fun isCardFenceClose(line: String, openMarker: String): Boolean {
+    val trimmed = line.trimStart(' ', '\t')
+    if (line.length - trimmed.length > 3) return false
+    val fenceChar = openMarker[0]
+    var count = 0
+    while (count < trimmed.length && trimmed[count] == fenceChar) {
+        count += 1
+    }
+    if (count < openMarker.length) return false
+    return trimmed.substring(count).all { it == ' ' || it == '\t' }
+}
 
 private data class DateFormatterCacheKey(
     val locale: Locale,
@@ -249,6 +328,7 @@ fun NotesListScreen(
     onCreateNote: () -> Unit,
     useMasonryGrid: Boolean = false,
     onToggleMasonryGrid: () -> Unit = {},
+    onToggleChecklistLine: (noteId: Long, lineIndex: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -361,6 +441,12 @@ fun NotesListScreen(
         if (tapGuard.allow("bulk_trash")) {
             haptics.warning()
             onBulkTrash()
+        }
+    }
+    val safeToggleChecklistLine: (Long, Int) -> Unit = { noteId, lineIndex ->
+        if (noteId > 0L && lineIndex >= 0) {
+            haptics.tick()
+            onToggleChecklistLine(noteId, lineIndex)
         }
     }
 
@@ -556,6 +642,7 @@ fun NotesListScreen(
                                 onArchiveNote = safeArchiveNote,
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
+                                onToggleChecklistLine = safeToggleChecklistLine,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -589,6 +676,7 @@ fun NotesListScreen(
                                     onArchiveNote = safeArchiveNote,
                                     onTrashNote = safeTrashNote,
                                     onRestoreNote = safeRestoreNote,
+                                    onToggleChecklistLine = safeToggleChecklistLine,
                                     onRequestPermanentDelete = {
                                         haptics.tick()
                                         pendingPermanentDelete = it
@@ -612,6 +700,7 @@ fun NotesListScreen(
                                 onArchiveNote = safeArchiveNote,
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
+                                onToggleChecklistLine = safeToggleChecklistLine,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -655,6 +744,7 @@ fun NotesListScreen(
                                 onArchiveNote = safeArchiveNote,
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
+                                onToggleChecklistLine = safeToggleChecklistLine,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -684,6 +774,7 @@ fun NotesListScreen(
                                     onArchiveNote = safeArchiveNote,
                                     onTrashNote = safeTrashNote,
                                     onRestoreNote = safeRestoreNote,
+                                    onToggleChecklistLine = safeToggleChecklistLine,
                                     onRequestPermanentDelete = {
                                         haptics.tick()
                                         pendingPermanentDelete = it
@@ -707,6 +798,7 @@ fun NotesListScreen(
                                 onArchiveNote = safeArchiveNote,
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
+                                onToggleChecklistLine = safeToggleChecklistLine,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -810,6 +902,7 @@ private fun LazyListScope.noteCardItems(
     onArchiveNote: (NoteItem) -> Unit,
     onTrashNote: (NoteItem) -> Unit,
     onRestoreNote: (NoteItem) -> Unit,
+    onToggleChecklistLine: (Long, Int) -> Unit,
     onRequestPermanentDelete: (NoteItem) -> Unit
 ) {
     items(
@@ -858,6 +951,9 @@ private fun LazyListScope.noteCardItems(
             onToggleSelection = {
                 haptics.tick()
                 onToggleSelection(note.id)
+            },
+            onToggleChecklistLine = { lineIndex ->
+                onToggleChecklistLine(note.id, lineIndex)
             }
         )
     }
@@ -879,6 +975,7 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
     onArchiveNote: (NoteItem) -> Unit,
     onTrashNote: (NoteItem) -> Unit,
     onRestoreNote: (NoteItem) -> Unit,
+    onToggleChecklistLine: (Long, Int) -> Unit,
     onRequestPermanentDelete: (NoteItem) -> Unit
 ) {
     staggeredItems(
@@ -928,6 +1025,9 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
             onToggleSelection = {
                 haptics.tick()
                 onToggleSelection(note.id)
+            },
+            onToggleChecklistLine = { lineIndex ->
+                onToggleChecklistLine(note.id, lineIndex)
             }
         )
     }
@@ -1148,9 +1248,7 @@ private fun NotesFilterStrip(
         filterMode != NoteFilterMode.LOCKED
 
     LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = PharosSpacing.xxs),
+        modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = PharosSpacing.screenHorizontal),
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -1177,13 +1275,6 @@ private fun NotesFilterStrip(
                     label = stringResource(R.string.notes_list_filter_pinned),
                     selected = filterMode == NoteFilterMode.PINNED,
                     onClick = { onSelectFilterMode(NoteFilterMode.PINNED) }
-                )
-            }
-            item(key = "filter_archived", contentType = "filter_chip") {
-                FilterPillChip(
-                    label = stringResource(R.string.notes_list_filter_archived),
-                    selected = filterMode == NoteFilterMode.ARCHIVED,
-                    onClick = { onSelectFilterMode(NoteFilterMode.ARCHIVED) }
                 )
             }
             item(key = "filter_locked", contentType = "filter_chip") {
@@ -1253,40 +1344,48 @@ private fun FilterPillChip(
         null
     }
 
-    Surface(
-        shape = PillShape,
-        color = backgroundColor,
-        border = border,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    Box(
         modifier = Modifier
-            .heightIn(min = FilterChipMinHeight)
+            .defaultMinSize(
+                minWidth = FilterChipMinTouchTarget,
+                minHeight = FilterChipMinTouchTarget
+            )
             .clip(PillShape)
             .semantics { this.selected = selected }
-            .clickable(role = Role.Tab, onClick = onClick)
+            .clickable(role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            shape = PillShape,
+            color = backgroundColor,
+            border = border,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.heightIn(min = FilterChipVisualHeight)
         ) {
-            if (leadingDotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(NotebookDotSize)
-                        .clip(CircleShape)
-                        .background(leadingDotColor)
+            Row(
+                modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (leadingDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(NotebookDotSize)
+                            .clip(CircleShape)
+                            .background(leadingDotColor)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false
-            )
         }
     }
 }
@@ -1296,38 +1395,46 @@ private fun ActiveTagClearChip(
     tag: String,
     onClear: () -> Unit
 ) {
-    Surface(
-        shape = PillShape,
-        color = MaterialTheme.colorScheme.primary,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    Box(
         modifier = Modifier
-            .heightIn(min = FilterChipMinHeight)
+            .defaultMinSize(
+                minWidth = FilterChipMinTouchTarget,
+                minHeight = FilterChipMinTouchTarget
+            )
             .clip(PillShape)
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.notes_list_clear_tag),
                 onClick = onClear
-            )
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(start = PharosSpacing.sm, end = PharosSpacing.xs, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Surface(
+            shape = PillShape,
+            color = MaterialTheme.colorScheme.primary,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.heightIn(min = FilterChipVisualHeight)
         ) {
-            Text(
-                text = stringResource(R.string.notes_list_tag_chip, tag),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.notes_list_clear_tag),
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(SmallIconSize)
-            )
+            Row(
+                modifier = Modifier.padding(start = PharosSpacing.sm, end = PharosSpacing.xs, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.notes_list_tag_chip, tag),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.notes_list_clear_tag),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(SmallIconSize)
+                )
+            }
         }
     }
 }
@@ -1350,11 +1457,20 @@ private fun NoteListCard(
     onRestoreNote: () -> Unit,
     onRequestPermanentDelete: () -> Unit,
     onToggleSelection: () -> Unit,
+    onToggleChecklistLine: (Int) -> Unit = {},
     compactMode: Boolean = false
 ) {
     val isEncrypted = note.isLocked || note.hasEncryptedPayload
-    val snippet = remember(note.contentMarkdown, isEncrypted) {
-        if (isEncrypted) "" else buildMarkdownSnippet(note.contentMarkdown)
+    val allChecklistItems = remember(note.contentMarkdown, isEncrypted) {
+        if (isEncrypted) emptyList()
+        else extractCardChecklistItems(note.contentMarkdown, maxItems = Int.MAX_VALUE)
+    }
+    val visibleChecklistItems = remember(allChecklistItems) {
+        allChecklistItems.take(MAX_CARD_CHECKLIST_ITEMS)
+    }
+    val checklistOverflowCount = (allChecklistItems.size - visibleChecklistItems.size).coerceAtLeast(0)
+    val snippet = remember(note.contentMarkdown, isEncrypted, visibleChecklistItems.isNotEmpty()) {
+        if (isEncrypted || visibleChecklistItems.isNotEmpty()) "" else buildMarkdownSnippet(note.contentMarkdown)
     }
     val checklistStats = remember(note.contentMarkdown, isEncrypted) {
         if (isEncrypted) ChecklistStats(checked = 0, total = 0)
@@ -1371,17 +1487,39 @@ private fun NoteListCard(
 
     val isDark = PharosTheme.colors.isDark
     val cardShape = NoteCardShape
-    val containerColor = if (isSelected) {
-        PharosTheme.colors.accentSoft
-    } else {
-        MaterialTheme.colorScheme.surface
+    val baseCardSurface = MaterialTheme.colorScheme.surface
+    val selectedContainerColor = PharosTheme.colors.accentSoft
+    val hasColorTint = note.colorArgb != 0
+    val containerColor = remember(
+        isSelected,
+        hasColorTint,
+        note.colorArgb,
+        isDark,
+        baseCardSurface,
+        selectedContainerColor
+    ) {
+        when {
+            isSelected -> selectedContainerColor
+            hasColorTint -> {
+                val tintAlpha = if (isDark) NOTE_TINT_DARK_ALPHA else NOTE_TINT_LIGHT_ALPHA
+                Color(note.colorArgb).copy(alpha = tintAlpha).compositeOver(baseCardSurface)
+            }
+            else -> baseCardSurface
+        }
     }
     val border = when {
         isSelected -> BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.primary)
+        hasColorTint -> BorderStroke(
+            HairlineBorderWidth,
+            Color(note.colorArgb).copy(
+                alpha = if (isDark) TINTED_BORDER_DARK_ALPHA else TINTED_BORDER_LIGHT_ALPHA
+            )
+        )
         !isDark -> BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
         else -> null
     }
-    val hasColorRail = note.colorArgb != 0
+    val isTintedCard = hasColorTint && !isSelected
+    val hasColorRail = hasColorTint
     val hasTitle = note.title.isNotBlank()
     val untitledLabel = stringResource(R.string.notes_list_untitled)
     val showMetadataRow = (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
@@ -1664,6 +1802,13 @@ private fun NoteListCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                } else if (visibleChecklistItems.isNotEmpty()) {
+                    CardChecklistPreview(
+                        items = visibleChecklistItems,
+                        overflowCount = checklistOverflowCount,
+                        interactive = !isSelectionMode && filterMode != NoteFilterMode.TRASH,
+                        onToggleLine = onToggleChecklistLine
+                    )
                 } else if (snippet.isNotEmpty()) {
                     Text(
                         text = snippet,
@@ -1686,7 +1831,10 @@ private fun NoteListCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (!isEncrypted && checklistStats.total > 0) {
-                                ChecklistBadge(stats = checklistStats)
+                                ChecklistBadge(
+                                    stats = checklistStats,
+                                    isTintedCard = isTintedCard
+                                )
                             }
                             if (!isEncrypted && note.tags.isNotEmpty()) {
                                 val visibleTags = note.tags.take(MAX_VISIBLE_TAGS)
@@ -1695,6 +1843,7 @@ private fun NoteListCard(
                                     NoteTagPill(
                                         tag = tag,
                                         isActive = tag.equals(selectedTag, ignoreCase = true),
+                                        isTintedCard = isTintedCard,
                                         onClick = {
                                             if (isSelectionMode) {
                                                 onClick()
@@ -1705,7 +1854,10 @@ private fun NoteListCard(
                                     )
                                 }
                                 if (remainingCount > 0) {
-                                    TagOverflowPill(remainingCount = remainingCount)
+                                    TagOverflowPill(
+                                        remainingCount = remainingCount,
+                                        isTintedCard = isTintedCard
+                                    )
                                 }
                             }
                         }
@@ -1760,6 +1912,117 @@ private fun NoteListCard(
 }
 
 @Composable
+private fun CardChecklistPreview(
+    items: List<CardChecklistPreviewItem>,
+    overflowCount: Int,
+    interactive: Boolean,
+    onToggleLine: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = PharosSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        items.forEach { item ->
+            key(item.lineIndex) {
+                CardChecklistPreviewRow(
+                    item = item,
+                    interactive = interactive,
+                    onToggle = { onToggleLine(item.lineIndex) }
+                )
+            }
+        }
+        if (overflowCount > 0) {
+            Text(
+                text = stringResource(R.string.notes_list_tags_overflow, overflowCount),
+                style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(
+                    start = ChecklistOverflowStartPadding,
+                    top = 2.dp
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun CardChecklistPreviewRow(
+    item: CardChecklistPreviewItem,
+    interactive: Boolean,
+    onToggle: () -> Unit
+) {
+    val stateLabel = stringResource(
+        if (item.checked) {
+            R.string.notes_editor_checklist_checked
+        } else {
+            R.string.notes_editor_checklist_unchecked
+        }
+    )
+    val textColor = if (item.checked) {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = CHECKED_ITEM_TEXT_ALPHA)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val textDecoration = if (item.checked) {
+        TextDecoration.LineThrough
+    } else {
+        TextDecoration.None
+    }
+    val iconTint = if (item.checked) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val rowModifier = if (interactive) {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = ChecklistRowMinHeight)
+            .clip(ChipShape)
+            .clickable(role = Role.Checkbox, onClick = onToggle)
+            .semantics { stateDescription = stateLabel }
+            .padding(horizontal = 2.dp, vertical = 6.dp)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = ChecklistRowCompactHeight)
+            .semantics { stateDescription = stateLabel }
+            .padding(horizontal = 2.dp, vertical = 4.dp)
+    }
+
+    Row(
+        modifier = rowModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        Icon(
+            imageVector = if (item.checked) {
+                Icons.Rounded.CheckBox
+            } else {
+                Icons.Outlined.CheckBoxOutlineBlank
+            },
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(ChecklistIconSize)
+        )
+        Text(
+            text = item.text,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                textDecoration = textDecoration
+            ),
+            color = textColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
 private fun SelectionIndicator(
     isSelected: Boolean,
     modifier: Modifier = Modifier
@@ -1790,12 +2053,18 @@ private fun SelectionIndicator(
 }
 
 @Composable
-private fun ChecklistBadge(stats: ChecklistStats) {
+private fun ChecklistBadge(
+    stats: ChecklistStats,
+    isTintedCard: Boolean = false
+) {
     val complete = stats.isComplete
-    val bgColor = if (complete) {
-        PharosTheme.colors.success.copy(alpha = SUCCESS_TINT_ALPHA)
-    } else {
-        PharosTheme.colors.surfaceSubtle
+    val isDark = PharosTheme.colors.isDark
+    val bgColor = when {
+        complete -> PharosTheme.colors.success.copy(alpha = SUCCESS_TINT_ALPHA)
+        isTintedCard -> MaterialTheme.colorScheme.surface.copy(
+            alpha = if (isDark) TINTED_CHIP_DARK_ALPHA else TINTED_CHIP_LIGHT_ALPHA
+        )
+        else -> PharosTheme.colors.surfaceSubtle
     }
     val fgColor = if (complete) {
         PharosTheme.colors.success
@@ -1831,9 +2100,17 @@ private fun ChecklistBadge(stats: ChecklistStats) {
 private fun NoteTagPill(
     tag: String,
     isActive: Boolean,
+    isTintedCard: Boolean = false,
     onClick: () -> Unit
 ) {
-    val bgColor = if (isActive) PharosTheme.colors.accentSoft else PharosTheme.colors.surfaceSubtle
+    val isDark = PharosTheme.colors.isDark
+    val bgColor = when {
+        isActive -> PharosTheme.colors.accentSoft
+        isTintedCard -> MaterialTheme.colorScheme.surface.copy(
+            alpha = if (isDark) TINTED_CHIP_DARK_ALPHA else TINTED_CHIP_LIGHT_ALPHA
+        )
+        else -> PharosTheme.colors.surfaceSubtle
+    }
     val fgColor = if (isActive) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
@@ -1854,11 +2131,22 @@ private fun NoteTagPill(
 }
 
 @Composable
-private fun TagOverflowPill(remainingCount: Int) {
+private fun TagOverflowPill(
+    remainingCount: Int,
+    isTintedCard: Boolean = false
+) {
+    val isDark = PharosTheme.colors.isDark
+    val bgColor = if (isTintedCard) {
+        MaterialTheme.colorScheme.surface.copy(
+            alpha = if (isDark) TINTED_CHIP_DARK_ALPHA else TINTED_CHIP_LIGHT_ALPHA
+        )
+    } else {
+        PharosTheme.colors.surfaceSubtle
+    }
     Box(
         modifier = Modifier
             .clip(ChipShape)
-            .background(PharosTheme.colors.surfaceSubtle)
+            .background(bgColor)
             .padding(horizontal = 6.dp, vertical = 3.dp)
     ) {
         Text(

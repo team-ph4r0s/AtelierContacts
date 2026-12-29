@@ -580,6 +580,7 @@ fun FilesBrowserScreen(
                             }
                         },
                         showNetworkCategory = showNetworkCategory,
+                        openFilesOnlyInArca = uiState.openFilesOnlyInArca,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()

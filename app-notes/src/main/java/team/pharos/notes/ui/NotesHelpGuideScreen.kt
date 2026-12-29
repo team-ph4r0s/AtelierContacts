@@ -13,6 +13,8 @@ import team.pharos.design.components.PharosGuideSection
 import team.pharos.design.components.PharosGuideTable
 import team.pharos.design.components.PharosHelpGuideScreen
 
+internal const val HELP_TECHNICAL_DETAILS_SECTION_ID = "technical_details"
+
 @Composable
 fun NotesHelpGuideScreen(
     onBack: () -> Unit,
@@ -28,7 +30,7 @@ fun NotesHelpGuideScreen(
         locale.language.equals("ru", ignoreCase = true)
     }
     val sections = remember(isRu) {
-        if (isRu) buildRussianGuideSections() else buildEnglishGuideSections()
+        if (isRu) buildRussianNotesGuideSections() else buildEnglishNotesGuideSections()
     }
 
     PharosHelpGuideScreen(
@@ -40,51 +42,59 @@ fun NotesHelpGuideScreen(
     )
 }
 
-private fun buildEnglishGuideSections(): List<PharosGuideSection> = listOf(
+internal fun buildEnglishNotesGuideSections(): List<PharosGuideSection> = listOf(
     gettingStartedSectionEn(),
-    markdownGuideSectionEn(),
-    wikilinksAndGraphSectionEn(),
-    lockedNotesSectionEn(),
+    formattingAndEditorSectionEn(),
     attachmentsSectionEn(),
+    linksAndGraphSectionEn(),
+    lockedNotesSectionEn(),
     exportAndBackupSectionEn(),
-    privacyAndEditionsSectionEn()
+    privacyAndEditionsSectionEn(),
+    technicalDetailsSectionEn()
 )
 
-private fun buildRussianGuideSections(): List<PharosGuideSection> = listOf(
+internal fun buildRussianNotesGuideSections(): List<PharosGuideSection> = listOf(
     gettingStartedSectionRu(),
-    markdownGuideSectionRu(),
-    wikilinksAndGraphSectionRu(),
-    lockedNotesSectionRu(),
+    formattingAndEditorSectionRu(),
     attachmentsSectionRu(),
+    linksAndGraphSectionRu(),
+    lockedNotesSectionRu(),
     exportAndBackupSectionRu(),
-    privacyAndEditionsSectionRu()
+    privacyAndEditionsSectionRu(),
+    technicalDetailsSectionRu()
 )
 
 private fun gettingStartedSectionEn() = PharosGuideSection(
     id = "getting_started",
     title = "Getting started",
-    summary = "Notes, notebooks, tags, pinning, archiving, and safe saving",
+    summary = "Quick-create menu, interactive card checklists, automatic saving, notebooks, and tags",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
+            id = "quick_create_and_checklists",
+            title = "Quick-create menu & interactive checklists",
+            body = "Tap + on the Notes screen to open the quick-create menu and pick Note for a blank page, " +
+                "Checklist to start a task list right away, or Voice note to record audio immediately. " +
+                "For checklist notes, you can tick items off directly on cards in your list or grid without opening the editor. " +
+                "Ready-made templates for meetings, journals, and plans are also available from the top bar.",
+            keywords = listOf("new note", "quick create", "checklist", "tasks", "card", "voice note", "template", "meeting", "journal")
+        ),
+        PharosGuideItem(
+            id = "autosave_and_trash",
+            title = "Automatic saving & 30-day Trash",
+            body = "Changes save automatically as you write and whenever you close the editor or leave the app, " +
+                "so switching apps or locking your phone never loses your work. " +
+                "Previous versions are kept in Revision history, and notes moved to Trash stay recoverable for 30 days.",
+            keywords = listOf("save", "autosave", "leave app", "background", "trash", "restore", "delete", "30 days", "history", "revision")
+        ),
+        PharosGuideItem(
             id = "organization",
-            title = "Notebooks, tags, pinning & archive",
-            body = "Organize notes into color-coded notebooks on the Notebooks tab, and add inline or card tags like #work or #ideas for quick filtering. " +
-                "Pin important notes so they stay at the top of your list, and archive finished notes to keep your workspace calm without deleting them.",
-            keywords = listOf("notes", "notebooks", "tags", "pin", "pinned", "archive", "filter", "sort", "start", "masonry", "grid")
-        ),
-        PharosGuideItem(
-            id = "trash_and_saving",
-            title = "Trash retention & rapid-save safety",
-            body = "Changes are saved automatically as you write and flushed when you close the editor or leave the app, so rapid typing and fast switching stay safe. " +
-                "Notes moved to Trash stay recoverable for 30 days before permanent removal.",
-            keywords = listOf("save", "autosave", "rapid", "safety", "trash", "restore", "delete", "30 days", "history", "revision")
-        ),
-        PharosGuideItem(
-            id = "templates",
-            title = "Ready-made templates",
-            body = "Tap the template button in the top bar of the Notes tab to start from a structured meeting note, checklist, daily log, or journal layout.",
-            keywords = listOf("template", "meeting", "checklist", "daily", "journal", "new note")
+            title = "Notebooks, colors, tags, pinning & archive",
+            body = "Organize notes into notebooks on the Notebooks tab, give individual notes a soft pastel tint, " +
+                "and add tags like #work or #ideas for fast filtering. " +
+                "Pin important notes to the top, switch between list and 2-column grid views, " +
+                "and move finished notes to the Archive tab to keep your main list calm.",
+            keywords = listOf("notes", "notebooks", "color", "pastel", "tags", "pin", "pinned", "archive", "filter", "sort", "grid", "list")
         )
     )
 )
@@ -92,304 +102,104 @@ private fun gettingStartedSectionEn() = PharosGuideSection(
 private fun gettingStartedSectionRu() = PharosGuideSection(
     id = "getting_started",
     title = "Начало работы",
-    summary = "Заметки, блокноты, теги, закрепление, архив и безопасное сохранение",
+    summary = "Меню быстрого создания, списки дел на карточках, автосохранение, блокноты и теги",
     initiallyExpanded = true,
     items = listOf(
+        PharosGuideItem(
+            id = "quick_create_and_checklists",
+            title = "Быстрое создание и списки дел на карточках",
+            body = "Нажмите + на экране заметок, чтобы открыть меню быстрого создания и выбрать «Заметка» для пустой записи, " +
+                "«Список дел» для задач или «Голосовая» для мгновенной записи голоса. " +
+                "В списках дел пункты можно отмечать прямо на карточках в ленте или сетке, не открывая редактор. " +
+                "В верхней панели также доступны готовые шаблоны для встреч, дневника и планов.",
+            keywords = listOf("новая заметка", "быстрое создание", "список дел", "чек-лист", "карточка", "голосовая", "шаблон", "встреча", "дневник")
+        ),
+        PharosGuideItem(
+            id = "autosave_and_trash",
+            title = "Автосохранение и корзина на 30 дней",
+            body = "Заметки сохраняются автоматически во время набора, а также при закрытии редактора или выходе из приложения — " +
+                "при переключении между программами и блокировке экрана текст не потеряется. " +
+                "Прежние версии хранятся в истории изменений, а удалённые заметки можно восстановить из корзины в течение 30 дней.",
+            keywords = listOf("сохранение", "автосохранение", "выход", "корзина", "восстановить", "удалить", "30 дней", "история", "версии")
+        ),
         PharosGuideItem(
             id = "organization",
-            title = "Блокноты, теги, закрепление и архив",
-            body = "Раскладывайте заметки по цветным блокнотам на вкладке «Блокноты» и добавляйте теги вроде #работа или #идеи для быстрой фильтрации. " +
-                "Закрепляйте важные записи вверху списка, а завершённые убирайте в архив — они сохранятся, но не будут мешать.",
-            keywords = listOf("заметки", "блокноты", "теги", "закрепить", "архив", "фильтр", "сортировка", "сетка")
-        ),
-        PharosGuideItem(
-            id = "trash_and_saving",
-            title = "Корзина на 30 дней и быстрое сохранение",
-            body = "Текст сохраняется автоматически во время набора и дополнительно фиксируется при закрытии редактора, чтобы ничего не потерялось при быстром переключении. " +
-                "Удалённые заметки остаются в корзине 30 дней и могут быть восстановлены.",
-            keywords = listOf("сохранение", "автосохранение", "быстро", "корзина", "восстановить", "удалить", "30 дней", "история", "версии")
-        ),
-        PharosGuideItem(
-            id = "templates",
-            title = "Готовые шаблоны",
-            body = "Нажмите кнопку шаблонов в верхней панели вкладки «Заметки», чтобы быстро создать заметку для встречи, список дел или дневниковую запись.",
-            keywords = listOf("шаблон", "встреча", "чек-лист", "дневник", "новая заметка")
+            title = "Блокноты, цвета, теги, закрепление и архив",
+            body = "Раскладывайте записи по блокнотам на вкладке «Блокноты», выбирайте для карточек спокойный пастельный цвет " +
+                "и добавляйте теги вроде #работа или #идеи для быстрого отбора. " +
+                "Закрепляйте важное вверху, переключайтесь между списком и сеткой в две колонки " +
+                "и убирайте завершённые заметки на вкладку «Архив».",
+            keywords = listOf("заметки", "блокноты", "цвет", "пастель", "теги", "закрепить", "архив", "фильтр", "сортировка", "сетка", "список")
         )
     )
 )
 
-private fun markdownGuideSectionEn() = PharosGuideSection(
-    id = "markdown_guide",
-    title = "Markdown",
-    summary = "Formatting guide: headings, emphasis, lists, checklists, callouts, code, links, and tables",
+private fun formattingAndEditorSectionEn() = PharosGuideSection(
+    id = "formatting_editor",
+    title = "Writing & formatting",
+    summary = "Fixed 7-button toolbar, Formatting (Aa) menu, undo/redo, and Preview mode",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "markdown_table",
-            title = "Formatting reference",
-            body = "Write plain Markdown in the editor and switch to preview anytime to see formatted text. " +
-                "You can also open the searchable Markdown reference sheet to copy ready-to-use snippets.",
+            id = "formatting_bar",
+            title = "Fixed 7-button bar & Formatting (Aa) menu",
+            body = "Above the keyboard sits a fixed 7-button bar with your everyday tools: " +
+                "Checklist, Bold, Italic, Bullet list, Photo, Voice memo, and the Aa button. " +
+                "Tap Aa to open the Formatting menu for headings (H1–H3), strikethrough, numbered lists, quotes, " +
+                "callouts, dividers, links to other notes, tables, sketches, and inline code.",
             keywords = listOf(
-                "markdown", "heading", "h1", "h2", "h3", "h4", "h5", "h6",
-                "bold", "italic", "strikethrough", "code", "checklist", "todo",
-                "quote", "callout", "link", "table", "divider"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Element", "Syntax", "Result"),
-                rows = listOf(
-                    listOf("Headings (H1–H6)", "# Title … ###### Small", "Section headings from level 1 to 6"),
-                    listOf("Bold", "**bold text**", "Strong emphasis"),
-                    listOf("Italic", "*italic text*", "Slanted emphasis"),
-                    listOf("Bold + italic", "***both***", "Strong slanted emphasis"),
-                    listOf("Strikethrough", "~~old text~~", "Crossed-out text"),
-                    listOf("Inline code", "`command`", "Monospace snippet inside a line"),
-                    listOf("Checklist", "- [ ] Task / - [x] Done", "Interactive checkboxes"),
-                    listOf("Bullet list", "- Item", "Unordered list with optional indentation"),
-                    listOf("Numbered list", "1. First", "Ordered list"),
-                    listOf("Blockquote", "> Quoted line", "Indented quote block"),
-                    listOf("Callouts", "> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]", "Highlighted note or warning box"),
-                    listOf("Web link", "[Label](https://example.com)", "Clickable link"),
-                    listOf("Divider", "---", "Horizontal separating line")
-                ),
-                caption = "Scroll horizontally to see every column."
+                "toolbar", "formatting", "aa", "bold", "italic", "heading", "checklist",
+                "bullet", "numbered", "quote", "callout", "table", "sketch", "divider"
             )
         ),
         PharosGuideItem(
-            id = "markdown_blocks",
-            title = "Code blocks, callouts & tables",
-            body = "Use fenced blocks for multi-line code, callouts for highlighted context, and pipes for structured tables.",
-            keywords = listOf("code block", "fence", "callout", "note", "tip", "warning", "table", "pipe", "syntax"),
-            codeExamples = listOf(
-                PharosGuideCodeExample(
-                    label = "Headings & emphasis",
-                    code = "# Main heading\n## Section\n### Subsection\n\n**Bold**, *italic*, ***both***, ~~done~~, and `inline code`."
-                ),
-                PharosGuideCodeExample(
-                    label = "Checklist & nested list",
-                    code = "- [x] Plan outline\n- [ ] Write draft\n  - Keep paragraphs clear"
-                ),
-                PharosGuideCodeExample(
-                    label = "Callouts",
-                    code = "> [!NOTE] Context\n> Helpful background detail.\n\n> [!WARNING] Heads up\n> Double-check before deleting."
-                ),
-                PharosGuideCodeExample(
-                    label = "Fenced code block",
-                    code = "```kotlin\nfun greet(name: String) = \"Hello, \$name\"\n```"
-                ),
-                PharosGuideCodeExample(
-                    label = "Table",
-                    code = "| Column | Value |\n| :--- | ---: |\n| Notes | 12 |\n| Tags | 4 |"
-                )
-            )
+            id = "preview_and_undo",
+            title = "Edit, Preview, Undo & Revision history",
+            body = "Switch between Edit and Preview in the top bar to read your formatted note cleanly and tap checkboxes or links. " +
+                "Undo and Redo step cleanly through recent edits, and Revision history in the top-right menu lets you review or restore earlier snapshots.",
+            keywords = listOf("edit", "preview", "undo", "redo", "history", "revision", "restore")
         )
     )
 )
 
-private fun markdownGuideSectionRu() = PharosGuideSection(
-    id = "markdown_guide",
-    title = "Markdown",
-    summary = "Форматирование: заголовки, стили текста, списки, задачи, врезки, код, ссылки и таблицы",
+private fun formattingAndEditorSectionRu() = PharosGuideSection(
+    id = "formatting_editor",
+    title = "Редактор и оформление",
+    summary = "Закреплённая панель из 7 кнопок, меню «Форматирование» (Aa), отмена действий и просмотр",
     initiallyExpanded = true,
     items = listOf(
         PharosGuideItem(
-            id = "markdown_table",
-            title = "Шпаргалка по разметке",
-            body = "Пишите в обычном Markdown и переключайтесь в режим просмотра, чтобы увидеть оформленный текст. " +
-                "Готовые фрагменты также удобно копировать из справочника Markdown.",
+            id = "formatting_bar",
+            title = "Панель из 7 кнопок и меню «Форматирование» (Aa)",
+            body = "Над клавиатурой закреплена панель из 7 главных кнопок: " +
+                "чек-лист, жирный, курсив, маркированный список, фото, голосовая заметка и кнопка Aa. " +
+                "Нажмите Aa, чтобы открыть меню «Форматирование» с заголовками (H1–H3), зачёркиванием, " +
+                "нумерованным списком, цитатами, выносками, разделителем, ссылкой на заметку, таблицей и наброском.",
             keywords = listOf(
-                "markdown", "заголовок", "h1", "h2", "h3", "h4", "h5", "h6",
-                "жирный", "курсив", "зачёркнутый", "код", "список", "чек-лист",
-                "цитата", "врезка", "ссылка", "таблица", "разделитель"
-            ),
-            table = PharosGuideTable(
-                headers = listOf("Элемент", "Синтаксис", "Результат"),
-                rows = listOf(
-                    listOf("Заголовки (H1–H6)", "# Заголовок … ###### Мелкий", "Уровни заголовков от 1 до 6"),
-                    listOf("Жирный", "**жирный текст**", "Усиленное выделение"),
-                    listOf("Курсив", "*курсив*", "Наклонное выделение"),
-                    listOf("Жирный и курсив", "***оба стиля***", "Жирный курсив"),
-                    listOf("Зачёркнутый", "~~старый текст~~", "Перечёркнутый текст"),
-                    listOf("Встроенный код", "`команда`", "Моноширинный фрагмент в строке"),
-                    listOf("Список задач", "- [ ] Дело / - [x] Готово", "Интерактивные флажки"),
-                    listOf("Маркированный список", "- Пункт", "Список с возможностью вложенности"),
-                    listOf("Нумерованный список", "1. Первый", "Пронумерованный список"),
-                    listOf("Цитата", "> Строка цитаты", "Выделенный блок цитаты"),
-                    listOf("Врезки", "> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]", "Выделенная заметка или предупреждение"),
-                    listOf("Ссылка", "[Название](https://example.com)", "Кликабельная ссылка"),
-                    listOf("Разделитель", "---", "Горизонтальная линия")
-                ),
-                caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы."
+                "панель", "форматирование", "aa", "жирный", "курсив", "заголовок", "чек-лист",
+                "список", "цитата", "выноска", "таблица", "набросок", "разделитель"
             )
         ),
         PharosGuideItem(
-            id = "markdown_blocks",
-            title = "Блоки кода, врезки и таблицы",
-            body = "Используйте тройные обратные апострофы для многострочного кода, врезки для акцентов и вертикальную черту для таблиц.",
-            keywords = listOf("блок кода", "врезка", "примечание", "совет", "предупреждение", "таблица", "примеры"),
-            codeExamples = listOf(
-                PharosGuideCodeExample(
-                    label = "Заголовки и выделение",
-                    code = "# Главный заголовок\n## Раздел\n### Подраздел\n\n**Жирный**, *курсив*, ***оба***, ~~готово~~ и `код`."
-                ),
-                PharosGuideCodeExample(
-                    label = "Список задач и вложенность",
-                    code = "- [x] Составить план\n- [ ] Написать черновик\n  - Короткие абзацы"
-                ),
-                PharosGuideCodeExample(
-                    label = "Врезки",
-                    code = "> [!NOTE] Пояснение\n> Полезная деталь к теме.\n\n> [!WARNING] Внимание\n> Проверьте данные перед удалением."
-                ),
-                PharosGuideCodeExample(
-                    label = "Блок кода",
-                    code = "```kotlin\nfun greet(name: String) = \"Привет, \$name\"\n```"
-                ),
-                PharosGuideCodeExample(
-                    label = "Таблица",
-                    code = "| Колонка | Значение |\n| :--- | ---: |\n| Заметки | 12 |\n| Теги | 4 |"
-                )
-            )
-        )
-    )
-)
-
-private fun wikilinksAndGraphSectionEn() = PharosGuideSection(
-    id = "wikilinks_graph",
-    title = "Links & graph",
-    summary = "Wikilinks, backlinks, colored graph edges, and relation labels",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "wikilinks",
-            title = "Internal links & display aliases",
-            body = "Link to another note by writing its title inside double square brackets. " +
-                "Use a vertical bar to show custom label text while keeping the link aimed at the target note. " +
-                "Tapping a link to a title that does not exist yet creates a new note with that title.",
-            keywords = listOf("wikilink", "wikilinks", "link", "alias", "double brackets", "connect", "notes"),
-            codeExamples = listOf(
-                PharosGuideCodeExample(
-                    label = "Standard wikilink",
-                    code = "[[Project plan]]"
-                ),
-                PharosGuideCodeExample(
-                    label = "Wikilink with custom label",
-                    code = "[[Project plan|see the roadmap]]"
-                )
-            )
-        ),
-        PharosGuideItem(
-            id = "backlinks_and_graph",
-            title = "Backlinks, graph & colored links",
-            body = "Open the graph from the Notes top bar, from Settings, or from inside any note editor to see every outgoing link and incoming backlink. " +
-                "Switch edge color modes between Auto, By Tag, By Notebook, and Direction (Incoming, Outgoing, Mutual), and tap legend pills to highlight matching links. " +
-                "Edit an individual link's style to assign a color preset (Default, Contact, Project, Idea, Task, Reference, or Important) and a short relation label. " +
-                "Tap any node to jump straight to that note.",
-            keywords = listOf("backlink", "backlinks", "graph", "network", "connections", "map", "links", "color", "colored", "edge", "mode", "preset", "relation", "label", "tag", "notebook", "direction")
-        )
-    )
-)
-
-private fun wikilinksAndGraphSectionRu() = PharosGuideSection(
-    id = "wikilinks_graph",
-    title = "Граф связей",
-    summary = "Вики-ссылки, обратные ссылки, цветные связи и подписи отношений",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "wikilinks",
-            title = "Внутренние ссылки и псевдонимы",
-            body = "Чтобы сослаться на другую заметку, укажите её название в двойных квадратных скобках. " +
-                "Через вертикальную черту можно задать удобный текст ссылки, сохранив переход к нужной записи. " +
-                "Если заметки с таким названием ещё нет, нажатие создаст её автоматически.",
-            keywords = listOf("вики-ссылка", "вики-ссылки", "ссылка", "псевдоним", "скобки", "связать", "заметки"),
-            codeExamples = listOf(
-                PharosGuideCodeExample(
-                    label = "Обычная ссылка",
-                    code = "[[План проекта]]"
-                ),
-                PharosGuideCodeExample(
-                    label = "Ссылка с другим текстом",
-                    code = "[[План проекта|открыть дорожную карту]]"
-                )
-            )
-        ),
-        PharosGuideItem(
-            id = "backlinks_and_graph",
-            title = "Обратные ссылки, граф и цветные связи",
-            body = "Откройте граф из верхней панели списка заметок, из настроек или прямо из редактора, чтобы увидеть все исходящие и обратные связи. " +
-                "Переключайте режимы цвета связей: «Авто», «По тегу», «По блокноту» и «Направление» (входящие, исходящие, взаимные), а нажатием на легенду подсвечивайте нужные связи. " +
-                "Для отдельной связи можно выбрать цветовой пресет («Обычный», «Контакт», «Проект», «Идея», «Задача», «Справка», «Важное») и короткую подпись. " +
-                "Нажатие на любой узел сразу открывает соответствующую заметку.",
-            keywords = listOf("обратные ссылки", "граф", "связи", "карта", "сеть", "цвет", "цветные", "режим", "пресет", "подпись", "тег", "блокнот", "направление")
-        )
-    )
-)
-
-private fun lockedNotesSectionEn() = PharosGuideSection(
-    id = "locked_notes",
-    title = "Locked notes",
-    summary = "Per-note passphrase lock, keyboard privacy, and zero backdoors",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "how_lock_works",
-            title = "Passphrase-protected notes",
-            body = "You can lock an individual note with its own passphrase right from the editor. " +
-                "Locked note content is kept encrypted on your device, hidden from search and tag lists, and excluded from unencrypted exports such as .zip archives.",
-            keywords = listOf("lock", "locked", "passphrase", "password", "encrypt", "private", "secret")
-        ),
-        PharosGuideItem(
-            id = "autocorrect_and_recovery",
-            title = "Why autocorrect is disabled & no recovery",
-            body = "Autocorrect and keyboard suggestions are turned off in passphrase fields so your keyboard does not remember, learn, or transmit your secret words. " +
-                "There is no cloud account, no reset button, and no hidden backdoor.",
-            keywords = listOf("autocorrect", "keyboard", "forgot", "recover", "reset", "backdoor", "lost password"),
-            callout = PharosGuideCallout(
-                title = "Forgotten passphrases cannot be recovered",
-                body = "PharosNotes never stores your passphrase. If you forget the passphrase for a locked note or an encrypted .phvault backup, its contents cannot be unlocked or restored.",
-                tone = PharosCalloutTone.CAUTION
-            )
-        )
-    )
-)
-
-private fun lockedNotesSectionRu() = PharosGuideSection(
-    id = "locked_notes",
-    title = "Защита",
-    summary = "Защищённые заметки: пароль, приватность клавиатуры и без лазеек",
-    initiallyExpanded = false,
-    items = listOf(
-        PharosGuideItem(
-            id = "how_lock_works",
-            title = "Защита заметки парольной фразой",
-            body = "Любую заметку можно закрыть отдельной парольной фразой прямо в редакторе. " +
-                "Её содержимое хранится на устройстве в зашифрованном виде, не попадает в поиск и список тегов и пропускается при обычном экспорте в .zip.",
-            keywords = listOf("замок", "защита", "пароль", "парольная фраза", "шифрование", "приватно", "секрет")
-        ),
-        PharosGuideItem(
-            id = "autocorrect_and_recovery",
-            title = "Почему отключена автозамена и нет сброса",
-            body = "В полях ввода парольной фразы автозамена и подсказки клавиатуры отключены, чтобы клавиатура не запоминала и не сохраняла ваш пароль. " +
-                "В приложении нет облачного сброса, скрытого доступа и лазеек.",
-            keywords = listOf("автозамена", "клавиатура", "забыл пароль", "восстановление", "сброс", "доступ"),
-            callout = PharosGuideCallout(
-                title = "Забытую парольную фразу нельзя восстановить",
-                body = "PharosNotes не хранит ваши парольные фразы. Если вы потеряете пароль от заметки или архива .phvault, расшифровать их содержимое будет невозможно.",
-                tone = PharosCalloutTone.CAUTION
-            )
+            id = "preview_and_undo",
+            title = "Правка, просмотр, отмена и история изменений",
+            body = "Переключайтесь между режимами «Правка» и «Просмотр» в верхней панели, чтобы читать оформленный текст и отмечать задачи. " +
+                "Кнопки отмены и повтора возвращают недавние правки, а «История изменений» в меню справа позволяет восстановить прошлую версию.",
+            keywords = listOf("правка", "просмотр", "отменить", "повторить", "история", "версия", "восстановить")
         )
     )
 )
 
 private fun attachmentsSectionEn() = PharosGuideSection(
     id = "attachments",
-    title = "Attachments",
-    summary = "Voice memos, sketches, and photos inline",
+    title = "Voice memos & attachments",
+    summary = "Voice recording with pause and waveform playback, sketches, photos, and safe viewing in Arca",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "voice_memos",
-            title = "Voice memos with waveform playback",
-            body = "Grant microphone access when prompted to record voice memos directly inside a note. " +
+            title = "Voice memos with pause & waveform playback",
+            body = "Start a voice memo from the quick-create menu (Voice note) or tap the microphone button in the editor toolbar. " +
                 "You can pause and resume recording before saving. Saved memos appear as inline waveform cards: " +
                 "tap or drag along the bars to jump to any second, and switch playback speed between 1×, 1.5×, and 2×.",
             keywords = listOf("voice", "memo", "audio", "record", "pause", "resume", "play", "waveform", "scrub", "seek", "speed", "microphone")
@@ -408,7 +218,7 @@ private fun attachmentsSectionEn() = PharosGuideSection(
         ),
         PharosGuideItem(
             id = "sketches_and_photos",
-            title = "Sketches & photo previews",
+            title = "Photos & sketches",
             body = "Attach photos from your gallery or draw quick diagrams on the built-in sketch canvas. " +
                 "Tap any sketch to open the full-screen preview with pinch-to-zoom, pan, double-tap reset, and removal controls.",
             keywords = listOf("sketch", "draw", "photo", "image", "picture", "preview", "zoom", "attachment")
@@ -416,26 +226,27 @@ private fun attachmentsSectionEn() = PharosGuideSection(
         PharosGuideItem(
             id = "arca_viewer",
             title = "Safe file viewing with Arca",
-            body = "By default, external file attachments open strictly in Arca — an isolated offline viewer built with Safe Rust and WebAssembly that asks for zero Android permissions. " +
+            body = "By default, PharosNotes opens attachments only in Arca, an isolated viewer with no permissions or network access. " +
                 "Voice memos stay inline inside your note and never leave PharosNotes. " +
-                "To install or update Arca, open Settings → Privacy & data → Arca attachment viewer and tap Install (opens PharosSuite).",
-            keywords = listOf("arca", "viewer", "sandbox", "rust", "wasm", "attachment", "file", "photo", "install", "security", "permissions", "suite")
+                "Before opening a file, PharosNotes also checks Arca's official signature. " +
+                "Install or update Arca under Settings → Privacy & backup → Arca attachment viewer.",
+            keywords = listOf("arca", "viewer", "isolated", "attachment", "file", "photo", "install", "security", "permissions", "suite")
         )
     )
 )
 
 private fun attachmentsSectionRu() = PharosGuideSection(
     id = "attachments",
-    title = "Вложения",
-    summary = "Голосовые заметки с паузой, наброски и фото",
+    title = "Голос и вложения",
+    summary = "Голосовые заметки с паузой и перемоткой, наброски, фото и безопасный просмотр в Arca",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "voice_memos",
-            title = "Голосовые заметки со шкалой волны",
-            body = "Разрешите доступ к микрофону, чтобы записывать аудио прямо внутри заметки. " +
+            title = "Голосовые заметки с паузой и шкалой волны",
+            body = "Создайте аудиозапись из меню быстрого создания («Голосовая») или нажмите кнопку микрофона на панели редактора. " +
                 "Запись можно ставить на паузу и продолжать перед сохранением. Готовые записи отображаются прямо в заметке: " +
-                "нажимайте или перетаскивайте ползунок по волне для точной перемотки и переключайте скорость 1×, 1.5× или 2×.",
+                "нажимайте или ведите по шкале волны для точной перемотки и переключайте скорость 1×, 1.5× или 2×.",
             keywords = listOf("голос", "аудио", "диктофон", "запись", "пауза", "продолжить", "волна", "перемотка", "скорость", "микрофон")
         ),
         PharosGuideItem(
@@ -452,7 +263,7 @@ private fun attachmentsSectionRu() = PharosGuideSection(
         ),
         PharosGuideItem(
             id = "sketches_and_photos",
-            title = "Наброски и предпросмотр фотографий",
+            title = "Фотографии и наброски",
             body = "Прикрепляйте фотографии из галереи или рисуйте схемы на встроенном холсте. " +
                 "Нажмите на набросок, чтобы открыть полноэкранный просмотр с масштабированием, сдвигом и сбросом двойным нажатием.",
             keywords = listOf("набросок", "рисунок", "фото", "изображение", "просмотр", "масштаб", "вложение")
@@ -460,10 +271,115 @@ private fun attachmentsSectionRu() = PharosGuideSection(
         PharosGuideItem(
             id = "arca_viewer",
             title = "Безопасный просмотр вложений через Arca",
-            body = "По умолчанию внешние файловые вложения открываются только через Arca — изолированный офлайн-просмотрщик на Safe Rust и WebAssembly без единого разрешения Android. " +
-                "Голосовые заметки остаются прямо внутри заметки и воспроизводятся локально. " +
-                "Чтобы установить или обновить Arca, перейдите в «Настройки» → «Приватность и данные» → «Просмотрщик вложений Arca» и нажмите «Установить» (откроется PharosSuite).",
-            keywords = listOf("arca", "арка", "просмотрщик", "песочница", "rust", "wasm", "вложение", "файл", "фото", "установка", "безопасность", "разрешения", "suite")
+            body = "По умолчанию PharosNotes открывает вложения только через Arca — изолированный просмотрщик без разрешений и доступа к сети. " +
+                "Голосовые заметки остаются внутри заметки и воспроизводятся локально. " +
+                "Перед открытием файла проверяется официальная подпись Arca. " +
+                "Установить или обновить Arca можно в разделе «Настройки» → «Приватность и резервные копии» → «Просмотрщик вложений Arca».",
+            keywords = listOf("arca", "арка", "просмотрщик", "изоляция", "вложение", "файл", "фото", "установка", "безопасность", "разрешения", "suite")
+        )
+    )
+)
+
+private fun linksAndGraphSectionEn() = PharosGuideSection(
+    id = "links_graph",
+    title = "Links & graph",
+    summary = "Links between notes, backlinks, colored connections, and relation labels",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "note_links",
+            title = "Connecting related notes",
+            body = "Link to another note by choosing Link to note in the Formatting (Aa) menu and picking a title from your library. " +
+                "Tapping a link opens the linked note directly, or creates a new note if that title does not exist yet.",
+            keywords = listOf("link", "links", "connect", "notes", "reference")
+        ),
+        PharosGuideItem(
+            id = "backlinks_and_graph",
+            title = "Backlinks & knowledge graph",
+            body = "Open the graph from the Notes top bar, from Settings, or from any note's menu to see every outgoing link and incoming backlink. " +
+                "Switch connection colors between Auto, By Tag, By Notebook, and Direction, and tap any node to jump straight to that note.",
+            keywords = listOf("backlink", "backlinks", "graph", "connections", "map", "links", "color", "tag", "notebook", "direction")
+        )
+    )
+)
+
+private fun linksAndGraphSectionRu() = PharosGuideSection(
+    id = "links_graph",
+    title = "Связи и граф",
+    summary = "Ссылки между заметками, обратные ссылки, цветные связи и подписи отношений",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "note_links",
+            title = "Ссылки на другие заметки",
+            body = "Чтобы связать две записи, выберите «Ссылка на заметку» в меню «Форматирование» (Aa) и укажите нужный заголовок. " +
+                "Нажатие на ссылку сразу открывает связанную заметку или создаёт новую, если такой ещё нет.",
+            keywords = listOf("ссылка", "ссылки", "связать", "заметки", "переход")
+        ),
+        PharosGuideItem(
+            id = "backlinks_and_graph",
+            title = "Обратные ссылки и граф знаний",
+            body = "Откройте граф из верхней панели списка заметок, из настроек или прямо из меню редактора, чтобы увидеть входящие и исходящие связи. " +
+                "Переключайте окраску связей («Авто», «По тегу», «По блокноту», «Направление») и нажимайте на любой узел для быстрого перехода.",
+            keywords = listOf("обратные ссылки", "граф", "связи", "карта", "цвет", "тег", "блокнот", "направление")
+        )
+    )
+)
+
+private fun lockedNotesSectionEn() = PharosGuideSection(
+    id = "locked_notes",
+    title = "Password-protected notes",
+    summary = "Per-note password protection, keyboard privacy, and zero backdoors",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "how_lock_works",
+            title = "Protecting a note with a password",
+            body = "Tap the lock icon in the editor top bar to protect any note with its own password. " +
+                "Protected notes stay encrypted on your device, appear under the Locked filter, stay hidden from search and tags, " +
+                "and are skipped during plain unencrypted exports such as .zip archives.",
+            keywords = listOf("lock", "locked", "password", "passphrase", "encrypt", "private", "secret")
+        ),
+        PharosGuideItem(
+            id = "autocorrect_and_recovery",
+            title = "Keyboard privacy & no password recovery",
+            body = "Autocorrect and keyboard suggestions are turned off in password fields so your keyboard does not memorize or share your secret words. " +
+                "There is no cloud account, no reset button, and no hidden backdoor.",
+            keywords = listOf("autocorrect", "keyboard", "forgot", "recover", "reset", "backdoor", "lost password"),
+            callout = PharosGuideCallout(
+                title = "Forgotten passwords cannot be recovered",
+                body = "PharosNotes never stores your password. If you forget the password for a protected note or an encrypted .phvault backup, its contents cannot be unlocked or restored.",
+                tone = PharosCalloutTone.CAUTION
+            )
+        )
+    )
+)
+
+private fun lockedNotesSectionRu() = PharosGuideSection(
+    id = "locked_notes",
+    title = "Заметки с паролем",
+    summary = "Защита отдельных заметок паролем, приватность клавиатуры и отсутствие лазеек",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "how_lock_works",
+            title = "Защита заметки паролем",
+            body = "Нажмите значок замка в верхней панели редактора, чтобы защитить любую заметку отдельным паролем. " +
+                "Её содержимое хранится на устройстве в зашифрованном виде, отображается в фильтре «С паролем», " +
+                "не попадает в поиск и список тегов и пропускается при обычном экспорте в .zip.",
+            keywords = listOf("замок", "защита", "пароль", "с паролем", "шифрование", "приватно", "секрет")
+        ),
+        PharosGuideItem(
+            id = "autocorrect_and_recovery",
+            title = "Приватность клавиатуры и отсутствие сброса",
+            body = "В полях ввода пароля автозамена и подсказки клавиатуры отключены, чтобы клавиатура не запоминала введённые слова. " +
+                "В приложении нет облачного сброса, скрытого доступа и лазеек.",
+            keywords = listOf("автозамена", "клавиатура", "забыл пароль", "восстановление", "сброс", "доступ"),
+            callout = PharosGuideCallout(
+                title = "Забытый пароль нельзя восстановить",
+                body = "PharosNotes не хранит ваши пароли. Если вы потеряете пароль от защищённой заметки или архива .phvault, расшифровать их содержимое будет невозможно.",
+                tone = PharosCalloutTone.CAUTION
+            )
         )
     )
 )
@@ -471,14 +387,14 @@ private fun attachmentsSectionRu() = PharosGuideSection(
 private fun exportAndBackupSectionEn() = PharosGuideSection(
     id = "export_backup",
     title = "Export & backup",
-    summary = "Compare encrypted .phvault archives, local folder sync, and plain exports",
-    initiallyExpanded = true,
+    summary = "Compare encrypted .phvault backups, local folder sync, and plain file exports",
+    initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "export_comparison",
             title = "Choosing the right format",
-            body = "Use Settings → Privacy & data for encrypted backups, or export individual notes from the editor menu.",
-            keywords = listOf("export", "backup", "phvault", "vault", "md", "markdown", "html", "pdf", "txt", "zip", "folder", "sync"),
+            body = "Use Settings → Privacy & backup for encrypted backups, or export individual notes from the editor menu.",
+            keywords = listOf("export", "backup", "phvault", "vault", "html", "pdf", "txt", "zip", "folder", "sync"),
             table = PharosGuideTable(
                 headers = listOf("Option", "What's included", "Protection", "Best for"),
                 rows = listOf(
@@ -522,20 +438,20 @@ private fun exportAndBackupSectionEn() = PharosGuideSection(
 private fun exportAndBackupSectionRu() = PharosGuideSection(
     id = "export_backup",
     title = "Экспорт и копии",
-    summary = "Резервные копии .phvault, локальная папка и обычные файлы",
-    initiallyExpanded = true,
+    summary = "Резервные копии .phvault, локальная папка и экспорт в обычные файлы",
+    initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "export_comparison",
             title = "Какой формат выбрать",
-            body = "Создавайте зашифрованные копии в «Настройки» → «Приватность и данные», а отдельные заметки экспортируйте из меню редактора.",
-            keywords = listOf("экспорт", "резервная копия", "phvault", "архив", "md", "markdown", "html", "pdf", "txt", "zip", "папка", "синхронизация"),
+            body = "Создавайте зашифрованные копии в «Настройки» → «Приватность и резервные копии», а отдельные заметки экспортируйте из меню редактора.",
+            keywords = listOf("экспорт", "резервная копия", "phvault", "архив", "html", "pdf", "txt", "zip", "папка", "синхронизация"),
             table = PharosGuideTable(
                 headers = listOf("Способ", "Что входит", "Защита", "Для чего подходит"),
                 rows = listOf(
                     listOf(
                         "Архив .phvault",
-                        "Все заметки, блокноты и защищённые записи",
+                        "Все заметки, блокноты и записи с паролем",
                         "Шифруется вашей парольной фразой",
                         "Полные приватные копии и переезд на другое устройство"
                     ),
@@ -547,7 +463,7 @@ private fun exportAndBackupSectionRu() = PharosGuideSection(
                     ),
                     listOf(
                         "Архив .zip",
-                        "Открытые заметки (защищённые пропускаются)",
+                        "Открытые заметки (записи с паролем пропускаются)",
                         "Без шифрования (обычные файлы)",
                         "Перенос в другие текстовые редакторы"
                     ),
@@ -572,23 +488,23 @@ private fun exportAndBackupSectionRu() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionEn() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Privacy",
-    summary = "Offline vs standard edition, zero telemetry, and Network log",
+    title = "Privacy & editions",
+    summary = "Offline vs Standard edition, zero telemetry, and Network audit log",
     initiallyExpanded = false,
     items = listOf(
         PharosGuideItem(
             id = "editions",
             title = "Offline edition vs Standard edition",
             body = "The offline edition removes network access completely and turns off release checks and cloud sync. " +
-                "Encrypted .phvault backups, local folder sync, Markdown editing, attachments, and the graph work in both editions.",
+                "Encrypted .phvault backups, local folder sync, formatting, voice memos, attachments, and the graph work in both editions.",
             keywords = listOf("offline", "standard", "edition", "network", "internet", "updates")
         ),
         PharosGuideItem(
             id = "zero_telemetry",
-            title = "Zero telemetry & Network log",
+            title = "Zero telemetry & Network audit log",
             body = "PharosNotes has no analytics, no ad SDKs, no crash trackers, and no background data collection. " +
-                "Open Settings → Privacy & data → Network log to review outbound requests (such as optional release checks in the standard edition). " +
-                "Log entries never contain passphrases, keys, or note text.",
+                "Open Settings → Privacy & backup → Network audit log to review outbound requests (such as optional release checks in the standard edition). " +
+                "Log entries never contain passwords, keys, or note text.",
             keywords = listOf("privacy", "telemetry", "analytics", "ads", "tracking", "network", "log", "audit")
         )
     )
@@ -596,7 +512,7 @@ private fun privacyAndEditionsSectionEn() = PharosGuideSection(
 
 private fun privacyAndEditionsSectionRu() = PharosGuideSection(
     id = "privacy_editions",
-    title = "Приватность",
+    title = "Приватность и версии",
     summary = "Офлайн- и стандартная версии, отсутствие телеметрии и журнал сети",
     initiallyExpanded = false,
     items = listOf(
@@ -604,16 +520,128 @@ private fun privacyAndEditionsSectionRu() = PharosGuideSection(
             id = "editions",
             title = "Офлайн-версия и стандартная версия",
             body = "Офлайн-версия полностью лишена доступа к сети и отключает проверку обновлений и облачную синхронизацию. " +
-                "Архивы .phvault, локальная папка, редактор Markdown, вложения и граф связей работают в обеих версиях.",
+                "Архивы .phvault, локальная папка, оформление текста, голосовые заметки, вложения и граф связей работают в обеих версиях.",
             keywords = listOf("офлайн", "стандартная", "версия", "сеть", "интернет", "обновления")
         ),
         PharosGuideItem(
             id = "zero_telemetry",
             title = "Без телеметрии и с журналом сети",
             body = "В PharosNotes нет аналитики, рекламных модулей, трекеров и скрытого сбора данных. " +
-                "В «Настройки» → «Приватность и данные» → «Журнал сети» можно проверить исходящие запросы " +
+                "В «Настройки» → «Приватность и резервные копии» → «Журнал сети» можно проверить исходящие запросы " +
                 "(например, проверку релизов в стандартной версии). Пароли, ключи и текст заметок в журнал не попадают.",
             keywords = listOf("приватность", "телеметрия", "аналитика", "реклама", "трекеры", "журнал", "сеть")
+        )
+    )
+)
+
+private fun technicalDetailsSectionEn() = PharosGuideSection(
+    id = HELP_TECHNICAL_DETAILS_SECTION_ID,
+    title = "Technical details",
+    summary = "Optional Markdown syntax, wikilinks, PHAR02 / AEAD / PBKDF2 encryption, and Arca Wasm sandbox",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "tech_markdown_syntax",
+            title = "Markdown syntax & wikilinks",
+            body = "Notes are stored as plain Markdown so your files remain portable across editors. " +
+                "You can type Markdown directly or insert elements from the Formatting (Aa) menu, and open the full Markdown cheat sheet from the editor menu. " +
+                "Internal wikilinks use [[Note title]] or [[Note title|Custom label]].",
+            keywords = listOf("markdown", "syntax", "wikilink", "wikilinks", "h1", "h6", "code", "callout", "table"),
+            table = PharosGuideTable(
+                headers = listOf("Element", "Syntax", "Result"),
+                rows = listOf(
+                    listOf("Headings (H1–H6)", "# Title … ###### Small", "Section headings from level 1 to 6"),
+                    listOf("Emphasis", "**bold**, *italic*, ~~strike~~", "Strong, slanted, or crossed-out text"),
+                    listOf("Checklist", "- [ ] Task / - [x] Done", "Interactive checkboxes"),
+                    listOf("Inline & block code", "`code` / ```lang ... ```", "Monospace snippet or fenced block"),
+                    listOf("Callouts", "> [!NOTE], [!TIP], [!WARNING]", "Highlighted callout box"),
+                    listOf("Wikilinks", "[[Title]] / [[Title|Alias]]", "Internal link between notes"),
+                    listOf("Tables & divider", "| Col | Val | / ---", "Structured table or horizontal rule")
+                ),
+                caption = "Scroll horizontally to see every column."
+            ),
+            codeExamples = listOf(
+                PharosGuideCodeExample(
+                    label = "Checklist & callout",
+                    code = "- [x] Plan outline\n- [ ] Write draft\n\n> [!NOTE] Context\n> Helpful background detail."
+                ),
+                PharosGuideCodeExample(
+                    label = "Wikilink & table",
+                    code = "See [[Project plan|roadmap]].\n\n| Column | Value |\n| :--- | ---: |\n| Notes | 12 |"
+                )
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_crypto_format",
+            title = "PHAR02 encryption, AEAD & PBKDF2",
+            body = "Locked notes and .phvault archives use the authenticated PHAR02 container format encrypted with AES-256-GCM (AEAD). " +
+                "Keys are derived from your passphrase with PBKDF2-HMAC-SHA256 (600,000 iterations by default) with header fields bound as associated data. " +
+                "Temporary passphrase and plaintext buffers are zeroized in memory immediately after encryption or decryption.",
+            keywords = listOf("phar02", "aead", "aes-256-gcm", "pbkdf2", "hmac", "sha256", "kdf", "cryptography", "spec")
+        ),
+        PharosGuideItem(
+            id = "tech_arca_and_manifest",
+            title = "Arca Wasm sandbox, manifest flags & offline build",
+            body = "External file attachments handed to Arca (org.arca.viewer) are parsed with Safe Rust inside a zero-import WebAssembly (Wasm) sandbox with zero Android permissions. " +
+                "PharosNotes verifies Arca's official release signing certificate digest before sharing temporary FileProvider URIs. " +
+                "Android Auto Backup is disabled (android:allowBackup=\"false\"), and the Offline flavor strips INTERNET and ACCESS_NETWORK_STATE in its manifest.",
+            keywords = listOf("arca", "org.arca.viewer", "safe rust", "wasm", "webassembly", "sandbox", "certificate", "allowBackup", "manifest")
+        )
+    )
+)
+
+private fun technicalDetailsSectionRu() = PharosGuideSection(
+    id = HELP_TECHNICAL_DETAILS_SECTION_ID,
+    title = "Технические подробности",
+    summary = "Синтаксис Markdown, вики-ссылки, шифрование PHAR02 / AEAD / PBKDF2 и песочница Arca (Wasm)",
+    initiallyExpanded = false,
+    items = listOf(
+        PharosGuideItem(
+            id = "tech_markdown_syntax",
+            title = "Синтаксис Markdown и вики-ссылки",
+            body = "Заметки хранятся в обычном Markdown, чтобы их можно было переносить в любые редакторы. " +
+                "Разметку можно писать вручную или вставлять через меню «Форматирование» (Aa), а подробная шпаргалка доступна из меню редактора. " +
+                "Внутренние вики-ссылки записываются как [[Название]] или [[Название|текст ссылки]].",
+            keywords = listOf("markdown", "синтаксис", "вики-ссылка", "вики-ссылки", "h1", "h6", "код", "выноска", "таблица"),
+            table = PharosGuideTable(
+                headers = listOf("Элемент", "Синтаксис", "Результат"),
+                rows = listOf(
+                    listOf("Заголовки (H1–H6)", "# Заголовок … ###### Мелкий", "Уровни заголовков от 1 до 6"),
+                    listOf("Выделение", "**жирный**, *курсив*, ~~зачёркнутый~~", "Оформление текста в строке"),
+                    listOf("Список задач", "- [ ] Дело / - [x] Готово", "Интерактивные флажки"),
+                    listOf("Код и блоки кода", "`код` / ```lang ... ```", "Моноширинный фрагмент или блок"),
+                    listOf("Выноски", "> [!NOTE], [!TIP], [!WARNING]", "Выделенный блок примечания"),
+                    listOf("Вики-ссылки", "[[Название]] / [[Название|текст]]", "Внутренняя ссылка между заметками"),
+                    listOf("Таблицы и линия", "| Кол | Знач | / ---", "Таблица или горизонтальный разделитель")
+                ),
+                caption = "Прокрутите таблицу в сторону, чтобы увидеть все столбцы."
+            ),
+            codeExamples = listOf(
+                PharosGuideCodeExample(
+                    label = "Список задач и выноска",
+                    code = "- [x] Составить план\n- [ ] Написать черновик\n\n> [!NOTE] Пояснение\n> Полезная деталь к теме."
+                ),
+                PharosGuideCodeExample(
+                    label = "Вики-ссылка и таблица",
+                    code = "См. [[План проекта|дорожную карту]].\n\n| Колонка | Значение |\n| :--- | ---: |\n| Заметки | 12 |"
+                )
+            )
+        ),
+        PharosGuideItem(
+            id = "tech_crypto_format",
+            title = "Шифрование PHAR02, AEAD и PBKDF2",
+            body = "Защищённые заметки и архивы .phvault используют аутентифицированный контейнер PHAR02 с шифрованием AES-256-GCM (AEAD). " +
+                "Ключи выводятся из парольной фразы алгоритмом PBKDF2-HMAC-SHA256 (по умолчанию 600 000 итераций), а заголовок привязывается как аутентифицированные данные. " +
+                "Временные буферы пароля и открытого текста затираются в памяти сразу после операции.",
+            keywords = listOf("phar02", "aead", "aes-256-gcm", "pbkdf2", "hmac", "sha256", "kdf", "криптография", "спецификация")
+        ),
+        PharosGuideItem(
+            id = "tech_arca_and_manifest",
+            title = "Песочница Arca (Wasm), манифест и офлайн-сборка",
+            body = "Файловые вложения, передаваемые в Arca (org.arca.viewer), обрабатываются парсерами на Safe Rust внутри песочницы WebAssembly (Wasm) без импортов и без разрешений Android. " +
+                "Перед передачей временного URI через FileProvider приложение сверяет отпечаток официального сертификата подписи Arca. " +
+                "Облачное копирование Android отключено (android:allowBackup=\"false\"), а офлайн-сборка полностью удаляет разрешения INTERNET и ACCESS_NETWORK_STATE.",
+            keywords = listOf("arca", "org.arca.viewer", "safe rust", "wasm", "webassembly", "песочница", "сертификат", "allowBackup", "манифест")
         )
     )
 )
