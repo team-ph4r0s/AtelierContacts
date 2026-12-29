@@ -1,6 +1,10 @@
 package team.pharos.contacts.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
+import android.provider.CalendarContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,9 +30,10 @@ import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Event
+import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -48,10 +55,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -59,9 +72,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import team.pharos.common.ContactRecord
+import team.pharos.common.PhoneNormalizer
 import team.pharos.contacts.R
 import team.pharos.contacts.data.BirthdayBucket
 import team.pharos.contacts.data.BirthdaysHelper
@@ -77,14 +92,24 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
+import team.pharos.interop.PharosInteropRouter
+
+internal const val BIRTHDAYS_MIN_TOUCH_TARGET_DP = 48
+internal const val BIRTHDAY_UPCOMING_MAX_DAYS = 30
+internal const val BIRTHDAY_MONTHS_THRESHOLD_DAYS = 60
+internal const val CONTENT_TYPE_BIRTHDAY_SYNC_ACTION = "birthday_sync_action"
+internal const val CONTENT_TYPE_BIRTHDAY_GROUP_HEADER = "birthday_group_header"
+internal const val CONTENT_TYPE_BIRTHDAY_ROW = "birthday_row"
 
 private val BirthdayAvatarSize = 42.dp
 private val RowSlotSpacing = 14.dp
-private val BirthdayDividerIndent = PharosSpacing.md + BirthdayAvatarSize + RowSlotSpacing
+private val BirthdayDividerIndent = PharosSpacing.md
 private val SyncIconSize = 22.dp
 private val ChevronSize = 20.dp
-private val ActionIconSize = 20.dp
+private val ActionIconSize = 18.dp
 private val GroupedBorderWidth = 0.5.dp
+private val ActionButtonShape = RoundedCornerShape(PharosCornerRadius.control)
+private val TodayBadgeShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val FullCardShape = RoundedCornerShape(PharosCornerRadius.surface)
 private val TopCardShape = RoundedCornerShape(
     topStart = PharosCornerRadius.surface,
@@ -96,6 +121,107 @@ private val BottomCardShape = RoundedCornerShape(
 )
 private const val MAX_PLAUSIBLE_AGE_YEARS = 120
 private const val ACTION_COOLDOWN_MS = 650L
+private const val DISABLED_ACTION_ALPHA = 0.42f
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private const val CALENDAR_RRULE_YEARLY = "FREQ=YEARLY"
+private const val DEFAULT_BIRTHDAY_TITLE = "Birthday"
+
+internal enum class BirthdayDisplayGroup {
+    TODAY,
+    UPCOMING,
+    LATER
+}
+
+internal enum class BirthdayCountdownKind {
+    TODAY,
+    TOMORROW,
+    DAYS,
+    MONTHS
+}
+
+internal data class BirthdayCountdown(
+    val kind: BirthdayCountdownKind,
+    val value: Int
+)
+
+internal data class BirthdayGroupSection(
+    val group: BirthdayDisplayGroup,
+    val items: List<UpcomingBirthday>
+)
+
+internal enum class BirthdayQuickAction {
+    CALL,
+    SMS,
+    OPEN_CONTACT,
+    ADD_TO_CALENDAR
+}
+
+internal data class BirthdayQuickActionState(
+    val action: BirthdayQuickAction,
+    val enabled: Boolean
+)
+
+internal fun birthdayDisplayGroupFor(daysUntil: Int): BirthdayDisplayGroup = when {
+    daysUntil <= 0 -> BirthdayDisplayGroup.TODAY
+    daysUntil <= BIRTHDAY_UPCOMING_MAX_DAYS -> BirthdayDisplayGroup.UPCOMING
+    else -> BirthdayDisplayGroup.LATER
+}
+
+internal fun birthdayDisplayGroupFor(bucket: BirthdayBucket): BirthdayDisplayGroup = when (bucket) {
+    BirthdayBucket.TODAY -> BirthdayDisplayGroup.TODAY
+    BirthdayBucket.THIS_WEEK, BirthdayBucket.THIS_MONTH -> BirthdayDisplayGroup.UPCOMING
+    BirthdayBucket.LATER -> BirthdayDisplayGroup.LATER
+}
+
+internal fun groupUpcomingBirthdays(
+    upcoming: List<UpcomingBirthday>
+): List<BirthdayGroupSection> {
+    if (upcoming.isEmpty()) return emptyList()
+    val byGroup = upcoming.groupBy { birthdayDisplayGroupFor(it.daysUntil) }
+    return BirthdayDisplayGroup.entries.mapNotNull { group ->
+        val items = byGroup[group]
+        if (items.isNullOrEmpty()) null else BirthdayGroupSection(group = group, items = items)
+    }
+}
+
+internal fun classifyBirthdayCountdown(daysUntil: Int): BirthdayCountdown = when {
+    daysUntil <= 0 -> BirthdayCountdown(BirthdayCountdownKind.TODAY, 0)
+    daysUntil == 1 -> BirthdayCountdown(BirthdayCountdownKind.TOMORROW, 1)
+    daysUntil < BIRTHDAY_MONTHS_THRESHOLD_DAYS -> BirthdayCountdown(BirthdayCountdownKind.DAYS, daysUntil)
+    else -> BirthdayCountdown(
+        kind = BirthdayCountdownKind.MONTHS,
+        value = ((daysUntil + 15) / 30).coerceIn(2, 12)
+    )
+}
+
+internal fun buildBirthdayQuickActionStates(hasPhone: Boolean): List<BirthdayQuickActionState> =
+    listOf(
+        BirthdayQuickActionState(BirthdayQuickAction.CALL, enabled = hasPhone),
+        BirthdayQuickActionState(BirthdayQuickAction.SMS, enabled = hasPhone),
+        BirthdayQuickActionState(BirthdayQuickAction.OPEN_CONTACT, enabled = true),
+        BirthdayQuickActionState(BirthdayQuickAction.ADD_TO_CALENDAR, enabled = true)
+    )
+
+internal fun birthdayRowItemKey(
+    group: BirthdayDisplayGroup,
+    contactId: Long,
+    index: Int
+): String = if (contactId > 0L) {
+    "birthday_${group.name}_$contactId"
+} else {
+    "birthday_${group.name}_idx_$index"
+}
+
+internal fun formatBirthdayPrimaryPhone(contact: ContactRecord): String? {
+    val raw = resolvePrimaryPhone(contact) ?: return null
+    return PhoneNormalizer.format(raw).takeIf(String::isNotBlank)
+}
+
+internal fun birthdayCalendarEventBoundsUtc(date: LocalDate): Pair<Long, Long> {
+    val startUtcMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val endUtcMillis = date.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    return startUtcMillis to endUtcMillis
+}
 
 @Composable
 fun BirthdaysScreen(
@@ -104,14 +230,17 @@ fun BirthdaysScreen(
     onCallClick: (String) -> Unit,
     onSmsClick: (String) -> Unit,
     onSyncToCalendar: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAddToCalendar: ((UpcomingBirthday) -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
+    val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
+    val isRussian = locale.language == "ru"
     var today by remember { mutableStateOf(LocalDate.now()) }
     var lastActionAtMs by remember { mutableLongStateOf(0L) }
 
@@ -128,17 +257,11 @@ fun BirthdaysScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val grouped = remember(contacts, today) {
-        val upcoming = BirthdaysHelper.computeUpcoming(contacts, today)
-        if (upcoming.isEmpty()) {
-            emptyList()
-        } else {
-            val byBucket = upcoming.groupBy { it.bucket }
-            BirthdayBucket.entries.mapNotNull { bucket ->
-                val items = byBucket[bucket]
-                if (items.isNullOrEmpty()) null else bucket to items
-            }
-        }
+    val upcoming = remember(contacts, today) {
+        BirthdaysHelper.computeUpcoming(contacts, today)
+    }
+    val grouped = remember(upcoming) {
+        groupUpcomingBirthdays(upcoming)
     }
 
     if (grouped.isEmpty()) {
@@ -161,12 +284,27 @@ fun BirthdaysScreen(
         DateTimeFormatter.ofPattern("d MMMM", locale)
     }
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
-
+    val birthdayEventPrefix = stringResource(R.string.detail_section_birthday)
     val syncCalendarLabel = stringResource(R.string.birthdays_sync_calendar)
+    val syncCalendarSubtitle = remember(upcoming.size, isRussian) {
+        if (isRussian) {
+            "Добавить все даты рождения (${upcoming.size})"
+        } else {
+            "Add all birthdays (${upcoming.size})"
+        }
+    }
     val todayTitle = stringResource(R.string.birthdays_bucket_today)
-    val thisWeekTitle = stringResource(R.string.birthdays_bucket_this_week)
-    val thisMonthTitle = stringResource(R.string.birthdays_bucket_this_month)
+    val upcomingTitle = if (isRussian) "Ближайшие" else "Upcoming"
     val laterTitle = stringResource(R.string.birthdays_bucket_later)
+
+    val runGuardedAction: (() -> Unit) -> Unit = { action ->
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
+            lastActionAtMs = now
+            haptics.tick()
+            action()
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -177,10 +315,15 @@ fun BirthdaysScreen(
             vertical = PharosSpacing.md
         )
     ) {
-        item(key = "birthdays_sync_action", contentType = "sync_action") {
+        item(
+            key = "birthdays_sync_action",
+            contentType = CONTENT_TYPE_BIRTHDAY_SYNC_ACTION
+        ) {
             PharosGroupedSection {
                 PharosListRow(
                     title = syncCalendarLabel,
+                    subtitle = syncCalendarSubtitle,
+                    subtitleMaxLines = 2,
                     leading = {
                         Icon(
                             imageVector = Icons.Rounded.CalendarToday,
@@ -197,58 +340,64 @@ fun BirthdaysScreen(
                             modifier = Modifier.size(ChevronSize)
                         )
                     },
-                    onClick = {
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
-                            lastActionAtMs = now
-                            haptics.tick()
-                            onSyncToCalendar()
-                        }
-                    }
+                    onClick = { runGuardedAction(onSyncToCalendar) }
                 )
             }
         }
 
-        grouped.forEach { (bucket, items) ->
-            val headerTitle = when (bucket) {
-                BirthdayBucket.TODAY -> todayTitle
-                BirthdayBucket.THIS_WEEK -> thisWeekTitle
-                BirthdayBucket.THIS_MONTH -> thisMonthTitle
-                BirthdayBucket.LATER -> laterTitle
+        grouped.forEach { section ->
+            val headerTitle = when (section.group) {
+                BirthdayDisplayGroup.TODAY -> todayTitle
+                BirthdayDisplayGroup.UPCOMING -> upcomingTitle
+                BirthdayDisplayGroup.LATER -> laterTitle
             }
-            item(key = "bucket_header_${bucket.name}", contentType = "bucket_header") {
+            item(
+                key = "group_header_${section.group.name}",
+                contentType = CONTENT_TYPE_BIRTHDAY_GROUP_HEADER
+            ) {
                 Spacer(modifier = Modifier.height(PharosSpacing.lg))
                 PharosSectionHeader(title = headerTitle)
             }
 
             itemsIndexed(
-                items = items,
-                key = { _, item -> "birthday_${bucket.name}_${item.contact.id}" },
-                contentType = { _, _ -> "birthday_row" }
-            ) { index, item ->
+                items = section.items,
+                key = { index, birthday -> birthdayRowItemKey(section.group, birthday.contact.id, index) },
+                contentType = { _, _ -> CONTENT_TYPE_BIRTHDAY_ROW }
+            ) { index, birthday ->
                 val isFirst = index == 0
-                val isLast = index == items.lastIndex
+                val isLast = index == section.items.lastIndex
                 BirthdayGroupedItemSurface(isFirst = isFirst, isLast = isLast) {
                     UpcomingBirthdayRow(
-                        item = item,
+                        item = birthday,
                         today = today,
                         dateFormatter = dateFormatter,
                         unnamedLabel = unnamedLabel,
-                        onContactClick = { onContactClick(item.contact) },
+                        isRussian = isRussian,
+                        onContactClick = {
+                            runGuardedAction { onContactClick(birthday.contact) }
+                        },
                         onCallClick = { phone ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
-                                lastActionAtMs = now
-                                haptics.tick()
-                                onCallClick(phone)
-                            }
+                            runGuardedAction { onCallClick(phone) }
                         },
                         onSmsClick = { phone ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastActionAtMs >= ACTION_COOLDOWN_MS) {
-                                lastActionAtMs = now
-                                haptics.tick()
-                                onSmsClick(phone)
+                            runGuardedAction { onSmsClick(phone) }
+                        },
+                        onAddToCalendarClick = {
+                            runGuardedAction {
+                                if (onAddToCalendar != null) {
+                                    onAddToCalendar(birthday)
+                                } else {
+                                    val contactName = birthday.contact.displayName.trim().ifBlank { unnamedLabel }
+                                    val eventTitle = "$birthdayEventPrefix: $contactName"
+                                    val launched = launchAddBirthdayToCalendar(
+                                        context = context,
+                                        title = eventTitle,
+                                        date = birthday.nextDate
+                                    )
+                                    if (!launched) {
+                                        onSyncToCalendar()
+                                    }
+                                }
                             }
                         }
                     )
@@ -345,14 +494,19 @@ private fun UpcomingBirthdayRow(
     today: LocalDate,
     dateFormatter: DateTimeFormatter,
     unnamedLabel: String,
+    isRussian: Boolean,
     onContactClick: () -> Unit,
     onCallClick: (String) -> Unit,
-    onSmsClick: (String) -> Unit
+    onSmsClick: (String) -> Unit,
+    onAddToCalendarClick: () -> Unit
 ) {
     val displayName = item.contact.displayName.trim().ifBlank { unnamedLabel }
     val photo = rememberContactPhotoBitmap(item.contact.photoUri)
     val primaryPhone = remember(item.contact.phoneEntries, item.contact.phones) {
         resolvePrimaryPhone(item.contact)
+    }
+    val formattedPrimaryPhone = remember(item.contact.phoneEntries, item.contact.phones) {
+        formatBirthdayPrimaryPhone(item.contact)
     }
     val formattedDate = remember(item.nextDate, dateFormatter) {
         dateFormatter.format(item.nextDate)
@@ -365,99 +519,345 @@ private fun UpcomingBirthdayRow(
     } else {
         formattedDate
     }
-    val countdownLabel = formatDaysUntil(item.daysUntil)
-    val isToday = item.daysUntil == 0
+    val countdown = remember(item.daysUntil) {
+        classifyBirthdayCountdown(item.daysUntil)
+    }
+    val countdownLabel = formatBirthdayCountdown(countdown, isRussian)
+    val isToday = countdown.kind == BirthdayCountdownKind.TODAY
+    val actionStates = remember(primaryPhone) {
+        buildBirthdayQuickActionStates(hasPhone = primaryPhone != null)
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
-            .clickable(role = Role.Button, onClick = onContactClick)
             .padding(
-                start = PharosSpacing.md,
-                end = if (primaryPhone != null) PharosSpacing.xxs else PharosSpacing.md,
-                top = 10.dp,
-                bottom = 10.dp
+                horizontal = PharosSpacing.md,
+                vertical = PharosSpacing.sm
             ),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
-        PharosAvatar(
-            name = displayName,
-            size = BirthdayAvatarSize,
-            photo = photo,
-            isStarred = item.contact.favorite
-        )
-
-        Spacer(modifier = Modifier.width(RowSlotSpacing))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .clickable(role = Role.Button, onClick = onContactClick),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = displayName,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            PharosAvatar(
+                name = displayName,
+                size = BirthdayAvatarSize,
+                photo = photo,
+                isStarred = item.contact.favorite
             )
-            Text(
-                text = subtitle,
-                style = PharosTextStyles.tabularNumberBody,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+
+            Spacer(modifier = Modifier.width(RowSlotSpacing))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = PharosTextStyles.tabularNumberBody,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+
+            CountdownBadge(
+                label = countdownLabel,
+                emphasized = isToday
             )
         }
 
-        Spacer(modifier = Modifier.width(PharosSpacing.xs))
-
-        Text(
-            text = countdownLabel,
-            style = PharosTextStyles.tabularNumberCaption.copy(
-                fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal
-            ),
-            color = if (isToday) {
-                PharosTheme.colors.accentInk
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            softWrap = false
+        BirthdayQuickActionsBar(
+            actionStates = actionStates,
+            displayName = displayName,
+            formattedPhone = formattedPrimaryPhone,
+            formattedDate = formattedDate,
+            isToday = isToday,
+            isRussian = isRussian,
+            onCall = { primaryPhone?.let(onCallClick) },
+            onSms = { primaryPhone?.let(onSmsClick) },
+            onOpenContact = onContactClick,
+            onAddToCalendar = onAddToCalendarClick
         )
+    }
+}
 
-        if (primaryPhone != null) {
-            IconButton(
-                onClick = { onCallClick(primaryPhone) },
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Call,
-                    contentDescription = stringResource(R.string.action_call),
-                    tint = PharosTheme.colors.accentInk,
-                    modifier = Modifier.size(ActionIconSize)
-                )
+@Composable
+private fun CountdownBadge(
+    label: String,
+    emphasized: Boolean
+) {
+    if (emphasized) {
+        Box(
+            modifier = Modifier
+                .clip(TodayBadgeShape)
+                .background(PharosTheme.colors.accentSoft)
+                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
+                color = PharosTheme.colors.accentInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        Text(
+            text = label,
+            style = PharosTextStyles.tabularNumberCaption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BirthdayQuickActionsBar(
+    actionStates: List<BirthdayQuickActionState>,
+    displayName: String,
+    formattedPhone: String?,
+    formattedDate: String,
+    isToday: Boolean,
+    isRussian: Boolean,
+    onCall: () -> Unit,
+    onSms: () -> Unit,
+    onOpenContact: () -> Unit,
+    onAddToCalendar: () -> Unit
+) {
+    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val callLabel = stringResource(R.string.action_call)
+    val smsLabel = stringResource(R.string.action_message)
+    val openContactLabel = if (isRussian) "Контакт" else "Contact"
+    val addToCalendarLabel = if (isRussian) "В календарь" else "Calendar"
+
+    val callDescription = buildPhoneActionDescription(callLabel, displayName, formattedPhone)
+    val smsDescription = buildPhoneActionDescription(smsLabel, displayName, formattedPhone)
+    val openContactDescription = if (isRussian) {
+        "Открыть контакт, $displayName"
+    } else {
+        "Open contact, $displayName"
+    }
+    val calendarDescription = if (isRussian) {
+        "Добавить в календарь, $displayName, $formattedDate"
+    } else {
+        "Add to calendar, $displayName, $formattedDate"
+    }
+
+    val renderAction: @Composable (BirthdayQuickActionState, Modifier) -> Unit = { state, itemModifier ->
+        when (state.action) {
+            BirthdayQuickAction.CALL -> BirthdayQuickActionButton(
+                icon = Icons.Rounded.Call,
+                label = callLabel,
+                actionContentDescription = callDescription,
+                enabled = state.enabled,
+                emphasized = isToday && state.enabled,
+                onClick = onCall,
+                modifier = itemModifier
+            )
+
+            BirthdayQuickAction.SMS -> BirthdayQuickActionButton(
+                icon = Icons.Rounded.Sms,
+                label = smsLabel,
+                actionContentDescription = smsDescription,
+                enabled = state.enabled,
+                emphasized = false,
+                onClick = onSms,
+                modifier = itemModifier
+            )
+
+            BirthdayQuickAction.OPEN_CONTACT -> BirthdayQuickActionButton(
+                icon = Icons.Rounded.PersonOutline,
+                label = openContactLabel,
+                actionContentDescription = openContactDescription,
+                enabled = state.enabled,
+                emphasized = false,
+                onClick = onOpenContact,
+                modifier = itemModifier
+            )
+
+            BirthdayQuickAction.ADD_TO_CALENDAR -> BirthdayQuickActionButton(
+                icon = Icons.Rounded.Event,
+                label = addToCalendarLabel,
+                actionContentDescription = calendarDescription,
+                enabled = state.enabled,
+                emphasized = false,
+                onClick = onAddToCalendar,
+                modifier = itemModifier
+            )
+        }
+    }
+
+    if (isLargeFontScale) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            actionStates.chunked(2).forEach { rowStates ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    rowStates.forEach { state ->
+                        renderAction(state, Modifier.weight(1f))
+                    }
+                }
             }
-            IconButton(
-                onClick = { onSmsClick(primaryPhone) },
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Sms,
-                    contentDescription = stringResource(R.string.action_message),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(ActionIconSize)
-                )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            actionStates.forEach { state ->
+                renderAction(state, Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun formatDaysUntil(daysUntil: Int): String = when (daysUntil) {
-    0 -> stringResource(R.string.birthdays_bucket_today)
-    1 -> stringResource(R.string.birthdays_tomorrow)
-    else -> stringResource(R.string.birthdays_in_days, daysUntil)
+private fun BirthdayQuickActionButton(
+    icon: ImageVector,
+    label: String,
+    actionContentDescription: String,
+    enabled: Boolean,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PharosTheme.colors
+    val containerColor = if (emphasized && enabled) {
+        colors.accentSoft
+    } else {
+        colors.surfaceSubtle
+    }
+    val iconTint = if (emphasized && enabled) {
+        colors.accentInk
+    } else if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val labelColor = if (emphasized && enabled) {
+        colors.accentInk
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = actionContentDescription
+            }
+            .alpha(if (enabled) 1f else DISABLED_ACTION_ALPHA),
+        shape = ActionButtonShape,
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.xxs, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(ActionIconSize)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun formatBirthdayCountdown(
+    countdown: BirthdayCountdown,
+    isRussian: Boolean
+): String = when (countdown.kind) {
+    BirthdayCountdownKind.TODAY -> stringResource(R.string.birthdays_bucket_today)
+    BirthdayCountdownKind.TOMORROW -> stringResource(R.string.birthdays_tomorrow)
+    BirthdayCountdownKind.DAYS -> stringResource(R.string.birthdays_in_days, countdown.value)
+    BirthdayCountdownKind.MONTHS -> if (isRussian) {
+        "Через ${countdown.value} мес."
+    } else {
+        "In ${countdown.value} mo."
+    }
+}
+
+private fun buildPhoneActionDescription(
+    actionLabel: String,
+    displayName: String,
+    formattedPhone: String?
+): String = if (formattedPhone != null) {
+    "$actionLabel, $displayName, $formattedPhone"
+} else {
+    "$actionLabel, $displayName"
+}
+
+private fun launchAddBirthdayToCalendar(
+    context: Context,
+    title: String,
+    date: LocalDate
+): Boolean {
+    val cleanTitle = title.trim().ifEmpty { DEFAULT_BIRTHDAY_TITLE }
+    if (PharosInteropRouter.createCalendarEvent(
+            context = context,
+            title = cleanTitle,
+            epochDay = date.toEpochDay()
+        )
+    ) {
+        return true
+    }
+    val (startUtcMillis, endUtcMillis) = birthdayCalendarEventBoundsUtc(date)
+    val insertIntent = Intent(Intent.ACTION_INSERT).apply {
+        data = CalendarContract.Events.CONTENT_URI
+        putExtra(CalendarContract.Events.TITLE, cleanTitle)
+        putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startUtcMillis)
+        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endUtcMillis)
+        putExtra(CalendarContract.Events.RRULE, CALENDAR_RRULE_YEARLY)
+        if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    return runCatching {
+        context.startActivity(insertIntent)
+        true
+    }.getOrDefault(false)
 }
 
 private fun resolveValidTurningAge(item: UpcomingBirthday, today: LocalDate): Int? {

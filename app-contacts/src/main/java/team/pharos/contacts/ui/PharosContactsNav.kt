@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -269,7 +270,6 @@ fun PharosContactsApp(
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showTransferHub by rememberSaveable { mutableStateOf(false) }
-    var showVaultBackup by rememberSaveable { mutableStateOf(false) }
     var showCloudSync by rememberSaveable { mutableStateOf(false) }
     var showAuditLog by rememberSaveable { mutableStateOf(false) }
     var showHelpGuide by rememberSaveable { mutableStateOf(false) }
@@ -345,6 +345,11 @@ fun PharosContactsApp(
         isCreatingContact = true
     }
 
+    val openTransferHub: () -> Unit = {
+        viewModel.refreshSyncSetupState()
+        showTransferHub = true
+    }
+
     val clearAllOverlays = {
         showDeleteDialog = false
         showAboutSheet = false
@@ -356,7 +361,6 @@ fun PharosContactsApp(
         showDuplicates = false
         showTrash = false
         showTransferHub = false
-        showVaultBackup = false
         showCloudSync = false
         showAuditLog = false
         showHelpGuide = false
@@ -559,42 +563,36 @@ fun PharosContactsApp(
     }
 
     BackHandler(
-        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync && showVaultBackup
-    ) {
-        showVaultBackup = false
-    }
-
-    BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && showTransferHub
+            showTransferHub
     ) {
         showTransferHub = false
     }
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && !showTransferHub && showTrash
+            !showTransferHub && showTrash
     ) {
         showTrash = false
     }
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && !showTransferHub && !showTrash && showDuplicates
+            !showTransferHub && !showTrash && showDuplicates
     ) {
         showDuplicates = false
     }
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && !showTransferHub && !showTrash && !showDuplicates && showHelpGuide
+            !showTransferHub && !showTrash && !showDuplicates && showHelpGuide
     ) {
         showHelpGuide = false
     }
 
     BackHandler(
         enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
-            !showVaultBackup && !showTransferHub && !showTrash && !showDuplicates &&
+            !showTransferHub && !showTrash && !showDuplicates &&
             !showHelpGuide && selectedTab == PharosContactsTab.CONTACTS && uiState.isMultiSelectActive
     ) {
         viewModel.clearSelection()
@@ -850,7 +848,6 @@ fun PharosContactsApp(
         showDuplicates ||
         showTrash ||
         showTransferHub ||
-        showVaultBackup ||
         showCloudSync ||
         showAuditLog ||
         showHelpGuide
@@ -948,7 +945,7 @@ fun PharosContactsApp(
                                     viewModel.toggleFavorite(contact)
                                 },
                                 onRefresh = { viewModel.refreshContacts() },
-                                onOpenTransferHub = { showTransferHub = true },
+                                onOpenTransferHub = openTransferHub,
                                 onExportSelectedVcf = requestExportSelectedVcf
                             )
                         }
@@ -1016,12 +1013,9 @@ fun PharosContactsApp(
                                     viewModel.selectFilter(ContactFilter.ACCOUNT, accountKey = accountKey)
                                 }
                             },
-                            onOpenSimImport = {
-                                showSimImportSheet = true
-                                viewModel.loadSimContacts()
-                            },
-                            onOpenBackupSync = { showVaultBackup = true },
-                            onOpenTransferHub = { showTransferHub = true },
+                            onOpenSimImport = openTransferHub,
+                            onOpenBackupSync = openTransferHub,
+                            onOpenTransferHub = openTransferHub,
                             onOpenAuditLog = { showAuditLog = true },
                             onOpenHelpGuide = { showHelpGuide = true },
                             isOfflineEdition = isOfflineFlavor,
@@ -1143,44 +1137,6 @@ fun PharosContactsApp(
                         showCloudSync = true
                     }
                 },
-                onOpenPharosFiles = {
-                    if (!PharosInteropRouter.openFilesPath(context)) {
-                        showNotice(filesNotInstalledMsg)
-                    }
-                }
-            )
-        }
-
-        PharosOverlayHost(visible = showVaultBackup) {
-            VaultBackupScreen(
-                contactCount = uiState.allContacts.size,
-                isOfflineFlavor = isOfflineFlavor,
-                isBusy = isBackupBusy,
-                statusMessage = backupStatusMessage,
-                onBack = { showVaultBackup = false },
-                onExportVault = { passphrase ->
-                    pendingVaultExportPassphrase?.fill('\u0000')
-                    pendingVaultExportPassphrase = passphrase.copyOf()
-                    passphrase.fill('\u0000')
-                    exportVaultLauncher.launch("pharos-contacts.phvault")
-                },
-                onImportVault = { passphrase ->
-                    pendingVaultImportPassphrase?.fill('\u0000')
-                    pendingVaultImportPassphrase = passphrase.copyOf()
-                    passphrase.fill('\u0000')
-                    importVaultLauncher.launch(arrayOf("*/*"))
-                },
-                onExportVCard = {
-                    exportVCardLauncher.launch("pharos-contacts.vcf")
-                },
-                onImportVCard = {
-                    importVCardLauncher.launch(arrayOf("*/*"))
-                },
-                onOpenCloudSync = {
-                    viewModel.refreshSyncSetupState()
-                    showCloudSync = true
-                },
-                onOpenAuditLog = { showAuditLog = true },
                 onOpenPharosFiles = {
                     if (!PharosInteropRouter.openFilesPath(context)) {
                         showNotice(filesNotInstalledMsg)
@@ -1837,7 +1793,8 @@ private fun SyncPassphrasePromptDialog(
                     } finally {
                         chars.fill('\u0000')
                     }
-                }
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = navLocalized("Синхронизировать", "Sync"),
@@ -1850,7 +1807,8 @@ private fun SyncPassphrasePromptDialog(
                 onClick = {
                     passphraseText = ""
                     onDismiss()
-                }
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = stringResource(R.string.action_cancel))
             }
@@ -1995,7 +1953,8 @@ private fun TransferVaultPassphraseDialog(
                     } finally {
                         chars.fill('\u0000')
                     }
-                }
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(
@@ -2011,7 +1970,8 @@ private fun TransferVaultPassphraseDialog(
                     passphraseText = ""
                     confirmText = ""
                     onDismiss()
-                }
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(text = stringResource(R.string.action_cancel))
             }

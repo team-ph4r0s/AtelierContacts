@@ -1,11 +1,14 @@
 package team.pharos.contacts.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -53,13 +57,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import java.util.Locale
 import team.pharos.common.ContactRecord
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.DuplicateCluster
@@ -70,7 +85,6 @@ import team.pharos.contacts.R
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
-import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -78,24 +92,139 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
+internal const val DUPLICATES_MIN_TOUCH_TARGET_DP = 48
+internal const val CONTENT_TYPE_DUPLICATE_SAFETY_NOTE = "duplicate_safety_note"
+internal const val CONTENT_TYPE_DUPLICATE_CLUSTER = "duplicate_cluster"
+
+private const val SIDE_BY_SIDE_MIN_WIDTH_DP = 340
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+
 private val AvatarStackSize = 44.dp
 private val StackedAvatarPrimarySize = 30.dp
 private val StackedAvatarSecondarySize = 28.dp
 private val StackedAvatarBorderWidth = 1.5.dp
 private val ClusterSlotSpacing = 14.dp
 private val ClusterDividerIndent = PharosSpacing.md + AvatarStackSize + ClusterSlotSpacing
+private val SourceAvatarSize = 28.dp
+private val SourceDetailIconSize = 14.dp
 private val PreviewAvatarSize = 44.dp
 private val PreviewIconSize = 18.dp
 private val HintIconSize = 18.dp
 private val ChevronSize = 20.dp
 private val HairlineWidth = 0.5.dp
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val FullCardShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val TopCardShape = RoundedCornerShape(
+    topStart = PharosCornerRadius.surface,
+    topEnd = PharosCornerRadius.surface
+)
+private val BottomCardShape = RoundedCornerShape(
+    bottomStart = PharosCornerRadius.surface,
+    bottomEnd = PharosCornerRadius.surface
+)
 
 private const val PREFIX_SUFFIX = "suffix:"
 private const val PREFIX_EMAIL = "email:"
 private const val PREFIX_FUZZY = "fuzzy:"
 
 private val GENERIC_KEYS = setOf("phone", "suffix", "email", "fuzzy")
+
+internal data class DuplicateSourcePreview(
+    val contactId: Long,
+    val displayName: String,
+    val phones: List<String>,
+    val emails: List<String>,
+    val hasExtraFields: Boolean
+)
+
+internal data class DuplicateMergeSummary(
+    val sourceCount: Int,
+    val keptName: String,
+    val keptPhones: List<String>,
+    val keptEmails: List<String>,
+    val totalSourcePhones: Int,
+    val totalSourceEmails: Int,
+    val preservedExtraFieldCount: Int
+)
+
+internal fun duplicateClusterItemKey(cluster: DuplicateCluster, index: Int): String {
+    val positiveIds = cluster.contacts
+        .map(ContactRecord::id)
+        .filter { it > 0L }
+        .distinct()
+        .sorted()
+    if (positiveIds.isNotEmpty()) {
+        return "dup_${cluster.reason.name}_${positiveIds.joinToString("_")}"
+    }
+    val sanitizedKey = cluster.key.trim().ifEmpty { "empty" }
+    return "dup_${cluster.reason.name}_${sanitizedKey}_idx_$index"
+}
+
+internal fun collectUniqueMergeNames(
+    contacts: List<ContactRecord>,
+    preferredName: String
+): List<String> {
+    val ordered = linkedSetOf<String>()
+    val trimmedPreferred = preferredName.trim()
+    if (trimmedPreferred.isNotEmpty()) {
+        ordered.add(trimmedPreferred)
+    }
+    contacts.forEach { contact ->
+        val trimmed = contact.displayName.trim()
+        if (trimmed.isNotEmpty()) {
+            ordered.add(trimmed)
+        }
+    }
+    return ordered.toList()
+}
+
+internal fun buildDuplicateSourcePreviews(
+    contacts: List<ContactRecord>,
+    unnamedFallback: String = ""
+): List<DuplicateSourcePreview> = contacts.map { contact ->
+    val formattedPhones = collectFormattedPhones(contact)
+    val emails = collectUniqueEmails(contact)
+    DuplicateSourcePreview(
+        contactId = contact.id,
+        displayName = contact.displayName.trim().ifBlank { unnamedFallback },
+        phones = formattedPhones,
+        emails = emails,
+        hasExtraFields = countExtraFieldCategories(contact) > 0
+    )
+}
+
+internal fun buildDuplicateMergeSummary(
+    cluster: DuplicateCluster,
+    mergedContact: ContactRecord,
+    unnamedFallback: String = ""
+): DuplicateMergeSummary {
+    val keptName = mergedContact.displayName.trim().ifBlank { unnamedFallback }
+    val keptPhones = collectFormattedPhones(mergedContact)
+    val keptEmails = collectUniqueEmails(mergedContact)
+    val totalSourcePhones = cluster.contacts.sumOf { contact ->
+        contact.effectivePhones().count { it.number.isNotBlank() }
+    }
+    val totalSourceEmails = cluster.contacts.sumOf { contact ->
+        contact.effectiveEmails().count { it.address.isNotBlank() }
+    }
+    return DuplicateMergeSummary(
+        sourceCount = cluster.contacts.size,
+        keptName = keptName,
+        keptPhones = keptPhones,
+        keptEmails = keptEmails,
+        totalSourcePhones = totalSourcePhones,
+        totalSourceEmails = totalSourceEmails,
+        preservedExtraFieldCount = countExtraFieldCategories(mergedContact)
+    )
+}
+
+internal fun shouldUseSideBySideMergePreview(
+    sourceCount: Int,
+    availableWidthDp: Int,
+    fontScale: Float
+): Boolean = sourceCount == 2 &&
+    availableWidthDp >= SIDE_BY_SIDE_MIN_WIDTH_DP &&
+    fontScale < LARGE_FONT_SCALE_THRESHOLD
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +235,8 @@ fun DuplicatesScreen(
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberPharosHaptics()
+    val isRussian = isRussianLocale()
+    val trashTitle = stringResource(R.string.trash_title)
     var selectedCluster by remember { mutableStateOf<DuplicateCluster?>(null) }
 
     val activeCluster = selectedCluster?.let { current ->
@@ -143,6 +274,13 @@ fun DuplicatesScreen(
                 )
             }
         } else {
+            val listSafetyNote = remember(isRussian, trashTitle) {
+                if (isRussian) {
+                    "Нажмите на группу для предпросмотра. Перед объединением снимок исходных контактов сохранится в разделе «$trashTitle» — ничего не потеряется."
+                } else {
+                    "Tap a group to preview changes. Before merging, a snapshot of the original contacts is saved in $trashTitle so nothing is lost."
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -153,19 +291,33 @@ fun DuplicatesScreen(
                     vertical = PharosSpacing.sm
                 )
             ) {
-                item(key = "duplicate_clusters_section") {
-                    PharosGroupedSection {
-                        clusters.forEachIndexed { index, cluster ->
-                            DuplicateClusterRow(
-                                cluster = cluster,
-                                onClick = {
-                                    haptics.tick()
-                                    selectedCluster = cluster
-                                }
-                            )
-                            if (index < clusters.lastIndex) {
-                                PharosInsetDivider(startIndent = ClusterDividerIndent)
+                item(
+                    key = "duplicates_safety_note",
+                    contentType = CONTENT_TYPE_DUPLICATE_SAFETY_NOTE
+                ) {
+                    DuplicateSafetyNoteBanner(
+                        message = listSafetyNote,
+                        modifier = Modifier.padding(bottom = PharosSpacing.sm)
+                    )
+                }
+
+                itemsIndexed(
+                    items = clusters,
+                    key = { index, cluster -> duplicateClusterItemKey(cluster, index) },
+                    contentType = { _, _ -> CONTENT_TYPE_DUPLICATE_CLUSTER }
+                ) { index, cluster ->
+                    val isFirst = index == 0
+                    val isLast = index == clusters.lastIndex
+                    DuplicateGroupedItemSurface(isFirst = isFirst, isLast = isLast) {
+                        DuplicateClusterRow(
+                            cluster = cluster,
+                            onClick = {
+                                haptics.tick()
+                                selectedCluster = cluster
                             }
+                        )
+                        if (!isLast) {
+                            PharosInsetDivider(startIndent = ClusterDividerIndent)
                         }
                     }
                 }
@@ -192,6 +344,121 @@ fun DuplicatesScreen(
                 onDismiss = { selectedCluster = null }
             )
         }
+    }
+}
+
+@Composable
+private fun DuplicateSafetyNoteBanner(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ControlShape,
+        color = PharosTheme.colors.surfaceSubtle,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.sm),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = null,
+                tint = PharosTheme.colors.accentInk,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(HintIconSize)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DuplicateGroupedItemSurface(
+    isFirst: Boolean,
+    isLast: Boolean,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = PharosTheme.colors
+    val isDark = colors.isDark
+    val hairline = colors.hairline
+    val itemShape = remember(isFirst, isLast) {
+        when {
+            isFirst && isLast -> FullCardShape
+            isFirst -> TopCardShape
+            isLast -> BottomCardShape
+            else -> RectangleShape
+        }
+    }
+    val borderModifier = if (isDark) {
+        Modifier
+    } else if (isFirst && isLast) {
+        Modifier.border(HairlineWidth, hairline, itemShape)
+    } else {
+        Modifier
+            .clipToBounds()
+            .drawWithContent {
+                drawContent()
+                val strokePx = HairlineWidth.toPx()
+                val halfStroke = strokePx / 2f
+                val cornerPx = PharosCornerRadius.surface.toPx()
+                when {
+                    isFirst -> drawRoundRect(
+                        color = hairline,
+                        topLeft = Offset(halfStroke, halfStroke),
+                        size = Size(size.width - strokePx, size.height + cornerPx),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx)
+                    )
+                    isLast -> drawRoundRect(
+                        color = hairline,
+                        topLeft = Offset(halfStroke, -cornerPx),
+                        size = Size(size.width - strokePx, size.height + cornerPx - halfStroke),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx)
+                    )
+                    else -> {
+                        drawLine(
+                            color = hairline,
+                            start = Offset(halfStroke, 0f),
+                            end = Offset(halfStroke, size.height),
+                            strokeWidth = strokePx
+                        )
+                        drawLine(
+                            color = hairline,
+                            start = Offset(size.width - halfStroke, 0f),
+                            end = Offset(size.width - halfStroke, size.height),
+                            strokeWidth = strokePx
+                        )
+                    }
+                }
+            }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(borderModifier),
+        shape = itemShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content
+        )
     }
 }
 
@@ -241,7 +508,7 @@ private fun DuplicateClusterRow(
                 text = namesLabel,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -259,8 +526,8 @@ private fun DuplicateClusterRow(
             text = recordsMeta,
             style = PharosTextStyles.tabularNumberCaption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
@@ -324,10 +591,13 @@ private fun DuplicateMergePreviewSheetContent(
     onDismiss: () -> Unit
 ) {
     val haptics = rememberPharosHaptics()
+    val isRussian = isRussianLocale()
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
+    val trashTitle = stringResource(R.string.trash_title)
+    val undoActionLabel = stringResource(R.string.action_undo)
     val defaultMerged = remember(cluster) { DuplicateDetector.merge(cluster) }
     val nameOptions = remember(cluster, defaultMerged.displayName) {
-        collectUniqueNames(cluster.contacts, defaultMerged.displayName)
+        collectUniqueMergeNames(cluster.contacts, defaultMerged.displayName)
     }
     var selectedName by remember(cluster) {
         mutableStateOf(defaultMerged.displayName)
@@ -340,6 +610,12 @@ private fun DuplicateMergePreviewSheetContent(
             cluster = cluster,
             canonicalName = selectedName.takeIf { it.isNotBlank() }
         )
+    }
+    val sourcePreviews = remember(cluster.contacts, unnamedLabel) {
+        buildDuplicateSourcePreviews(cluster.contacts, unnamedLabel)
+    }
+    val mergeSummary = remember(cluster, previewMerged, unnamedLabel) {
+        buildDuplicateMergeSummary(cluster, previewMerged, unnamedLabel)
     }
     val reasonLabel = duplicateReasonLabel(cluster.reason)
     val recordsMeta = stringResource(R.string.duplicates_records_meta, cluster.contacts.size)
@@ -361,16 +637,28 @@ private fun DuplicateMergePreviewSheetContent(
                 text = stringResource(R.string.duplicates_preview_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "$reasonLabel · $recordsMeta",
                 style = PharosTextStyles.tabularNumberCaption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        if (nameOptions.isNotEmpty()) {
+        if (sourcePreviews.isNotEmpty()) {
+            SourceContactsComparisonSection(
+                contacts = cluster.contacts,
+                previews = sourcePreviews,
+                isRussian = isRussian
+            )
+        }
+
+        if (nameOptions.size > 1) {
             CanonicalNameSelector(
                 options = nameOptions,
                 selectedName = selectedName,
@@ -383,29 +671,19 @@ private fun DuplicateMergePreviewSheetContent(
 
         MergedResultPreview(
             contact = previewMerged,
+            summary = mergeSummary,
+            isRussian = isRussian,
             unnamedFallback = unnamedLabel
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.History,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(HintIconSize)
-            )
-            Text(
-                text = stringResource(R.string.duplicates_undo_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        MergeSnapshotReassuranceCard(
+            headline = stringResource(R.string.duplicates_undo_hint),
+            detail = if (isRussian) {
+                "Снимок исходных карточек сохраняется в разделе «$trashTitle», а после объединения можно сразу нажать «$undoActionLabel» — ничего не потеряется."
+            } else {
+                "A snapshot of the original cards is saved in $trashTitle, and you can tap $undoActionLabel right away so nothing is lost."
+            }
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -450,6 +728,235 @@ private fun DuplicateMergePreviewSheetContent(
 }
 
 @Composable
+private fun SourceContactsComparisonSection(
+    contacts: List<ContactRecord>,
+    previews: List<DuplicateSourcePreview>,
+    isRussian: Boolean
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val sectionTitle = remember(previews.size, isRussian) {
+        if (isRussian) {
+            "Исходные записи (${previews.size})"
+        } else {
+            "Original records (${previews.size})"
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        Text(
+            text = sectionTitle,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val sideBySide = shouldUseSideBySideMergePreview(
+                sourceCount = previews.size,
+                availableWidthDp = maxWidth.value.toInt(),
+                fontScale = fontScale
+            )
+            if (sideBySide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    previews.forEachIndexed { index, preview ->
+                        SourceContactPreviewCard(
+                            preview = preview,
+                            photoUri = contacts.getOrNull(index)?.photoUri,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                ) {
+                    previews.forEachIndexed { index, preview ->
+                        SourceContactPreviewCard(
+                            preview = preview,
+                            photoUri = contacts.getOrNull(index)?.photoUri,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceContactPreviewCard(
+    preview: DuplicateSourcePreview,
+    photoUri: String?,
+    modifier: Modifier = Modifier
+) {
+    val colors = PharosTheme.colors
+    val border = remember(colors.isDark, colors.hairline) {
+        if (colors.isDark) null else BorderStroke(HairlineWidth, colors.hairline)
+    }
+    val photo = rememberContactPhotoBitmap(photoUri)
+
+    Surface(
+        modifier = modifier,
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = border
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
+                PharosAvatar(
+                    name = preview.displayName,
+                    size = SourceAvatarSize,
+                    photo = photo
+                )
+                Text(
+                    text = preview.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (preview.phones.isNotEmpty()) {
+                SourcePreviewFieldBlock(
+                    icon = Icons.Rounded.Call,
+                    lines = preview.phones,
+                    useTabularNumbers = true
+                )
+            }
+
+            if (preview.emails.isNotEmpty()) {
+                SourcePreviewFieldBlock(
+                    icon = Icons.Rounded.Email,
+                    lines = preview.emails
+                )
+            }
+
+            if (preview.phones.isEmpty() && preview.emails.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.hygiene_missing_contact_info),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourcePreviewFieldBlock(
+    icon: ImageVector,
+    lines: List<String>,
+    useTabularNumbers: Boolean = false
+) {
+    val valueStyle = if (useTabularNumbers) {
+        PharosTextStyles.tabularNumberCaption
+    } else {
+        MaterialTheme.typography.bodySmall
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(SourceDetailIconSize)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = valueStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MergeSnapshotReassuranceCard(
+    headline: String,
+    detail: String
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = ControlShape,
+        color = PharosTheme.colors.accentSoft,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.sm),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = null,
+                tint = PharosTheme.colors.accentInk,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(HintIconSize)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = PharosTheme.colors.accentInk
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PharosTheme.colors.accentInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CanonicalNameSelector(
     options: List<String>,
     selectedName: String,
@@ -464,7 +971,9 @@ private fun CanonicalNameSelector(
         Text(
             text = stringResource(R.string.duplicates_choose_name),
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.height(PharosSpacing.xxs))
         options.forEachIndexed { index, option ->
@@ -490,7 +999,7 @@ private fun CanonicalNameSelector(
                     text = option,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -504,23 +1013,18 @@ private fun CanonicalNameSelector(
 @Composable
 private fun MergedResultPreview(
     contact: ContactRecord,
+    summary: DuplicateMergeSummary,
+    isRussian: Boolean,
     unnamedFallback: String
 ) {
-    val displayName = contact.displayName.trim().ifBlank { unnamedFallback }
+    val displayName = summary.keptName.ifBlank { unnamedFallback }
     val orgSubtitle = remember(contact.organization, contact.title) {
         buildOrgTitleSubtitle(contact.organization, contact.title)
     }
-    val phones = remember(contact.phoneEntries, contact.phones) {
-        contact.effectivePhones()
-            .map { PhoneNormalizer.format(it.number) }
-            .filter(String::isNotBlank)
-            .distinct()
-    }
-    val emails = remember(contact.emailEntries, contact.emails) {
-        contact.effectiveEmails()
-            .map { it.address.trim() }
-            .filter(String::isNotBlank)
-            .distinct()
+    val phones = summary.keptPhones
+    val emails = summary.keptEmails
+    val keepSummaryCaption = remember(summary, isRussian) {
+        formatMergeKeepSummary(summary, isRussian)
     }
     val birthdayDisplay = remember(contact.birthday) {
         val raw = contact.birthday?.trim().orEmpty()
@@ -559,11 +1063,22 @@ private fun MergedResultPreview(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
-        Text(
-            text = stringResource(R.string.duplicates_preview_result),
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.duplicates_preview_result),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = keepSummaryCaption,
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -599,7 +1114,7 @@ private fun MergedResultPreview(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 3,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (orgSubtitle != null) {
@@ -607,7 +1122,7 @@ private fun MergedResultPreview(
                                 text = orgSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -709,13 +1224,17 @@ private fun PreviewDetailRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             lines.forEach { line ->
                 Text(
                     text = line,
                     style = valueStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -730,6 +1249,83 @@ private fun duplicateReasonLabel(reason: DuplicateReason): String = when (reason
     DuplicateReason.SIMILAR_NAME -> stringResource(R.string.duplicates_reason_similar_name)
 }
 
+@Composable
+private fun isRussianLocale(): Boolean {
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
+    return locale.language == "ru"
+}
+
+private fun formatMergeKeepSummary(
+    summary: DuplicateMergeSummary,
+    isRussian: Boolean
+): String {
+    val parts = buildList {
+        add(if (isRussian) "имя" else "name")
+        if (summary.keptPhones.isNotEmpty()) {
+            add(
+                if (isRussian) {
+                    "тел.: ${summary.keptPhones.size}"
+                } else {
+                    val unit = if (summary.keptPhones.size == 1) "phone" else "phones"
+                    "${summary.keptPhones.size} $unit"
+                }
+            )
+        }
+        if (summary.keptEmails.isNotEmpty()) {
+            add(
+                if (isRussian) {
+                    "почта: ${summary.keptEmails.size}"
+                } else {
+                    val unit = if (summary.keptEmails.size == 1) "email" else "emails"
+                    "${summary.keptEmails.size} $unit"
+                }
+            )
+        }
+        if (summary.preservedExtraFieldCount > 0) {
+            add(
+                if (isRussian) {
+                    "доп. поля: ${summary.preservedExtraFieldCount}"
+                } else {
+                    "${summary.preservedExtraFieldCount} extra"
+                }
+            )
+        }
+    }
+    val prefix = if (isRussian) "Сохранится:" else "Will keep:"
+    return "$prefix ${parts.joinToString(" · ")}"
+}
+
+private fun collectFormattedPhones(contact: ContactRecord): List<String> =
+    contact.effectivePhones()
+        .map { PhoneNormalizer.format(it.number) }
+        .filter(String::isNotBlank)
+        .distinct()
+
+private fun collectUniqueEmails(contact: ContactRecord): List<String> {
+    val seen = LinkedHashMap<String, String>()
+    contact.effectiveEmails().forEach { entry ->
+        val trimmed = entry.address.trim()
+        if (trimmed.isNotEmpty()) {
+            seen.putIfAbsent(trimmed.lowercase(Locale.ROOT), trimmed)
+        }
+    }
+    return seen.values.toList()
+}
+
+private fun countExtraFieldCategories(contact: ContactRecord): Int {
+    var count = 0
+    if (contact.organization.isNotBlank() || contact.title.isNotBlank()) count++
+    if (!contact.birthday.isNullOrBlank()) count++
+    if (contact.addresses.any { it.formatted.isNotBlank() }) count++
+    if (contact.websites.any(String::isNotBlank)) count++
+    if (contact.groups.any(String::isNotBlank) || contact.tags.any(String::isNotBlank)) count++
+    if (contact.note.isNotBlank()) count++
+    return count
+}
+
 private fun buildClusterNamesLabel(
     contacts: List<ContactRecord>,
     unnamedFallback: String
@@ -739,24 +1335,6 @@ private fun buildClusterNamesLabel(
         .filter(String::isNotEmpty)
         .distinct()
     return if (uniqueNames.isEmpty()) unnamedFallback else uniqueNames.joinToString(", ")
-}
-
-private fun collectUniqueNames(
-    contacts: List<ContactRecord>,
-    preferredName: String
-): List<String> {
-    val ordered = linkedSetOf<String>()
-    val trimmedPreferred = preferredName.trim()
-    if (trimmedPreferred.isNotEmpty()) {
-        ordered.add(trimmedPreferred)
-    }
-    contacts.forEach { contact ->
-        val trimmed = contact.displayName.trim()
-        if (trimmed.isNotEmpty()) {
-            ordered.add(trimmed)
-        }
-    }
-    return ordered.toList()
 }
 
 private fun formatClusterKey(cluster: DuplicateCluster): String? {

@@ -31,7 +31,7 @@
     <string name="filter_needs_attention">Needs attention</string>
     <string name="filter_accounts">Accounts</string>
     <string name="contacts_empty_title">No contacts yet</string>
-    <string name="contacts_empty_desc">Add your first contact or import a vCard file to build your address book.</string>
+    <string name="contacts_empty_desc">Add your first contact or import a contacts file (.vcf) to build your address book.</string>
     <string name="contacts_no_results_title">No matching contacts</string>
     <string name="contacts_no_results_desc">Try a different search query or clear the active filters.</string>
     <string name="contacts_reset_filters">Reset filters</string>
@@ -87,7 +87,7 @@
     <string name="detail_edit">Edit</string>
     <string name="detail_qr">QR code</string>
     <string name="detail_share">Share</string>
-    <string name="detail_share_vcard">Share as vCard</string>
+    <string name="detail_share_vcard">Share contacts file (.vcf)</string>
     <string name="detail_share_text">Share as text</string>
     <string name="detail_pin_shortcut">Add to home screen</string>
     <string name="detail_ringtone">Ringtone</string>
@@ -150,9 +150,9 @@
 
     <!-- QR sharing -->
     <string name="qr_title">Contact QR code</string>
-    <string name="qr_copy_vcard">Copy vCard</string>
+    <string name="qr_copy_vcard">Copy .vcf</string>
     <string name="qr_share_image">Share QR image</string>
-    <string name="qr_payload_too_large">This contact has too much data to fit in a QR code. Try sharing as a vCard file instead.</string>
+    <string name="qr_payload_too_large">This contact has too much data to fit in a QR code. Try sharing it as a contacts file (.vcf) instead.</string>
     <string name="qr_scan_hint">Scan with another camera app to import this contact offline.</string>
 
     <!-- Feedback -->
@@ -222,18 +222,18 @@
     <string name="vault_export_subtitle">Save contacts to a passphrase-protected .phvault file</string>
     <string name="vault_import_title">Import backup (.phvault)</string>
     <string name="vault_import_subtitle">Restore contacts from a .phvault file</string>
-    <string name="vault_section_vcard">vCard files</string>
-    <string name="vault_vcard_export_title">Export vCard (.vcf)</string>
-    <string name="vault_vcard_export_subtitle">Export in standard vCard format (%1$d)</string>
-    <string name="vault_vcard_import_title">Import vCard (.vcf)</string>
-    <string name="vault_vcard_import_subtitle">Add contacts from a standard .vcf file</string>
+    <string name="vault_section_vcard">Contacts files (.vcf)</string>
+    <string name="vault_vcard_export_title">Export contacts file (.vcf)</string>
+    <string name="vault_vcard_export_subtitle">Save all contacts to a .vcf file (%1$d)</string>
+    <string name="vault_vcard_import_title">Import contacts file (.vcf)</string>
+    <string name="vault_vcard_import_subtitle">Add contacts from a saved .vcf file</string>
     <string name="vault_section_sync">Sync and transparency</string>
     <string name="vault_offline_sync_title">Network sync disabled</string>
     <string name="vault_offline_sync_subtitle">This offline edition stores backups only in local files you choose.</string>
     <string name="vault_cloud_sync_title">Cloud and folder sync</string>
-    <string name="vault_cloud_sync_subtitle">Configure a sync folder, WebDAV, or cloud storage</string>
+    <string name="vault_cloud_sync_subtitle">Configure a local folder, Google Drive, Yandex Disk, Proton Drive, or WebDAV</string>
     <string name="vault_audit_log_title">Network log</string>
-    <string name="vault_audit_log_subtitle">Review outbound requests without tokens or payloads</string>
+    <string name="vault_audit_log_subtitle">Review outbound requests without passwords or contact data</string>
     <string name="vault_dialog_export_title">Encrypt backup</string>
     <string name="vault_dialog_export_desc">Enter a passphrase of at least %1$d characters. Keep it safe — it cannot be recovered.</string>
     <string name="vault_dialog_import_title">Decrypt backup</string>
@@ -254,8 +254,8 @@
     <string name="duplicates_merged">Duplicates merged</string>
     <string name="trash_restored">Contact restored</string>
     <string name="trash_emptied">Trash emptied</string>
-    <string name="vcard_exported">vCard exported</string>
-    <string name="vcard_imported">vCard imported</string>
+    <string name="vcard_exported">Contacts file (.vcf) saved</string>
+    <string name="vcard_imported">Contacts file (.vcf) imported</string>
     <string name="vault_exported">Encrypted backup saved</string>
     <string name="vault_imported">Encrypted backup imported</string>
     <string name="sync_completed">Sync completed</string>
@@ -263,7 +263,7 @@
     <string name="oauth_not_configured">Cloud sign-in is not set up yet</string>
     <string name="saf_folder_saved">Sync folder saved</string>
     <string name="settings_backup_sync">Backup and encrypted sync</string>
-    <string name="settings_backup_sync_desc">Encrypted vault, vCard files, sync folder, and network log</string>
+    <string name="settings_backup_sync_desc">Encrypted backup, contacts files (.vcf), sync folder, and network log</string>
 
     <!-- Birthdays -->
     <string name="birthdays_bucket_today">Today</string>
@@ -300,12 +300,12 @@
     <string name="settings_data_privacy_section">Data and privacy</string>
     <string name="settings_edition_row">Edition</string>
     <string name="settings_help_guide">Help &amp; guide</string>
-    <string name="settings_help_guide_desc">Search, transfer, cleanup &amp; privacy</string>
+    <string name="settings_help_guide_desc">Search, transfer, cleanup, birthdays, and privacy</string>
     <string name="settings_project_support_section">Support &amp; about</string>
     <string name="settings_sim_import">Import from SIM</string>
     <string name="settings_sim_import_desc">Copy saved numbers from your SIM card</string>
     <string name="settings_transfer_hub">Import, export &amp; backups</string>
-    <string name="settings_transfer_hub_desc">SIM card, vCard, vault &amp; sync</string>
+    <string name="settings_transfer_hub_desc">SIM card, contacts file (.vcf), encrypted backup, and sync</string>
     <string name="support_banner_body">PharosContacts stays free, local, and ad-free. If it helps you, consider supporting the team.</string>
     <string name="support_banner_cta">Support</string>
     <string name="support_banner_dismiss_forever">Don\'t show again</string>
@@ -320,7 +320,7 @@
     <string name="detail_create_calendar_event">Create event in PharosCalendar</string>
     <string name="detail_call_recordings">Call recordings in PharosDialer</string>
     <string name="transfer_open_files_title">Open PharosFiles</string>
-    <string name="transfer_open_files_subtitle">Browse saved backups and vCard files</string>
+    <string name="transfer_open_files_subtitle">Browse saved backups and contacts files (.vcf)</string>
     <string name="interop_calendar_not_installed">PharosCalendar is not installed</string>
     <string name="interop_dialer_not_installed">PharosDialer is not installed</string>
     <string name="interop_files_not_installed">PharosFiles is not installed</string>

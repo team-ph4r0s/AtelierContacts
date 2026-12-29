@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -175,8 +176,14 @@ fun ContactsSettingsScreen(
                 haptics.tick()
                 onOpenHelpGuide()
             },
-            onOpenSupportUrl = onOpenSupportUrl,
-            onOpenAbout = onOpenAbout
+            onOpenSupportUrl = {
+                haptics.tick()
+                onOpenSupportUrl()
+            },
+            onOpenAbout = {
+                haptics.tick()
+                onOpenAbout()
+            }
         )
     }
 }
@@ -212,6 +219,7 @@ private fun AppearanceSection(
             PharosInsetDivider(startIndent = PharosSpacing.md)
             PharosListRow(
                 title = stringResource(R.string.settings_dynamic_color),
+                subtitleMaxLines = 6,
                 trailing = {
                     Switch(
                         checked = dynamicColor,
@@ -225,6 +233,7 @@ private fun AppearanceSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_haptics),
+            subtitleMaxLines = 6,
             trailing = {
                 Switch(
                     checked = hapticsEnabled,
@@ -247,6 +256,7 @@ private fun ContactsSection(
     PharosGroupedSection(title = stringResource(R.string.settings_contacts_section)) {
         PharosListRow(
             title = stringResource(R.string.action_sort_last_name),
+            subtitleMaxLines = 6,
             trailing = {
                 Switch(
                     checked = sortByLastName,
@@ -291,6 +301,7 @@ private fun AccountVisibilityRow(
         PharosListRow(
             title = stringResource(R.string.settings_account_filter),
             subtitle = selectedAccount?.displayLabel() ?: allLabel,
+            subtitleMaxLines = 6,
             trailing = {
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
@@ -339,6 +350,7 @@ private fun AccountMenuOption(
     onClick: () -> Unit
 ) {
     DropdownMenuItem(
+        modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
         text = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -355,7 +367,7 @@ private fun AccountMenuOption(
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
@@ -396,6 +408,7 @@ private fun DataAndPrivacySection(
         PharosListRow(
             title = stringResource(R.string.settings_transfer_hub),
             subtitle = stringResource(R.string.settings_transfer_hub_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenTransferHub
         )
@@ -403,6 +416,7 @@ private fun DataAndPrivacySection(
         PharosListRow(
             title = stringResource(R.string.vault_audit_log_title),
             subtitle = stringResource(R.string.vault_audit_log_subtitle),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -443,6 +457,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_help_guide),
             subtitle = stringResource(R.string.settings_help_guide_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -450,6 +465,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.settings_support_desc),
+            subtitleMaxLines = 6,
             meta = supportHost,
             trailing = {
                 Icon(
@@ -465,12 +481,14 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_about_license),
             subtitle = stringResource(R.string.settings_about_license_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAbout
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_edition_row),
+            subtitleMaxLines = 6,
             meta = "$versionName · $shortEditionLabel"
         )
     }
@@ -481,12 +499,18 @@ private fun ThemeModeSegmentedSelector(
     selected: PharosThemeMode,
     onSelect: (PharosThemeMode) -> Unit
 ) {
-    val options = listOf(
-        PharosThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-        PharosThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-        PharosThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-        PharosThemeMode.AMOLED to stringResource(R.string.settings_theme_amoled)
-    )
+    val systemLabel = stringResource(R.string.settings_theme_system)
+    val lightLabel = stringResource(R.string.settings_theme_light)
+    val darkLabel = stringResource(R.string.settings_theme_dark)
+    val amoledLabel = stringResource(R.string.settings_theme_amoled)
+    val options = remember(systemLabel, lightLabel, darkLabel, amoledLabel) {
+        listOf(
+            PharosThemeMode.SYSTEM to systemLabel,
+            PharosThemeMode.LIGHT to lightLabel,
+            PharosThemeMode.DARK to darkLabel,
+            PharosThemeMode.AMOLED to amoledLabel
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -528,8 +552,8 @@ private fun ThemeModeSegmentedSelector(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

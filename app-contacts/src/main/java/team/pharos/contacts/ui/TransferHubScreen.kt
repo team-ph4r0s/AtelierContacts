@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,14 +18,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SimCard
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -42,12 +44,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.contacts.R
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
@@ -66,10 +71,58 @@ private val StatusIconSize = 18.dp
 private val StatusBorderWidth = 0.5.dp
 private const val DISABLED_ROW_ALPHA = 0.5f
 private const val ACTION_COOLDOWN_MS = 700L
+private const val STATUS_BANNER_MAX_LINES = 6
+
+private const val KEY_LAST_STATUS = "last_status"
+private const val KEY_PHAROS_FILES = "pharos_files"
+private const val CONTENT_TYPE_STATUS_BANNER = "status_banner"
+private const val CONTENT_TYPE_GROUPED_SECTION = "grouped_section"
+
+internal enum class TransferHubSection(val lazyKey: String) {
+    SIM_IMPORT("sim_import"),
+    CONTACTS_FILE_VCF("contacts_file_vcf"),
+    ENCRYPTED_BACKUP("encrypted_backup"),
+    CLOUD_SYNC("cloud_sync")
+}
+
+internal fun buildEncryptedBackupFooter(
+    baseFooter: String,
+    isRussian: Boolean
+): String {
+    val cipherNote = if (isRussian) {
+        "Формат .phvault поддерживает шифрование AES-256, ГОСТ Кузнечик и каскад обоих шифров."
+    } else {
+        "The .phvault format supports AES-256, GOST Kuznyechik, and Cascade encryption."
+    }
+    val trimmedBase = baseFooter.trim()
+    return if (trimmedBase.isEmpty()) cipherNote else "$trimmedBase $cipherNote"
+}
+
+internal fun buildTransferSyncSubtitle(
+    syncStatusSummary: String?,
+    isOfflineEdition: Boolean,
+    offlineSubtitle: String,
+    isRussian: Boolean
+): String {
+    if (isOfflineEdition) {
+        return offlineSubtitle.trim()
+    }
+    val providersLine = if (isRussian) {
+        "Google Диск, Яндекс Диск, папка Proton Drive или WebDAV."
+    } else {
+        "Google Drive, Yandex Disk, Proton Drive folder bridge, or WebDAV."
+    }
+    val customSummary = syncStatusSummary?.trim()?.takeIf(String::isNotEmpty)
+    return if (customSummary != null) {
+        "$customSummary\n$providersLine"
+    } else {
+        providersLine
+    }
+}
 
 /**
- * Unified screen consolidating SIM import, vCard transfer, encrypted `.phvault` backups,
- * and encrypted folder/cloud sync configuration.
+ * Unified screen consolidating SIM card import, contacts file (`.vcf`) transfer,
+ * encrypted local `.phvault` backups, and cloud or folder sync configuration.
  */
 @Composable
 fun TransferHubScreen(
@@ -86,9 +139,11 @@ fun TransferHubScreen(
     onRestoreVault: () -> Unit,
     onOpenSyncSetup: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenPharosFiles: (() -> Unit)? = null
+    onOpenPharosFiles: (() -> Unit)? = null,
+    onOpenAuditLog: (() -> Unit)? = null
 ) {
     val haptics = rememberPharosHaptics()
+    val isRussian = rememberIsRussianLocale()
     val safeContactCount = contactCount.coerceAtLeast(0)
     val lastActionAtMs = remember { mutableLongStateOf(0L) }
 
@@ -100,6 +155,9 @@ fun TransferHubScreen(
     val guardedOpenSyncSetup = rememberGuardedAction(isBusy, haptics, lastActionAtMs, onOpenSyncSetup)
     val guardedOpenPharosFiles = rememberGuardedAction(isBusy, haptics, lastActionAtMs) {
         onOpenPharosFiles?.invoke()
+    }
+    val guardedOpenAuditLog = rememberGuardedAction(isBusy, haptics, lastActionAtMs) {
+        onOpenAuditLog?.invoke()
     }
 
     PharosScaffold(
@@ -129,40 +187,63 @@ fun TransferHubScreen(
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
             ) {
                 if (!lastStatusMessage.isNullOrBlank()) {
-                    item(key = "last_status", contentType = "status_banner") {
+                    item(key = KEY_LAST_STATUS, contentType = CONTENT_TYPE_STATUS_BANNER) {
                         TransferStatusBanner(message = lastStatusMessage)
                     }
                 }
 
-                item(key = "import_export", contentType = "grouped_section") {
-                    ImportExportSection(
-                        contactCount = safeContactCount,
+                item(
+                    key = TransferHubSection.SIM_IMPORT.lazyKey,
+                    contentType = CONTENT_TYPE_GROUPED_SECTION
+                ) {
+                    SimImportSection(
+                        isRussian = isRussian,
                         isBusy = isBusy,
-                        onImportSim = guardedImportSim,
+                        onImportSim = guardedImportSim
+                    )
+                }
+
+                item(
+                    key = TransferHubSection.CONTACTS_FILE_VCF.lazyKey,
+                    contentType = CONTENT_TYPE_GROUPED_SECTION
+                ) {
+                    ContactsFileSection(
+                        contactCount = safeContactCount,
+                        isRussian = isRussian,
+                        isBusy = isBusy,
                         onImportVcf = guardedImportVcf,
                         onExportVcf = guardedExportVcf
                     )
                 }
 
-                item(key = "encrypted_backup", contentType = "grouped_section") {
+                item(
+                    key = TransferHubSection.ENCRYPTED_BACKUP.lazyKey,
+                    contentType = CONTENT_TYPE_GROUPED_SECTION
+                ) {
                     EncryptedBackupSection(
+                        isRussian = isRussian,
                         isBusy = isBusy,
                         onExportVault = guardedExportVault,
                         onRestoreVault = guardedRestoreVault
                     )
                 }
 
-                item(key = "encrypted_sync", contentType = "grouped_section") {
-                    EncryptedSyncSection(
+                item(
+                    key = TransferHubSection.CLOUD_SYNC.lazyKey,
+                    contentType = CONTENT_TYPE_GROUPED_SECTION
+                ) {
+                    CloudSyncSection(
                         isOfflineEdition = isOfflineEdition,
                         syncStatusSummary = syncStatusSummary,
+                        isRussian = isRussian,
                         isBusy = isBusy,
-                        onOpenSyncSetup = guardedOpenSyncSetup
+                        onOpenSyncSetup = guardedOpenSyncSetup,
+                        onOpenAuditLog = if (onOpenAuditLog != null) guardedOpenAuditLog else null
                     )
                 }
 
                 if (onOpenPharosFiles != null) {
-                    item(key = "pharos_files", contentType = "grouped_section") {
+                    item(key = KEY_PHAROS_FILES, contentType = CONTENT_TYPE_GROUPED_SECTION) {
                         OpenPharosFilesSection(
                             isBusy = isBusy,
                             onOpenPharosFiles = guardedOpenPharosFiles
@@ -182,6 +263,24 @@ fun TransferHubScreen(
         }
     }
 }
+
+@Composable
+private fun rememberIsRussianLocale(): Boolean {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
+}
+
+private fun transferRowModifier(isBusy: Boolean): Modifier = Modifier
+    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+    .alpha(if (isBusy) DISABLED_ROW_ALPHA else 1f)
+    .semantics { if (isBusy) disabled() }
 
 @Composable
 private fun TransferStatusBanner(message: String) {
@@ -221,6 +320,8 @@ private fun TransferStatusBanner(message: String) {
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = STATUS_BANNER_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -228,23 +329,20 @@ private fun TransferStatusBanner(message: String) {
 }
 
 @Composable
-private fun ImportExportSection(
-    contactCount: Int,
+private fun SimImportSection(
+    isRussian: Boolean,
     isBusy: Boolean,
-    onImportSim: (() -> Unit)?,
-    onImportVcf: (() -> Unit)?,
-    onExportVcf: (() -> Unit)?
+    onImportSim: (() -> Unit)?
 ) {
     val extended = PharosTheme.colors
-    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
-    val rowModifier = Modifier
-        .alpha(rowAlpha)
-        .semantics { if (isBusy) disabled() }
+    val rowModifier = transferRowModifier(isBusy)
+    val sectionTitle = if (isRussian) "SIM-карта" else "SIM card"
 
-    PharosGroupedSection(title = stringResource(R.string.settings_contacts_section)) {
+    PharosGroupedSection(title = sectionTitle) {
         PharosListRow(
             title = stringResource(R.string.settings_sim_import),
             subtitle = stringResource(R.string.settings_sim_import_desc),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.SimCard,
@@ -256,10 +354,33 @@ private fun ImportExportSection(
             onClick = onImportSim,
             modifier = rowModifier
         )
-        PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+    }
+}
+
+@Composable
+private fun ContactsFileSection(
+    contactCount: Int,
+    isRussian: Boolean,
+    isBusy: Boolean,
+    onImportVcf: (() -> Unit)?,
+    onExportVcf: (() -> Unit)?
+) {
+    val extended = PharosTheme.colors
+    val rowModifier = transferRowModifier(isBusy)
+    val sectionFooter = if (isRussian) {
+        "Обычный файл контактов (.vcf) без шифрования — подходит для переноса в другие приложения и телефоны."
+    } else {
+        "Standard unencrypted contacts file (.vcf) for moving contacts between apps and devices."
+    }
+
+    PharosGroupedSection(
+        title = stringResource(R.string.vault_section_vcard),
+        footer = sectionFooter
+    ) {
         PharosListRow(
             title = stringResource(R.string.vault_vcard_import_title),
             subtitle = stringResource(R.string.vault_vcard_import_subtitle),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.FileDownload,
@@ -275,6 +396,7 @@ private fun ImportExportSection(
         PharosListRow(
             title = stringResource(R.string.vault_vcard_export_title),
             subtitle = stringResource(R.string.vault_vcard_export_subtitle, contactCount),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.FileUpload,
@@ -291,23 +413,26 @@ private fun ImportExportSection(
 
 @Composable
 private fun EncryptedBackupSection(
+    isRussian: Boolean,
     isBusy: Boolean,
     onExportVault: (() -> Unit)?,
     onRestoreVault: (() -> Unit)?
 ) {
     val extended = PharosTheme.colors
-    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
-    val rowModifier = Modifier
-        .alpha(rowAlpha)
-        .semantics { if (isBusy) disabled() }
+    val rowModifier = transferRowModifier(isBusy)
+    val baseFooter = stringResource(R.string.vault_section_encrypted_footer)
+    val sectionFooter = remember(baseFooter, isRussian) {
+        buildEncryptedBackupFooter(baseFooter = baseFooter, isRussian = isRussian)
+    }
 
     PharosGroupedSection(
         title = stringResource(R.string.vault_section_encrypted),
-        footer = stringResource(R.string.vault_section_encrypted_footer)
+        footer = sectionFooter
     ) {
         PharosListRow(
             title = stringResource(R.string.vault_export_title),
             subtitle = stringResource(R.string.vault_export_subtitle),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.EnhancedEncryption,
@@ -323,6 +448,7 @@ private fun EncryptedBackupSection(
         PharosListRow(
             title = stringResource(R.string.vault_import_title),
             subtitle = stringResource(R.string.vault_import_subtitle),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.LockOpen,
@@ -338,36 +464,45 @@ private fun EncryptedBackupSection(
 }
 
 @Composable
-private fun EncryptedSyncSection(
+private fun CloudSyncSection(
     isOfflineEdition: Boolean,
     syncStatusSummary: String?,
+    isRussian: Boolean,
     isBusy: Boolean,
-    onOpenSyncSetup: (() -> Unit)?
+    onOpenSyncSetup: (() -> Unit)?,
+    onOpenAuditLog: (() -> Unit)?
 ) {
     val extended = PharosTheme.colors
-    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
-    val rowModifier = Modifier
-        .alpha(rowAlpha)
-        .semantics { if (isBusy) disabled() }
+    val rowModifier = transferRowModifier(isBusy)
 
     val rowTitle = stringResource(
         if (isOfflineEdition) R.string.vault_offline_sync_title else R.string.vault_cloud_sync_title
     )
-    val defaultSubtitle = stringResource(
-        if (isOfflineEdition) {
-            R.string.vault_offline_sync_subtitle
-        } else {
-            R.string.vault_cloud_sync_subtitle
-        }
-    )
-    val customSummary = syncStatusSummary?.trim()?.takeIf(String::isNotEmpty)
-    val rowSubtitle = customSummary ?: defaultSubtitle
-    val sectionFooter = if (isOfflineEdition && customSummary != null) {
-        stringResource(R.string.vault_offline_sync_subtitle)
-    } else {
-        null
+    val offlineSubtitle = stringResource(R.string.vault_offline_sync_subtitle)
+    val rowSubtitle = remember(syncStatusSummary, isOfflineEdition, offlineSubtitle, isRussian) {
+        buildTransferSyncSubtitle(
+            syncStatusSummary = syncStatusSummary,
+            isOfflineEdition = isOfflineEdition,
+            offlineSubtitle = offlineSubtitle,
+            isRussian = isRussian
+        )
     }
-    val rowIcon = if (isOfflineEdition) Icons.Rounded.Folder else Icons.Rounded.CloudSync
+    val sectionFooter = if (isOfflineEdition) {
+        if (isRussian) {
+            "Облачная синхронизация (Google Диск, Яндекс Диск, папка Proton Drive) доступна в стандартной версии."
+        } else {
+            "Cloud sync (Google Drive, Yandex Disk, Proton Drive folder bridge) is available in the standard edition."
+        }
+    } else {
+        if (isRussian) {
+            "Копия шифруется вашей парольной фразой на устройстве до отправки в облако или синхронизируемую папку."
+        } else {
+            "Contacts are encrypted with your passphrase on this device before saving to cloud storage or a sync folder."
+        }
+    }
+    val rowIcon = if (isOfflineEdition) Icons.Rounded.WifiOff else Icons.Rounded.CloudSync
+    val iconContainerColor = if (isOfflineEdition) extended.surfaceSubtle else extended.accentSoft
+    val iconTint = if (isOfflineEdition) MaterialTheme.colorScheme.onSurfaceVariant else extended.accentInk
 
     PharosGroupedSection(
         title = stringResource(R.string.vault_section_sync),
@@ -376,17 +511,36 @@ private fun EncryptedSyncSection(
         PharosListRow(
             title = rowTitle,
             subtitle = rowSubtitle,
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = rowIcon,
-                    containerColor = extended.accentSoft,
-                    tint = extended.accentInk
+                    containerColor = iconContainerColor,
+                    tint = iconTint
                 )
             },
             trailing = { TransferChevronIcon() },
             onClick = onOpenSyncSetup,
             modifier = rowModifier
         )
+        if (onOpenAuditLog != null) {
+            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+            PharosListRow(
+                title = stringResource(R.string.vault_audit_log_title),
+                subtitle = stringResource(R.string.vault_audit_log_subtitle),
+                subtitleMaxLines = 6,
+                leading = {
+                    TransferIconPlate(
+                        icon = Icons.Rounded.Description,
+                        containerColor = extended.surfaceSubtle,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailing = { TransferChevronIcon() },
+                onClick = onOpenAuditLog,
+                modifier = rowModifier
+            )
+        }
     }
 }
 
@@ -396,15 +550,13 @@ private fun OpenPharosFilesSection(
     onOpenPharosFiles: (() -> Unit)?
 ) {
     val extended = PharosTheme.colors
-    val rowAlpha = if (isBusy) DISABLED_ROW_ALPHA else 1f
-    val rowModifier = Modifier
-        .alpha(rowAlpha)
-        .semantics { if (isBusy) disabled() }
+    val rowModifier = transferRowModifier(isBusy)
 
     PharosGroupedSection {
         PharosListRow(
             title = stringResource(R.string.transfer_open_files_title),
             subtitle = stringResource(R.string.transfer_open_files_subtitle),
+            subtitleMaxLines = 6,
             leading = {
                 TransferIconPlate(
                     icon = Icons.Rounded.FolderOpen,

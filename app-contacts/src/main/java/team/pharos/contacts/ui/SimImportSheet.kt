@@ -1,5 +1,6 @@
 package team.pharos.contacts.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -56,10 +58,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import team.pharos.common.PhoneNormalizer
 import team.pharos.contacts.R
 import team.pharos.contacts.data.SimContactItem
 import team.pharos.contacts.data.SimReadResult
-import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.theme.PharosTheme
@@ -78,11 +80,67 @@ private val RowDividerIndent = PharosSpacing.md + 40.dp
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val BadgeShape = RoundedCornerShape(PharosCornerRadius.chip)
 private const val WARNING_BG_ALPHA = 0.12f
+private const val SUBMIT_COOLDOWN_MS = 700L
+private const val INFO_DESCRIPTION_MAX_LINES = 6
+
+internal const val CONTENT_TYPE_SIM_CONTACT_ROW = "sim_contact_row"
+
+private val TechnicalExceptionTokens = listOf(
+    "exception",
+    "java.",
+    "kotlin.",
+    "android.",
+    "content://",
+    "permission denial",
+    "securityexception",
+    "nullpointer"
+)
 
 private val StringSetSaver = listSaver<Set<String>, String>(
     save = { it.toList() },
     restore = { it.toSet() }
 )
+
+internal fun formatSimPhoneNumber(rawPhone: String): String {
+    val trimmed = rawPhone.trim()
+    if (trimmed.isEmpty()) return ""
+    return PhoneNormalizer.format(trimmed).ifBlank { trimmed }
+}
+
+internal fun sanitizeSimUnavailableReason(
+    rawReason: String,
+    fallback: String
+): String {
+    val trimmed = rawReason.trim()
+    if (trimmed.isEmpty()) return fallback
+    val lower = trimmed.lowercase(Locale.ROOT)
+    return if (TechnicalExceptionTokens.any { it in lower }) fallback else trimmed
+}
+
+internal fun formatSimSummary(
+    newCount: Int,
+    existingCount: Int,
+    skippedDuplicateCount: Int,
+    isRussian: Boolean
+): String {
+    val safeNew = newCount.coerceAtLeast(0)
+    val safeExisting = existingCount.coerceAtLeast(0)
+    val safeSkipped = skippedDuplicateCount.coerceAtLeast(0)
+    val parts = buildList {
+        if (isRussian) {
+            add("Новых: $safeNew")
+            if (safeExisting > 0) add("Уже есть: $safeExisting")
+            if (safeSkipped > 0) add("Дубликатов пропущено: $safeSkipped")
+        } else {
+            add("$safeNew new")
+            if (safeExisting > 0) add("$safeExisting saved")
+            if (safeSkipped > 0) {
+                add(if (safeSkipped == 1) "1 duplicate skipped" else "$safeSkipped duplicates skipped")
+            }
+        }
+    }
+    return parts.joinToString(" · ")
+}
 
 @Composable
 fun SimImportSheetContent(
@@ -113,7 +171,7 @@ fun SimImportSheetContent(
 
         when {
             isLoading || simReadResult == null -> {
-                SimLoadingContent()
+                SimLoadingContent(onDismiss = onDismiss)
             }
 
             simReadResult is SimReadResult.Unavailable -> {
@@ -144,11 +202,11 @@ fun SimImportSheetContent(
 }
 
 @Composable
-private fun SimLoadingContent() {
+private fun SimLoadingContent(onDismiss: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = PharosSpacing.xl, vertical = PharosSpacing.xxl)
+            .padding(horizontal = PharosSpacing.xl, vertical = PharosSpacing.xl)
             .semantics { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
@@ -161,8 +219,21 @@ private fun SimLoadingContent() {
             text = stringResource(R.string.sim_import_loading),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = INFO_DESCRIPTION_MAX_LINES,
+            overflow = TextOverflow.Ellipsis
         )
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+        ) {
+            Text(
+                text = stringResource(R.string.action_cancel),
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -172,8 +243,11 @@ private fun SimUnavailableContent(
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val description = reason.takeIf { it.isNotBlank() }
-        ?: stringResource(R.string.sim_import_unavailable_desc)
+    val haptics = rememberPharosHaptics()
+    val fallbackDescription = stringResource(R.string.sim_import_unavailable_desc)
+    val description = remember(reason, fallbackDescription) {
+        sanitizeSimUnavailableReason(rawReason = reason, fallback = fallbackDescription)
+    }
 
     Column(
         modifier = Modifier
@@ -203,7 +277,9 @@ private fun SimUnavailableContent(
             text = stringResource(R.string.sim_import_unavailable_title),
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(PharosSpacing.xs))
@@ -212,7 +288,9 @@ private fun SimUnavailableContent(
             text = description,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = INFO_DESCRIPTION_MAX_LINES,
+            overflow = TextOverflow.Ellipsis
         )
 
         Spacer(modifier = Modifier.height(PharosSpacing.lg))
@@ -237,7 +315,10 @@ private fun SimUnavailableContent(
             }
 
             Button(
-                onClick = onRetry,
+                onClick = {
+                    haptics.tick()
+                    onRetry()
+                },
                 shape = ControlShape,
                 modifier = Modifier
                     .weight(1f)
@@ -257,21 +338,64 @@ private fun SimUnavailableContent(
 @Composable
 private fun SimEmptyContent(onDismiss: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PharosSpacing.xl, vertical = PharosSpacing.xl)
+            .semantics { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        PharosEmptyState(
-            icon = Icons.Rounded.SimCard,
-            title = stringResource(R.string.sim_import_empty_title),
-            description = stringResource(R.string.sim_import_empty_desc)
-        )
-        TextButton(
-            onClick = onDismiss,
+        Box(
             modifier = Modifier
-                .padding(horizontal = PharosSpacing.lg)
+                .size(StateIconPlateSize)
+                .clip(CircleShape)
+                .background(PharosTheme.colors.surfaceSubtle),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SimCard,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(StateIconSize)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(PharosSpacing.md))
+
+        Text(
+            text = stringResource(R.string.sim_import_empty_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(PharosSpacing.xs))
+
+        Text(
+            text = stringResource(R.string.sim_import_empty_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = INFO_DESCRIPTION_MAX_LINES,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(PharosSpacing.lg))
+
+        OutlinedButton(
+            onClick = onDismiss,
+            shape = ControlShape,
+            modifier = Modifier
+                .fillMaxWidth()
                 .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
         ) {
-            Text(text = stringResource(R.string.action_close))
+            Text(
+                text = stringResource(R.string.action_close),
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -301,6 +425,7 @@ private fun SimContactsChecklistContent(
     val safeNewCount = newCount.coerceAtLeast(0)
     val safeSkippedDuplicates = skippedDuplicateCount.coerceAtLeast(0)
     val canFilterNewOnly = safeExistingCount > 0 && safeNewCount > 0
+    val lastSubmitAtMs = remember { mutableLongStateOf(0L) }
 
     val newIds = remember(contacts) {
         contacts.asSequence()
@@ -355,9 +480,24 @@ private fun SimContactsChecklistContent(
             ),
             style = PharosTextStyles.tabularNumberCaption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
+            maxLines = INFO_DESCRIPTION_MAX_LINES,
             overflow = TextOverflow.Ellipsis
         )
+
+        if (safeNewCount == 0 && safeExistingCount > 0) {
+            Text(
+                text = if (isRussian) {
+                    "Все контакты с SIM-карты уже сохранены в адресной книге."
+                } else {
+                    "All contacts on this SIM card are already saved in your address book."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = INFO_DESCRIPTION_MAX_LINES,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm),
@@ -370,6 +510,7 @@ private fun SimContactsChecklistContent(
                         haptics.tick()
                         showOnlyNew = !showOnlyNew
                     },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                     label = {
                         Text(
                             text = if (isRussian) "Только новые" else "Only new",
@@ -417,7 +558,8 @@ private fun SimContactsChecklistContent(
     ) {
         itemsIndexed(
             items = visibleContacts,
-            key = { _, item -> item.id }
+            key = { index, item -> item.id.ifBlank { "${item.phone}_$index" } },
+            contentType = { _, _ -> CONTENT_TYPE_SIM_CONTACT_ROW }
         ) { index, item ->
             val isSelected = item.id in effectiveSelectedIds
             SimContactRow(
@@ -467,8 +609,12 @@ private fun SimContactsChecklistContent(
 
         Button(
             onClick = {
-                haptics.confirm()
-                onImportSelected(contacts.filter { it.id in effectiveSelectedIds })
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSubmitAtMs.longValue >= SUBMIT_COOLDOWN_MS) {
+                    lastSubmitAtMs.longValue = now
+                    haptics.confirm()
+                    onImportSelected(contacts.filter { it.id in effectiveSelectedIds })
+                }
             },
             enabled = selectedCount > 0,
             shape = ControlShape,
@@ -486,28 +632,6 @@ private fun SimContactsChecklistContent(
     }
 }
 
-private fun formatSimSummary(
-    newCount: Int,
-    existingCount: Int,
-    skippedDuplicateCount: Int,
-    isRussian: Boolean
-): String {
-    val parts = buildList {
-        if (isRussian) {
-            add("Новых: $newCount")
-            if (existingCount > 0) add("Уже есть: $existingCount")
-            if (skippedDuplicateCount > 0) add("Дубликатов: $skippedDuplicateCount")
-        } else {
-            add("$newCount new")
-            if (existingCount > 0) add("$existingCount saved")
-            if (skippedDuplicateCount > 0) {
-                add(if (skippedDuplicateCount == 1) "1 duplicate skipped" else "$skippedDuplicateCount duplicates skipped")
-            }
-        }
-    }
-    return parts.joinToString(" · ")
-}
-
 @Composable
 private fun SimContactRow(
     item: SimContactItem,
@@ -515,6 +639,7 @@ private fun SimContactRow(
     onToggle: (Boolean) -> Unit
 ) {
     val displayName = item.name.ifBlank { stringResource(R.string.contacts_unnamed) }
+    val formattedPhone = remember(item.phone) { formatSimPhoneNumber(item.phone) }
 
     Row(
         modifier = Modifier
@@ -550,13 +675,15 @@ private fun SimContactRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = item.phone,
-                style = PharosTextStyles.tabularNumberBody,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (formattedPhone.isNotEmpty()) {
+                Text(
+                    text = formattedPhone,
+                    style = PharosTextStyles.tabularNumberBody,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         if (item.alreadyExists) {

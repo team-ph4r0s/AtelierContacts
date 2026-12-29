@@ -16,7 +16,7 @@
     <string name="permission_open_settings">Открыть настройки</string>
     <string name="permission_privacy_header">Приватность по умолчанию</string>
     <string name="permission_point_local_title">Остаётся на устройстве</string>
-    <string name="permission_point_local_desc">Хранится локально в памяти Android.</string>
+    <string name="permission_point_local_desc">Хранится локально на вашем устройстве.</string>
     <string name="permission_point_no_telemetry_title">Без трекеров и аналитики</string>
     <string name="permission_point_no_telemetry_desc">Данные не собираются и никуда не уходят.</string>
     <string name="permission_point_offline_title">Работает офлайн</string>
@@ -31,7 +31,7 @@
     <string name="filter_needs_attention">Требуют внимания</string>
     <string name="filter_accounts">Аккаунты</string>
     <string name="contacts_empty_title">Контактов пока нет</string>
-    <string name="contacts_empty_desc">Добавьте первый контакт или импортируйте файл vCard, чтобы наполнить адресную книгу.</string>
+    <string name="contacts_empty_desc">Добавьте первый контакт или импортируйте файл контактов (.vcf), чтобы наполнить адресную книгу.</string>
     <string name="contacts_no_results_title">Ничего не найдено</string>
     <string name="contacts_no_results_desc">Попробуйте изменить запрос или сбросить активные фильтры.</string>
     <string name="contacts_reset_filters">Сбросить фильтры</string>
@@ -55,7 +55,7 @@
     <string name="action_cancel">Отмена</string>
     <string name="action_undo">Отменить</string>
     <string name="action_sort_last_name">Сортировать по фамилии</string>
-    <string name="action_sort_first_name">По имени</string>
+    <string name="action_sort_first_name">Сортировать по имени</string>
     <string name="action_add_contact">Добавить контакт</string>
     <string name="action_import">Импортировать</string>
     <string name="action_export_selected_vcf">Экспорт (.vcf)</string>
@@ -87,7 +87,7 @@
     <string name="detail_edit">Изменить</string>
     <string name="detail_qr">QR-код</string>
     <string name="detail_share">Поделиться</string>
-    <string name="detail_share_vcard">Отправить как vCard</string>
+    <string name="detail_share_vcard">Отправить файл контактов (.vcf)</string>
     <string name="detail_share_text">Отправить как текст</string>
     <string name="detail_pin_shortcut">Добавить на рабочий стол</string>
     <string name="detail_ringtone">Мелодия звонка</string>
@@ -150,9 +150,9 @@
 
     <!-- QR-код -->
     <string name="qr_title">QR-код контакта</string>
-    <string name="qr_copy_vcard">Копировать vCard</string>
+    <string name="qr_copy_vcard">Копировать .vcf</string>
     <string name="qr_share_image">Отправить QR-код</string>
-    <string name="qr_payload_too_large">Слишком много данных для QR-кода. Отправьте контакт файлом vCard.</string>
+    <string name="qr_payload_too_large">Слишком много данных для QR-кода. Лучше отправить файл контактов (.vcf).</string>
     <string name="qr_scan_hint">Отсканируйте камерой другого устройства, чтобы добавить контакт офлайн.</string>
 
     <!-- Уведомления -->
@@ -222,18 +222,18 @@
     <string name="vault_export_subtitle">Сохранить контакты в защищённый файл .phvault</string>
     <string name="vault_import_title">Импорт копии (.phvault)</string>
     <string name="vault_import_subtitle">Восстановить контакты из файла .phvault</string>
-    <string name="vault_section_vcard">Файлы vCard</string>
-    <string name="vault_vcard_export_title">Экспорт vCard (.vcf)</string>
-    <string name="vault_vcard_export_subtitle">Стандартный формат vCard (%1$d)</string>
-    <string name="vault_vcard_import_title">Импорт vCard (.vcf)</string>
-    <string name="vault_vcard_import_subtitle">Добавить контакты из файла .vcf</string>
+    <string name="vault_section_vcard">Файлы контактов (.vcf)</string>
+    <string name="vault_vcard_export_title">Экспорт файла контактов (.vcf)</string>
+    <string name="vault_vcard_export_subtitle">Сохранить все контакты в файл .vcf (%1$d)</string>
+    <string name="vault_vcard_import_title">Импорт файла контактов (.vcf)</string>
+    <string name="vault_vcard_import_subtitle">Добавить контакты из сохранённого файла .vcf</string>
     <string name="vault_section_sync">Синхронизация и контроль</string>
     <string name="vault_offline_sync_title">Сетевая синхронизация отключена</string>
     <string name="vault_offline_sync_subtitle">Офлайн-версия сохраняет копии только в выбранные локальные файлы.</string>
     <string name="vault_cloud_sync_title">Синхронизация и папки</string>
-    <string name="vault_cloud_sync_subtitle">Настройка папки синхронизации, WebDAV и облачного хранилища</string>
+    <string name="vault_cloud_sync_subtitle">Локальная папка, Google Диск, Яндекс Диск, Proton Drive или WebDAV</string>
     <string name="vault_audit_log_title">Журнал сети</string>
-    <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без токенов и содержимого</string>
+    <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без паролей и данных контактов</string>
     <string name="vault_dialog_export_title">Шифрование копии</string>
     <string name="vault_dialog_export_desc">Задайте парольную фразу длиной не менее %1$d символов. Сохраните её — восстановление невозможно.</string>
     <string name="vault_dialog_import_title">Расшифровка копии</string>
@@ -254,8 +254,8 @@
     <string name="duplicates_merged">Дубликаты объединены</string>
     <string name="trash_restored">Контакт восстановлен</string>
     <string name="trash_emptied">Корзина очищена</string>
-    <string name="vcard_exported">Файл vCard сохранён</string>
-    <string name="vcard_imported">Контакты из vCard импортированы</string>
+    <string name="vcard_exported">Файл контактов (.vcf) сохранён</string>
+    <string name="vcard_imported">Файл контактов (.vcf) импортирован</string>
     <string name="vault_exported">Зашифрованная копия сохранена</string>
     <string name="vault_imported">Зашифрованная копия импортирована</string>
     <string name="sync_completed">Синхронизация завершена</string>
@@ -263,7 +263,7 @@
     <string name="oauth_not_configured">Вход в облако пока не настроен</string>
     <string name="saf_folder_saved">Папка синхронизации сохранена</string>
     <string name="settings_backup_sync">Резервные копии и синхронизация</string>
-    <string name="settings_backup_sync_desc">Зашифрованный архив, файлы vCard, папка синхронизации и журнал сети</string>
+    <string name="settings_backup_sync_desc">Зашифрованный архив, файлы контактов (.vcf), папка синхронизации и журнал сети</string>
 
     <!-- Дни рождения -->
     <string name="birthdays_bucket_today">Сегодня</string>
@@ -300,12 +300,12 @@
     <string name="settings_data_privacy_section">Данные и приватность</string>
     <string name="settings_edition_row">Сборка</string>
     <string name="settings_help_guide">Справка и руководство</string>
-    <string name="settings_help_guide_desc">Поиск, перенос, дубли и приватность</string>
+    <string name="settings_help_guide_desc">Поиск, перенос, дубликаты, дни рождения и приватность</string>
     <string name="settings_project_support_section">Поддержка и о приложении</string>
     <string name="settings_sim_import">Импорт с SIM-карты</string>
     <string name="settings_sim_import_desc">Скопировать сохранённые номера с SIM-карты</string>
     <string name="settings_transfer_hub">Импорт, экспорт и копии</string>
-    <string name="settings_transfer_hub_desc">SIM-карта, vCard, архив и синхронизация</string>
+    <string name="settings_transfer_hub_desc">SIM-карта, файл контактов (.vcf), зашифрованная копия и синхронизация</string>
     <string name="support_banner_body">PharosContacts остаётся бесплатным, локальным и без рекламы. Если приложение полезно, поддержите команду.</string>
     <string name="support_banner_cta">Поддержать</string>
     <string name="support_banner_dismiss_forever">Не показывать</string>
@@ -320,7 +320,7 @@
     <string name="detail_create_calendar_event">Событие в PharosCalendar</string>
     <string name="detail_call_recordings">Записи в PharosDialer</string>
     <string name="transfer_open_files_title">Открыть PharosFiles</string>
-    <string name="transfer_open_files_subtitle">Просмотр резервных копий и файлов vCard</string>
+    <string name="transfer_open_files_subtitle">Просмотр резервных копий и файлов контактов (.vcf)</string>
     <string name="interop_calendar_not_installed">Приложение PharosCalendar не установлено</string>
     <string name="interop_dialer_not_installed">Приложение PharosDialer не установлено</string>
     <string name="interop_files_not_installed">Приложение PharosFiles не установлено</string>
