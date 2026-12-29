@@ -70,9 +70,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,8 +108,9 @@ private val LeadingIconSize = 22.dp
 private val LeadingIconSlotSpacing = 14.dp
 private val IconRowDividerIndent = 52.dp
 private val QuickActionIconSize = 20.dp
-private val QuickActionMinHeight = 62.dp
+private val QuickActionMinHeight = 64.dp
 private val HairlineWidth = 0.5.dp
+internal const val DETAIL_ACTION_MIN_TOUCH_TARGET_DP = 48
 private const val DISABLED_ACTION_ALPHA = 0.42f
 private const val MAX_CONTACT_PHOTO_PX = 384
 private const val MAX_CONTACT_PHOTO_BYTES = 4 * 1024 * 1024
@@ -114,6 +118,29 @@ private const val MAX_PHOTO_CACHE_KB = 6 * 1024
 private const val MAX_PLAUSIBLE_AGE_YEARS = 120
 private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val TagShape = RoundedCornerShape(PharosCornerRadius.chip)
+
+internal enum class ContactDetailQuickAction {
+    CALL,
+    SMS,
+    NOTE,
+    QR
+}
+
+internal data class ContactDetailQuickActionState(
+    val action: ContactDetailQuickAction,
+    val enabled: Boolean
+)
+
+internal fun buildDetailQuickActionStates(hasPhone: Boolean): List<ContactDetailQuickActionState> =
+    listOf(
+        ContactDetailQuickActionState(action = ContactDetailQuickAction.CALL, enabled = hasPhone),
+        ContactDetailQuickActionState(action = ContactDetailQuickAction.SMS, enabled = hasPhone),
+        ContactDetailQuickActionState(action = ContactDetailQuickAction.NOTE, enabled = true),
+        ContactDetailQuickActionState(action = ContactDetailQuickAction.QR, enabled = true)
+    )
+
+internal fun formatDetailPhoneNumber(rawPhone: String): String =
+    PhoneNormalizer.format(rawPhone)
 
 @Composable
 fun ContactDetailScreen(
@@ -144,7 +171,9 @@ fun ContactDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
 
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
-    val displayName = contact.displayName.trim().ifBlank { unnamedLabel }
+    val displayName = remember(contact.displayName, unnamedLabel) {
+        contact.displayName.trim().ifBlank { unnamedLabel }
+    }
     val heroSubtitle = remember(contact.organization, contact.title) {
         buildHeroSubtitle(contact.organization, contact.title)
     }
@@ -163,8 +192,11 @@ fun ContactDetailScreen(
     val groupsAndTags = remember(contact.groups, contact.tags) {
         collectGroupsAndTags(contact.groups, contact.tags)
     }
-    val primaryPhone = phones.firstOrNull { it.isPrimary }?.number ?: phones.firstOrNull()?.number
-    val birthdayText = contact.birthday?.trim().orEmpty()
+    val primaryPhone = remember(phones) {
+        phones.firstOrNull { it.isPrimary }?.number ?: phones.firstOrNull()?.number
+    }
+    val birthdayText = remember(contact.birthday) { contact.birthday?.trim().orEmpty() }
+    val trimmedNote = remember(contact.note) { contact.note.trim() }
     val heroPhoto = rememberContactPhotoBitmap(contact.photoUri)
 
     Column(
@@ -182,6 +214,8 @@ fun ContactDetailScreen(
                 onToggleFavorite()
             },
             onEdit = onEdit,
+            onShareVCard = onShareVCard,
+            onShareText = onShareText,
             onCreateCalendarEvent = onCreateCalendarEvent,
             onOpenCallRecordings = onOpenCallRecordings,
             onPinShortcut = onPinShortcut,
@@ -218,9 +252,7 @@ fun ContactDetailScreen(
                 onCall = { primaryPhone?.let(onCall) },
                 onSms = { primaryPhone?.let(onSms) },
                 onCreateNote = onCreateNote,
-                onShowQr = onShowQr,
-                onShareVCard = onShareVCard,
-                onShareText = onShareText
+                onShowQr = onShowQr
             )
 
             if (phones.isNotEmpty()) {
@@ -267,8 +299,11 @@ fun ContactDetailScreen(
                 GroupsTagsSection(items = groupsAndTags)
             }
 
-            if (contact.note.isNotBlank()) {
-                NotesSection(note = contact.note.trim())
+            if (trimmedNote.isNotEmpty()) {
+                NotesSection(
+                    note = trimmedNote,
+                    onCopy = onCopy
+                )
             }
 
             Spacer(modifier = Modifier.height(PharosSpacing.lg))
@@ -295,6 +330,8 @@ private fun DetailTopBar(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEdit: () -> Unit,
+    onShareVCard: () -> Unit,
+    onShareText: () -> Unit,
     onCreateCalendarEvent: (() -> Unit)?,
     onOpenCallRecordings: ((String) -> Unit)?,
     onPinShortcut: () -> Unit,
@@ -352,7 +389,45 @@ private fun DetailTopBar(
                     onDismissRequest = { menuExpanded = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.detail_pin_shortcut)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.detail_share_vcard),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShareVCard()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.detail_share_text),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShareText()
+                        }
+                    )
+                    HorizontalDivider(
+                        thickness = HairlineWidth,
+                        color = PharosTheme.colors.hairline
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.detail_pin_shortcut),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.AddToHomeScreen, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
@@ -360,7 +435,13 @@ private fun DetailTopBar(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.detail_ringtone)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.detail_ringtone),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Rounded.NotificationsNone, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
@@ -374,7 +455,13 @@ private fun DetailTopBar(
                         )
                         if (onCreateCalendarEvent != null) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.detail_create_calendar_event)) },
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.detail_create_calendar_event),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Rounded.Event, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -384,7 +471,13 @@ private fun DetailTopBar(
                         }
                         if (onOpenCallRecordings != null && primaryPhone != null) {
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.detail_call_recordings)) },
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.detail_call_recordings),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -402,7 +495,9 @@ private fun DetailTopBar(
                             Text(
                                 text = stringResource(
                                     if (isBlocked) R.string.detail_unblock_number else R.string.detail_block_number
-                                )
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
@@ -415,7 +510,9 @@ private fun DetailTopBar(
                         text = {
                             Text(
                                 text = stringResource(R.string.action_delete),
-                                color = PharosTheme.colors.danger
+                                color = PharosTheme.colors.danger,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -457,7 +554,7 @@ private fun BlockedBanner() {
             text = stringResource(R.string.detail_blocked_banner),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 3,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -493,7 +590,7 @@ private fun DetailHero(
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
@@ -502,7 +599,7 @@ private fun DetailHero(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -516,74 +613,73 @@ private fun DetailQuickActions(
     onCall: () -> Unit,
     onSms: () -> Unit,
     onCreateNote: () -> Unit,
-    onShowQr: () -> Unit,
-    onShareVCard: () -> Unit,
-    onShareText: () -> Unit
+    onShowQr: () -> Unit
 ) {
-    var shareMenuExpanded by remember { mutableStateOf(false) }
-    val noteLabel = remember {
-        if (Locale.getDefault().language == "ru") "Заметка" else "Note"
+    val haptics = rememberPharosHaptics()
+    val actionStates = remember(hasPhone) {
+        buildDetailQuickActionStates(hasPhone)
     }
+    val callLabel = stringResource(R.string.action_call)
+    val smsLabel = stringResource(R.string.action_message)
+    val noteLabel = stringResource(R.string.editor_note_label)
+    val qrLabel = stringResource(R.string.detail_qr)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
-        DetailActionTile(
-            icon = Icons.Rounded.Call,
-            label = stringResource(R.string.action_call),
-            enabled = hasPhone,
-            onClick = onCall,
-            modifier = Modifier.weight(1f)
-        )
-        DetailActionTile(
-            icon = Icons.Rounded.Sms,
-            label = stringResource(R.string.action_message),
-            enabled = hasPhone,
-            onClick = onSms,
-            modifier = Modifier.weight(1f)
-        )
-        DetailActionTile(
-            icon = Icons.Rounded.Description,
-            label = noteLabel,
-            enabled = true,
-            onClick = onCreateNote,
-            modifier = Modifier.weight(1f)
-        )
-        DetailActionTile(
-            icon = Icons.Rounded.QrCode2,
-            label = stringResource(R.string.detail_qr),
-            enabled = true,
-            onClick = onShowQr,
-            modifier = Modifier.weight(1f)
-        )
-        Box(modifier = Modifier.weight(1f)) {
-            DetailActionTile(
-                icon = Icons.Rounded.Share,
-                label = stringResource(R.string.detail_share),
-                enabled = true,
-                onClick = { shareMenuExpanded = true },
-                modifier = Modifier.fillMaxWidth()
-            )
-            DropdownMenu(
-                expanded = shareMenuExpanded,
-                onDismissRequest = { shareMenuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.detail_share_vcard)) },
-                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+        actionStates.forEach { state ->
+            when (state.action) {
+                ContactDetailQuickAction.CALL -> DetailActionTile(
+                    icon = Icons.Rounded.Call,
+                    label = callLabel,
+                    actionContentDescription = callLabel,
+                    enabled = state.enabled,
+                    emphasized = state.enabled,
                     onClick = {
-                        shareMenuExpanded = false
-                        onShareVCard()
-                    }
+                        haptics.tick()
+                        onCall()
+                    },
+                    modifier = Modifier.weight(1f)
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.detail_share_text)) },
-                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+
+                ContactDetailQuickAction.SMS -> DetailActionTile(
+                    icon = Icons.Rounded.Sms,
+                    label = smsLabel,
+                    actionContentDescription = smsLabel,
+                    enabled = state.enabled,
+                    emphasized = false,
                     onClick = {
-                        shareMenuExpanded = false
-                        onShareText()
-                    }
+                        haptics.tick()
+                        onSms()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                ContactDetailQuickAction.NOTE -> DetailActionTile(
+                    icon = Icons.Rounded.Description,
+                    label = noteLabel,
+                    actionContentDescription = noteLabel,
+                    enabled = state.enabled,
+                    emphasized = false,
+                    onClick = {
+                        haptics.tick()
+                        onCreateNote()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                ContactDetailQuickAction.QR -> DetailActionTile(
+                    icon = Icons.Rounded.QrCode2,
+                    label = qrLabel,
+                    actionContentDescription = qrLabel,
+                    enabled = state.enabled,
+                    emphasized = false,
+                    onClick = {
+                        haptics.tick()
+                        onShowQr()
+                    },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -594,30 +690,52 @@ private fun DetailQuickActions(
 private fun DetailActionTile(
     icon: ImageVector,
     label: String,
+    actionContentDescription: String,
     enabled: Boolean,
+    emphasized: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = PharosTheme.colors.isDark
-    val border = if (!isDark) {
-        BorderStroke(HairlineWidth, PharosTheme.colors.hairline)
-    } else {
-        null
+    val colors = PharosTheme.colors
+    val isDark = colors.isDark
+    val hairline = colors.hairline
+    val border = remember(isDark, hairline, emphasized) {
+        if (!isDark && !emphasized) {
+            BorderStroke(HairlineWidth, hairline)
+        } else {
+            null
+        }
     }
-    val contentColor = if (enabled) {
-        PharosTheme.colors.accentInk
+    val containerColor = if (emphasized && enabled) {
+        colors.accentSoft
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val iconTint = if (enabled) {
+        colors.accentInk
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val labelColor = if (emphasized && enabled) {
+        colors.accentInk
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
 
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .defaultMinSize(minHeight = QuickActionMinHeight)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = QuickActionMinHeight
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = actionContentDescription
+            }
             .alpha(if (enabled) 1f else DISABLED_ACTION_ALPHA),
         shape = ControlShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = containerColor,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         border = border
@@ -625,20 +743,20 @@ private fun DetailActionTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 2.dp, vertical = 10.dp),
+                .padding(horizontal = PharosSpacing.xxs, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = contentColor,
+                tint = iconTint,
                 modifier = Modifier.size(QuickActionIconSize)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = labelColor,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -656,11 +774,12 @@ private fun PhonesSection(
 ) {
     val sectionTitle = stringResource(R.string.detail_section_phones)
     val primaryLabel = stringResource(R.string.detail_primary_label)
+    val callLabel = stringResource(R.string.action_call)
     val smsLabel = stringResource(R.string.action_message)
 
     PharosGroupedSection(title = sectionTitle) {
         phones.forEachIndexed { index, entry ->
-            val formatted = remember(entry.number) { PhoneNormalizer.format(entry.number) }
+            val formatted = remember(entry.number) { formatDetailPhoneNumber(entry.number) }
             val typeLabel = buildFieldSubtitle(
                 typeLabel = fieldTypeLabel(entry.type, entry.label),
                 isPrimary = entry.isPrimary,
@@ -672,6 +791,7 @@ private fun PhonesSection(
                 title = formatted,
                 titleStyle = PharosTextStyles.tabularNumberBody,
                 subtitle = typeLabel,
+                clickLabel = callLabel,
                 onClick = { onCall(entry.number) },
                 onLongClick = { onCopy(sectionTitle, entry.number) },
                 trailing = {
@@ -736,7 +856,10 @@ private fun BirthdaySection(
     onCopy: (String, String) -> Unit
 ) {
     val sectionTitle = stringResource(R.string.detail_section_birthday)
-    val locale = Locale.getDefault()
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        if (configuration.locales.isEmpty) Locale.getDefault() else configuration.locales[0]
+    }
     val today = remember { LocalDate.now() }
 
     val formattedDate = remember(rawBirthday, locale) {
@@ -789,7 +912,7 @@ private fun AddressesSection(
                 icon = Icons.Rounded.LocationOn,
                 title = entry.formatted.trim(),
                 subtitle = typeLabel,
-                maxTitleLines = 4,
+                maxTitleLines = 2,
                 onClick = { onOpenMap(entry.formatted) },
                 onLongClick = { onCopy(sectionTitle, entry.formatted) }
             )
@@ -859,18 +982,58 @@ private fun GroupsTagsSection(items: List<String>) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NotesSection(note: String) {
-    PharosGroupedSection(title = stringResource(R.string.detail_section_notes)) {
-        SelectionContainer {
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
-            )
+private fun NotesSection(
+    note: String,
+    onCopy: (String, String) -> Unit
+) {
+    val sectionTitle = stringResource(R.string.detail_section_notes)
+    val haptics = rememberPharosHaptics()
+    var expanded by remember(note) { mutableStateOf(false) }
+    var canExpand by remember(note) { mutableStateOf(false) }
+
+    PharosGroupedSection(title = sectionTitle) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                .combinedClickable(
+                    onClick = {
+                        if (canExpand || expanded) {
+                            expanded = !expanded
+                        }
+                    },
+                    onLongClick = {
+                        haptics.confirm()
+                        onCopy(sectionTitle, note)
+                    }
+                )
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            SelectionContainer {
+                if (expanded) {
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { layoutResult ->
+                            canExpand = layoutResult.hasVisualOverflow
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
     }
 }

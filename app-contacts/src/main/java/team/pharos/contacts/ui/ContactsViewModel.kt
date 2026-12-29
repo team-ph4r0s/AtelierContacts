@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -15,8 +18,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.time.LocalDate
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +66,19 @@ import team.pharos.contacts.data.WriteResult
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
+
+internal const val CONTACTS_OBSERVER_DEBOUNCE_MS: Long = 300L
+
+internal fun shouldApplyLoadedSnapshot(
+    requestGeneration: Long,
+    latestGeneration: Long
+): Boolean = requestGeneration > 0L && requestGeneration == latestGeneration
+
+internal fun shouldRegisterContactsObserver(
+    hasReadPermission: Boolean,
+    isAlreadyRegistered: Boolean,
+    isCleared: Boolean = false
+): Boolean = hasReadPermission && !isAlreadyRegistered && !isCleared
 
 class ContactsViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ContactsRepository(application)
@@ -141,6 +159,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             initialValue = emptySet()
         )
 
+    private val observerLock = Any()
+    private val loadGeneration = AtomicLong(0L)
+    @Volatile
+    private var isCleared = false
+    @Volatile
+    private var contactsContentObserver: ContentObserver? = null
+    private var observerDebounceJob: Job? = null
+
     @Volatile
     private var cachedAttentionIds: Set<Long> = emptySet()
     private var refreshJob: Job? = null
@@ -173,6 +199,67 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         purgeExpiredTrashAsync()
         refreshSyncSetupState()
         recordLaunchAndEvaluateSupportBanner()
+        ensureContactsObserverRegistered()
+    }
+
+    override fun onCleared() {
+        isCleared = true
+        cancelPendingObserverRefresh()
+        refreshJob?.cancel()
+        refreshJob = null
+        filterJob?.cancel()
+        filterJob = null
+        selectAllJob?.cancel()
+        selectAllJob = null
+        unregisterContactsObserver()
+        super.onCleared()
+    }
+
+    fun ensureContactsObserverRegistered() {
+        if (isCleared) return
+        if (!hasReadContactsPermission()) {
+            cancelPendingObserverRefresh()
+            unregisterContactsObserver()
+            return
+        }
+        if (!shouldRegisterContactsObserver(
+                hasReadPermission = true,
+                isAlreadyRegistered = contactsContentObserver != null,
+                isCleared = isCleared
+            )
+        ) {
+            return
+        }
+        synchronized(observerLock) {
+            if (!shouldRegisterContactsObserver(
+                    hasReadPermission = hasReadContactsPermission(),
+                    isAlreadyRegistered = contactsContentObserver != null,
+                    isCleared = isCleared
+                )
+            ) {
+                return
+            }
+            val handler = Handler(Looper.getMainLooper())
+            val observer = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    scheduleObserverRefresh()
+                }
+
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    scheduleObserverRefresh()
+                }
+            }
+            try {
+                getApplication<Application>().contentResolver.registerContentObserver(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    true,
+                    observer
+                )
+                contactsContentObserver = observer
+            } catch (_: SecurityException) {
+                contactsContentObserver = null
+            }
+        }
     }
 
     fun selectTab(tab: PharosContactsTab) {
@@ -193,22 +280,82 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (status == ContactsPermissionStatus.GRANTED) {
+            ensureContactsObserverRegistered()
             refreshContacts()
+        } else {
+            cancelPendingObserverRefresh()
+            refreshJob?.cancel()
+            refreshJob = null
+            loadGeneration.incrementAndGet()
+            unregisterContactsObserver()
         }
     }
 
     fun refreshContacts() {
+        cancelPendingObserverRefresh()
+        launchContactsLoad(showLoadingIndicator = true)
+    }
+
+    private fun scheduleObserverRefresh() {
+        if (isCleared) return
+        synchronized(observerLock) {
+            if (isCleared) return
+            observerDebounceJob?.cancel()
+            observerDebounceJob = viewModelScope.launch {
+                delay(CONTACTS_OBSERVER_DEBOUNCE_MS)
+                if (isCleared) return@launch
+                if (!hasReadContactsPermission()) {
+                    unregisterContactsObserver()
+                    return@launch
+                }
+                launchContactsLoad(showLoadingIndicator = false)
+            }
+        }
+    }
+
+    private fun cancelPendingObserverRefresh() {
+        synchronized(observerLock) {
+            observerDebounceJob?.cancel()
+            observerDebounceJob = null
+        }
+    }
+
+    private fun unregisterContactsObserver() {
+        synchronized(observerLock) {
+            val observer = contactsContentObserver ?: return
+            contactsContentObserver = null
+            runCatching {
+                getApplication<Application>().contentResolver.unregisterContentObserver(observer)
+            }
+        }
+    }
+
+    private fun launchContactsLoad(showLoadingIndicator: Boolean) {
+        if (isCleared) return
+        val requestGeneration = loadGeneration.incrementAndGet()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            runCatchingCancellable {
-                withContext(Dispatchers.IO) {
-                    undoRepository.purgeExpiredTrash()
+            if (showLoadingIndicator) {
+                _uiState.update { state ->
+                    if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                        state
+                    } else {
+                        state.copy(isLoading = true, errorMessage = null)
+                    }
+                }
+                runCatchingCancellable {
+                    withContext(Dispatchers.IO) {
+                        undoRepository.purgeExpiredTrash()
+                    }
                 }
             }
             val writeGranted = hasWriteContactsPermission()
             when (val result = repository.loadAll()) {
                 is ContactsLoadResult.Loaded -> {
+                    if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                        return@launch
+                    }
+                    ensureContactsObserverRegistered()
                     val snapshot = _uiState.value
                     val computed = withContext(Dispatchers.Default) {
                         val hasSelectedAccount = snapshot.selectedAccountKey != null &&
@@ -251,13 +398,16 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             visibleCount = visibleCount
                         )
                     }
-                    if (computed.hasSelectedAccount) {
-                        viewPrefs.edit { remove(KEY_SELECTED_ACCOUNT_KEY) }
+                    if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                        return@launch
                     }
-                    filterJob?.cancel()
-                    cachedAttentionIds = computed.attentionIds
-                    _duplicateClusters.value = computed.duplicateClusters
+                    var applied = false
                     _uiState.update { state ->
+                        applied = false
+                        if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                            return@update state
+                        }
+                        applied = true
                         val nextSelected = if (state.selectedIds.isEmpty()) {
                             emptySet()
                         } else {
@@ -293,6 +443,13 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             isMultiSelectActive = nextSelected.isNotEmpty()
                         )
                     }
+                    if (!applied) return@launch
+                    if (computed.hasSelectedAccount) {
+                        viewPrefs.edit { remove(KEY_SELECTED_ACCOUNT_KEY) }
+                    }
+                    filterJob?.cancel()
+                    cachedAttentionIds = computed.attentionIds
+                    _duplicateClusters.value = computed.duplicateClusters
                     val latest = _uiState.value
                     if (latest.searchQuery != snapshot.searchQuery ||
                         latest.activeFilter != computed.effectiveFilter ||
@@ -305,7 +462,15 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 ContactsLoadResult.PermissionRequired -> {
+                    if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                        return@launch
+                    }
+                    cancelPendingObserverRefresh()
+                    unregisterContactsObserver()
                     _uiState.update { state ->
+                        if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                            return@update state
+                        }
                         val nextPermission = if (state.permissionStatus == ContactsPermissionStatus.PERMANENTLY_DENIED) {
                             ContactsPermissionStatus.PERMANENTLY_DENIED
                         } else {
@@ -321,11 +486,22 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 is ContactsLoadResult.Error -> {
+                    if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                        return@launch
+                    }
                     _uiState.update { state ->
+                        if (!shouldApplyLoadedSnapshot(requestGeneration, loadGeneration.get())) {
+                            return@update state
+                        }
+                        val shouldShowError = showLoadingIndicator || state.allContacts.isEmpty()
                         state.copy(
                             isLoading = false,
                             canWriteContacts = writeGranted,
-                            errorMessage = result.message.takeIf { it.isNotBlank() } ?: ""
+                            errorMessage = if (shouldShowError) {
+                                result.message.takeIf { it.isNotBlank() } ?: ""
+                            } else {
+                                state.errorMessage
+                            }
                         )
                     }
                 }
@@ -1493,6 +1669,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+
+    private fun hasReadContactsPermission(): Boolean =
+        runCatching {
+            ContextCompat.checkSelfPermission(
+                getApplication<Application>(),
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
 
     private fun hasWriteContactsPermission(): Boolean =
         ContextCompat.checkSelfPermission(

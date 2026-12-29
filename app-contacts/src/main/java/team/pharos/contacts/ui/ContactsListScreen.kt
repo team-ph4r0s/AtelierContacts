@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -77,8 +79,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -94,7 +96,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
-import java.util.Locale
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,10 +122,17 @@ import team.pharos.design.tokens.PharosTextStyles
 
 private val AvatarSize = 42.dp
 private val RowSlotSpacing = 14.dp
-private val AlphabetRailWidth = 24.dp
+internal const val ALPHABET_RAIL_TOUCH_WIDTH_DP = 48
+private val AlphabetRailTouchWidth = ALPHABET_RAIL_TOUCH_WIDTH_DP.dp
+private val AlphabetRailVisualWidth = 24.dp
+private val RailLetterSlotMinHeight = 14.dp
 private val RailIndicatorSize = 56.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
-private const val MIN_LETTERS_FOR_RAIL = 4
+internal const val MIN_LETTERS_FOR_RAIL = 4
+internal const val CONTENT_TYPE_SECTION_HEADER = "section_header"
+internal const val CONTENT_TYPE_CONTACT_SWIPEABLE = "contact_swipeable"
+internal const val CONTENT_TYPE_CONTACT_ROW = "contact_row"
+private const val SCRUBBER_HAPTIC_THROTTLE_MS = 32L
 private const val SWIPE_BG_ALPHA = 0.16f
 private const val SELECTED_ROW_BG_ALPHA = 0.55f
 private const val MAX_THUMBNAIL_DIMENSION_PX = 168
@@ -164,7 +172,6 @@ fun ContactsListScreen(
 ) {
     val haptics = rememberPharosHaptics()
     val focusManager = LocalFocusManager.current
-    val isRu = isRussianLocale()
     var lastExportTapMs by remember { mutableLongStateOf(0L) }
     var lastImportTapMs by remember { mutableLongStateOf(0L) }
 
@@ -229,7 +236,7 @@ fun ContactsListScreen(
                         icon = Icons.Rounded.PersonOutline,
                         title = stringResource(R.string.contacts_empty_title),
                         description = stringResource(R.string.contacts_empty_desc),
-                        actionLabel = if (isRu) "Импортировать" else "Import",
+                        actionLabel = stringResource(R.string.action_import),
                         onAction = {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastImportTapMs >= ACTION_COOLDOWN_MS) {
@@ -281,7 +288,7 @@ fun ContactsListScreen(
         ) {
             ContactsMultiSelectActionBar(
                 selectedCount = uiState.selectedIds.size,
-                exportLabel = if (isRu) "Экспорт (.vcf)" else "Export (.vcf)",
+                exportLabel = stringResource(R.string.action_export_selected_vcf),
                 onExportSelectedVcf = {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastExportTapMs >= ACTION_COOLDOWN_MS) {
@@ -668,20 +675,19 @@ private fun ContactsSectionedList(
     onSmsClick: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val showRail = uiState.sectionLetters.size >= MIN_LETTERS_FOR_RAIL && !uiState.isMultiSelectActive
-    val railEndPadding = if (showRail) AlphabetRailWidth else 0.dp
-    var activeRailLetter by remember { mutableStateOf<String?>(null) }
-    var railScrollJob by remember { mutableStateOf<Job?>(null) }
-
-    LaunchedEffect(showRail) {
-        if (!showRail) {
-            activeRailLetter = null
-            railScrollJob?.cancel()
-            railScrollJob = null
+    val sectionStartIndices = remember(uiState.sections) {
+        buildAlphabetIndexMap(uiState.sections)
+    }
+    val sectionLetters = remember(uiState.sectionLetters, uiState.sections) {
+        if (uiState.sectionLetters.isNotEmpty()) {
+            uiState.sectionLetters
+        } else {
+            uiState.sections.map { it.key }
         }
     }
+    val showRail = sectionLetters.size >= MIN_LETTERS_FOR_RAIL && !uiState.isMultiSelectActive
+    val railEndPadding = if (showRail) AlphabetRailTouchWidth else 0.dp
 
     LaunchedEffect(listState, focusManager) {
         snapshotFlow { listState.isScrollInProgress }
@@ -691,16 +697,6 @@ private fun ContactsSectionedList(
                     focusManager.clearFocus()
                 }
             }
-    }
-
-    val sectionStartIndices = remember(uiState.sections) {
-        val map = LinkedHashMap<String, Int>(uiState.sections.size)
-        var runningIndex = 0
-        uiState.sections.forEach { section ->
-            map[section.key] = runningIndex
-            runningIndex += 1 + section.items.size
-        }
-        map
     }
 
     val unnamedLabel = stringResource(R.string.contacts_unnamed)
@@ -714,7 +710,7 @@ private fun ContactsSectionedList(
             uiState.sections.forEach { section ->
                 stickyHeader(
                     key = "section_${section.key}",
-                    contentType = "section_header"
+                    contentType = CONTENT_TYPE_SECTION_HEADER
                 ) {
                     SectionLetterHeader(
                         letter = section.key,
@@ -724,13 +720,18 @@ private fun ContactsSectionedList(
 
                 itemsIndexed(
                     items = section.items,
-                    key = { _, item -> item.contact.id },
+                    key = { index, item ->
+                        contactListItemKey(
+                            sectionKey = section.key,
+                            contactId = item.contact.id,
+                            indexInSection = index
+                        )
+                    },
                     contentType = { _, item ->
-                        if (!uiState.isMultiSelectActive && !item.primaryPhone.isNullOrBlank()) {
-                            "contact_swipeable"
-                        } else {
-                            "contact_row"
-                        }
+                        contactRowContentType(
+                            isMultiSelectActive = uiState.isMultiSelectActive,
+                            primaryPhone = item.primaryPhone
+                        )
                     }
                 ) { index, item ->
                     val isSelected = item.contact.id in uiState.selectedIds
@@ -788,51 +789,98 @@ private fun ContactsSectionedList(
         }
 
         if (showRail) {
-            AlphabetFastScrollRail(
-                letters = uiState.sectionLetters,
-                activeLetter = activeRailLetter,
-                onSelectLetter = { letter ->
-                    if (letter != activeRailLetter) {
-                        activeRailLetter = letter
-                        haptics.tick()
-                        val targetIndex = sectionStartIndices[letter]
-                        if (targetIndex != null && targetIndex >= 0) {
-                            railScrollJob?.cancel()
-                            railScrollJob = coroutineScope.launch {
-                                listState.scrollToItem(targetIndex)
-                            }
+            AlphabetFastScrollOverlay(
+                listState = listState,
+                letters = sectionLetters,
+                sectionStartIndices = sectionStartIndices,
+                haptics = haptics,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlphabetFastScrollOverlay(
+    listState: LazyListState,
+    letters: List<String>,
+    sectionStartIndices: Map<String, Int>,
+    haptics: PharosHaptics,
+    modifier: Modifier = Modifier
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var activeRailLetter by remember { mutableStateOf<String?>(null) }
+    var railScrollJob by remember { mutableStateOf<Job?>(null) }
+    var lastHapticAtMs by remember { mutableLongStateOf(0L) }
+
+    val visibleSectionLetter by remember(listState, sectionStartIndices) {
+        derivedStateOf {
+            resolveSectionLetterForListIndex(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                sectionStartIndices = sectionStartIndices
+            )
+        }
+    }
+
+    val currentLetters by rememberUpdatedState(letters)
+    val currentSectionStartIndices by rememberUpdatedState(sectionStartIndices)
+    val highlightedLetter = activeRailLetter ?: visibleSectionLetter
+
+    Box(modifier = modifier) {
+        AlphabetFastScrollRail(
+            letters = letters,
+            activeLetter = highlightedLetter,
+            onScrubPosition = { y, heightPx ->
+                val letter = resolveFastScrollLetter(y, heightPx, currentLetters) ?: return@AlphabetFastScrollRail
+                if (letter != activeRailLetter) {
+                    activeRailLetter = letter
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastHapticAtMs >= SCRUBBER_HAPTIC_THROTTLE_MS) {
+                        lastHapticAtMs = now
+                        haptics.dragDetent()
+                    }
+                    val targetIndex = resolveFastScrollSectionIndex(
+                        y = y,
+                        railHeightPx = heightPx,
+                        letters = currentLetters,
+                        sectionStartIndices = currentSectionStartIndices
+                    )
+                    if (targetIndex != null && targetIndex >= 0) {
+                        railScrollJob?.cancel()
+                        railScrollJob = coroutineScope.launch {
+                            listState.scrollToItem(targetIndex)
                         }
                     }
-                },
-                onRelease = { activeRailLetter = null },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .padding(vertical = PharosSpacing.xs)
-            )
-
-            AnimatedVisibility(
-                visible = activeRailLetter != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = AlphabetRailWidth + PharosSpacing.lg)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(RailIndicatorSize)
-                        .clip(CircleShape)
-                        .background(PharosTheme.colors.accentSoft),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = activeRailLetter.orEmpty(),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 1
-                    )
                 }
+            },
+            onRelease = { activeRailLetter = null },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(vertical = PharosSpacing.xs)
+        )
+
+        AnimatedVisibility(
+            visible = activeRailLetter != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = AlphabetRailTouchWidth + PharosSpacing.sm)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(RailIndicatorSize)
+                    .clip(CircleShape)
+                    .background(PharosTheme.colors.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = activeRailLetter.orEmpty(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -843,13 +891,14 @@ private fun SectionLetterHeader(
     letter: String,
     endPadding: Dp
 ) {
+    val headerEndPadding = if (endPadding > 0.dp) endPadding else PharosSpacing.md
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .padding(
                 start = PharosSpacing.md,
-                end = PharosSpacing.md + endPadding,
+                end = headerEndPadding,
                 top = PharosSpacing.xs,
                 bottom = PharosSpacing.xxs
             )
@@ -1063,10 +1112,11 @@ private fun ContactRowContent(
     }
 
     val showCallButton = !isMultiSelectActive && primaryPhone != null
-    val trailingPadding = if (showCallButton) {
-        endPadding + PharosSpacing.xxs
-    } else {
-        endPadding + PharosSpacing.md
+    val trailingPadding = when {
+        showCallButton && endPadding > 0.dp -> endPadding
+        showCallButton -> PharosSpacing.xxs
+        endPadding > 0.dp -> endPadding + PharosSpacing.xs
+        else -> PharosSpacing.md
     }
 
     Row(
@@ -1169,24 +1219,36 @@ private fun ContactRowContent(
 private fun AlphabetFastScrollRail(
     letters: List<String>,
     activeLetter: String?,
-    onSelectLetter: (String) -> Unit,
+    onScrubPosition: (Float, Int) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val currentLetters by rememberUpdatedState(letters)
-    val currentOnSelect by rememberUpdatedState(onSelectLetter)
+    val currentOnScrub by rememberUpdatedState(onScrubPosition)
     val currentOnRelease by rememberUpdatedState(onRelease)
     var railHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val minSlotHeightPx = remember(density) {
+        with(density) { RailLetterSlotMinHeight.roundToPx().coerceAtLeast(1) }
+    }
+    val displayedLetters = remember(letters, railHeightPx, minSlotHeightPx) {
+        val maxSlots = if (railHeightPx > 0) {
+            (railHeightPx / minSlotHeightPx).coerceAtLeast(MIN_LETTERS_FOR_RAIL)
+        } else {
+            letters.size
+        }
+        buildDisplayedRailLabels(letters, maxSlots)
+    }
 
-    Column(
+    Box(
         modifier = modifier
-            .width(AlphabetRailWidth)
+            .width(AlphabetRailTouchWidth)
+            .defaultMinSize(minWidth = AlphabetRailTouchWidth)
             .onSizeChanged { railHeightPx = it.height }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     try {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        selectLetterForY(down.position.y, railHeightPx, currentLetters, currentOnSelect)
+                        currentOnScrub(down.position.y, railHeightPx)
                         down.consume()
 
                         while (true) {
@@ -1196,7 +1258,7 @@ private fun AlphabetFastScrollRail(
                                 change.consume()
                                 break
                             }
-                            selectLetterForY(change.position.y, railHeightPx, currentLetters, currentOnSelect)
+                            currentOnScrub(change.position.y, railHeightPx)
                             change.consume()
                         }
                     } finally {
@@ -1204,40 +1266,122 @@ private fun AlphabetFastScrollRail(
                     }
                 }
             },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly
+        contentAlignment = Alignment.CenterEnd
     ) {
-        letters.forEach { letter ->
-            val isActive = letter == activeLetter
-            Text(
-                text = letter,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 11.sp,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
-                ),
-                color = if (isActive) {
-                    PharosTheme.colors.accentInk
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                softWrap = false
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(AlphabetRailVisualWidth)
+                .padding(end = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly
+        ) {
+            displayedLetters.forEach { letter ->
+                val isActive = letter == activeLetter
+                Text(
+                    text = letter,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (isActive) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
 
-private fun selectLetterForY(
+internal fun buildAlphabetIndexMap(sections: List<ContactSection>): Map<String, Int> {
+    if (sections.isEmpty()) return emptyMap()
+    val map = LinkedHashMap<String, Int>(sections.size)
+    var runningIndex = 0
+    for (section in sections) {
+        if (section.key.isNotEmpty() && !map.containsKey(section.key)) {
+            map[section.key] = runningIndex
+        }
+        runningIndex += 1 + section.items.size
+    }
+    return map
+}
+
+internal fun resolveFastScrollLetter(
     y: Float,
-    heightPx: Int,
-    letters: List<String>,
-    onSelect: (String) -> Unit
-) {
-    if (letters.isEmpty() || heightPx <= 0) return
-    val fraction = (y / heightPx.toFloat()).coerceIn(0f, 1f)
+    railHeightPx: Int,
+    letters: List<String>
+): String? {
+    if (letters.isEmpty() || railHeightPx <= 0 || !y.isFinite()) return null
+    val fraction = (y / railHeightPx.toFloat()).coerceIn(0f, 1f)
     val index = (fraction * letters.size).toInt().coerceIn(0, letters.lastIndex)
-    onSelect(letters[index])
+    return letters[index]
+}
+
+internal fun resolveFastScrollSectionIndex(
+    y: Float,
+    railHeightPx: Int,
+    letters: List<String>,
+    sectionStartIndices: Map<String, Int>
+): Int? {
+    val letter = resolveFastScrollLetter(y, railHeightPx, letters) ?: return null
+    return sectionStartIndices[letter]
+}
+
+internal fun resolveSectionLetterForListIndex(
+    firstVisibleItemIndex: Int,
+    sectionStartIndices: Map<String, Int>
+): String? {
+    if (sectionStartIndices.isEmpty() || firstVisibleItemIndex < 0) return null
+    var matchedLetter: String? = null
+    var bestStart = Int.MIN_VALUE
+    for ((letter, startIndex) in sectionStartIndices) {
+        if (startIndex <= firstVisibleItemIndex && startIndex >= bestStart) {
+            bestStart = startIndex
+            matchedLetter = letter
+        }
+    }
+    return matchedLetter
+}
+
+internal fun buildDisplayedRailLabels(
+    letters: List<String>,
+    maxVisibleSlots: Int
+): List<String> {
+    if (letters.isEmpty() || maxVisibleSlots <= 0) return emptyList()
+    if (letters.size <= maxVisibleSlots) return letters
+    if (maxVisibleSlots == 1) return listOf(letters.first())
+    val result = ArrayList<String>(maxVisibleSlots)
+    val lastSourceIndex = letters.lastIndex
+    val denominator = maxVisibleSlots - 1
+    for (slot in 0 until maxVisibleSlots) {
+        val sourceIndex = (slot * lastSourceIndex + denominator / 2) / denominator
+        result.add(letters[sourceIndex.coerceIn(0, lastSourceIndex)])
+    }
+    return result
+}
+
+internal fun contactListItemKey(
+    sectionKey: String,
+    contactId: Long,
+    indexInSection: Int
+): String = if (contactId > 0L) {
+    "contact_$contactId"
+} else {
+    "contact_${sectionKey}_idx_$indexInSection"
+}
+
+internal fun contactRowContentType(
+    isMultiSelectActive: Boolean,
+    primaryPhone: String?
+): String = if (!isMultiSelectActive && !primaryPhone.isNullOrBlank()) {
+    CONTENT_TYPE_CONTACT_SWIPEABLE
+} else {
+    CONTENT_TYPE_CONTACT_ROW
 }
 
 private fun ContactAccountInfo.displayLabel(): String =
@@ -1275,45 +1419,54 @@ private fun applyHighlightRanges(
     }
 }
 
-private fun formatAndHighlightPhone(
+internal fun mapPhoneHighlightRangesToFormatted(
     rawPhone: String,
-    rawMatches: List<ContactsHighlightRange>,
-    highlightBackground: Color,
-    highlightColor: Color
-): AnnotatedString {
-    val formatted = PhoneNormalizer.format(rawPhone)
-    if (rawMatches.isEmpty()) {
-        return AnnotatedString(formatted)
+    formattedPhone: String,
+    rawMatches: List<ContactsHighlightRange>
+): List<ContactsHighlightRange> {
+    if (rawMatches.isEmpty() || rawPhone.isEmpty() || formattedPhone.isEmpty()) {
+        return emptyList()
     }
 
     val matchedDigitIndices = mutableSetOf<Int>()
+    val rawDigits = StringBuilder(rawPhone.length)
     var rawDigitIndex = 0
     for (i in rawPhone.indices) {
-        if (rawPhone[i].isDigit()) {
+        val ch = rawPhone[i]
+        if (ch.isDigit()) {
+            rawDigits.append(ch)
             if (rawMatches.any { i >= it.start && i < it.endExclusive }) {
                 matchedDigitIndices.add(rawDigitIndex)
             }
             rawDigitIndex++
         }
     }
+    if (matchedDigitIndices.isEmpty()) return emptyList()
 
-    val formattedDigitCount = formatted.count(Char::isDigit)
-    if (matchedDigitIndices.isEmpty() || formattedDigitCount != rawDigitIndex) {
-        return applyHighlightRanges(
-            text = rawPhone,
-            ranges = rawMatches,
-            highlightBackground = highlightBackground,
-            highlightColor = highlightColor
-        )
+    val formattedDigits = PhoneNormalizer.searchableDigits(formattedPhone)
+    val rawDigitsText = rawDigits.toString()
+    val digitShift = when {
+        formattedDigits.length == rawDigitsText.length -> 0
+        formattedDigits.length > rawDigitsText.length && formattedDigits.endsWith(rawDigitsText) ->
+            formattedDigits.length - rawDigitsText.length
+        rawDigitsText.length > formattedDigits.length && rawDigitsText.endsWith(formattedDigits) ->
+            -(rawDigitsText.length - formattedDigits.length)
+        else -> return emptyList()
     }
+
+    val targetDigitIndices = matchedDigitIndices.mapNotNullTo(HashSet(matchedDigitIndices.size)) { idx ->
+        val shifted = idx + digitShift
+        if (shifted in formattedDigits.indices) shifted else null
+    }
+    if (targetDigitIndices.isEmpty()) return emptyList()
 
     val mappedRanges = mutableListOf<ContactsHighlightRange>()
     var formattedDigitIndex = 0
     var runStart = -1
     var lastMatchedCharIndex = -1
-    for (i in formatted.indices) {
-        if (formatted[i].isDigit()) {
-            if (formattedDigitIndex in matchedDigitIndices) {
+    for (i in formattedPhone.indices) {
+        if (formattedPhone[i].isDigit()) {
+            if (formattedDigitIndex in targetDigitIndices) {
                 if (runStart == -1) runStart = i
                 lastMatchedCharIndex = i
             } else if (runStart != -1) {
@@ -1327,25 +1480,30 @@ private fun formatAndHighlightPhone(
     if (runStart != -1) {
         mappedRanges.add(ContactsHighlightRange(runStart, lastMatchedCharIndex + 1))
     }
-
-    return applyHighlightRanges(
-        text = formatted,
-        ranges = mappedRanges,
-        highlightBackground = highlightBackground,
-        highlightColor = highlightColor
-    )
+    return mappedRanges
 }
 
-@Composable
-private fun isRussianLocale(): Boolean {
-    val configuration = LocalConfiguration.current
-    return remember(configuration) {
-        val locale = if (configuration.locales.isEmpty) {
-            Locale.getDefault()
-        } else {
-            configuration.locales[0]
-        }
-        locale.language.equals("ru", ignoreCase = true)
+private fun formatAndHighlightPhone(
+    rawPhone: String,
+    rawMatches: List<ContactsHighlightRange>,
+    highlightBackground: Color,
+    highlightColor: Color
+): AnnotatedString {
+    val formatted = PhoneNormalizer.format(rawPhone)
+    val mappedRanges = mapPhoneHighlightRangesToFormatted(
+        rawPhone = rawPhone,
+        formattedPhone = formatted,
+        rawMatches = rawMatches
+    )
+    return if (mappedRanges.isEmpty()) {
+        AnnotatedString(formatted)
+    } else {
+        applyHighlightRanges(
+            text = formatted,
+            ranges = mappedRanges,
+            highlightBackground = highlightBackground,
+            highlightColor = highlightColor
+        )
     }
 }
 
@@ -1363,20 +1521,23 @@ private fun rememberContactThumbnail(photoUri: String?): ImageBitmap? {
         mutableStateOf(cachedEntry?.bitmap)
     }
 
-    LaunchedEffect(uriKey, appResolver) {
-        if (cachedEntry != null) {
-            thumbnail = cachedEntry.bitmap
-            return@LaunchedEffect
+    if (cachedEntry == null) {
+        LaunchedEffect(uriKey, appResolver) {
+            val existing = contactPhotoThumbnailCache.get(uriKey)
+            if (existing != null) {
+                thumbnail = existing.bitmap
+                return@LaunchedEffect
+            }
+            val loaded = loadContactThumbnailFromContentUri(appResolver, uriKey)
+            val sizeKb = loaded?.let { image ->
+                ((image.width * image.height * 4) / BYTES_PER_KB).coerceAtLeast(1)
+            } ?: 1
+            contactPhotoThumbnailCache.put(
+                uriKey,
+                CachedContactThumbnail(bitmap = loaded, sizeKb = sizeKb)
+            )
+            thumbnail = loaded
         }
-        val loaded = loadContactThumbnailFromContentUri(appResolver, uriKey)
-        val sizeKb = loaded?.let { image ->
-            ((image.width * image.height * 4) / BYTES_PER_KB).coerceAtLeast(1)
-        } ?: 1
-        contactPhotoThumbnailCache.put(
-            uriKey,
-            CachedContactThumbnail(bitmap = loaded, sizeKb = sizeKb)
-        )
-        thumbnail = loaded
     }
 
     return thumbnail

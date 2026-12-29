@@ -152,6 +152,42 @@ private fun tabFromId(id: String): PharosContactsTab =
 private fun navLocalized(ru: String, en: String): String =
     if (Locale.getDefault().language == "ru") ru else en
 
+internal fun isContactsEmptyStateCtaVisible(
+    selectedTab: PharosContactsTab,
+    permissionStatus: ContactsPermissionStatus,
+    totalContactsCount: Int,
+    isLoading: Boolean,
+    hasError: Boolean = false
+): Boolean =
+    selectedTab == PharosContactsTab.CONTACTS &&
+        permissionStatus == ContactsPermissionStatus.GRANTED &&
+        !isLoading &&
+        !hasError &&
+        totalContactsCount <= 0
+
+internal fun shouldShowContactsFab(
+    selectedTab: PharosContactsTab,
+    permissionStatus: ContactsPermissionStatus,
+    isMultiSelectActive: Boolean,
+    totalContactsCount: Int,
+    isLoading: Boolean,
+    hasError: Boolean = false
+): Boolean {
+    if (selectedTab != PharosContactsTab.CONTACTS) return false
+    if (permissionStatus != ContactsPermissionStatus.GRANTED) return false
+    if (isMultiSelectActive) return false
+    if (hasError) return false
+    val emptyStateCtaVisible = isContactsEmptyStateCtaVisible(
+        selectedTab = selectedTab,
+        permissionStatus = permissionStatus,
+        totalContactsCount = totalContactsCount,
+        isLoading = isLoading,
+        hasError = hasError
+    )
+    val loadingEmptyList = isLoading && totalContactsCount <= 0
+    return !emptyStateCtaVisible && !loadingEmptyList
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PharosContactsApp(
@@ -299,6 +335,16 @@ fun PharosContactsApp(
         }
     }
 
+    val openCreateContactEditor: () -> Unit = {
+        haptics.tick()
+        pendingOpenContactTarget = null
+        editorSessionKey += 1L
+        editorPrefillContact = null
+        editingContactId = null
+        editingContact = null
+        isCreatingContact = true
+    }
+
     val clearAllOverlays = {
         showDeleteDialog = false
         showAboutSheet = false
@@ -350,6 +396,7 @@ fun PharosContactsApp(
         hasRequestedPermission = true
         permissionPrefs.edit { putBoolean(KEY_CONTACTS_PERMISSION_REQUESTED, true) }
         refreshPermissionStatus(true)
+        viewModel.ensureContactsObserverRegistered()
     }
 
     val ringtoneLauncher = rememberLauncherForActivityResult(
@@ -545,6 +592,14 @@ fun PharosContactsApp(
         showHelpGuide = false
     }
 
+    BackHandler(
+        enabled = !isEditorOpen && detailContact == null && !showAuditLog && !showCloudSync &&
+            !showVaultBackup && !showTransferHub && !showTrash && !showDuplicates &&
+            !showHelpGuide && selectedTab == PharosContactsTab.CONTACTS && uiState.isMultiSelectActive
+    ) {
+        viewModel.clearSelection()
+    }
+
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val calendarNotInstalledMsg = stringResource(R.string.interop_calendar_not_installed)
     val dialerNotInstalledMsg = stringResource(R.string.interop_dialer_not_installed)
@@ -614,6 +669,7 @@ fun PharosContactsApp(
 
     LaunchedEffect(Unit) {
         refreshPermissionStatus(latestHasRequested)
+        viewModel.ensureContactsObserverRegistered()
     }
 
     LaunchedEffect(Unit) {
@@ -698,10 +754,11 @@ fun PharosContactsApp(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, viewModel, refreshPermissionStatus) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshPermissionStatus(latestHasRequested)
+                viewModel.ensureContactsObserverRegistered()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -767,12 +824,26 @@ fun PharosContactsApp(
         )
     }
 
-    val appName = stringResource(R.string.app_name)
     val editionLabel = stringResource(
         if (isOfflineFlavor) R.string.edition_offline else R.string.edition_standard
     )
     val isPermissionGranted = uiState.permissionStatus == ContactsPermissionStatus.GRANTED
     val showContactsSubtitle = isPermissionGranted && !uiState.isLoading
+    val showEmptyStateCta = isContactsEmptyStateCtaVisible(
+        selectedTab = selectedTab,
+        permissionStatus = uiState.permissionStatus,
+        totalContactsCount = uiState.allContacts.size,
+        isLoading = uiState.isLoading,
+        hasError = uiState.errorMessage != null
+    )
+    val showContactsFab = shouldShowContactsFab(
+        selectedTab = selectedTab,
+        permissionStatus = uiState.permissionStatus,
+        isMultiSelectActive = uiState.isMultiSelectActive,
+        totalContactsCount = uiState.allContacts.size,
+        isLoading = uiState.isLoading,
+        hasError = uiState.errorMessage != null
+    )
 
     val hasOverlayScreen = detailContact != null ||
         isEditorOpen ||
@@ -789,9 +860,10 @@ fun PharosContactsApp(
             topBar = {
                 PharosContactsTopBar(
                     selectedTab = selectedTab,
-                    appName = appName,
                     uiState = uiState,
                     showContactsSubtitle = showContactsSubtitle,
+                    showEmptyAddContactAction = showEmptyStateCta,
+                    onAddContact = openCreateContactEditor,
                     onClearSelection = { viewModel.clearSelection() },
                     onSelectAll = { viewModel.selectAllVisible() },
                     onFavoriteSelected = {
@@ -809,17 +881,9 @@ fun PharosContactsApp(
                 )
             },
             floatingActionButton = {
-                if (selectedTab == PharosContactsTab.CONTACTS && isPermissionGranted && !uiState.isMultiSelectActive) {
+                if (showContactsFab) {
                     FloatingActionButton(
-                        onClick = {
-                            haptics.tick()
-                            pendingOpenContactTarget = null
-                            editorSessionKey += 1L
-                            editorPrefillContact = null
-                            editingContactId = null
-                            editingContact = null
-                            isCreatingContact = true
-                        },
+                        onClick = openCreateContactEditor,
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
@@ -1441,16 +1505,16 @@ fun PharosContactsApp(
             )
         } else {
             navLocalized(
-                "Прямая проверка WebDAV ещё не подключена в этой сборке. Для синхронизации используйте локальную папку или локальные копии .phvault.",
-                "Direct WebDAV connection testing is not wired in this build yet. Use a local folder or local .phvault backups for now."
+                "Прямая проверка WebDAV пока недоступна. Для синхронизации используйте локальную папку или локальные копии .phvault.",
+                "Direct WebDAV connection check is not available yet. Use a local folder or local .phvault backups for now."
             )
         }
         val webDavSaveStatus = if (isOfflineFlavor) {
             webDavTestStatus
         } else {
             navLocalized(
-                "Сохранение профиля WebDAV ещё не подключено в этой сборке. Для синхронизации используйте локальную папку.",
-                "Saving WebDAV profiles is not wired in this build yet. Use a local folder for now."
+                "Сохранение профиля WebDAV пока недоступно. Для синхронизации используйте локальную папку.",
+                "Saving WebDAV profiles is not available yet. Use a local folder for now."
             )
         }
         WebDavDialog(
@@ -1531,7 +1595,7 @@ fun PharosContactsApp(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             PharosAboutSupportContent(
-                appName = appName,
+                appName = stringResource(R.string.app_name),
                 versionName = BuildConfig.VERSION_NAME,
                 editionLabel = editionLabel,
                 onOpenUrl = { url ->
@@ -1580,9 +1644,10 @@ fun PharosContactsApp(
 @Composable
 private fun PharosContactsTopBar(
     selectedTab: PharosContactsTab,
-    appName: String,
     uiState: ContactsUiState,
     showContactsSubtitle: Boolean,
+    showEmptyAddContactAction: Boolean,
+    onAddContact: () -> Unit,
     onClearSelection: () -> Unit,
     onSelectAll: () -> Unit,
     onFavoriteSelected: () -> Unit,
@@ -1646,7 +1711,7 @@ private fun PharosContactsTopBar(
                 R.string.action_sort_last_name
             }
             PharosTopBar(
-                title = appName,
+                title = stringResource(R.string.tab_contacts),
                 subtitle = subtitle,
                 actions = {
                     if (showContactsSubtitle && uiState.allContacts.isNotEmpty()) {
@@ -1654,6 +1719,13 @@ private fun PharosContactsTopBar(
                             Icon(
                                 imageVector = Icons.Rounded.SortByAlpha,
                                 contentDescription = stringResource(sortDescriptionRes)
+                            )
+                        }
+                    } else if (showEmptyAddContactAction) {
+                        IconButton(onClick = onAddContact) {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonAdd,
+                                contentDescription = stringResource(R.string.action_add_contact)
                             )
                         }
                     }
