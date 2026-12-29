@@ -2,7 +2,6 @@ package team.pharos.design.chrome
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,13 +40,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -55,13 +60,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
+import team.pharos.design.tokens.PharosMotion
 import team.pharos.design.tokens.PharosSpacing
+import team.pharos.design.tokens.rememberReducedMotionEnabled
 
 private val BottomBarItemMinHeight = 64.dp
-private val NavRailWidth = 80.dp
+private const val NAV_RAIL_WIDTH_DP = 80f
+private const val NAV_RAIL_LARGE_FONT_WIDTH_DP = 96f
 private val NavRailItemMinWidth = 64.dp
 private val NavRailItemMinHeight = 56.dp
-private val IndicatorWidth = 56.dp
+private const val INDICATOR_WIDTH_STANDARD_DP = 56f
+private const val INDICATOR_WIDTH_COMPACT_DP = 52f
 private val IndicatorHeight = 32.dp
 private val NavIconSize = 22.dp
 private val BadgeMinSize = 16.dp
@@ -70,25 +79,102 @@ private val BadgeOffsetX = 11.dp
 private val BadgeOffsetY = (-3).dp
 private val NavBarOuterHorizontalPadding = 2.dp
 private val NavDestinationHorizontalPadding = 1.dp
+private val NavDestinationTopPadding = 6.dp
+private const val COMPACT_TAB_THRESHOLD = 5
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
-private const val NAV_ANIMATION_DURATION_MS = 140
-private const val NAV_SPRING_DAMPING = 0.78f
-private const val NAV_SPRING_STIFFNESS = 520f
+private const val STANDARD_LABEL_FONT_SP = 11f
+private const val STANDARD_LABEL_LINE_HEIGHT_SP = 13f
+private const val STANDARD_LABEL_LETTER_SPACING_SP = -0.2f
+private const val FIVE_TAB_LABEL_FONT_SP = 10.5f
+private const val FIVE_TAB_LABEL_LINE_HEIGHT_SP = 12.5f
+private const val FIVE_TAB_LARGE_LABEL_FONT_SP = 10f
+private const val FIVE_TAB_LARGE_LABEL_LINE_HEIGHT_SP = 12f
+private const val FIVE_TAB_LARGE_LABEL_LETTER_SPACING_SP = -0.25f
+private const val NAV_LABEL_MAX_LINES = 2
 private const val PILL_MIN_SCALE_X = 0.55f
 private const val ICON_DEFAULT_SCALE = 1.0f
 private const val ICON_SELECTED_SCALE = 1.06f
 private const val BADGE_OVERFLOW_THRESHOLD = 99
 private const val TABULAR_NUMBERS = "tnum"
 
-private val NavSpringSpec = spring<Float>(
-    dampingRatio = NAV_SPRING_DAMPING,
-    stiffness = NAV_SPRING_STIFFNESS
+private val DestinationClipShape = RoundedCornerShape(PharosCornerRadius.control)
+private val PillShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val NavSpringSpec = PharosMotion.pillSpring
+private val NavTintTweenSpec = tween<Color>(
+    durationMillis = PharosMotion.TAB_FADE_IN_MS,
+    easing = PharosMotion.standardEasing
 )
-private val NavTintTweenSpec = tween<Color>(durationMillis = NAV_ANIMATION_DURATION_MS)
 
 /**
- * Compact bottom navigation bar with a top 0.5dp hairline divider, pill selection indicator,
- * single-line sentence-case labels, and optional numeric badges for dynamic counts.
+ * Pure-JVM layout specification for adaptive navigation labels and indicator pill sizing.
+ */
+@Immutable
+data class PharosNavLabelSpec(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float,
+    val letterSpacingSp: Float,
+    val maxLines: Int,
+    val indicatorWidthDp: Float
+)
+
+/**
+ * Computes navigation label typography and pill width for the active destination count and
+ * font scale so 5-tab bars stay legible without clipping or overlap at `fontScale >= 1.3f`.
+ */
+fun resolvePharosNavLabelSpec(
+    itemCount: Int,
+    fontScale: Float
+): PharosNavLabelSpec {
+    val isFiveOrMoreTabs = itemCount >= COMPACT_TAB_THRESHOLD
+    val isLargeFont = !fontScale.isNaN() && fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    return when {
+        isFiveOrMoreTabs && isLargeFont -> PharosNavLabelSpec(
+            fontSizeSp = FIVE_TAB_LARGE_LABEL_FONT_SP,
+            lineHeightSp = FIVE_TAB_LARGE_LABEL_LINE_HEIGHT_SP,
+            letterSpacingSp = FIVE_TAB_LARGE_LABEL_LETTER_SPACING_SP,
+            maxLines = NAV_LABEL_MAX_LINES,
+            indicatorWidthDp = INDICATOR_WIDTH_COMPACT_DP
+        )
+        isFiveOrMoreTabs -> PharosNavLabelSpec(
+            fontSizeSp = FIVE_TAB_LABEL_FONT_SP,
+            lineHeightSp = FIVE_TAB_LABEL_LINE_HEIGHT_SP,
+            letterSpacingSp = STANDARD_LABEL_LETTER_SPACING_SP,
+            maxLines = NAV_LABEL_MAX_LINES,
+            indicatorWidthDp = INDICATOR_WIDTH_COMPACT_DP
+        )
+        else -> PharosNavLabelSpec(
+            fontSizeSp = STANDARD_LABEL_FONT_SP,
+            lineHeightSp = STANDARD_LABEL_LINE_HEIGHT_SP,
+            letterSpacingSp = STANDARD_LABEL_LETTER_SPACING_SP,
+            maxLines = NAV_LABEL_MAX_LINES,
+            indicatorWidthDp = INDICATOR_WIDTH_STANDARD_DP
+        )
+    }
+}
+
+/**
+ * Computes the navigation rail width in dp, expanding gracefully at large font scales.
+ */
+fun resolvePharosNavRailWidthDp(fontScale: Float): Float =
+    if (!fontScale.isNaN() && fontScale >= LARGE_FONT_SCALE_THRESHOLD) {
+        NAV_RAIL_LARGE_FONT_WIDTH_DP
+    } else {
+        NAV_RAIL_WIDTH_DP
+    }
+
+/**
+ * Formats a destination badge count for display, returning `null` when non-positive and
+ * capping counts above 99 at `"99+"`.
+ */
+fun formatPharosNavBadgeCount(count: Int): String? = when {
+    count <= 0 -> null
+    count > BADGE_OVERFLOW_THRESHOLD -> "99+"
+    else -> count.toString()
+}
+
+/**
+ * Compact bottom navigation bar with a top 0.5dp hairline divider, GPU-composited pill
+ * selection indicator, wrapping sentence-case labels, and optional numeric badges.
  */
 @Composable
 fun PharosBottomBar(
@@ -98,6 +184,12 @@ fun PharosBottomBar(
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
+
+    val fontScale = LocalDensity.current.fontScale
+    val labelSpec = remember(items.size, fontScale) {
+        resolvePharosNavLabelSpec(itemCount = items.size, fontScale = fontScale)
+    }
+    val reducedMotion = rememberReducedMotionEnabled()
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -117,18 +209,23 @@ fun PharosBottomBar(
                     .navigationBarsPadding()
                     .padding(horizontal = NavBarOuterHorizontalPadding, vertical = PharosSpacing.xxs)
                     .selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 items.forEach { item ->
-                    val selected = item.id == selectedId
-                    PharosNavDestination(
-                        item = item,
-                        selected = selected,
-                        onClick = { onSelect(item.id) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = BottomBarItemMinHeight)
-                    )
+                    key(item.id) {
+                        val selected = item.id == selectedId
+                        val itemClick = remember(onSelect, item.id) { { onSelect(item.id) } }
+                        PharosNavDestination(
+                            item = item,
+                            selected = selected,
+                            labelSpec = labelSpec,
+                            reducedMotion = reducedMotion,
+                            onClick = itemClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = BottomBarItemMinHeight)
+                        )
+                    }
                 }
             }
         }
@@ -148,6 +245,13 @@ fun PharosNavRail(
 ) {
     if (items.isEmpty()) return
 
+    val fontScale = LocalDensity.current.fontScale
+    val labelSpec = remember(items.size, fontScale) {
+        resolvePharosNavLabelSpec(itemCount = items.size, fontScale = fontScale)
+    }
+    val railWidth = remember(fontScale) { resolvePharosNavRailWidthDp(fontScale).dp }
+    val reducedMotion = rememberReducedMotionEnabled()
+
     Surface(
         modifier = modifier.fillMaxHeight(),
         color = MaterialTheme.colorScheme.surface,
@@ -164,7 +268,7 @@ fun PharosNavRail(
                             .union(WindowInsets.displayCutout)
                             .only(WindowInsetsSides.Start)
                     )
-                    .width(NavRailWidth)
+                    .width(railWidth)
                     .windowInsetsPadding(
                         WindowInsets.systemBars
                             .union(WindowInsets.displayCutout)
@@ -177,15 +281,20 @@ fun PharosNavRail(
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
                 items.forEach { item ->
-                    val selected = item.id == selectedId
-                    PharosNavDestination(
-                        item = item,
-                        selected = selected,
-                        onClick = { onSelect(item.id) },
-                        modifier = Modifier
-                            .widthIn(min = NavRailItemMinWidth)
-                            .heightIn(min = NavRailItemMinHeight)
-                    )
+                    key(item.id) {
+                        val selected = item.id == selectedId
+                        val itemClick = remember(onSelect, item.id) { { onSelect(item.id) } }
+                        PharosNavDestination(
+                            item = item,
+                            selected = selected,
+                            labelSpec = labelSpec,
+                            reducedMotion = reducedMotion,
+                            onClick = itemClick,
+                            modifier = Modifier
+                                .widthIn(min = NavRailItemMinWidth)
+                                .heightIn(min = NavRailItemMinHeight)
+                        )
+                    }
                 }
             }
             VerticalDivider(
@@ -200,54 +309,72 @@ fun PharosNavRail(
 private fun PharosNavDestination(
     item: PharosNavItem,
     selected: Boolean,
+    labelSpec: PharosNavLabelSpec,
+    reducedMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val floatSpec = PharosMotion.floatSpec(NavSpringSpec, reducedMotion)
+    val colorSpec = PharosMotion.colorSpec(NavTintTweenSpec, reducedMotion)
     val pillProgress = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = NavSpringSpec,
+        animationSpec = floatSpec,
         label = "navPillProgress"
     )
     val iconScale = animateFloatAsState(
-        targetValue = if (selected) ICON_SELECTED_SCALE else ICON_DEFAULT_SCALE,
-        animationSpec = NavSpringSpec,
+        targetValue = if (selected && !reducedMotion) ICON_SELECTED_SCALE else ICON_DEFAULT_SCALE,
+        animationSpec = floatSpec,
         label = "navIconScale"
     )
-    val contentColor by animateColorAsState(
+    val contentColorState = animateColorAsState(
         targetValue = if (selected) {
             PharosTheme.colors.accentInk
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = NavTintTweenSpec,
+        animationSpec = colorSpec,
         label = "navContentColor"
     )
 
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val navLabelStyle = MaterialTheme.typography.labelMedium
-    val compactNavLabelStyle = remember(navLabelStyle) {
+    val resolvedLabelStyle = remember(navLabelStyle, selected, labelSpec) {
         navLabelStyle.copy(
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
-            letterSpacing = (-0.2).sp
+            fontSize = labelSpec.fontSizeSp.sp,
+            lineHeight = labelSpec.lineHeightSp.sp,
+            letterSpacing = labelSpec.letterSpacingSp.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.Center
         )
     }
+    val labelColorProducer = remember(contentColorState) {
+        ColorProducer { contentColorState.value }
+    }
+    val badgeLabel = remember(item.badgeCount) { formatPharosNavBadgeCount(item.badgeCount) }
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
+            .clip(DestinationClipShape)
             .selectable(
                 selected = selected,
                 onClick = onClick,
                 role = Role.Tab
             )
-            .padding(vertical = PharosSpacing.xxs, horizontal = NavDestinationHorizontalPadding),
+            .padding(
+                top = NavDestinationTopPadding,
+                bottom = PharosSpacing.xxs,
+                start = NavDestinationHorizontalPadding,
+                end = NavDestinationHorizontalPadding
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.Top
     ) {
         Box(
             modifier = Modifier
-                .width(IndicatorWidth)
+                .width(labelSpec.indicatorWidthDp.dp)
                 .height(IndicatorHeight),
             contentAlignment = Alignment.Center
         ) {
@@ -260,24 +387,18 @@ private fun PharosNavDestination(
                             .coerceAtLeast(0f)
                         alpha = progress.coerceIn(0f, 1f)
                     }
-                    .clip(RoundedCornerShape(PharosCornerRadius.pill))
+                    .clip(PillShape)
                     .background(PharosTheme.colors.accentSoft)
             )
-            Icon(
+            PharosNavIcon(
                 imageVector = if (selected) item.selectedIcon else item.icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier
-                    .size(NavIconSize)
-                    .graphicsLayer {
-                        val scale = iconScale.value
-                        scaleX = scale
-                        scaleY = scale
-                    }
+                tintState = contentColorState,
+                iconScaleState = iconScale,
+                modifier = Modifier.size(NavIconSize)
             )
-            if (item.badgeCount > 0) {
+            if (badgeLabel != null) {
                 PharosNavBadge(
-                    count = item.badgeCount,
+                    label = badgeLabel,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .offset(x = BadgeOffsetX, y = BadgeOffsetY)
@@ -285,42 +406,62 @@ private fun PharosNavDestination(
             }
         }
         Spacer(modifier = Modifier.height(PharosSpacing.xxs))
-        Text(
+        BasicText(
             text = item.label,
-            style = compactNavLabelStyle,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = contentColor,
-            textAlign = TextAlign.Center,
-            maxLines = if (isLargeFontScale) 2 else 1,
-            softWrap = isLargeFontScale,
-            overflow = TextOverflow.Ellipsis
+            style = resolvedLabelStyle,
+            maxLines = labelSpec.maxLines,
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis,
+            color = labelColorProducer
         )
     }
 }
 
 @Composable
-private fun PharosNavBadge(
-    count: Int,
+private fun PharosNavIcon(
+    imageVector: ImageVector,
+    tintState: State<Color>,
+    iconScaleState: State<Float>,
     modifier: Modifier = Modifier
 ) {
-    val label = if (count > BADGE_OVERFLOW_THRESHOLD) "99+" else count.toString()
+    Icon(
+        imageVector = imageVector,
+        contentDescription = null,
+        tint = tintState.value,
+        modifier = modifier.graphicsLayer {
+            val scale = iconScaleState.value
+            scaleX = scale
+            scaleY = scale
+        }
+    )
+}
+
+@Composable
+private fun PharosNavBadge(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val labelSmall = MaterialTheme.typography.labelSmall
+    val badgeTextStyle = remember(labelSmall) {
+        labelSmall.copy(
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = TABULAR_NUMBERS
+        )
+    }
     Box(
         modifier = modifier
             .heightIn(min = BadgeMinSize)
             .widthIn(min = BadgeMinSize)
-            .clip(RoundedCornerShape(PharosCornerRadius.pill))
+            .clip(PillShape)
             .background(MaterialTheme.colorScheme.primary)
             .padding(horizontal = BadgeHorizontalPadding),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = TABULAR_NUMBERS
-            ),
+            style = badgeTextStyle,
             color = MaterialTheme.colorScheme.onPrimary,
             maxLines = 1,
             softWrap = false,

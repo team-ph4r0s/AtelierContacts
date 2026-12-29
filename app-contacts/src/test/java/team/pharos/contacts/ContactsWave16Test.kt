@@ -63,8 +63,11 @@ class ContactsWave16Test {
 
     @Test
     fun pharosContactsNav_retiresVaultBackupScreenAndRoutesAllTransferEntriesToTransferHub() {
-        val navSource = resolveSourceFile("ui/PharosContactsNav.kt").readText(Charsets.UTF_8)
+        val navFile = resolveSourceFile("ui/PharosContactsNav.kt")
+        val navSource = navFile.readText(Charsets.UTF_8)
         val sanitized = stripCommentsAndStrings(navSource)
+        val uiDir = requireNotNull(navFile.parentFile)
+        val packageRoot = requireNotNull(uiDir.parentFile)
 
         assertFalse(
             "PharosContactsNav must not open or reference VaultBackupScreen directly",
@@ -74,9 +77,18 @@ class ContactsWave16Test {
             "PharosContactsNav must not keep showVaultBackup state flag",
             sanitized.contains("showVaultBackup")
         )
+        assertFalse(
+            "Retired VaultBackupScreen.kt file must be deleted from ui/",
+            File(uiDir, "VaultBackupScreen.kt").exists()
+        )
+        val refs = packageRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { it.readText(Charsets.UTF_8).contains("VaultBackupScreen") }
+            .map { it.relativeTo(packageRoot).path }
+            .toList()
         assertTrue(
-            "Legacy VaultBackupScreen.kt file must remain on disk untouched",
-            resolveSourceFile("ui/VaultBackupScreen.kt").exists()
+            "No production source file may reference retired VaultBackupScreen: $refs",
+            refs.isEmpty()
         )
 
         assertTrue(

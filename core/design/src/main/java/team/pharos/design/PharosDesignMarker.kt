@@ -99,7 +99,3 @@ enum class PharosAppAccent(
         onDarkContainer = Color(0xFFD6E9FF)
     )
 }
-
-object PharosDesignMarker {
-    const val DESIGN_SYSTEM_VERSION = 2
-}

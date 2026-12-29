@@ -14,14 +14,6 @@ import team.pharos.design.theme.pharosColorScheme
 class PharosColorContrastTest {
 
     @Test
-    fun designSystemVersionIsAtLeastTwo() {
-        assertTrue(
-            "Expected DESIGN_SYSTEM_VERSION >= 2, got ${PharosDesignMarker.DESIGN_SYSTEM_VERSION}",
-            PharosDesignMarker.DESIGN_SYSTEM_VERSION >= 2
-        )
-    }
-
-    @Test
     fun allSevenAccentsAreCovered() {
         assertEquals(
             setOf("COBALT", "EMERALD", "TEAL", "AMBER", "INDIGO", "SLATE", "BEACON"),

@@ -1110,7 +1110,8 @@ private fun ContactRowContent(
         MaterialTheme.colorScheme.background
     }
 
-    val showCallButton = !isMultiSelectActive && primaryPhone != null
+    val callablePhone = if (isMultiSelectActive) null else primaryPhone
+    val showCallButton = callablePhone != null
     val trailingPadding = when {
         showCallButton && endPadding > 0.dp -> endPadding
         showCallButton -> PharosSpacing.xxs
@@ -1197,10 +1198,10 @@ private fun ContactRowContent(
             }
         }
 
-        if (showCallButton && primaryPhone != null) {
+        if (callablePhone != null) {
             Spacer(modifier = Modifier.width(PharosSpacing.xxs))
             IconButton(
-                onClick = { onCallClick(primaryPhone) },
+                onClick = { onCallClick(callablePhone) },
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(

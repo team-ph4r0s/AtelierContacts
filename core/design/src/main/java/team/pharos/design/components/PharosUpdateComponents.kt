@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +63,8 @@ private val ExternalLinkIconSize = 18.dp
 private val DialogBorderWidth = 0.5.dp
 private val ChangelogMaxHeight = 280.dp
 private val DividerThickness = 0.5.dp
+private val DialogShape = RoundedCornerShape(PharosCornerRadius.sheet)
+private val ActionShape = RoundedCornerShape(PharosCornerRadius.control)
 
 /**
  * Reusable Updates settings section styled with Pharos grouped rows.
@@ -92,7 +95,8 @@ fun PharosUpdatesSettingsSection(
             PharosListRow(
                 title = stringResource(R.string.pharos_updates_auto_check),
                 subtitle = stringResource(R.string.pharos_updates_offline_desc),
-                singleLineTitle = false
+                singleLineTitle = false,
+                subtitleMaxLines = 6
             )
         }
         return
@@ -101,7 +105,7 @@ fun PharosUpdatesSettingsSection(
     val haptics = rememberPharosHaptics()
     var intervalMenuExpanded by remember { mutableStateOf(false) }
     val lastCheckedText = rememberFormattedTimestamp(lastCheckedMillis)
-    val checkRowSubtitle = statusMessage?.takeIf { it.isNotBlank() } ?: lastCheckedText
+    val checkRowSubtitle = resolveUpdateCheckSubtitle(statusMessage, lastCheckedText)
 
     PharosGroupedSection(
         title = sectionTitle,
@@ -112,6 +116,8 @@ fun PharosUpdatesSettingsSection(
             PharosListRow(
                 title = stringResource(R.string.pharos_updates_auto_check),
                 meta = stringResource(intervalLabelRes(intervalDays)),
+                singleLineTitle = false,
+                subtitleMaxLines = 6,
                 onClick = {
                     haptics.tick()
                     intervalMenuExpanded = true
@@ -163,7 +169,9 @@ fun PharosUpdatesSettingsSection(
                                 onIntervalChange(optionDays)
                             }
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            .semantics { selected = isSelected }
                     )
                 }
             }
@@ -178,6 +186,8 @@ fun PharosUpdatesSettingsSection(
                 stringResource(R.string.pharos_updates_check_now)
             },
             subtitle = checkRowSubtitle,
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
             titleColor = if (isChecking) {
                 MaterialTheme.colorScheme.onSurfaceVariant
             } else {
@@ -213,6 +223,8 @@ fun PharosUpdatesSettingsSection(
 
         PharosListRow(
             title = stringResource(R.string.pharos_updates_open_releases),
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
             onClick = {
                 haptics.tick()
                 onOpenReleasesPage()
@@ -247,9 +259,8 @@ fun PharosUpdateChangelogDialog(
 ) {
     val haptics = rememberPharosHaptics()
     val releaseDate = remember(publishedAt) { extractReleaseDate(publishedAt) }
+    val cleanReleaseTitle = remember(releaseTitle) { releaseTitle.trim() }
     val cleanChangelog = remember(changelogText) { changelogText.trim() }
-    val dialogShape = RoundedCornerShape(PharosCornerRadius.sheet)
-    val actionShape = RoundedCornerShape(PharosCornerRadius.control)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -257,7 +268,7 @@ fun PharosUpdateChangelogDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = dialogShape,
+            shape = DialogShape,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -281,9 +292,9 @@ fun PharosUpdateChangelogDialog(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.semantics { heading() }
                     )
-                    if (releaseTitle.isNotBlank()) {
+                    if (cleanReleaseTitle.isNotEmpty()) {
                         Text(
-                            text = releaseTitle.trim(),
+                            text = cleanReleaseTitle,
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = FontWeight.Medium
                             ),
@@ -316,6 +327,7 @@ fun PharosUpdateChangelogDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = ChangelogMaxHeight)
                             .verticalScroll(rememberScrollState())
                     ) {
@@ -338,7 +350,7 @@ fun PharosUpdateChangelogDialog(
                             haptics.confirm()
                             onOpenRelease()
                         },
-                        shape = actionShape,
+                        shape = ActionShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
@@ -359,7 +371,10 @@ fun PharosUpdateChangelogDialog(
                                 haptics.tick()
                                 onSkipVersion()
                             },
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                         ) {
                             Text(
                                 text = stringResource(R.string.pharos_updates_dialog_skip),
@@ -372,7 +387,10 @@ fun PharosUpdateChangelogDialog(
                                 haptics.tick()
                                 onDismiss()
                             },
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                         ) {
                             Text(
                                 text = stringResource(R.string.pharos_updates_dialog_close),
@@ -413,7 +431,12 @@ private fun rememberFormattedTimestamp(millis: Long): String {
     }
 }
 
-private fun extractReleaseDate(publishedAt: String): String {
+internal fun resolveUpdateCheckSubtitle(
+    statusMessage: String?,
+    lastCheckedText: String
+): String = statusMessage?.trim()?.takeIf { it.isNotEmpty() } ?: lastCheckedText
+
+internal fun extractReleaseDate(publishedAt: String): String {
     val trimmed = publishedAt.trim()
     if (trimmed.isEmpty()) return ""
     val tIndex = trimmed.indexOf('T')

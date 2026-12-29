@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -97,14 +98,41 @@ private const val PCM_MIN_SHORT_ABS = 32_768
 @Immutable
 internal data class DiagnosticTechItem(val label: String, val value: String)
 
+internal fun isDiagnosticDetailsRussianLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
+
 internal fun diagnosticDetailsTitle(isRu: Boolean): String =
     if (isRu) DIAGNOSTIC_DETAILS_TITLE_RU else DIAGNOSTIC_DETAILS_TITLE_EN
 
 internal fun diagnosticDetailsSubtitle(expanded: Boolean, isRu: Boolean): String = when {
     expanded && isRu -> "Скрыть кодеки, аудиоисточники и уровни сигнала"
-    expanded -> "Hide codecs, audio sources, and raw signal metrics"
+    expanded -> "Hide codecs, audio sources, and signal metrics"
     isRu -> "Кодеки, аудиоисточники Android и технические показатели"
-    else -> "Codecs, Android audio sources, and raw probe metrics"
+    else -> "Codecs, Android audio sources, and signal metrics"
+}
+
+internal fun probeOutcomeTitle(
+    hasWinner: Boolean,
+    isRu: Boolean = isDiagnosticDetailsRussianLocale()
+): String = when {
+    hasWinner && isRu -> "Выбранные параметры (проверка вне звонка)"
+    hasWinner -> "Selected setup (outside a call)"
+    isRu -> "Рабочий сигнал не обнаружен"
+    else -> "No usable signal detected"
+}
+
+internal fun probeFormatOutcomeLabel(
+    formatOutcome: FormatProbeOutcome,
+    isRu: Boolean = isDiagnosticDetailsRussianLocale()
+): String {
+    val resolved = formatDisplayLabel(formatOutcome.resolvedFormat)
+    val suffix = if (formatOutcome.fallbackApplied) {
+        val requested = formatDisplayLabel(formatOutcome.requestedFormat)
+        if (isRu) " (вместо $requested)" else " (instead of $requested)"
+    } else {
+        ""
+    }
+    return (if (isRu) "Выбранный формат: " else "Selected format: ") + "$resolved$suffix"
 }
 
 internal fun audioSourceEnumLabel(audioSource: Int): String = when (audioSource) {
@@ -116,10 +144,13 @@ internal fun audioSourceEnumLabel(audioSource: Int): String = when (audioSource)
     else -> "AUDIO_SOURCE ($audioSource)"
 }
 
-internal fun codecBitrateSpec(format: RecordingFormat): String = when (format) {
-    RecordingFormat.M4A -> "M4A · AAC-LC · audio/mp4a-latm · ~64 kbps"
-    RecordingFormat.OPUS -> "Opus · OGG · audio/opus · ~32 kbps"
-    RecordingFormat.WAV -> "WAV · PCM 16-bit mono · audio/wav · ~768 kbps @ 48 kHz"
+internal fun codecBitrateSpec(
+    format: RecordingFormat,
+    isRu: Boolean = isDiagnosticDetailsRussianLocale()
+): String = when (format) {
+    RecordingFormat.M4A -> if (isRu) "M4A · AAC-LC · audio/mp4a-latm · ~64 кбит/с" else "M4A · AAC-LC · audio/mp4a-latm · ~64 kbps"
+    RecordingFormat.OPUS -> if (isRu) "Opus · OGG · audio/opus · ~32 кбит/с" else "Opus · OGG · audio/opus · ~32 kbps"
+    RecordingFormat.WAV -> if (isRu) "WAV · PCM 16 бит моно · audio/wav · ~768 кбит/с (48 кГц)" else "WAV · PCM 16-bit mono · audio/wav · ~768 kbps (48 kHz)"
 }
 
 internal fun formatLevel(value: Float): String = String.format(Locale.ROOT, "%.3f", value.coerceIn(0f, 1f))
@@ -144,25 +175,41 @@ internal fun buildDiagnosticTechItems(
     val resolvedFormat = probeState.formatOutcome?.resolvedFormat ?: config.preferredFormat
     val fallbackChain = RecordingFallbackPolicy.DEFAULT_SOURCE_PRIORITY.joinToString(" -> ") { audioSourceEnumLabel(it) }
     val sampleRates = RecordingFallbackPolicy.SAMPLE_RATE_PRIORITY.joinToString(" / ") { formatSampleRate(it, isRu) }
+    val minRms = formatLevel(PROBE_MIN_RMS_THRESHOLD)
+    val minPeak = formatLevel(PROBE_MIN_PEAK_THRESHOLD)
+    val silenceFloor = formatLevel(RecordingSilenceDetector.DEFAULT_SILENCE_THRESHOLD)
 
     return listOf(
-        DiagnosticTechItem(if (isRu) "Уровень движка" else "Engine tier", "effective=${effectiveTier.name} · preferred=${config.preferredTier.name}"),
+        DiagnosticTechItem(
+            if (isRu) "Режим движка" else "Engine tier",
+            if (isRu) "активный: ${effectiveTier.name} · выбранный: ${config.preferredTier.name}"
+            else "effective=${effectiveTier.name} · preferred=${config.preferredTier.name}"
+        ),
         DiagnosticTechItem(
             if (isRu) "Флаг моста Shizuku" else "Shizuku bridge flag",
-            "SHIZUKU_BRIDGE_BUNDLED=${capabilities.tier2BridgeBundled} · status=${capabilities.shizukuStatus.name} · installed=${capabilities.tier2ShizukuInstalled}"
+            if (isRu) {
+                "SHIZUKU_BRIDGE_BUNDLED=${capabilities.tier2BridgeBundled} · статус: ${capabilities.shizukuStatus.name} · установлен: ${if (capabilities.tier2ShizukuInstalled) "да" else "нет"}"
+            } else {
+                "SHIZUKU_BRIDGE_BUNDLED=${capabilities.tier2BridgeBundled} · status=${capabilities.shizukuStatus.name} · installed=${capabilities.tier2ShizukuInstalled}"
+            }
         ),
         DiagnosticTechItem(
             if (isRu) "Статус root-захвата" else "Root capture status",
-            "status=${capabilities.rootCaptureStatus.name} · su=${capabilities.tier3RootBinaryPresent}"
+            if (isRu) {
+                "статус: ${capabilities.rootCaptureStatus.name} · su: ${if (capabilities.tier3RootBinaryPresent) "найден" else "нет"}"
+            } else {
+                "status=${capabilities.rootCaptureStatus.name} · su=${capabilities.tier3RootBinaryPresent}"
+            }
         ),
         DiagnosticTechItem(
             if (isRu) "Аудиоисточник Android" else "Android audio source",
-            "${audioSourceEnumLabel(recommendedSource)} · chain: $fallbackChain"
+            "${audioSourceEnumLabel(recommendedSource)} · ${if (isRu) "цепочка" else "chain"}: $fallbackChain"
         ),
-        DiagnosticTechItem(if (isRu) "Кодек и битрейт" else "Codec & bitrate", codecBitrateSpec(resolvedFormat)),
+        DiagnosticTechItem(if (isRu) "Кодек и битрейт" else "Codec & bitrate", codecBitrateSpec(resolvedFormat, isRu)),
         DiagnosticTechItem(
             if (isRu) "Частоты и пороги" else "Sample rates & thresholds",
-            "$sampleRates · RMS >= ${formatLevel(PROBE_MIN_RMS_THRESHOLD)} · Peak >= ${formatLevel(PROBE_MIN_PEAK_THRESHOLD)} · silence >= ${formatLevel(RecordingSilenceDetector.DEFAULT_SILENCE_THRESHOLD)}"
+            if (isRu) "$sampleRates · RMS >= $minRms · пик >= $minPeak · тишина >= $silenceFloor"
+            else "$sampleRates · RMS >= $minRms · Peak >= $minPeak · silence >= $silenceFloor"
         ),
         DiagnosticTechItem(if (isRu) "Сводка детектора" else "Detector summary", capabilities.detailSummary)
     )
@@ -177,15 +224,26 @@ internal fun DiagnosticDetailsSection(
     expanded: Boolean,
     onToggleExpanded: () -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val activeLocale = if (configuration.locales.isEmpty) {
+        Locale.getDefault()
+    } else {
+        configuration.locales[0] ?: Locale.getDefault()
+    }
+    val effectiveIsRu = if (activeLocale.language.isNotBlank()) {
+        isDiagnosticDetailsRussianLocale(activeLocale)
+    } else {
+        isRu
+    }
     val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, label = "diagnostic_details_chevron")
     val stateLabel = when {
-        expanded && isRu -> "Развёрнуто"
+        expanded && effectiveIsRu -> "Развёрнуто"
         expanded -> "Expanded"
-        isRu -> "Свёрнуто"
+        effectiveIsRu -> "Свёрнуто"
         else -> "Collapsed"
     }
-    val techItems = remember(capabilities, config, probeState.formatOutcome, isRu) {
-        buildDiagnosticTechItems(capabilities, config, probeState, isRu)
+    val techItems = remember(capabilities, config, probeState.formatOutcome, effectiveIsRu) {
+        buildDiagnosticTechItems(capabilities, config, probeState, effectiveIsRu)
     }
 
     PharosGroupedSection {
@@ -201,14 +259,14 @@ internal fun DiagnosticDetailsSection(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)) {
                 Text(
-                    text = diagnosticDetailsTitle(isRu),
+                    text = diagnosticDetailsTitle(effectiveIsRu),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = diagnosticDetailsSubtitle(expanded, isRu),
+                    text = diagnosticDetailsSubtitle(expanded, effectiveIsRu),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -250,12 +308,12 @@ internal fun DiagnosticDetailsSection(
 
                 if (probeState.hasCompletedRun && !probeState.isRunning) {
                     PharosInsetDivider(startIndent = PharosSpacing.md)
-                    ProbeTechnicalOutcomeCard(probeState.winner, probeState.formatOutcome, isRu)
+                    ProbeTechnicalOutcomeCard(probeState.winner, probeState.formatOutcome, effectiveIsRu)
                 }
 
                 PharosInsetDivider(startIndent = PharosSpacing.md)
                 ProbeSource.entries.forEachIndexed { index, source ->
-                    ProbeSourceRow(probeState.results[source] ?: SourceProbeResult(source = source), isRu)
+                    ProbeSourceRow(probeState.results[source] ?: SourceProbeResult(source = source), effectiveIsRu)
                     if (index < ProbeSource.entries.lastIndex) PharosInsetDivider(startIndent = PharosSpacing.md)
                 }
             }
@@ -290,12 +348,7 @@ private fun ProbeTechnicalOutcomeCard(
                 modifier = Modifier.size(DiagButtonIconSize)
             )
             Text(
-                text = when {
-                    winner != null && isRu -> "Выбранная конфигурация (тест в простое)"
-                    winner != null -> "Winning fallback config (idle test)"
-                    isRu -> "Рабочий сигнал не обнаружен"
-                    else -> "No usable signal detected"
-                },
+                text = probeOutcomeTitle(hasWinner = winner != null, isRu = isRu),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
@@ -307,7 +360,7 @@ private fun ProbeTechnicalOutcomeCard(
             val sourceSuffix = if (winner.isFallbackSource) (if (isRu) " (резервный)" else " (fallback)") else ""
             val formatSuffix = if (winner.isFallbackFormat) {
                 val req = formatDisplayLabel(winner.requestedFormat)
-                if (isRu) " (вместо $req)" else " (fallback from $req)"
+                if (isRu) " (вместо $req)" else " (instead of $req)"
             } else ""
             val rateSuffix = if (winner.isFallbackSampleRate) (if (isRu) " (резервная)" else " (fallback)") else ""
             val rateText = remember(winner.sampleRateHz, isRu) { formatSampleRate(winner.sampleRateHz, isRu) }
@@ -321,7 +374,7 @@ private fun ProbeTechnicalOutcomeCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = (if (isRu) "Кодек/формат: " else "Codec/format: ") + "${formatDisplayLabel(winner.format)}$formatSuffix",
+                text = (if (isRu) "Формат и кодек: " else "Format and codec: ") + "${formatDisplayLabel(winner.format)}$formatSuffix",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -345,13 +398,8 @@ private fun ProbeTechnicalOutcomeCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (formatOutcome != null) {
-                val codecSuffix = if (formatOutcome.fallbackApplied) {
-                    val req = formatDisplayLabel(formatOutcome.requestedFormat)
-                    if (isRu) " (вместо $req)" else " (fallback from $req)"
-                } else ""
                 Text(
-                    text = (if (isRu) "Цепочка кодеков: " else "Codec fallback: ") +
-                        "${formatDisplayLabel(formatOutcome.resolvedFormat)}$codecSuffix",
+                    text = probeFormatOutcomeLabel(formatOutcome, isRu),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -369,8 +417,8 @@ private fun ProbeSourceRow(result: SourceProbeResult, isRu: Boolean) {
         ProbeSourceStatus.DONE -> stringResource(R.string.rec_diag_probe_status_done)
         ProbeSourceStatus.LOW_SIGNAL -> when {
             isSilent -> stringResource(R.string.rec_diag_probe_status_silent)
-            isRu -> "Шум/тихо"
-            else -> "Noise floor"
+            isRu -> "Тихий сигнал"
+            else -> "Low signal"
         }
         ProbeSourceStatus.UNAVAILABLE -> stringResource(R.string.rec_diag_probe_status_unavailable)
         ProbeSourceStatus.ERROR -> stringResource(R.string.rec_diag_probe_status_error)
@@ -401,7 +449,7 @@ private fun ProbeSourceRow(result: SourceProbeResult, isRu: Boolean) {
         result.totalSamples > 0L -> {
             val base = stringResource(R.string.rec_diag_probe_metrics, rmsText, peakText)
             val floorNote = if (result.status == ProbeSourceStatus.LOW_SIGNAL) {
-                if (isRu) " · ниже порога $floorText" else " · below $floorText floor"
+                if (isRu) " · ниже порога $floorText" else " · below $floorText threshold"
             } else ""
             base + rateSuffix + floorNote
         }
