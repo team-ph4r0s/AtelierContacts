@@ -1,26 +1,23 @@
 package team.pharos.calendar.ui
 
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -31,14 +28,18 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,9 +47,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,12 +76,18 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
+internal const val FREE_SLOT_CONTENT_TYPE_FILTERS = "free_slot_filters"
+internal const val FREE_SLOT_CONTENT_TYPE_EMPTY = "free_slot_empty"
+internal const val FREE_SLOT_CONTENT_TYPE_RESULTS_HEADER = "free_slot_results_header"
+internal const val FREE_SLOT_CONTENT_TYPE_DAY_GROUP = "free_slot_day_group"
+
 private val DURATION_OPTIONS_MINUTES = listOf(15, 30, 45, 60, 90, 120, 180)
 private val SEARCH_RANGE_OPTIONS_DAYS = listOf(3, 7, 14)
 
 private const val DEFAULT_DURATION_MINUTES = 30
 private const val DEFAULT_SEARCH_RANGE_DAYS = 7
 private const val MINUTES_PER_HOUR = 60
+private const val ACTION_DEBOUNCE_MS = 450L
 private const val DATE_PATTERN_HEADER = "EEE, d MMM"
 private const val TIME_PATTERN_24H = "HH:mm"
 private const val TIME_PATTERN_12H = "h:mm a"
@@ -88,6 +98,23 @@ private val SlotRowMinHeight = 56.dp
 private val AddSlotIconSize = 18.dp
 private val DurationPillHorizontalPadding = 10.dp
 private val DurationPillVerticalPadding = 4.dp
+
+private val FilterChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val SlotGroupCardShape = RoundedCornerShape(PharosCornerRadius.surface)
+private val DurationPillShape = RoundedCornerShape(PharosCornerRadius.pill)
+
+private val TabularChipSelectedStyle = PharosTextStyles.tabularNumberCaption.copy(
+    fontWeight = FontWeight.SemiBold
+)
+private val TabularChipUnselectedStyle = PharosTextStyles.tabularNumberCaption.copy(
+    fontWeight = FontWeight.Medium
+)
+private val SlotTimeRangeStyle = PharosTextStyles.tabularNumberBody.copy(
+    fontWeight = FontWeight.SemiBold
+)
+private val SlotDurationPillStyle = PharosTextStyles.tabularNumberCaption.copy(
+    fontWeight = FontWeight.SemiBold
+)
 
 @Immutable
 private enum class WorkHoursPreset(
@@ -101,8 +128,20 @@ private enum class WorkHoursPreset(
     EVENING(R.string.free_slots_preset_evening, 18, 22)
 }
 
+internal enum class FreeSlotDayRelation {
+    TODAY,
+    TOMORROW,
+    OTHER
+}
+
 @Immutable
-private data class FreeSlotDayGroup(
+internal data class FreeSlotDurationParts(
+    val hours: Int,
+    val minutes: Int
+)
+
+@Immutable
+internal data class FreeSlotDayGroup(
     val date: LocalDate,
     val slots: List<FreeTimeSlot>
 )
@@ -121,16 +160,40 @@ fun FreeSlotFinderSheetContent(
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
-    val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = remember(context, configuration) { DateFormat.is24HourFormat(context) }
     val zone = remember { ZoneId.systemDefault() }
 
-    var selectedDurationMinutes by rememberSaveable { mutableIntStateOf(DEFAULT_DURATION_MINUTES) }
+    var rawDurationMinutes by rememberSaveable { mutableIntStateOf(DEFAULT_DURATION_MINUTES) }
     var selectedPresetName by rememberSaveable { mutableStateOf(WorkHoursPreset.STANDARD.name) }
-    var selectedRangeDays by rememberSaveable { mutableIntStateOf(DEFAULT_SEARCH_RANGE_DAYS) }
+    var rawRangeDays by rememberSaveable { mutableIntStateOf(DEFAULT_SEARCH_RANGE_DAYS) }
 
+    val selectedDurationMinutes = freeSlotClampDurationMinutes(rawDurationMinutes)
+    val selectedRangeDays = freeSlotClampRangeDays(rawRangeDays)
     val selectedPreset = remember(selectedPresetName) {
         WorkHoursPreset.entries.firstOrNull { it.name == selectedPresetName }
             ?: WorkHoursPreset.STANDARD
+    }
+
+    var lastActionMs by remember { mutableLongStateOf(-ACTION_DEBOUNCE_MS) }
+    val latestOnSelectSlot by rememberUpdatedState(onSelectSlot)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val debouncedSelectSlot = remember {
+        { slot: FreeTimeSlot ->
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastActionMs >= ACTION_DEBOUNCE_MS) {
+                lastActionMs = now
+                latestOnSelectSlot(slot)
+            }
+        }
+    }
+    val debouncedDismiss = remember {
+        {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastActionMs >= ACTION_DEBOUNCE_MS) {
+                lastActionMs = now
+                latestOnDismiss()
+            }
+        }
     }
 
     val nowEpochMillis = remember(
@@ -168,10 +231,7 @@ fun FreeSlotFinderSheetContent(
     }
 
     val groupedSlots = remember(matchingSlots) {
-        matchingSlots
-            .groupBy { it.date }
-            .entries
-            .map { (date, slots) -> FreeSlotDayGroup(date = date, slots = slots) }
+        freeSlotGroupByDate(matchingSlots)
     }
 
     val timeFormatter = remember(locale, use24Hour) {
@@ -186,12 +246,20 @@ fun FreeSlotFinderSheetContent(
         DateTimeFormatter.ofPattern(DATE_PATTERN_HEADER, locale)
     }
 
+    val hairlineColor = PharosTheme.colors.hairline
+    val cardBorder = remember(hairlineColor) {
+        BorderStroke(CardBorderWidth, hairlineColor)
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
     ) {
-        FreeSlotSheetHeader(onDismiss = onDismiss)
+        FreeSlotSheetHeader(
+            showSubtitle = groupedSlots.isNotEmpty(),
+            onDismiss = debouncedDismiss
+        )
 
         LazyColumn(
             modifier = Modifier
@@ -202,7 +270,10 @@ fun FreeSlotFinderSheetContent(
             ),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {
-            item(key = "filters") {
+            item(
+                key = "filters",
+                contentType = FREE_SLOT_CONTENT_TYPE_FILTERS
+            ) {
                 FreeSlotFiltersSection(
                     selectedDurationMinutes = selectedDurationMinutes,
                     selectedPreset = selectedPreset,
@@ -211,7 +282,7 @@ fun FreeSlotFinderSheetContent(
                     onSelectDuration = { minutes ->
                         if (minutes != selectedDurationMinutes) {
                             haptics.tick()
-                            selectedDurationMinutes = minutes
+                            rawDurationMinutes = minutes
                         }
                     },
                     onSelectPreset = { preset ->
@@ -223,16 +294,19 @@ fun FreeSlotFinderSheetContent(
                     onSelectRange = { days ->
                         if (days != selectedRangeDays) {
                             haptics.tick()
-                            selectedRangeDays = days
+                            rawRangeDays = days
                         }
                     }
                 )
             }
 
             if (groupedSlots.isEmpty()) {
-                item(key = "empty") {
-                    val maxRange = SEARCH_RANGE_OPTIONS_DAYS.last()
-                    val canExpandRange = selectedRangeDays < maxRange
+                item(
+                    key = "empty",
+                    contentType = FREE_SLOT_CONTENT_TYPE_EMPTY
+                ) {
+                    val maxRange = freeSlotMaxRangeDays()
+                    val canExpandRange = freeSlotCanExpandRange(selectedRangeDays)
                     PharosEmptyState(
                         icon = Icons.Rounded.EventBusy,
                         title = stringResource(R.string.free_slots_empty_title),
@@ -245,16 +319,21 @@ fun FreeSlotFinderSheetContent(
                         onAction = if (canExpandRange) {
                             {
                                 haptics.tick()
-                                selectedRangeDays = maxRange
+                                rawRangeDays = maxRange
                             }
                         } else {
                             null
                         },
-                        modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
+                        modifier = Modifier
+                            .padding(horizontal = PharosSpacing.screenHorizontal)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                     )
                 }
             } else {
-                item(key = "results-header") {
+                item(
+                    key = "results-header",
+                    contentType = FREE_SLOT_CONTENT_TYPE_RESULTS_HEADER
+                ) {
                     SectionLabel(
                         text = stringResource(R.string.free_slots_section_results),
                         modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
@@ -263,15 +342,18 @@ fun FreeSlotFinderSheetContent(
 
                 items(
                     items = groupedSlots,
-                    key = { it.date.toEpochDay() }
+                    key = { it.date.toEpochDay() },
+                    contentType = { FREE_SLOT_CONTENT_TYPE_DAY_GROUP }
                 ) { group ->
                     FreeSlotDayGroupCard(
                         group = group,
                         today = today,
                         zone = zone,
+                        locale = locale,
                         dateHeaderFormatter = dateHeaderFormatter,
                         timeFormatter = timeFormatter,
-                        onSelectSlot = onSelectSlot,
+                        cardBorder = cardBorder,
+                        onSelectSlot = debouncedSelectSlot,
                         modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
                     )
                 }
@@ -282,6 +364,7 @@ fun FreeSlotFinderSheetContent(
 
 @Composable
 private fun FreeSlotSheetHeader(
+    showSubtitle: Boolean,
     onDismiss: () -> Unit
 ) {
     Row(
@@ -310,13 +393,15 @@ private fun FreeSlotSheetHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() }
             )
-            Text(
-                text = stringResource(R.string.free_slots_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (showSubtitle) {
+                Text(
+                    text = stringResource(R.string.free_slots_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         IconButton(
             onClick = onDismiss,
@@ -331,7 +416,6 @@ private fun FreeSlotSheetHeader(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FreeSlotFiltersSection(
     selectedDurationMinutes: Int,
@@ -342,84 +426,62 @@ private fun FreeSlotFiltersSection(
     onSelectPreset: (WorkHoursPreset) -> Unit,
     onSelectRange: (Int) -> Unit
 ) {
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = PharosTheme.colors.accentSoft,
+        selectedLabelColor = PharosTheme.colors.accentInk
+    )
+    val presetHourBounds = remember(presetHourFormatter) {
+        WorkHoursPreset.entries.map { preset ->
+            LocalTime.of(preset.startHour, 0).format(presetHourFormatter) to
+                LocalTime.of(preset.endHour, 0).format(presetHourFormatter)
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
     ) {
-        FilterGroup(
-            label = stringResource(R.string.free_slots_section_duration)
-        ) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.screenHorizontal),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-            ) {
-                DURATION_OPTIONS_MINUTES.forEach { minutes ->
-                    val isSelected = minutes == selectedDurationMinutes
-                    SlotFilterChip(
-                        label = stringResource(R.string.free_slots_duration_minutes, minutes),
-                        selected = isSelected,
-                        tabular = true,
-                        onClick = { onSelectDuration(minutes) }
-                    )
-                }
+        FilterChipGroup(label = stringResource(R.string.free_slots_section_duration)) {
+            DURATION_OPTIONS_MINUTES.forEach { minutes ->
+                SlotFilterChip(
+                    label = stringResource(R.string.free_slots_duration_minutes, minutes),
+                    selected = minutes == selectedDurationMinutes,
+                    chipColors = chipColors,
+                    onClick = { onSelectDuration(minutes) }
+                )
             }
         }
 
-        FilterGroup(
-            label = stringResource(R.string.free_slots_section_hours)
-        ) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.screenHorizontal),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-            ) {
-                WorkHoursPreset.entries.forEach { preset ->
-                    val isSelected = preset == selectedPreset
-                    val startLabel = LocalTime.of(preset.startHour, 0).format(presetHourFormatter)
-                    val endLabel = LocalTime.of(preset.endHour, 0).format(presetHourFormatter)
-                    val rangeText = stringResource(R.string.free_slots_time_range, startLabel, endLabel)
-                    val presetName = stringResource(preset.labelResId)
-                    SlotFilterChip(
-                        label = stringResource(R.string.free_slots_preset_chip_label, presetName, rangeText),
-                        selected = isSelected,
-                        tabular = true,
-                        onClick = { onSelectPreset(preset) }
-                    )
-                }
+        FilterChipGroup(label = stringResource(R.string.free_slots_section_hours)) {
+            WorkHoursPreset.entries.forEach { preset ->
+                val (startLabel, endLabel) = presetHourBounds[preset.ordinal]
+                val rangeText = stringResource(R.string.free_slots_time_range, startLabel, endLabel)
+                val presetName = stringResource(preset.labelResId)
+                SlotFilterChip(
+                    label = stringResource(R.string.free_slots_preset_chip_label, presetName, rangeText),
+                    selected = preset == selectedPreset,
+                    chipColors = chipColors,
+                    onClick = { onSelectPreset(preset) }
+                )
             }
         }
 
-        FilterGroup(
-            label = stringResource(R.string.free_slots_section_range)
-        ) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.screenHorizontal),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-            ) {
-                SEARCH_RANGE_OPTIONS_DAYS.forEach { days ->
-                    val isSelected = days == selectedRangeDays
-                    SlotFilterChip(
-                        label = stringResource(R.string.free_slots_range_days, days),
-                        selected = isSelected,
-                        tabular = true,
-                        onClick = { onSelectRange(days) }
-                    )
-                }
+        FilterChipGroup(label = stringResource(R.string.free_slots_section_range)) {
+            SEARCH_RANGE_OPTIONS_DAYS.forEach { days ->
+                SlotFilterChip(
+                    label = stringResource(R.string.free_slots_range_days, days),
+                    selected = days == selectedRangeDays,
+                    chipColors = chipColors,
+                    onClick = { onSelectRange(days) }
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilterGroup(
+private fun FilterChipGroup(
     label: String,
     content: @Composable () -> Unit
 ) {
@@ -431,7 +493,15 @@ private fun FilterGroup(
             text = label,
             modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
         )
-        content()
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.screenHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            content()
+        }
     }
 }
 
@@ -440,13 +510,17 @@ private fun SectionLabel(
     text: String,
     modifier: Modifier = Modifier
 ) {
+    val labelLarge = MaterialTheme.typography.labelLarge
+    val sectionStyle = remember(labelLarge) {
+        labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    }
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        style = sectionStyle,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = modifier.semantics { heading() }
     )
 }
 
@@ -454,29 +528,26 @@ private fun SectionLabel(
 private fun SlotFilterChip(
     label: String,
     selected: Boolean,
-    tabular: Boolean,
+    chipColors: SelectableChipColors,
     onClick: () -> Unit
 ) {
-    val baseStyle = if (tabular) PharosTextStyles.tabularNumberCaption else MaterialTheme.typography.labelLarge
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+        modifier = Modifier.defaultMinSize(
+            minWidth = PharosSpacing.minTouchTarget,
+            minHeight = PharosSpacing.minTouchTarget
+        ),
         label = {
             Text(
                 text = label,
-                style = baseStyle.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
+                style = if (selected) TabularChipSelectedStyle else TabularChipUnselectedStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         },
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = PharosTheme.colors.accentSoft,
-            selectedLabelColor = PharosTheme.colors.accentInk
-        )
+        shape = FilterChipShape,
+        colors = chipColors
     )
 }
 
@@ -485,12 +556,26 @@ private fun FreeSlotDayGroupCard(
     group: FreeSlotDayGroup,
     today: LocalDate,
     zone: ZoneId,
+    locale: Locale,
     dateHeaderFormatter: DateTimeFormatter,
     timeFormatter: DateTimeFormatter,
+    cardBorder: BorderStroke,
     onSelectSlot: (FreeTimeSlot) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dayLabel = formatDayLabel(group.date, today, dateHeaderFormatter)
+    val dayRelation = remember(group.date, today) { freeSlotDayRelation(group.date, today) }
+    val formattedOtherDate = remember(group.date, dateHeaderFormatter, locale, dayRelation) {
+        if (dayRelation == FreeSlotDayRelation.OTHER) {
+            freeSlotFormatHeaderDate(group.date, dateHeaderFormatter, locale)
+        } else {
+            ""
+        }
+    }
+    val dayLabel = when (dayRelation) {
+        FreeSlotDayRelation.TODAY -> stringResource(R.string.free_slots_today)
+        FreeSlotDayRelation.TOMORROW -> stringResource(R.string.free_slots_tomorrow)
+        FreeSlotDayRelation.OTHER -> formattedOtherDate
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -498,13 +583,12 @@ private fun FreeSlotDayGroupCard(
     ) {
         Text(
             text = dayLabel,
-            style = MaterialTheme.typography.titleSmall.copy(
-                color = if (group.date == today) {
-                    PharosTheme.colors.accentInk
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-            ),
+            style = MaterialTheme.typography.titleSmall,
+            color = if (dayRelation == FreeSlotDayRelation.TODAY) {
+                PharosTheme.colors.accentInk
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() }
@@ -512,21 +596,26 @@ private fun FreeSlotDayGroupCard(
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(PharosCornerRadius.surface),
+            shape = SlotGroupCardShape,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(CardBorderWidth, PharosTheme.colors.hairline)
+            border = cardBorder
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 group.slots.forEachIndexed { index, slot ->
-                    FreeSlotRow(
-                        dayLabel = dayLabel,
-                        slot = slot,
-                        zone = zone,
-                        timeFormatter = timeFormatter,
-                        onClick = { onSelectSlot(slot) }
-                    )
-                    if (index < group.slots.lastIndex) {
-                        PharosInsetDivider(startIndent = PharosSpacing.md)
+                    key(slot.startEpochMillis, slot.endEpochMillis) {
+                        val onRowClick = remember(slot, onSelectSlot) {
+                            { onSelectSlot(slot) }
+                        }
+                        FreeSlotRow(
+                            dayLabel = dayLabel,
+                            slot = slot,
+                            zone = zone,
+                            timeFormatter = timeFormatter,
+                            onClick = onRowClick
+                        )
+                        if (index < group.slots.lastIndex) {
+                            PharosInsetDivider(startIndent = PharosSpacing.md)
+                        }
                     }
                 }
             }
@@ -542,22 +631,24 @@ private fun FreeSlotRow(
     timeFormatter: DateTimeFormatter,
     onClick: () -> Unit
 ) {
-    val startTime = remember(slot.startEpochMillis, zone, timeFormatter) {
-        Instant.ofEpochMilli(slot.startEpochMillis).atZone(zone).toLocalTime().format(timeFormatter)
+    val formattedBounds = remember(slot.startEpochMillis, slot.endEpochMillis, zone, timeFormatter) {
+        freeSlotFormatTime(slot.startEpochMillis, zone, timeFormatter) to
+            freeSlotFormatTime(slot.endEpochMillis, zone, timeFormatter)
     }
-    val endTime = remember(slot.endEpochMillis, zone, timeFormatter) {
-        Instant.ofEpochMilli(slot.endEpochMillis).atZone(zone).toLocalTime().format(timeFormatter)
-    }
-    val timeRangeText = stringResource(R.string.free_slots_time_range, startTime, endTime)
+    val timeRangeText = stringResource(
+        R.string.free_slots_time_range,
+        formattedBounds.first,
+        formattedBounds.second
+    )
     val durationText = formatSlotDuration(slot.durationMinutes)
     val rowA11y = stringResource(R.string.free_slots_slot_a11y, dayLabel, timeRangeText, durationText)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = SlotRowMinHeight)
+            .defaultMinSize(minHeight = SlotRowMinHeight)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) {
+            .clearAndSetSemantics {
                 contentDescription = rowA11y
             }
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
@@ -566,9 +657,7 @@ private fun FreeSlotRow(
     ) {
         Text(
             text = timeRangeText,
-            style = PharosTextStyles.tabularNumberBody.copy(
-                fontWeight = FontWeight.SemiBold
-            ),
+            style = SlotTimeRangeStyle,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -576,14 +665,12 @@ private fun FreeSlotRow(
         )
 
         Surface(
-            shape = RoundedCornerShape(PharosCornerRadius.pill),
+            shape = DurationPillShape,
             color = PharosTheme.colors.accentSoft
         ) {
             Text(
                 text = durationText,
-                style = PharosTextStyles.tabularNumberCaption.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
+                style = SlotDurationPillStyle,
                 color = PharosTheme.colors.accentInk,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -593,8 +680,6 @@ private fun FreeSlotRow(
                 )
             )
         }
-
-        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
 
         Icon(
             imageVector = Icons.Rounded.Add,
@@ -606,29 +691,67 @@ private fun FreeSlotRow(
 }
 
 @Composable
-private fun formatDayLabel(
-    date: LocalDate,
-    today: LocalDate,
-    formatter: DateTimeFormatter
-): String {
-    return when (date) {
-        today -> stringResource(R.string.free_slots_today)
-        today.plusDays(1) -> stringResource(R.string.free_slots_tomorrow)
-        else -> date.format(formatter)
+private fun formatSlotDuration(durationMinutes: Int): String {
+    val parts = freeSlotDurationParts(durationMinutes)
+    return when {
+        parts.hours > 0 && parts.minutes > 0 ->
+            stringResource(R.string.free_slots_duration_hours_minutes, parts.hours, parts.minutes)
+        parts.hours > 0 ->
+            stringResource(R.string.free_slots_duration_hours, parts.hours)
+        else ->
+            stringResource(R.string.free_slots_duration_minutes, parts.minutes)
     }
 }
 
-@Composable
-private fun formatSlotDuration(durationMinutes: Int): String {
+internal fun freeSlotDurationParts(durationMinutes: Int): FreeSlotDurationParts {
     val safeMinutes = durationMinutes.coerceAtLeast(0)
-    val hours = safeMinutes / MINUTES_PER_HOUR
-    val minutes = safeMinutes % MINUTES_PER_HOUR
-    return when {
-        hours > 0 && minutes > 0 ->
-            stringResource(R.string.free_slots_duration_hours_minutes, hours, minutes)
-        hours > 0 ->
-            stringResource(R.string.free_slots_duration_hours, hours)
-        else ->
-            stringResource(R.string.free_slots_duration_minutes, minutes)
-    }
+    return FreeSlotDurationParts(
+        hours = safeMinutes / MINUTES_PER_HOUR,
+        minutes = safeMinutes % MINUTES_PER_HOUR
+    )
 }
+
+internal fun freeSlotDayRelation(date: LocalDate, today: LocalDate): FreeSlotDayRelation = when {
+    date == today -> FreeSlotDayRelation.TODAY
+    today != LocalDate.MAX && date == today.plusDays(1) -> FreeSlotDayRelation.TOMORROW
+    else -> FreeSlotDayRelation.OTHER
+}
+
+internal fun freeSlotFormatHeaderDate(
+    date: LocalDate,
+    formatter: DateTimeFormatter,
+    locale: Locale
+): String = date.format(formatter).replaceFirstChar { ch ->
+    if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+}
+
+internal fun freeSlotFormatTime(
+    epochMillis: Long,
+    zone: ZoneId,
+    formatter: DateTimeFormatter
+): String = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalTime().format(formatter)
+
+internal fun freeSlotGroupByDate(slots: List<FreeTimeSlot>): List<FreeSlotDayGroup> {
+    if (slots.isEmpty()) return emptyList()
+    if (slots.size == 1) return listOf(FreeSlotDayGroup(date = slots[0].date, slots = slots))
+    val sorted = slots.sortedWith(
+        compareBy<FreeTimeSlot> { it.date }
+            .thenBy { it.startEpochMillis }
+            .thenBy { it.endEpochMillis }
+    )
+    return sorted
+        .groupBy { it.date }
+        .entries
+        .map { (date, daySlots) -> FreeSlotDayGroup(date = date, slots = daySlots) }
+}
+
+internal fun freeSlotMaxRangeDays(): Int = SEARCH_RANGE_OPTIONS_DAYS.last()
+
+internal fun freeSlotCanExpandRange(selectedRangeDays: Int): Boolean =
+    selectedRangeDays < SEARCH_RANGE_OPTIONS_DAYS.last()
+
+internal fun freeSlotClampDurationMinutes(minutes: Int): Int =
+    minutes.coerceIn(DURATION_OPTIONS_MINUTES.first(), DURATION_OPTIONS_MINUTES.last())
+
+internal fun freeSlotClampRangeDays(days: Int): Int =
+    days.coerceIn(SEARCH_RANGE_OPTIONS_DAYS.first(), SEARCH_RANGE_OPTIONS_DAYS.last())

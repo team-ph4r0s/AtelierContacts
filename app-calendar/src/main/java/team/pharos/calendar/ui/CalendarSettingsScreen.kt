@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
@@ -20,12 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
@@ -51,12 +51,14 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.net.URI
 import java.util.Locale
 import team.pharos.calendar.R
 import team.pharos.common.SupportLinks
@@ -81,37 +83,46 @@ private const val REMINDER_NONE = -1
 private const val REMINDER_AT_START = 0
 private const val MINUTES_PER_HOUR = 60
 private const val MINUTES_PER_DAY = 1440
-private val DEFAULT_REMINDER_OPTIONS: List<Int> = listOf(
-    REMINDER_NONE,
-    REMINDER_AT_START,
-    5,
-    10,
-    15,
-    30,
-    MINUTES_PER_HOUR,
-    MINUTES_PER_DAY
-)
+internal val CALENDAR_DEFAULT_REMINDER_OPTIONS: List<Int> =
+    listOf(REMINDER_NONE, REMINDER_AT_START, 5, 10, 15, 30, MINUTES_PER_HOUR, MINUTES_PER_DAY)
 
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 private const val SUPPORT_DOMAIN_PREFIX = "app."
 
+internal fun calendarSettingsIsRussianLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
+
+internal fun calendarSettingsNormalizeReminderMinutes(minutes: Int): Int =
+    if (minutes < REMINDER_AT_START) REMINDER_NONE else minutes
+
+internal fun calendarSettingsSupportHost(url: String = SupportLinks.DONATION_URL): String =
+    runCatching { URI(url.trim()).host }
+        .getOrNull()
+        ?.let { host ->
+            if (host.startsWith(SUPPORT_DOMAIN_PREFIX, ignoreCase = true)) {
+                host.drop(SUPPORT_DOMAIN_PREFIX.length)
+            } else {
+                host
+            }
+        }
+        ?.takeIf(String::isNotBlank)
+        ?: SUPPORT_DOMAIN_FALLBACK
+
 @Composable
 private fun rememberIsRussian(): Boolean {
     val configuration = LocalConfiguration.current
-    return remember(configuration) {
-        val locale = if (configuration.locales.isEmpty) {
-            Locale.getDefault()
-        } else {
-            configuration.locales[0]
-        }
-        locale.language.equals("ru", ignoreCase = true)
+    val locale = if (configuration.locales.isEmpty) {
+        Locale.getDefault()
+    } else {
+        configuration.locales[0] ?: Locale.getDefault()
     }
+    return calendarSettingsIsRussianLocale(locale)
 }
 
 private fun settingsText(isRu: Boolean, ru: String, en: String): String =
     if (isRu) ru else en
 
-private fun shortEditionLabel(editionLabel: String): String {
+internal fun calendarSettingsShortEditionLabel(editionLabel: String): String {
     val trimmed = editionLabel.trim()
     val suffix = when {
         trimmed.endsWith(" версия", ignoreCase = true) -> " версия"
@@ -194,44 +205,23 @@ fun CalendarSettingsScreen(
         AppearanceSection(
             isRu = isRu,
             themeMode = themeMode,
-            onThemeModeChange = { mode ->
-                haptics.tick()
-                onThemeModeChange(mode)
-            },
+            onThemeModeChange = { haptics.tick(); onThemeModeChange(it) },
             dynamicColor = dynamicColor,
-            onDynamicColorChange = { enabled ->
-                haptics.tick()
-                onDynamicColorChange(enabled)
-            },
+            onDynamicColorChange = { haptics.tick(); onDynamicColorChange(it) },
             hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = { enabled ->
-                haptics.tick()
-                onHapticsEnabledChange(enabled)
-            }
+            onHapticsEnabledChange = { haptics.tick(); onHapticsEnabledChange(it) }
         )
 
         // (2) Calendar display, reminders, calendars & ICS
         CalendarAndDataSection(
             isRu = isRu,
             preferences = preferences,
-            onPreferencesChange = { next ->
-                haptics.tick()
-                onPreferencesChange(next)
-            },
+            onPreferencesChange = { haptics.tick(); onPreferencesChange(it) },
             calendarsCount = calendarsCount,
             eventsCount = eventsCount,
-            onOpenCalendarManager = {
-                haptics.tick()
-                onOpenCalendarManager()
-            },
-            onImportIcs = {
-                haptics.tick()
-                onImportIcs()
-            },
-            onExportIcs = {
-                haptics.tick()
-                onExportIcs()
-            }
+            onOpenCalendarManager = { haptics.tick(); onOpenCalendarManager() },
+            onImportIcs = { haptics.tick(); onImportIcs() },
+            onExportIcs = { haptics.tick(); onExportIcs() }
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms) {
@@ -251,18 +241,9 @@ fun CalendarSettingsScreen(
         PrivacyAndDataSection(
             isRu = isRu,
             isOfflineFlavor = isOfflineFlavor,
-            onOpenVaultBackup = {
-                haptics.tick()
-                onOpenVaultBackup()
-            },
-            onOpenCloudSync = {
-                haptics.tick()
-                onOpenCloudSync()
-            },
-            onOpenAuditLog = {
-                haptics.tick()
-                onOpenAuditLog()
-            },
+            onOpenVaultBackup = { haptics.tick(); onOpenVaultBackup() },
+            onOpenCloudSync = { haptics.tick(); onOpenCloudSync() },
+            onOpenAuditLog = { haptics.tick(); onOpenAuditLog() },
             screenProtectionEnabled = screenProtectionEnabled,
             onScreenProtectionChange = onScreenProtectionChange
         )
@@ -273,18 +254,9 @@ fun CalendarSettingsScreen(
             lastCheckedMillis = updateLastCheckedMillis,
             isChecking = isCheckingUpdate,
             statusMessage = updateStatusMessage,
-            onIntervalChange = { days ->
-                haptics.tick()
-                onUpdateIntervalChange(days)
-            },
-            onCheckNow = {
-                haptics.tick()
-                onCheckUpdateNow()
-            },
-            onOpenReleasesPage = {
-                haptics.tick()
-                onOpenReleasesPage()
-            }
+            onIntervalChange = { haptics.tick(); onUpdateIntervalChange(it) },
+            onCheckNow = { haptics.tick(); onCheckUpdateNow() },
+            onOpenReleasesPage = { haptics.tick(); onOpenReleasesPage() }
         )
 
         // (4) Support & about
@@ -292,18 +264,9 @@ fun CalendarSettingsScreen(
             isRu = isRu,
             editionLabel = editionLabel,
             versionName = versionName,
-            onOpenHelpGuide = {
-                haptics.tick()
-                onOpenHelpGuide()
-            },
-            onOpenDonation = {
-                haptics.tick()
-                onOpenDonation()
-            },
-            onOpenAbout = {
-                haptics.tick()
-                onOpenAbout()
-            }
+            onOpenHelpGuide = { haptics.tick(); onOpenHelpGuide() },
+            onOpenDonation = { haptics.tick(); onOpenDonation() },
+            onOpenAbout = { haptics.tick(); onOpenAbout() }
         )
     }
 }
@@ -373,48 +336,36 @@ private fun CalendarAndDataSection(
         SettingsToggleRow(
             title = stringResource(R.string.settings_start_monday),
             checked = preferences.startOnMonday,
-            onCheckedChange = { checked ->
-                onPreferencesChange(preferences.copy(startOnMonday = checked))
-            }
+            onCheckedChange = { onPreferencesChange(preferences.copy(startOnMonday = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         SettingsToggleRow(
             title = stringResource(R.string.settings_show_week_numbers),
             checked = preferences.showWeekNumbers,
-            onCheckedChange = { checked ->
-                onPreferencesChange(preferences.copy(showWeekNumbers = checked))
-            }
+            onCheckedChange = { onPreferencesChange(preferences.copy(showWeekNumbers = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         SettingsToggleRow(
             title = stringResource(R.string.cal_settings_highlight_weekends),
             checked = preferences.highlightWeekends,
-            onCheckedChange = { checked ->
-                onPreferencesChange(preferences.copy(highlightWeekends = checked))
-            }
+            onCheckedChange = { onPreferencesChange(preferences.copy(highlightWeekends = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         SettingsToggleRow(
             title = stringResource(R.string.settings_show_birthdays),
             checked = preferences.showBirthdays,
-            onCheckedChange = { checked ->
-                onPreferencesChange(preferences.copy(showBirthdays = checked))
-            }
+            onCheckedChange = { onPreferencesChange(preferences.copy(showBirthdays = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         SettingsToggleRow(
             title = stringResource(R.string.cal_settings_show_system_calendars),
             checked = preferences.showSystemCalendars,
-            onCheckedChange = { checked ->
-                onPreferencesChange(preferences.copy(showSystemCalendars = checked))
-            }
+            onCheckedChange = { onPreferencesChange(preferences.copy(showSystemCalendars = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         DefaultReminderRow(
             selectedMinutes = preferences.defaultReminderMinutes,
-            onSelectMinutes = { minutes ->
-                onPreferencesChange(preferences.copy(defaultReminderMinutes = minutes))
-            }
+            onSelectMinutes = { onPreferencesChange(preferences.copy(defaultReminderMinutes = it)) }
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -424,6 +375,7 @@ private fun CalendarAndDataSection(
                 "Локальные календари, цвета, календарь по умолчанию ($safeCalendarsCount)",
                 "Local calendars, colors, and default calendar ($safeCalendarsCount)"
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenCalendarManager
         )
@@ -431,6 +383,7 @@ private fun CalendarAndDataSection(
         PharosListRow(
             title = stringResource(R.string.cal_settings_import_ics),
             subtitle = stringResource(R.string.cal_settings_import_ics_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onImportIcs
         )
@@ -438,6 +391,7 @@ private fun CalendarAndDataSection(
         PharosListRow(
             title = stringResource(R.string.cal_settings_export_ics),
             subtitle = stringResource(R.string.cal_settings_export_ics_desc, eventsLabel),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onExportIcs
         )
@@ -450,12 +404,13 @@ private fun DefaultReminderRow(
     onSelectMinutes: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val normalizedSelected = if (selectedMinutes < REMINDER_AT_START) REMINDER_NONE else selectedMinutes
+    val normalizedSelected = calendarSettingsNormalizeReminderMinutes(selectedMinutes)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         PharosListRow(
             title = stringResource(R.string.cal_settings_default_reminder),
             meta = formatReminderOptionLabel(normalizedSelected),
+            subtitleMaxLines = 6,
             trailing = {
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
@@ -471,9 +426,10 @@ private fun DefaultReminderRow(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
-            DEFAULT_REMINDER_OPTIONS.forEach { minutes ->
+            CALENDAR_DEFAULT_REMINDER_OPTIONS.forEach { minutes ->
                 val isSelected = minutes == normalizedSelected
                 DropdownMenuItem(
+                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
                     text = {
                         Text(
                             text = formatReminderOptionLabel(minutes),
@@ -485,7 +441,7 @@ private fun DefaultReminderRow(
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -498,9 +454,7 @@ private fun DefaultReminderRow(
                                 modifier = Modifier.size(ExternalIconSize)
                             )
                         }
-                    } else {
-                        null
-                    },
+                    } else null,
                     onClick = {
                         expanded = false
                         onSelectMinutes(minutes)
@@ -554,6 +508,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.cal_settings_vault_backup),
             subtitle = stringResource(R.string.cal_settings_vault_backup_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenVaultBackup
         )
@@ -561,6 +516,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = settingsText(isRu, "Синхронизация и папка", "Sync & folder"),
             subtitle = syncSubtitle,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
@@ -572,6 +528,7 @@ private fun PrivacyAndDataSection(
                 "Без телеметрии. Проверка исходящих запросов локально.",
                 "Zero telemetry. Review outbound requests locally."
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -592,14 +549,7 @@ private fun ProjectAndSupportSection(
     onOpenDonation: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
-    val supportHost = remember {
-        SupportLinks.DONATION_URL
-            .toUri()
-            .host
-            ?.removePrefix(SUPPORT_DOMAIN_PREFIX)
-            ?.takeIf(String::isNotBlank)
-            ?: SUPPORT_DOMAIN_FALLBACK
-    }
+    val supportHost = remember { calendarSettingsSupportHost() }
 
     PharosGroupedSection(
         title = settingsText(isRu, "Поддержка и о приложении", "Support & about")
@@ -609,8 +559,9 @@ private fun ProjectAndSupportSection(
             subtitle = settingsText(
                 isRu,
                 "Быстрый ввод, повторения, напоминания, .ics и приватность",
-                "Quick Entry, recurrence, reminders, .ics, and privacy"
+                "Quick entry, recurrence, reminders, .ics, and privacy"
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -618,6 +569,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.cal_settings_support_desc),
+            subtitleMaxLines = 6,
             meta = supportHost,
             trailing = {
                 Icon(
@@ -633,13 +585,15 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_about_support),
             subtitle = stringResource(R.string.cal_settings_about_license_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAbout
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
-            meta = "$versionName · ${shortEditionLabel(editionLabel)}"
+            subtitleMaxLines = 6,
+            meta = "$versionName · ${calendarSettingsShortEditionLabel(editionLabel)}"
         )
     }
 }
@@ -652,13 +606,18 @@ private fun SettingsToggleRow(
 ) {
     PharosListRow(
         title = title,
+        subtitleMaxLines = 6,
         trailing = {
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange
+                onCheckedChange = null
             )
         },
-        onClick = { onCheckedChange(!checked) }
+        modifier = Modifier.toggleable(
+            value = checked,
+            role = Role.Switch,
+            onValueChange = onCheckedChange
+        )
     )
 }
 
@@ -667,12 +626,18 @@ private fun ThemeModeSegmentedSelector(
     selected: PharosThemeMode,
     onSelect: (PharosThemeMode) -> Unit
 ) {
-    val options = listOf(
-        PharosThemeMode.SYSTEM to stringResource(R.string.settings_theme_system),
-        PharosThemeMode.LIGHT to stringResource(R.string.settings_theme_light),
-        PharosThemeMode.DARK to stringResource(R.string.settings_theme_dark),
-        PharosThemeMode.AMOLED to stringResource(R.string.settings_theme_amoled)
-    )
+    val systemLabel = stringResource(R.string.settings_theme_system)
+    val lightLabel = stringResource(R.string.settings_theme_light)
+    val darkLabel = stringResource(R.string.settings_theme_dark)
+    val amoledLabel = stringResource(R.string.settings_theme_amoled)
+    val options = remember(systemLabel, lightLabel, darkLabel, amoledLabel) {
+        listOf(
+            PharosThemeMode.SYSTEM to systemLabel,
+            PharosThemeMode.LIGHT to lightLabel,
+            PharosThemeMode.DARK to darkLabel,
+            PharosThemeMode.AMOLED to amoledLabel
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -714,8 +679,8 @@ private fun ThemeModeSegmentedSelector(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -772,7 +737,7 @@ private fun NotificationsExactAlarmSection(
             ) {
                 Text(
                     text = stringResource(R.string.cal_settings_exact_alarm_action),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -794,7 +759,7 @@ private fun openExactAlarmSettings(
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-        data = Uri.parse("package:${context.packageName}")
+        data = "package:${context.packageName}".toUri()
     }
     try {
         context.startActivity(intent)
@@ -808,7 +773,7 @@ private fun openExactAlarmSettings(
 @Composable
 private fun RowChevronIcon() {
     Icon(
-        imageVector = Icons.Rounded.ChevronRight,
+        imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(TrailingIconSize)

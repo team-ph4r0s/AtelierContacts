@@ -7,12 +7,11 @@
     <string name="agenda_add_event">Add event</string>
     <string name="agenda_all_day">All day</string>
     <string name="agenda_clear_search">Clear search</string>
-    <string name="agenda_empty_description">Your upcoming schedule is clear. Add an event or task to get started.</string>
+    <string name="agenda_empty_description">Events, reminders, and tasks you add will appear here.</string>
     <string name="agenda_empty_title">No upcoming events</string>
     <string name="agenda_event_untitled">Untitled event</string>
     <string name="agenda_from_time">From %1$s</string>
-    <string name="agenda_no_events_today">No events today. Tap to add one.</string>
-    <string name="agenda_search_empty_description">Try another keyword or clear the search filter.</string>
+    <string name="agenda_search_empty_description">Try another word, place, or attendee name.</string>
     <string name="agenda_search_empty_title">No matching events</string>
     <string name="agenda_search_placeholder">Search events, places, people</string>
     <string name="agenda_task_toggle_cd">Toggle task completion</string>
@@ -27,7 +26,6 @@
     <string name="calendar_month_more_events">+%1$d</string>
     <string name="calendar_month_next">Next month</string>
     <string name="calendar_month_no_events">No events on this day</string>
-    <string name="calendar_month_no_events_hint">Tap + to add an event.</string>
     <string name="calendar_month_pick_date">Pick a date</string>
     <string name="calendar_month_prev">Previous month</string>
     <string name="calendar_month_year_heatmap">Year overview</string>
@@ -132,7 +130,7 @@
     <string name="event_detail_duplicate">Duplicate</string>
     <string name="event_detail_delete">Delete</string>
     <string name="event_detail_delete_title">Delete event?</string>
-    <string name="event_detail_delete_message">“%1$s” will be permanently removed.</string>
+    <string name="event_detail_delete_message">“%1$s” will be permanently deleted.</string>
     <string name="event_detail_delete_confirm">Delete</string>
     <string name="event_detail_cancel">Cancel</string>
 
@@ -201,7 +199,7 @@
     <string name="editor_delete_event">Delete event</string>
     <string name="editor_delete_task">Delete task</string>
     <string name="editor_delete_dialog_title">Delete item?</string>
-    <string name="editor_delete_dialog_message">This removes it permanently from your local calendar.</string>
+    <string name="editor_delete_dialog_message">It will be permanently deleted from your local calendar.</string>
     <string name="editor_discard_dialog_title">Discard changes?</string>
     <string name="editor_discard_dialog_message">Your unsaved edits will be lost.</string>
 
@@ -262,12 +260,12 @@
     <string name="cal_manager_dialog_create_title">New calendar</string>
     <string name="cal_manager_dialog_edit_title">Edit calendar</string>
     <string name="cal_manager_field_name_label">Calendar name</string>
-    <string name="cal_manager_field_name_placeholder">Work, Family, Personal…</string>
+    <string name="cal_manager_field_name_placeholder">Work, Family, Personal</string>
     <string name="cal_manager_field_color_label">Color</string>
     <string name="cal_manager_color_swatch_cd">Select color %1$s</string>
     <string name="cal_manager_action_create">Create</string>
     <string name="cal_manager_delete_title">Delete calendar?</string>
-    <string name="cal_manager_delete_message">“%1$s” and all events inside it will be permanently removed.</string>
+    <string name="cal_manager_delete_message">“%1$s” and all events in it will be permanently deleted.</string>
     <string name="cal_manager_color_teal">Teal</string>
     <string name="cal_manager_color_cobalt">Cobalt</string>
     <string name="cal_manager_color_emerald">Emerald</string>
@@ -303,20 +301,20 @@
     <string name="cal_settings_manage_calendars">Manage calendars</string>
     <string name="cal_settings_manage_calendars_desc">%1$d configured</string>
     <string name="cal_settings_import_ics">Import .ics file</string>
-    <string name="cal_settings_import_ics_desc">Add events from standard iCalendar files</string>
+    <string name="cal_settings_import_ics_desc">Add events from a calendar file (.ics)</string>
     <string name="cal_settings_export_ics">Export .ics file</string>
-    <string name="cal_settings_export_ics_desc">Export: %1$s</string>
+    <string name="cal_settings_export_ics_desc">Save %1$s to a calendar file (.ics)</string>
     <string name="cal_settings_privacy_section">Privacy &amp; backup</string>
-    <string name="cal_settings_vault_backup">Encrypted vault backup</string>
+    <string name="cal_settings_vault_backup">Encrypted backup</string>
     <string name="cal_settings_vault_backup_desc">Passphrase-protected .phvault archive</string>
     <string name="cal_settings_cloud_sync">Encrypted cloud sync</string>
-    <string name="cal_settings_cloud_sync_desc">Sync via device folder, WebDAV, or cloud storage</string>
+    <string name="cal_settings_cloud_sync_desc">Sync via a local folder or cloud storage</string>
     <string name="cal_settings_cloud_sync_offline_desc">Disabled in Offline edition</string>
-    <string name="cal_settings_audit_log">Network audit log</string>
+    <string name="cal_settings_audit_log">Network log</string>
     <string name="cal_settings_audit_log_desc">Zero telemetry. Review outbound requests locally.</string>
     <string name="cal_settings_support_section">Support &amp; about</string>
     <string name="cal_settings_support_banner_title">Support Pharos Team</string>
-    <string name="cal_settings_support_banner_body">PharosCalendar stays free, local-first, and ad-free. If it helps your schedule every day, you can support ongoing development.</string>
+    <string name="cal_settings_support_banner_body">PharosCalendar is free, private, and ad-free. If it helps you plan your days, you can support its development.</string>
     <string name="cal_settings_support_banner_cta">Support</string>
     <string name="cal_settings_support_banner_dismiss_forever">Don\'t show again</string>
     <string name="cal_settings_support_banner_later">Later</string>
