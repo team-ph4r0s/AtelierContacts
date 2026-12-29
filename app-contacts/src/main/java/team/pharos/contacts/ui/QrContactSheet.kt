@@ -3,6 +3,7 @@ package team.pharos.contacts.ui
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import team.pharos.common.PhoneNormalizer
 import team.pharos.contacts.R
 import team.pharos.contacts.qr.QrCodeEncoder
 import team.pharos.contacts.qr.QrMatrix
@@ -68,13 +71,174 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 
-private const val DEFAULT_QUIET_ZONE_MODULES = 4
+internal const val QR_MIN_TOUCH_TARGET_DP = 48
+internal const val QR_DEFAULT_QUIET_ZONE_MODULES = 4
+internal const val QR_MAX_PAYLOAD_BYTES = QrCodeEncoder.MAX_BYTE_CAPACITY
+internal const val QR_MAX_BITMAP_DIMENSION_PX = 4096
+
 private const val DEFAULT_BITMAP_MODULE_PX = 12
 private const val SHARE_DEBOUNCE_MS = 1000L
 private val QrCardMaxWidth = 280.dp
 private val QrCardBorderWidth = 1.dp
+private val QrCardElevation = 2.dp
 private val FallbackIconSize = 48.dp
 private val ButtonIconSize = 18.dp
+
+/**
+ * Outcome of validating and encoding a contact `.vcf` payload into a QR matrix.
+ */
+internal sealed interface QrPayloadResult {
+    data class Ready(
+        val matrix: QrMatrix,
+        val utf8ByteCount: Int
+    ) : QrPayloadResult
+
+    data class TooLarge(
+        val utf8ByteCount: Int,
+        val maxBytes: Int = QR_MAX_PAYLOAD_BYTES
+    ) : QrPayloadResult
+
+    data object Empty : QrPayloadResult
+}
+
+/**
+ * Pure-JVM validation and encoding gate for contact QR payloads.
+ */
+internal fun evaluateQrPayload(payload: String): QrPayloadResult {
+    if (payload.isBlank()) return QrPayloadResult.Empty
+    val utf8ByteCount = payload.toByteArray(Charsets.UTF_8).size
+    if (utf8ByteCount > QR_MAX_PAYLOAD_BYTES) {
+        return QrPayloadResult.TooLarge(
+            utf8ByteCount = utf8ByteCount,
+            maxBytes = QR_MAX_PAYLOAD_BYTES
+        )
+    }
+    val matrix = runCatching { QrCodeEncoder.encode(payload) }.getOrNull()
+        ?: return QrPayloadResult.TooLarge(
+            utf8ByteCount = utf8ByteCount,
+            maxBytes = QR_MAX_PAYLOAD_BYTES
+        )
+    return QrPayloadResult.Ready(matrix = matrix, utf8ByteCount = utf8ByteCount)
+}
+
+/**
+ * Computes the square pixel dimension for a rendered QR bitmap including its quiet zone.
+ */
+internal fun computeQrBitmapDimensionPx(
+    matrixSize: Int,
+    moduleSizePx: Int = DEFAULT_BITMAP_MODULE_PX,
+    quietZoneModules: Int = QR_DEFAULT_QUIET_ZONE_MODULES
+): Int {
+    require(matrixSize > 0) { "matrixSize must be positive" }
+    require(moduleSizePx > 0) { "moduleSizePx must be positive" }
+    require(quietZoneModules >= 0) { "quietZoneModules must be non-negative" }
+    val totalModules = matrixSize.toLong() + quietZoneModules.toLong() * 2L
+    val dimensionPx = totalModules * moduleSizePx.toLong()
+    require(dimensionPx in 1L..QR_MAX_BITMAP_DIMENSION_PX.toLong()) {
+        "QR bitmap dimension $dimensionPx exceeds safe limit $QR_MAX_BITMAP_DIMENSION_PX"
+    }
+    return dimensionPx.toInt()
+}
+
+/**
+ * Extracts and formats the primary contact phone number for the QR sheet subtitle.
+ */
+internal fun extractQrPhoneSubtitle(
+    payload: String,
+    explicitPhone: String? = null
+): String? {
+    val direct = sanitizeQrDisplayText(explicitPhone.orEmpty())
+    if (direct.isNotEmpty()) {
+        return PhoneNormalizer.format(direct).takeIf { it.isNotBlank() }
+    }
+    for (line in unfoldPayloadLines(payload)) {
+        val colonIdx = line.indexOf(':')
+        if (colonIdx <= 0 || colonIdx >= line.lastIndex) continue
+        val propertyHead = line.substring(0, colonIdx)
+        val withoutGroup = propertyHead.substringAfterLast('.')
+        val propertyName = withoutGroup.substringBefore(';').trim()
+        if (!propertyName.equals("TEL", ignoreCase = true)) continue
+
+        val rawValue = unescapePayloadFieldValue(line.substring(colonIdx + 1)).trim()
+        val withoutTelScheme = if (rawValue.startsWith("tel:", ignoreCase = true)) {
+            rawValue.substring(4)
+        } else {
+            rawValue
+        }
+        val cleaned = sanitizeQrDisplayText(withoutTelScheme)
+        if (cleaned.isEmpty()) continue
+        val formatted = PhoneNormalizer.format(cleaned)
+        if (formatted.isNotBlank()) return formatted
+    }
+    return null
+}
+
+/**
+ * Strips control, bidi-override, and zero-width characters from single-line sheet labels.
+ */
+internal fun sanitizeQrDisplayText(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val out = StringBuilder(raw.length)
+    var lastWasSpace = false
+    for (ch in raw) {
+        when {
+            ch in '\u200B'..'\u200F' || ch == '\u061C' ||
+                ch in '\u2028'..'\u202E' || ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF' || ch in '\u0080'..'\u009F' -> Unit
+            ch.isISOControl() || ch.isWhitespace() -> {
+                if (out.isNotEmpty() && !lastWasSpace) {
+                    out.append(' ')
+                    lastWasSpace = true
+                }
+            }
+            else -> {
+                out.append(ch)
+                lastWasSpace = false
+            }
+        }
+    }
+    return out.toString().trim()
+}
+
+private fun unfoldPayloadLines(payload: String): List<String> {
+    if (payload.isEmpty()) return emptyList()
+    val lines = mutableListOf<String>()
+    val normalized = payload.replace("\r\n", "\n").replace('\r', '\n')
+    for (line in normalized.split('\n')) {
+        if ((line.startsWith(' ') || line.startsWith('\t')) && lines.isNotEmpty()) {
+            lines[lines.lastIndex] = lines.last() + line.drop(1)
+        } else {
+            lines.add(line)
+        }
+    }
+    return lines
+}
+
+private fun unescapePayloadFieldValue(raw: String): String = buildString(raw.length) {
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i]
+        if (ch == '\\' && i + 1 < raw.length) {
+            when (val next = raw[i + 1]) {
+                '\\', ';', ',' -> {
+                    append(next)
+                    i += 2
+                }
+                'n', 'N' -> {
+                    append(' ')
+                    i += 2
+                }
+                else -> {
+                    append(ch)
+                    i++
+                }
+            }
+        } else {
+            append(ch)
+            i++
+        }
+    }
+}
 
 /**
  * Renders a crisp black-on-white QR code [Bitmap] including the required quiet zone.
@@ -82,13 +246,13 @@ private val ButtonIconSize = 18.dp
 fun renderQrBitmap(
     matrix: QrMatrix,
     moduleSizePx: Int = DEFAULT_BITMAP_MODULE_PX,
-    quietZoneModules: Int = DEFAULT_QUIET_ZONE_MODULES
+    quietZoneModules: Int = QR_DEFAULT_QUIET_ZONE_MODULES
 ): Bitmap {
-    require(moduleSizePx > 0) { "moduleSizePx must be positive" }
-    require(quietZoneModules >= 0) { "quietZoneModules must be non-negative" }
-
-    val totalModules = matrix.size + quietZoneModules * 2
-    val dimensionPx = totalModules * moduleSizePx
+    val dimensionPx = computeQrBitmapDimensionPx(
+        matrixSize = matrix.size,
+        moduleSizePx = moduleSizePx,
+        quietZoneModules = quietZoneModules
+    )
     val bitmap = Bitmap.createBitmap(dimensionPx, dimensionPx, Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(bitmap)
     canvas.drawColor(android.graphics.Color.WHITE)
@@ -112,7 +276,7 @@ fun renderQrBitmap(
 }
 
 /**
- * Modal sheet content that displays a scannable vCard QR code and share/copy actions.
+ * Modal sheet content that displays a scannable `.vcf` contact QR code and share/copy actions.
  *
  * The QR surface always renders pure black modules on a pure white background with a 4-module
  * quiet zone, regardless of active light, dark, or AMOLED theme mode.
@@ -124,10 +288,15 @@ fun QrContactSheetContent(
     onCopyVCard: () -> Unit,
     onShareQrImage: (Bitmap) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contactPhone: String? = null
 ) {
-    val qrMatrix = remember(vCardPayload) {
-        runCatching { QrCodeEncoder.encode(vCardPayload) }.getOrNull()
+    val qrResult = remember(vCardPayload) { evaluateQrPayload(vCardPayload) }
+    val qrMatrix = (qrResult as? QrPayloadResult.Ready)?.matrix
+    val sanitizedName = remember(contactName) { sanitizeQrDisplayText(contactName) }
+    val formattedPhone = remember(vCardPayload, contactPhone, sanitizedName) {
+        extractQrPhoneSubtitle(payload = vCardPayload, explicitPhone = contactPhone)
+            ?.takeUnless { it.equals(sanitizedName, ignoreCase = true) }
     }
     val scope = rememberCoroutineScope()
     var isSharing by rememberSaveable { mutableStateOf(false) }
@@ -149,7 +318,19 @@ fun QrContactSheetContent(
     }
 
     val titleText = stringResource(R.string.qr_title)
-    val qrDescription = if (contactName.isNotBlank()) "$titleText: $contactName" else titleText
+    val qrDescription = remember(titleText, sanitizedName, formattedPhone) {
+        buildString {
+            append(titleText)
+            if (sanitizedName.isNotBlank()) {
+                append(": ")
+                append(sanitizedName)
+            }
+            if (!formattedPhone.isNullOrBlank()) {
+                append(", ")
+                append(formattedPhone)
+            }
+        }
+    }
     val cardShape = RoundedCornerShape(PharosCornerRadius.surface)
     val buttonShape = RoundedCornerShape(PharosCornerRadius.control)
 
@@ -165,16 +346,31 @@ fun QrContactSheetContent(
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
 
-        if (contactName.isNotBlank()) {
+        if (sanitizedName.isNotBlank()) {
             Spacer(modifier = Modifier.height(PharosSpacing.xxs))
             Text(
-                text = contactName,
+                text = sanitizedName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        if (!formattedPhone.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(PharosSpacing.xxs))
+            Text(
+                text = formattedPhone,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
@@ -183,21 +379,31 @@ fun QrContactSheetContent(
         Spacer(modifier = Modifier.height(PharosSpacing.lg))
 
         if (qrMatrix != null) {
-            Box(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = QrCardMaxWidth)
                     .aspectRatio(1f)
-                    .clip(cardShape)
-                    .background(Color.White)
-                    .border(QrCardBorderWidth, PharosTheme.colors.hairline, cardShape)
-                    .semantics { contentDescription = qrDescription }
+                    .semantics { contentDescription = qrDescription },
+                shape = cardShape,
+                color = Color.White,
+                contentColor = Color.Black,
+                tonalElevation = 0.dp,
+                shadowElevation = QrCardElevation,
+                border = BorderStroke(QrCardBorderWidth, PharosTheme.colors.hairline)
             ) {
-                QrMatrixCanvas(
-                    matrix = qrMatrix,
-                    quietZoneModules = DEFAULT_QUIET_ZONE_MODULES,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White)
+                        .padding(PharosSpacing.xs)
+                ) {
+                    QrMatrixCanvas(
+                        matrix = qrMatrix,
+                        quietZoneModules = QR_DEFAULT_QUIET_ZONE_MODULES,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(PharosSpacing.sm))
@@ -206,6 +412,8 @@ fun QrContactSheetContent(
                 text = stringResource(R.string.qr_scan_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
         } else {
@@ -225,10 +433,14 @@ fun QrContactSheetContent(
         ) {
             OutlinedButton(
                 onClick = onCopyVCard,
+                enabled = vCardPayload.isNotBlank(),
                 shape = buttonShape,
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    .defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ContentCopy,
@@ -238,8 +450,9 @@ fun QrContactSheetContent(
                 Spacer(modifier = Modifier.width(PharosSpacing.xs))
                 Text(
                     text = stringResource(R.string.qr_copy_vcard),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
 
@@ -268,7 +481,10 @@ fun QrContactSheetContent(
                 shape = buttonShape,
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    .defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Share,
@@ -278,8 +494,9 @@ fun QrContactSheetContent(
                 Spacer(modifier = Modifier.width(PharosSpacing.xs))
                 Text(
                     text = stringResource(R.string.qr_share_image),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -288,9 +505,17 @@ fun QrContactSheetContent(
 
         TextButton(
             onClick = onDismiss,
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            modifier = Modifier.defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
         ) {
-            Text(text = stringResource(R.string.action_close))
+            Text(
+                text = stringResource(R.string.action_close),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -306,6 +531,7 @@ private fun QrMatrixCanvas(
 
         val totalModules = matrix.size + quietZoneModules * 2
         val sidePx = minOf(size.width, size.height)
+        if (sidePx <= 0f) return@Canvas
         val modulePx = sidePx / totalModules
         val originX = (size.width - sidePx) / 2f
         val originY = (size.height - sidePx) / 2f

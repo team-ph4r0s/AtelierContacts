@@ -1,6 +1,7 @@
 package team.pharos.contacts.data
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -12,6 +13,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.provider.CalendarContract
 import android.provider.ContactsContract
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -19,7 +21,11 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.net.IDN
 import java.net.URI
+import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,11 +37,29 @@ import team.pharos.common.PhoneNormalizer
 import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.contacts.R
+import team.pharos.interop.MAX_PARAM_LENGTH
+import team.pharos.interop.MAX_URI_LENGTH
+import team.pharos.interop.PharosDeepLink
+import team.pharos.interop.PharosDeepLinkParser
 import team.pharos.interop.PharosInteropRouter
 
 object ContactActionsHelper {
     const val SHARE_CACHE_DIR = "shared"
     const val SHARED_CACHE_MAX_AGE_MS = 5L * 60L * 1000L
+
+    internal const val MAX_INTEROP_URI_LENGTH = MAX_URI_LENGTH
+    internal const val MAX_INTEROP_PHONE_LENGTH = 32
+    internal const val MAX_INTEROP_NAME_LENGTH = 120
+    internal const val MAX_INTEROP_EMAIL_LENGTH = 254
+    internal const val MAX_INTEROP_EMAIL_LOCAL_LENGTH = 64
+    internal const val MAX_INTEROP_ADDRESS_LENGTH = 200
+    internal const val MAX_INTEROP_NOTE_LENGTH = 1_000
+    internal const val MAX_INTEROP_SMS_BODY_LENGTH = 400
+    internal const val MAX_INTEROP_WEBSITE_LENGTH = 2_048
+    internal const val MAX_INTEROP_LABEL_LENGTH = 48
+    internal const val MAX_INTEROP_CONTACT_REF_LENGTH = 128
+    internal const val MAX_CLIPBOARD_TEXT_LENGTH = 16_384
+    internal const val MAX_RAW_INTEROP_SCAN_CHARS = 32_768
 
     private val sharedCacheCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -45,12 +69,26 @@ object ContactActionsHelper {
     private const val MIN_NOTE_CHUNK_BYTES = 8
     private const val FALLBACK_CONTACT_LABEL = "Contact"
     private const val FALLBACK_FILE_NAME = "file"
+    private const val UTF8 = "UTF-8"
+    private const val GEO_URI_PREFIX = "geo:0,0?q="
+    private const val NOTES_NEW_URI_PREFIX_LEN = 18
+    private const val CALENDAR_NEW_URI_PREFIX_LEN = 21
+    private const val MESSAGES_COMPOSE_URI_PREFIX_LEN = 25
+    private const val NOTE_TITLE_ENCODED_BUDGET = 180
+    private const val NOTE_CONTACT_REF_ENCODED_BUDGET = 96
+    private const val NOTE_LABEL_ENCODED_BUDGET = 72
+    private const val NOTE_TAGS_ENCODED_BUDGET = 96
+    private const val MIN_CALENDAR_FALLBACK_EPOCH_DAY = -719_162L
+    private const val MAX_CALENDAR_FALLBACK_EPOCH_DAY = 2_932_896L
 
     private const val VCARD_HEADER = "BEGIN:VCARD\r\nVERSION:3.0\r\n"
     private const val VCARD_FOOTER = "END:VCARD\r\n"
 
     private val ALLOWED_WEB_SCHEMES = setOf("http", "https")
     private val ALLOWED_RINGTONE_SCHEMES = setOf("content", "android.resource")
+    private val FORBIDDEN_EMAIL_CHARS = setOf(
+        '?', '&', '#', ',', ';', '<', '>', '"', '\'', '\\', '/', ':', '(', ')', '[', ']'
+    )
     private val SCHEME_PREFIX_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
     private val HOST_PORT_SUFFIX_REGEX = Regex("^\\d{1,5}([/?#].*)?$")
     private val REPEATED_DOTS_REGEX = Regex("\\.{2,}")
@@ -62,31 +100,130 @@ object ContactActionsHelper {
     )
 
     fun dial(context: Context, phone: String): Boolean {
-        val cleaned = stripControlChars(phone).trim()
-        if (cleaned.isEmpty()) return false
-        return PharosInteropRouter.dialNumber(context, cleaned)
+        val safePhone = sanitizeInteropPhone(phone) ?: return false
+        val callUri = buildSafeCallUri(safePhone) ?: return false
+        val openedPharos = runCatching {
+            PharosInteropRouter.open(context, PharosDeepLink.DialNumber(phone = safePhone))
+        }.getOrDefault(false)
+        if (openedPharos) return true
+        val fallbackIntent = Intent(Intent.ACTION_DIAL, Uri.parse(callUri))
+        return startIntentSafely(context, fallbackIntent)
+    }
+
+    fun openCallRecordings(context: Context, phone: String): Boolean {
+        val safePhone = sanitizeInteropPhone(phone) ?: return false
+        val link = PharosDeepLink.OpenRecordings(filterPhone = safePhone)
+        return runCatching {
+            PharosInteropRouter.open(context, link)
+        }.getOrDefault(false)
     }
 
     fun sendSms(context: Context, phone: String): Boolean {
-        val cleaned = stripControlChars(phone).trim()
-        if (cleaned.isEmpty()) return false
-        return PharosInteropRouter.openSmsThread(context, cleaned)
+        val safePhone = sanitizeInteropPhone(phone) ?: return false
+        val smsUri = buildSafeSmsUri(safePhone) ?: return false
+        val openedPharos = runCatching {
+            PharosInteropRouter.open(context, PharosDeepLink.OpenSmsThread(phoneOrThreadId = safePhone))
+        }.getOrDefault(false)
+        if (openedPharos) return true
+        val fallbackIntent = Intent(Intent.ACTION_SENDTO, Uri.parse(smsUri))
+        return startIntentSafely(context, fallbackIntent)
+    }
+
+    fun composeSms(context: Context, phone: String, body: String? = null): Boolean {
+        val safePhone = sanitizeInteropPhone(phone) ?: return false
+        val smsUri = buildSafeSmsUri(safePhone) ?: return false
+        val link = buildSafeComposeSmsLink(phone = safePhone, body = body)
+        if (link != null) {
+            val openedPharos = runCatching {
+                PharosInteropRouter.open(context, link)
+            }.getOrDefault(false)
+            if (openedPharos) return true
+        }
+        val safeFallbackBody = sanitizeInteropText(
+            raw = body,
+            maxChars = MAX_INTEROP_SMS_BODY_LENGTH,
+            allowMultiline = true
+        )
+        val fallbackIntent = Intent(Intent.ACTION_SENDTO, Uri.parse(smsUri)).apply {
+            if (!safeFallbackBody.isNullOrEmpty()) {
+                putExtra("sms_body", safeFallbackBody)
+            }
+        }
+        return startIntentSafely(context, fallbackIntent)
+    }
+
+    fun createNoteForContact(
+        context: Context,
+        title: String?,
+        body: String? = null,
+        tags: String? = null,
+        label: String? = null,
+        contactRef: String? = null,
+        fallbackToShare: Boolean = false
+    ): Boolean {
+        val link = buildSafeCreateNoteLink(
+            title = title,
+            body = body,
+            tags = tags,
+            label = label,
+            contactRef = contactRef
+        ) ?: return false
+        val openedPharos = runCatching {
+            PharosInteropRouter.open(context, link)
+        }.getOrDefault(false)
+        if (openedPharos) return true
+        if (!fallbackToShare) return false
+
+        val safeTitle = sanitizeInteropText(title, maxChars = MAX_INTEROP_NAME_LENGTH, allowMultiline = false)
+        val safeBody = sanitizeInteropText(body, maxChars = MAX_INTEROP_NOTE_LENGTH, allowMultiline = true)
+        val sharePayload = listOfNotNull(safeTitle, safeBody).joinToString("\n\n")
+        if (sharePayload.isBlank()) return false
+        val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, sharePayload)
+            safeTitle?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+        }
+        val chooser = Intent.createChooser(fallbackIntent, safeTitle)
+        return startIntentSafely(context, chooser)
+    }
+
+    fun createCalendarEvent(
+        context: Context,
+        title: String?,
+        epochDay: Long? = null
+    ): Boolean {
+        val link = buildSafeCreateCalendarEventLink(title = title, epochDay = epochDay) ?: return false
+        val openedPharos = runCatching {
+            PharosInteropRouter.open(context, link)
+        }.getOrDefault(false)
+        if (openedPharos) return true
+
+        val fallbackIntent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            link.title?.let { putExtra(CalendarContract.Events.TITLE, it) }
+            if (epochDay != null && epochDay in MIN_CALENDAR_FALLBACK_EPOCH_DAY..MAX_CALENDAR_FALLBACK_EPOCH_DAY) {
+                runCatching {
+                    val startDate = LocalDate.ofEpochDay(epochDay)
+                    val startMs = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                    val endMs = startDate.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                    putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+                    putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+                    putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+                }
+            }
+        }
+        return startIntentSafely(context, fallbackIntent)
     }
 
     fun sendEmail(context: Context, email: String): Boolean {
-        val cleaned = stripControlChars(email).trim()
-        if (cleaned.isEmpty() || cleaned.any(Char::isWhitespace) || !cleaned.contains('@')) {
-            return false
-        }
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", cleaned, null))
+        val mailtoUri = buildSafeMailtoUri(email) ?: return false
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse(mailtoUri))
         return startIntentSafely(context, intent)
     }
 
     fun openMaps(context: Context, address: String): Boolean {
-        val cleaned = stripControlCharsToSpace(address).trim()
-        if (cleaned.isEmpty()) return false
-        val uri = Uri.parse("geo:0,0?q=${Uri.encode(cleaned)}")
-        val intent = Intent(Intent.ACTION_VIEW, uri)
+        val geoUri = buildSafeGeoUri(address) ?: return false
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(geoUri))
         return startIntentSafely(context, intent)
     }
 
@@ -100,9 +237,19 @@ object ContactActionsHelper {
 
     fun copyToClipboard(context: Context, label: String, text: String) {
         runCatching {
+            val safeText = sanitizeInteropText(
+                raw = text,
+                maxChars = MAX_CLIPBOARD_TEXT_LENGTH,
+                allowMultiline = true
+            ) ?: return@runCatching
+            val safeLabel = sanitizeInteropText(
+                raw = label,
+                maxChars = MAX_INTEROP_NAME_LENGTH,
+                allowMultiline = false
+            ) ?: FALLBACK_CONTACT_LABEL
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 ?: return@runCatching
-            val clip = ClipData.newPlainText(label, text).apply {
+            val clip = ClipData.newPlainText(safeLabel, safeText).apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     description.extras = PersistableBundle().apply {
                         putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
@@ -116,13 +263,19 @@ object ContactActionsHelper {
     fun buildShareableText(contact: ContactRecord, context: Context? = null): String {
         val lines = mutableListOf<String>()
 
-        val name = contact.displayName.trim()
-        if (name.isNotEmpty()) {
+        val name = sanitizeInteropText(
+            raw = contact.displayName,
+            maxChars = MAX_INTEROP_NAME_LENGTH,
+            allowMultiline = false
+        )
+        if (name != null) {
             lines.add(name)
         }
 
-        val roleParts = listOf(contact.title.trim(), contact.organization.trim())
-            .filter(String::isNotEmpty)
+        val roleParts = listOfNotNull(
+            sanitizeInteropText(contact.title, maxChars = MAX_INTEROP_NAME_LENGTH, allowMultiline = false),
+            sanitizeInteropText(contact.organization, maxChars = MAX_INTEROP_NAME_LENGTH, allowMultiline = false)
+        )
         if (roleParts.isNotEmpty()) {
             lines.add(roleParts.joinToString(", "))
         }
@@ -134,31 +287,31 @@ object ContactActionsHelper {
         val noteLabel = context?.getString(R.string.editor_note_label) ?: "Note"
 
         val phones = contact.effectivePhones()
-            .map { it.number.trim() }
-            .filter(String::isNotEmpty)
+            .mapNotNull { sanitizeInteropText(it.number, maxChars = MAX_INTEROP_PHONE_LENGTH * 2, allowMultiline = false) }
             .distinct()
         phones.forEach { phone -> lines.add("$phoneLabel: $phone") }
 
         val emails = contact.effectiveEmails()
-            .map { it.address.trim() }
-            .filter(String::isNotEmpty)
+            .mapNotNull { sanitizeInteropText(it.address, maxChars = MAX_INTEROP_EMAIL_LENGTH, allowMultiline = false) }
             .distinct()
         emails.forEach { email -> lines.add("$emailLabel: $email") }
 
         val addresses = contact.addresses
-            .map { it.formatted.trim() }
-            .filter(String::isNotEmpty)
+            .mapNotNull { sanitizeInteropText(it.formatted, maxChars = MAX_INTEROP_ADDRESS_LENGTH, allowMultiline = false) }
             .distinct()
         addresses.forEach { address -> lines.add("$addressLabel: $address") }
 
         val websites = contact.websites
-            .map(String::trim)
-            .filter(String::isNotEmpty)
+            .mapNotNull { sanitizeInteropText(it, maxChars = MAX_INTEROP_WEBSITE_LENGTH, allowMultiline = false) }
             .distinct()
         websites.forEach { website -> lines.add("$websiteLabel: $website") }
 
-        val note = contact.note.trim()
-        if (note.isNotEmpty()) {
+        val note = sanitizeInteropText(
+            raw = contact.note,
+            maxChars = MAX_INTEROP_NOTE_LENGTH,
+            allowMultiline = true
+        )
+        if (note != null) {
             lines.add("$noteLabel: $note")
         }
 
@@ -216,7 +369,7 @@ object ContactActionsHelper {
         }
 
         val website = contact.websites
-            .map { stripControlChars(it).trim() }
+            .map { stripControlAndBidiChars(it).trim() }
             .firstOrNull(String::isNotEmpty)
         if (website != null) {
             tryAppendLine("URL:", website)
@@ -244,15 +397,19 @@ object ContactActionsHelper {
         val text = buildShareableText(contact, context)
         if (text.isBlank()) return false
         return runCatching {
+            val subject = sanitizeInteropText(
+                raw = contact.displayName,
+                maxChars = MAX_INTEROP_NAME_LENGTH,
+                allowMultiline = false
+            )
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, text)
-                val subject = contact.displayName.trim()
-                if (subject.isNotEmpty()) {
+                if (subject != null) {
                     putExtra(Intent.EXTRA_SUBJECT, subject)
                 }
             }
-            val chooser = Intent.createChooser(sendIntent, contact.displayName.ifBlank { null })
+            val chooser = Intent.createChooser(sendIntent, subject)
             startIntentSafely(context, chooser)
         }.getOrDefault(false)
     }
@@ -261,6 +418,11 @@ object ContactActionsHelper {
         if (vCardText.isBlank()) return false
         return runCatchingCancellable {
             val baseName = sanitizeFileName(contact.displayName, "contact")
+            val chooserTitle = sanitizeInteropText(
+                raw = contact.displayName,
+                maxChars = MAX_INTEROP_NAME_LENGTH,
+                allowMultiline = false
+            )
             val file = createSharedCacheFile(context, "$baseName.vcf") ?: return@runCatchingCancellable false
             var shared = false
             try {
@@ -269,7 +431,7 @@ object ContactActionsHelper {
                     context = context,
                     file = file,
                     mimeType = "text/x-vcard",
-                    chooserTitle = contact.displayName.ifBlank { null }
+                    chooserTitle = chooserTitle
                 )
                 shared
             } finally {
@@ -290,6 +452,11 @@ object ContactActionsHelper {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return false
         return runCatchingCancellable {
             val baseName = sanitizeFileName(displayName, "contact_qr")
+            val chooserTitle = sanitizeInteropText(
+                raw = displayName,
+                maxChars = MAX_INTEROP_NAME_LENGTH,
+                allowMultiline = false
+            )
             val file = createSharedCacheFile(context, "$baseName.png") ?: return@runCatchingCancellable false
             var shared = false
             try {
@@ -303,7 +470,7 @@ object ContactActionsHelper {
                     context = context,
                     file = file,
                     mimeType = "image/png",
-                    chooserTitle = displayName.ifBlank { null }
+                    chooserTitle = chooserTitle
                 )
                 shared
             } finally {
@@ -343,6 +510,7 @@ object ContactActionsHelper {
     }
 
     fun pinContactShortcut(context: Context, contact: ContactRecord): Boolean {
+        if (contact.id <= 0L) return false
         return runCatching {
             if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
                 return@runCatching false
@@ -353,10 +521,16 @@ object ContactActionsHelper {
                 ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact.id)
             } ?: return@runCatching false
 
-            val label = stripControlCharsToSpace(contact.displayName)
-                .trim()
-                .ifBlank { context.getString(R.string.contacts_unnamed) }
-            val shortLabel = label.take(MAX_SHORTCUT_SHORT_LABEL_LENGTH)
+            val label = sanitizeInteropText(
+                raw = contact.displayName,
+                maxChars = MAX_INTEROP_NAME_LENGTH,
+                allowMultiline = false
+            ) ?: context.getString(R.string.contacts_unnamed)
+            val shortLabel = sanitizeInteropText(
+                raw = label,
+                maxChars = MAX_SHORTCUT_SHORT_LABEL_LENGTH,
+                allowMultiline = false
+            ) ?: context.getString(R.string.contacts_unnamed).take(MAX_SHORTCUT_SHORT_LABEL_LENGTH)
             val shortcutIntent = Intent(Intent.ACTION_VIEW, contactUri)
 
             val shortcut = ShortcutInfoCompat.Builder(context, "contact_${contact.id}")
@@ -392,8 +566,506 @@ object ContactActionsHelper {
         return cleanedFallback.ifEmpty { FALLBACK_FILE_NAME }
     }
 
+    internal fun isUnsafeInteropChar(ch: Char): Boolean =
+        PharosDeepLinkParser.isUnsafeControlOrBidiChar(ch)
+
+    internal fun sanitizeInteropText(
+        raw: String?,
+        maxChars: Int = MAX_INTEROP_NOTE_LENGTH,
+        allowMultiline: Boolean = false
+    ): String? {
+        if (raw.isNullOrEmpty() || maxChars <= 0) return null
+        val scanLimit = minOf(raw.length, maxOf(maxChars * 4, MAX_RAW_INTEROP_SCAN_CHARS))
+        return if (allowMultiline) {
+            sanitizeMultilineInteropText(raw, scanLimit, maxChars)
+        } else {
+            sanitizeSingleLineInteropText(raw, scanLimit, maxChars)
+        }
+    }
+
+    private fun sanitizeMultilineInteropText(raw: String, scanLimit: Int, maxChars: Int): String? {
+        val out = StringBuilder(minOf(scanLimit, maxChars))
+        var i = 0
+        while (i < scanLimit && out.length < maxChars) {
+            val ch = raw[i]
+            when {
+                ch == '\r' -> {
+                    if (i + 1 < scanLimit && raw[i + 1] == '\n') i++
+                    if (out.isNotEmpty()) out.append('\n')
+                    i++
+                }
+                ch == '\n' || ch == '\u2028' || ch == '\u2029' -> {
+                    if (out.isNotEmpty()) out.append('\n')
+                    i++
+                }
+                ch == '\t' -> {
+                    if (out.isNotEmpty()) out.append('\t')
+                    i++
+                }
+                isUnsafeInteropChar(ch) || (out.isEmpty() && ch.isWhitespace()) -> i++
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < scanLimit && Character.isLowSurrogate(raw[i + 1])) {
+                        if (out.length + 2 > maxChars) break
+                        out.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> i++
+                else -> {
+                    out.append(ch)
+                    i++
+                }
+            }
+        }
+        return out.toString().trimEnd().takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizeSingleLineInteropText(raw: String, scanLimit: Int, maxChars: Int): String? {
+        val out = StringBuilder(minOf(scanLimit, maxChars))
+        var pendingSpace = false
+        var i = 0
+        while (i < scanLimit && out.length < maxChars) {
+            val ch = raw[i]
+            when {
+                ch == '\r' || ch == '\n' || ch == '\t' ||
+                    ch == '\u2028' || ch == '\u2029' || ch.isWhitespace() -> {
+                    if (out.isNotEmpty()) pendingSpace = true
+                    i++
+                }
+                isUnsafeInteropChar(ch) -> i++
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < scanLimit && Character.isLowSurrogate(raw[i + 1])) {
+                        val needed = (if (pendingSpace) 1 else 0) + 2
+                        if (out.length + needed > maxChars) break
+                        if (pendingSpace) {
+                            out.append(' ')
+                            pendingSpace = false
+                        }
+                        out.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> i++
+                else -> {
+                    val needed = if (pendingSpace) 2 else 1
+                    if (out.length + needed > maxChars) break
+                    if (pendingSpace) {
+                        out.append(' ')
+                        pendingSpace = false
+                    }
+                    out.append(ch)
+                    i++
+                }
+            }
+        }
+        return out.toString().trimEnd().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun sanitizeInteropTextForUriBudget(
+        raw: String?,
+        maxChars: Int,
+        maxEncodedChars: Int,
+        allowMultiline: Boolean = false
+    ): String? {
+        if (maxChars <= 0 || maxEncodedChars <= 0) return null
+        val cleaned = sanitizeInteropText(
+            raw = raw,
+            maxChars = maxChars,
+            allowMultiline = allowMultiline
+        ) ?: return null
+        val out = StringBuilder(cleaned.length)
+        var encodedUsed = 0
+        var i = 0
+        while (i < cleaned.length) {
+            val ch = cleaned[i]
+            if (Character.isHighSurrogate(ch) && i + 1 < cleaned.length && Character.isLowSurrogate(cleaned[i + 1])) {
+                if (encodedUsed + 12 > maxEncodedChars) break
+                out.append(ch)
+                out.append(cleaned[i + 1])
+                encodedUsed += 12
+                i += 2
+            } else {
+                val cost = encodedUriCharCost(ch)
+                if (encodedUsed + cost > maxEncodedChars) break
+                out.append(ch)
+                encodedUsed += cost
+                i++
+            }
+        }
+        return out.toString().trimEnd().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun encodeUriComponentRfc3986(value: String): String =
+        URLEncoder.encode(value, UTF8)
+            .replace("+", "%20")
+            .replace("*", "%2A")
+            .replace("%7E", "~")
+
+    internal fun sanitizeInteropPhone(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw.length > MAX_INTEROP_PHONE_LENGTH * 4) return null
+        val stripped = stripControlAndBidiChars(raw).trim()
+        if (stripped.isEmpty()) return null
+        if (stripped.any { it == '*' || it == '#' || it == ',' || it == ';' }) return null
+        val base = PhoneNormalizer.stripExtension(stripped)
+        if (base.isEmpty()) return null
+        val out = StringBuilder(minOf(base.length, MAX_INTEROP_PHONE_LENGTH))
+        var digitCount = 0
+        for (ch in base) {
+            when {
+                ch in '0'..'9' -> {
+                    out.append(ch)
+                    digitCount++
+                }
+                ch == '+' -> {
+                    if (out.isNotEmpty()) return null
+                    out.append(ch)
+                }
+                ch == ' ' || ch == '-' || ch == '(' || ch == ')' || ch == '.' ||
+                    ch == '\u00A0' || ch in '\u2010'..'\u2015' || ch == '\u2212' -> Unit
+                else -> return null
+            }
+            if (out.length > MAX_INTEROP_PHONE_LENGTH) return null
+        }
+        if (digitCount == 0) return null
+        return out.toString()
+    }
+
+    internal fun buildSafeCallUri(phone: String?): String? {
+        val safePhone = sanitizeInteropPhone(phone) ?: return null
+        return "tel:$safePhone"
+    }
+
+    internal fun buildSafeSmsUri(phone: String?): String? {
+        val safePhone = sanitizeInteropPhone(phone) ?: return null
+        return "smsto:$safePhone"
+    }
+
+    internal fun sanitizeInteropEmail(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw.length > MAX_INTEROP_EMAIL_LENGTH * 4) return null
+        val cleaned = stripControlAndBidiChars(raw).trim()
+        if (cleaned.isEmpty() || cleaned.length > MAX_INTEROP_EMAIL_LENGTH) return null
+        if (cleaned.any { it.isWhitespace() || it in FORBIDDEN_EMAIL_CHARS }) return null
+        val atIndex = cleaned.indexOf('@')
+        if (atIndex <= 0 || atIndex != cleaned.lastIndexOf('@') || atIndex == cleaned.lastIndex) return null
+        val local = cleaned.substring(0, atIndex)
+        val domain = cleaned.substring(atIndex + 1)
+        if (local.length > MAX_INTEROP_EMAIL_LOCAL_LENGTH) return null
+        if (local.startsWith('.') || local.endsWith('.') || local.contains("..")) return null
+        if (domain.length < 3 || !domain.contains('.')) return null
+        if (domain.startsWith('.') || domain.endsWith('.') || domain.contains("..")) return null
+        val labels = domain.split('.')
+        if (labels.size < 2) return null
+        for (label in labels) {
+            if (label.isEmpty() || label.length > 63) return null
+            if (label.startsWith('-') || label.endsWith('-')) return null
+        }
+        return cleaned
+    }
+
+    internal fun buildSafeMailtoUri(email: String?): String? {
+        val safeEmail = sanitizeInteropEmail(email) ?: return null
+        val atIndex = safeEmail.indexOf('@')
+        val local = safeEmail.substring(0, atIndex)
+        val domain = safeEmail.substring(atIndex + 1)
+        val uri = "mailto:${encodeMailtoPart(local)}@${encodeMailtoPart(domain)}"
+        return uri.takeIf { it.length <= MAX_INTEROP_URI_LENGTH }
+    }
+
+    internal fun buildSafeGeoUri(address: String?): String? {
+        val safeAddress = sanitizeInteropTextForUriBudget(
+            raw = address,
+            maxChars = MAX_INTEROP_ADDRESS_LENGTH,
+            maxEncodedChars = MAX_INTEROP_URI_LENGTH - GEO_URI_PREFIX.length,
+            allowMultiline = false
+        ) ?: return null
+        return "$GEO_URI_PREFIX${encodeUriComponentRfc3986(safeAddress)}"
+    }
+
+    internal fun sanitizeSafeWebUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > MAX_INTEROP_WEBSITE_LENGTH) return null
+        if (trimmed.any { it.isWhitespace() || isUnsafeInteropChar(it) || it == '\\' }) return null
+        if (trimmed.startsWith("//")) return null
+
+        val candidate = if (trimmed.contains("://")) {
+            val scheme = trimmed.substringBefore("://").lowercase(Locale.ROOT)
+            if (scheme !in ALLOWED_WEB_SCHEMES) return null
+            trimmed
+        } else {
+            val schemeMatch = SCHEME_PREFIX_REGEX.find(trimmed)
+            if (schemeMatch != null) {
+                val beforeColon = schemeMatch.value.dropLast(1)
+                val afterColon = trimmed.substring(schemeMatch.value.length)
+                val isHostWithPort = beforeColon.contains('.') &&
+                    HOST_PORT_SUFFIX_REGEX.matches(afterColon)
+                if (!isHostWithPort) return null
+            }
+            "https://$trimmed"
+        }
+
+        val schemeSepIdx = candidate.indexOf("://")
+        if (schemeSepIdx <= 0) return null
+        val scheme = candidate.substring(0, schemeSepIdx).lowercase(Locale.ROOT)
+        if (scheme !in ALLOWED_WEB_SCHEMES) return null
+        val afterScheme = candidate.substring(schemeSepIdx + 3)
+        val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let {
+            if (it < 0) afterScheme.length else it
+        }
+        val authority = afterScheme.substring(0, authorityEnd)
+        val suffix = afterScheme.substring(authorityEnd)
+        if (authority.isEmpty() || authority.contains('@')) return null
+
+        val normalizedAuthority = normalizeWebAuthority(authority) ?: return null
+        val normalizedCandidate = "$scheme://$normalizedAuthority$suffix"
+        if (normalizedCandidate.length > MAX_INTEROP_WEBSITE_LENGTH) return null
+
+        return runCatching {
+            val javaUri = URI(normalizedCandidate)
+            val parsedScheme = javaUri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching null
+            if (parsedScheme !in ALLOWED_WEB_SCHEMES) return@runCatching null
+            if (javaUri.rawUserInfo != null) return@runCatching null
+            if (javaUri.host.isNullOrBlank()) return@runCatching null
+            normalizedCandidate
+        }.getOrNull()
+    }
+
+    internal fun buildSafeDialDeepLinkUri(phone: String?): String? {
+        val safePhone = sanitizeInteropPhone(phone) ?: return null
+        return runCatching {
+            PharosDeepLinkParser.toUnifiedUri(PharosDeepLink.DialNumber(phone = safePhone))
+        }.getOrNull()
+    }
+
+    internal fun buildSafeOpenRecordingsDeepLinkUri(phone: String?): String? {
+        val safePhone = sanitizeInteropPhone(phone) ?: return null
+        return runCatching {
+            PharosDeepLinkParser.toUnifiedUri(PharosDeepLink.OpenRecordings(filterPhone = safePhone))
+        }.getOrNull()
+    }
+
+    internal fun buildSafeSmsThreadDeepLinkUri(phone: String?): String? {
+        val safePhone = sanitizeInteropPhone(phone) ?: return null
+        return runCatching {
+            PharosDeepLinkParser.toUnifiedUri(PharosDeepLink.OpenSmsThread(phoneOrThreadId = safePhone))
+        }.getOrNull()
+    }
+
+    internal fun buildSafeComposeSmsLink(phone: String?, body: String? = null): PharosDeepLink.ComposeSms? {
+        val safePhone = sanitizeInteropPhone(phone)
+        var remaining = MAX_INTEROP_URI_LENGTH - MESSAGES_COMPOSE_URI_PREFIX_LEN
+        if (safePhone != null) {
+            val phoneCost = 1 + "phone".length + 1 + encodedUriBudgetLength(safePhone)
+            remaining -= phoneCost
+        }
+        val bodyOverhead = 1 + "body".length + 1
+        val bodyBudget = (remaining - bodyOverhead).coerceAtLeast(0)
+        val safeBody = sanitizeInteropTextForUriBudget(
+            raw = body,
+            maxChars = minOf(MAX_INTEROP_SMS_BODY_LENGTH, MAX_PARAM_LENGTH),
+            maxEncodedChars = bodyBudget,
+            allowMultiline = false
+        )
+        if (safePhone == null && safeBody == null) return null
+        return PharosDeepLink.ComposeSms(phone = safePhone, body = safeBody)
+    }
+
+    internal fun buildSafeComposeSmsDeepLinkUri(phone: String?, body: String? = null): String? {
+        val link = buildSafeComposeSmsLink(phone = phone, body = body) ?: return null
+        return runCatching { PharosDeepLinkParser.toUnifiedUri(link) }.getOrNull()
+    }
+
+    internal fun buildSafeCreateNoteLink(
+        title: String?,
+        body: String? = null,
+        tags: String? = null,
+        label: String? = null,
+        contactRef: String? = null
+    ): PharosDeepLink.CreateNote? {
+        var remaining = MAX_INTEROP_URI_LENGTH - NOTES_NEW_URI_PREFIX_LEN
+
+        fun takeBudgeted(raw: String?, keyLength: Int, maxChars: Int, fieldEncodedCap: Int): String? {
+            val overhead = 1 + keyLength + 1
+            val available = minOf(fieldEncodedCap, remaining - overhead)
+            if (available <= 0) return null
+            val cleaned = sanitizeInteropTextForUriBudget(
+                raw = raw,
+                maxChars = minOf(maxChars, MAX_PARAM_LENGTH),
+                maxEncodedChars = available,
+                allowMultiline = false
+            ) ?: return null
+            remaining -= (overhead + encodedUriBudgetLength(cleaned))
+            return cleaned
+        }
+
+        val safeTitle = takeBudgeted(
+            raw = title,
+            keyLength = "title".length,
+            maxChars = MAX_INTEROP_NAME_LENGTH,
+            fieldEncodedCap = NOTE_TITLE_ENCODED_BUDGET
+        )
+        val safeContactRef = takeBudgeted(
+            raw = contactRef,
+            keyLength = "contactRef".length,
+            maxChars = MAX_INTEROP_CONTACT_REF_LENGTH,
+            fieldEncodedCap = NOTE_CONTACT_REF_ENCODED_BUDGET
+        )
+        val safeLabel = takeBudgeted(
+            raw = label,
+            keyLength = "label".length,
+            maxChars = MAX_INTEROP_LABEL_LENGTH,
+            fieldEncodedCap = NOTE_LABEL_ENCODED_BUDGET
+        )
+        val safeTags = takeBudgeted(
+            raw = tags,
+            keyLength = "tags".length,
+            maxChars = MAX_INTEROP_NAME_LENGTH,
+            fieldEncodedCap = NOTE_TAGS_ENCODED_BUDGET
+        )
+        val safeBody = takeBudgeted(
+            raw = body,
+            keyLength = "body".length,
+            maxChars = MAX_INTEROP_NOTE_LENGTH,
+            fieldEncodedCap = remaining
+        )
+
+        if (safeTitle == null && safeBody == null && safeTags == null && safeLabel == null && safeContactRef == null) {
+            return null
+        }
+        return PharosDeepLink.CreateNote(
+            title = safeTitle,
+            body = safeBody,
+            tags = safeTags,
+            label = safeLabel,
+            contactRef = safeContactRef
+        )
+    }
+
+    internal fun buildSafeCreateNoteDeepLinkUri(
+        title: String?,
+        body: String? = null,
+        tags: String? = null,
+        label: String? = null,
+        contactRef: String? = null
+    ): String? {
+        val link = buildSafeCreateNoteLink(
+            title = title,
+            body = body,
+            tags = tags,
+            label = label,
+            contactRef = contactRef
+        ) ?: return null
+        return runCatching { PharosDeepLinkParser.toUnifiedUri(link) }.getOrNull()
+    }
+
+    internal fun buildSafeCreateCalendarEventLink(
+        title: String?,
+        epochDay: Long? = null
+    ): PharosDeepLink.CreateCalendarEvent? {
+        val dayCost = if (epochDay != null) {
+            1 + "day".length + 1 + encodedUriBudgetLength(epochDay.toString())
+        } else {
+            0
+        }
+        val titleOverhead = 1 + "title".length + 1
+        val titleBudget = (MAX_INTEROP_URI_LENGTH - CALENDAR_NEW_URI_PREFIX_LEN - dayCost - titleOverhead)
+            .coerceAtLeast(0)
+        val safeTitle = sanitizeInteropTextForUriBudget(
+            raw = title,
+            maxChars = minOf(MAX_INTEROP_NAME_LENGTH, MAX_PARAM_LENGTH),
+            maxEncodedChars = titleBudget,
+            allowMultiline = false
+        )
+        if (safeTitle == null && epochDay == null) return null
+        return PharosDeepLink.CreateCalendarEvent(title = safeTitle, epochDay = epochDay)
+    }
+
+    internal fun buildSafeCreateCalendarEventDeepLinkUri(
+        title: String?,
+        epochDay: Long? = null
+    ): String? {
+        val link = buildSafeCreateCalendarEventLink(title = title, epochDay = epochDay) ?: return null
+        return runCatching { PharosDeepLinkParser.toUnifiedUri(link) }.getOrNull()
+    }
+
+    private fun normalizeWebAuthority(authority: String): String? {
+        if (authority.startsWith('[')) return authority
+        val colonIdx = authority.lastIndexOf(':')
+        val rawHost: String
+        val portSuffix: String
+        if (colonIdx >= 0) {
+            rawHost = authority.substring(0, colonIdx)
+            val port = authority.substring(colonIdx + 1)
+            val portNumber = port.toIntOrNull() ?: return null
+            if (port.length > 5 || !port.all { it in '0'..'9' } || portNumber !in 1..65535) return null
+            portSuffix = ":$port"
+        } else {
+            rawHost = authority
+            portSuffix = ""
+        }
+        if (rawHost.isEmpty()) return null
+        val asciiHost = if (rawHost.any { it.code > 0x7F }) {
+            runCatching { IDN.toASCII(rawHost, IDN.ALLOW_UNASSIGNED) }.getOrNull() ?: return null
+        } else {
+            rawHost
+        }
+        if (asciiHost.isEmpty() || asciiHost.any { it.isWhitespace() || isUnsafeInteropChar(it) }) {
+            return null
+        }
+        return "$asciiHost$portSuffix"
+    }
+
+    private fun encodeMailtoPart(part: String): String = buildString(part.length) {
+        var i = 0
+        while (i < part.length) {
+            val ch = part[i]
+            if (Character.isHighSurrogate(ch) && i + 1 < part.length && Character.isLowSurrogate(part[i + 1])) {
+                append(encodeUriComponentRfc3986(part.substring(i, i + 2)))
+                i += 2
+            } else if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                ch == '.' || ch == '-' || ch == '_' || ch == '+'
+            ) {
+                append(ch)
+                i++
+            } else {
+                append(encodeUriComponentRfc3986(ch.toString()))
+                i++
+            }
+        }
+    }
+
+    private fun encodedUriBudgetLength(value: String): Int {
+        var total = 0
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (Character.isHighSurrogate(ch) && i + 1 < value.length && Character.isLowSurrogate(value[i + 1])) {
+                total += 12
+                i += 2
+            } else {
+                total += encodedUriCharCost(ch)
+                i++
+            }
+        }
+        return total
+    }
+
+    private fun encodedUriCharCost(ch: Char): Int {
+        val code = ch.code
+        return when {
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                ch == '-' || ch == '_' || ch == '.' -> 1
+            code <= 0x7F -> 3
+            code <= 0x7FF -> 6
+            else -> 9
+        }
+    }
+
     private fun sanitizeFileNameCandidate(raw: String): String {
-        val withoutControl = stripControlChars(raw)
+        val withoutControl = stripControlAndBidiChars(raw)
         val filtered = buildString(withoutControl.length) {
             for (ch in withoutControl) {
                 when {
@@ -416,36 +1088,9 @@ object ContactActionsHelper {
     }
 
     private fun parseSafeWebUri(rawUrl: String): Uri? {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.any { it.isWhitespace() || isControlChar(it) || it == '\\' }) return null
-        if (trimmed.startsWith("//")) return null
-
-        val candidate = if (trimmed.contains("://")) {
-            val scheme = trimmed.substringBefore("://").lowercase(Locale.ROOT)
-            if (scheme !in ALLOWED_WEB_SCHEMES) return null
-            trimmed
-        } else {
-            val schemeMatch = SCHEME_PREFIX_REGEX.find(trimmed)
-            if (schemeMatch != null) {
-                val beforeColon = schemeMatch.value.dropLast(1)
-                val afterColon = trimmed.substring(schemeMatch.value.length)
-                val isHostWithPort = beforeColon.contains('.') &&
-                    HOST_PORT_SUFFIX_REGEX.matches(afterColon)
-                if (!isHostWithPort) return null
-            }
-            "https://$trimmed"
-        }
-
+        val normalizedCandidate = sanitizeSafeWebUrl(rawUrl) ?: return null
         return runCatching {
-            val javaUri = URI(candidate)
-            val scheme = javaUri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching null
-            if (scheme !in ALLOWED_WEB_SCHEMES) return@runCatching null
-            if (javaUri.rawUserInfo != null) return@runCatching null
-            val host = javaUri.host
-            if (host.isNullOrBlank()) return@runCatching null
-
-            val androidUri = Uri.parse(candidate)
+            val androidUri = Uri.parse(normalizedCandidate)
             val androidScheme = androidUri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching null
             if (androidScheme !in ALLOWED_WEB_SCHEMES) return@runCatching null
             if (androidUri.host.isNullOrBlank()) return@runCatching null
@@ -455,7 +1100,8 @@ object ContactActionsHelper {
 
     private fun parseSafeRingtoneUri(raw: String?): Uri? {
         val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty() || trimmed.any(::isControlChar)) return null
+        if (trimmed.isEmpty() || trimmed.length > MAX_INTEROP_URI_LENGTH) return null
+        if (trimmed.any(::isUnsafeInteropChar)) return null
         return runCatching {
             val uri = Uri.parse(trimmed)
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
@@ -494,17 +1140,25 @@ object ContactActionsHelper {
     }
 
     private fun startIntentSafely(context: Context, intent: Intent): Boolean {
-        return runCatching {
+        return try {
             if (context !is Activity) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             true
-        }.getOrDefault(false)
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
     }
 
     private fun escapeVCardValue(value: String): String {
-        return stripControlCharsToSpace(value)
+        return stripControlAndBidiCharsToSpace(value)
             .trim()
             .replace("\\", "\\\\")
             .replace(";", "\\;")
@@ -538,19 +1192,21 @@ object ContactActionsHelper {
         return out.toString()
     }
 
-    private fun stripControlChars(value: String): String =
+    private fun stripControlAndBidiChars(value: String): String =
         buildString(value.length) {
             for (ch in value) {
-                if (!isControlChar(ch)) append(ch)
+                if (!isUnsafeInteropChar(ch)) append(ch)
             }
         }
 
-    private fun stripControlCharsToSpace(value: String): String =
+    private fun stripControlAndBidiCharsToSpace(value: String): String =
         buildString(value.length) {
             for (ch in value) {
-                if (isControlChar(ch)) append(' ') else append(ch)
+                when {
+                    ch == '\r' || ch == '\n' || ch == '\t' || ch == '\u2028' || ch == '\u2029' -> append(' ')
+                    isUnsafeInteropChar(ch) -> Unit
+                    else -> append(ch)
+                }
             }
         }
-
-    private fun isControlChar(ch: Char): Boolean = ch < ' ' || ch == '\u007F'
 }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -55,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,13 +76,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.time.Instant
@@ -98,6 +105,7 @@ import team.pharos.common.ContactFieldType
 import team.pharos.common.ContactRecord
 import team.pharos.common.EmailEntry
 import team.pharos.common.PhoneEntry
+import team.pharos.common.PhoneNormalizer
 import team.pharos.common.PostalAddressEntry
 import team.pharos.contacts.R
 import team.pharos.design.chrome.PharosTopBar
@@ -109,6 +117,9 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 
+internal const val EDITOR_MIN_TOUCH_TARGET_DP = 48
+internal const val EDITOR_SAVE_DEBOUNCE_MS = 800L
+
 private val EditorAvatarSize = 96.dp
 private val PhotoBadgeSize = 32.dp
 private val FieldShape = RoundedCornerShape(PharosCornerRadius.control)
@@ -119,6 +130,144 @@ private const val NOTE_MIN_LINES = 3
 private const val NOTE_MAX_LINES = 8
 private const val ADDRESS_MAX_LINES = 3
 private const val INITIAL_ROW_ID = 1L
+private const val TABULAR_NUMBERS = "tnum"
+
+internal enum class EditorValidationResult {
+    VALID,
+    MISSING_IDENTITY
+}
+
+internal enum class EditorExitAction {
+    IGNORE_IN_FLIGHT,
+    CONFIRM_DISCARD,
+    CLOSE_IMMEDIATELY
+}
+
+/**
+ * Pure-JVM rapid-tap and double-save guard preventing duplicate contact creation
+ * when Save is tapped multiple times in quick succession or while a save is already in flight.
+ */
+internal class ContactEditorSaveGuard(
+    private val debounceMs: Long = EDITOR_SAVE_DEBOUNCE_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
+    private val lock = Any()
+
+    @Volatile
+    private var inFlight: Boolean = false
+    private var hasAccepted: Boolean = false
+    private var lastAcceptedAtMs: Long = 0L
+
+    val isSubmitting: Boolean
+        get() = inFlight
+
+    fun tryAcquire(): Boolean = synchronized(lock) {
+        if (inFlight) return false
+        val now = clockMs()
+        if (hasAccepted) {
+            val elapsed = now - lastAcceptedAtMs
+            if (elapsed in 0L until debounceMs) {
+                return false
+            }
+        }
+        inFlight = true
+        hasAccepted = true
+        lastAcceptedAtMs = now
+        true
+    }
+
+    fun release() = synchronized(lock) {
+        inFlight = false
+    }
+
+    fun reset() = synchronized(lock) {
+        inFlight = false
+        hasAccepted = false
+        lastAcceptedAtMs = 0L
+    }
+}
+
+internal fun validateEditorContactInput(
+    displayName: String,
+    phoneNumbers: List<String>,
+    emailAddresses: List<String>
+): EditorValidationResult {
+    val hasName = displayName.isNotBlank()
+    val hasPhone = phoneNumbers.any { it.isNotBlank() }
+    val hasEmail = emailAddresses.any { it.isNotBlank() }
+    return if (hasName || hasPhone || hasEmail) {
+        EditorValidationResult.VALID
+    } else {
+        EditorValidationResult.MISSING_IDENTITY
+    }
+}
+
+internal fun resolveEditorExitAction(
+    isDirty: Boolean,
+    isSubmitting: Boolean
+): EditorExitAction = when {
+    isSubmitting -> EditorExitAction.IGNORE_IN_FLIGHT
+    isDirty -> EditorExitAction.CONFIRM_DISCARD
+    else -> EditorExitAction.CLOSE_IMMEDIATELY
+}
+
+internal fun formatEditorPhonePreview(
+    raw: String,
+    defaultRegion: String = "RU"
+): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || PhoneNormalizer.isShortOrServiceCode(trimmed)) return null
+    val formatted = PhoneNormalizer.format(trimmed, defaultRegion).trim()
+    if (formatted.isEmpty() || formatted == trimmed) return null
+    return formatted
+}
+
+internal fun formatEditorPhoneHintLabel(
+    formattedPhone: String,
+    isRussian: Boolean = Locale.getDefault().language == "ru"
+): String {
+    val cleaned = formattedPhone.trim()
+    if (cleaned.isEmpty()) return ""
+    val prefix = if (isRussian) "Формат: " else "Formatted: "
+    return "$prefix$cleaned"
+}
+
+internal fun hasUnsavedEditorChanges(
+    initialContact: ContactRecord?,
+    displayName: String,
+    organization: String,
+    jobTitle: String,
+    birthday: String?,
+    note: String,
+    favorite: Boolean,
+    phones: List<PhoneEntry>,
+    emails: List<EmailEntry>,
+    addresses: List<PostalAddressEntry>,
+    websites: List<String>,
+    groups: List<String>,
+    draftGroup: String = "",
+    hasPendingPhoto: Boolean = false,
+    photoRemoved: Boolean = false
+): Boolean {
+    val snapshot = EditorSnapshot.fromContact(initialContact)
+    val effectivePhotoRemoved = photoRemoved && !initialContact?.photoUri.isNullOrBlank()
+    val normalizedBirthday = birthday?.trim()?.takeIf { it.isNotEmpty() }
+    val snapshotBirthday = snapshot.birthday?.trim()?.takeIf { it.isNotEmpty() }
+    return hasPendingPhoto ||
+        effectivePhotoRemoved ||
+        draftGroup.isNotBlank() ||
+        displayName != snapshot.displayName ||
+        organization != snapshot.organization ||
+        jobTitle != snapshot.jobTitle ||
+        normalizedBirthday != snapshotBirthday ||
+        note != snapshot.note ||
+        favorite != snapshot.favorite ||
+        normalizePhoneEntries(phones) != normalizePhoneRows(snapshot.phones) ||
+        normalizeEmailEntries(emails) != normalizeEmailRows(snapshot.emails) ||
+        normalizeAddressEntries(addresses) != normalizeAddressRows(snapshot.addresses) ||
+        normalizeWebsiteUrls(websites) != normalizeWebsiteRows(snapshot.websites) ||
+        normalizeGroupSet(groups) != normalizeGroupSet(snapshot.groups)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,12 +282,25 @@ fun ContactEditorScreen(
     onRequestWritePermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isRussian = remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
     val haptics = rememberPharosHaptics()
     val isEditing = initialContact != null && initialContact.id > 0L
 
     val initialSnapshot = remember(sessionKey) {
         EditorSnapshot.fromContact(initialContact)
+    }
+    val saveGuard = remember(sessionKey) {
+        ContactEditorSaveGuard()
     }
 
     var nextRowId by rememberSaveable(sessionKey) {
@@ -188,7 +350,7 @@ fun ContactEditorScreen(
     var pendingPhotoBytes by remember(sessionKey) { mutableStateOf<ByteArray?>(null) }
     var photoRemoved by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var isProcessingPhoto by remember(sessionKey) { mutableStateOf(false) }
-    var isSubmitting by remember(sessionKey) { mutableStateOf(false) }
+    var isSubmitting by rememberSaveable(sessionKey) { mutableStateOf(false) }
 
     var showValidationError by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var showDiscardDialog by rememberSaveable(sessionKey) { mutableStateOf(false) }
@@ -219,7 +381,7 @@ fun ContactEditorScreen(
     }
 
     val isDirty = remember(
-        initialSnapshot,
+        initialContact,
         displayName,
         organization,
         jobTitle,
@@ -231,96 +393,67 @@ fun ContactEditorScreen(
         addresses,
         websites,
         groups,
+        newGroupDraft,
         pendingPhotoBytes,
         photoRemoved
     ) {
-        pendingPhotoBytes != null ||
-            photoRemoved ||
-            displayName != initialSnapshot.displayName ||
-            organization != initialSnapshot.organization ||
-            jobTitle != initialSnapshot.jobTitle ||
-            birthday != initialSnapshot.birthday ||
-            note != initialSnapshot.note ||
-            favorite != initialSnapshot.favorite ||
-            normalizePhoneRows(phones) != normalizePhoneRows(initialSnapshot.phones) ||
-            normalizeEmailRows(emails) != normalizeEmailRows(initialSnapshot.emails) ||
-            normalizeAddressRows(addresses) != normalizeAddressRows(initialSnapshot.addresses) ||
-            normalizeWebsiteRows(websites) != normalizeWebsiteRows(initialSnapshot.websites) ||
-            normalizeGroupSet(groups) != normalizeGroupSet(initialSnapshot.groups)
+        hasUnsavedEditorChanges(
+            initialContact = initialContact,
+            displayName = displayName,
+            organization = organization,
+            jobTitle = jobTitle,
+            birthday = birthday,
+            note = note,
+            favorite = favorite,
+            phones = normalizePhoneRows(phones),
+            emails = normalizeEmailRows(emails),
+            addresses = normalizeAddressRows(addresses),
+            websites = normalizeWebsiteRows(websites),
+            groups = groups,
+            draftGroup = newGroupDraft,
+            hasPendingPhoto = pendingPhotoBytes != null,
+            photoRemoved = photoRemoved
+        )
     }
 
     val attemptCancel = {
-        if (!isSubmitting) {
-            if (isDirty) {
-                showDiscardDialog = true
-            } else {
-                onCancel()
-            }
+        when (resolveEditorExitAction(isDirty = isDirty, isSubmitting = isSubmitting)) {
+            EditorExitAction.IGNORE_IN_FLIGHT -> Unit
+            EditorExitAction.CONFIRM_DISCARD -> showDiscardDialog = true
+            EditorExitAction.CLOSE_IMMEDIATELY -> onCancel()
         }
     }
 
-    BackHandler(enabled = isDirty && !isSubmitting) {
-        showDiscardDialog = true
+    BackHandler(enabled = isDirty || isSubmitting) {
+        attemptCancel()
     }
 
     fun attemptSave() {
-        if (isSubmitting || isProcessingPhoto) return
+        if (isSubmitting || isProcessingPhoto || saveGuard.isSubmitting) return
         if (!canWriteContacts) {
             onRequestWritePermission()
             return
         }
-        val trimmedName = displayName.trim()
-        val cleanedPhones = phones
-            .mapNotNull { row ->
-                val number = row.number.trim()
-                if (number.isEmpty()) {
-                    null
-                } else {
-                    PhoneEntry(
-                        number = number,
-                        type = row.type,
-                        label = row.label,
-                        isPrimary = row.isPrimary
-                    )
-                }
-            }
-        val cleanedEmails = emails
-            .mapNotNull { row ->
-                val address = row.address.trim()
-                if (address.isEmpty()) {
-                    null
-                } else {
-                    EmailEntry(
-                        address = address,
-                        type = row.type,
-                        label = row.label,
-                        isPrimary = row.isPrimary
-                    )
-                }
-            }
-
-        if (trimmedName.isEmpty() && cleanedPhones.isEmpty() && cleanedEmails.isEmpty()) {
+        val validation = validateEditorContactInput(
+            displayName = displayName,
+            phoneNumbers = phones.map { it.number },
+            emailAddresses = emails.map { it.address }
+        )
+        if (validation != EditorValidationResult.VALID) {
             showValidationError = true
+            haptics.warning()
+            scope.launch { scrollState.animateScrollTo(0) }
             return
         }
+        if (!saveGuard.tryAcquire()) return
+
+        val trimmedName = displayName.trim()
+        val cleanedPhones = normalizePhoneRows(phones)
+        val cleanedEmails = normalizeEmailRows(emails)
         showValidationError = false
         isSubmitting = true
-        val cleanedAddresses = addresses
-            .mapNotNull { row ->
-                val formatted = row.formatted.trim()
-                if (formatted.isEmpty()) {
-                    null
-                } else {
-                    PostalAddressEntry(
-                        formatted = formatted,
-                        type = row.type,
-                        label = row.label
-                    )
-                }
-            }
-        val cleanedWebsites = websites
-            .map { it.url.trim() }
-            .filter { it.isNotEmpty() }
+        val cleanedAddresses = normalizeAddressRows(addresses)
+        val cleanedWebsites = normalizeWebsiteRows(websites)
         val shouldRemovePhoto = photoRemoved &&
             pendingPhotoBytes == null &&
             !initialContact?.photoUri.isNullOrBlank()
@@ -375,19 +508,29 @@ fun ContactEditorScreen(
             backContentDescription = stringResource(R.string.action_close),
             showBottomHairline = true,
             actions = {
+                val saveEnabled = !isProcessingPhoto && !isSubmitting
                 TextButton(
                     onClick = ::attemptSave,
-                    enabled = !isProcessingPhoto && !isSubmitting,
+                    enabled = saveEnabled,
                     modifier = Modifier
                         .padding(end = PharosSpacing.xs)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                 ) {
                     Text(
                         text = stringResource(R.string.editor_save),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = PharosTheme.colors.accentInk
+                        color = if (saveEnabled) {
+                            PharosTheme.colors.accentInk
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -399,7 +542,7 @@ fun ContactEditorScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.md),
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {
@@ -409,13 +552,20 @@ fun ContactEditorScreen(
                 isFavorite = favorite,
                 hasPhoto = hasExistingPhoto,
                 isProcessing = isProcessingPhoto,
+                isSubmitting = isSubmitting,
                 onPickPhoto = { photoPickerLauncher.launch("image/*") },
                 onRemovePhoto = {
                     photoPreview = null
                     pendingPhotoBytes = null
-                    photoRemoved = true
+                    photoRemoved = !initialContact?.photoUri.isNullOrBlank()
                 }
             )
+
+            if (showValidationError) {
+                EditorValidationBanner(
+                    message = stringResource(R.string.editor_validation_empty)
+                )
+            }
 
             PharosGroupedSection(
                 title = stringResource(R.string.editor_section_identity)
@@ -434,11 +584,24 @@ fun ContactEditorScreen(
                                 showValidationError = false
                             }
                         },
-                        label = { Text(stringResource(R.string.editor_name_label)) },
+                        enabled = !isSubmitting,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.editor_name_label),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         isError = showValidationError,
                         supportingText = if (showValidationError) {
-                            { Text(stringResource(R.string.editor_validation_empty)) }
+                            {
+                                Text(
+                                    text = stringResource(R.string.editor_validation_empty),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         } else {
                             null
                         },
@@ -453,12 +616,20 @@ fun ContactEditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                            .clickable(role = Role.Switch) { favorite = !favorite },
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
+                            .clickable(enabled = !isSubmitting, role = Role.Switch) {
+                                favorite = !favorite
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = PharosSpacing.xs),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
                         ) {
@@ -474,12 +645,15 @@ fun ContactEditorScreen(
                             Text(
                                 text = stringResource(R.string.action_favorite),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Switch(
                             checked = favorite,
-                            onCheckedChange = { favorite = it }
+                            onCheckedChange = { if (!isSubmitting) favorite = it },
+                            enabled = !isSubmitting
                         )
                     }
                 }
@@ -495,6 +669,8 @@ fun ContactEditorScreen(
                         }
                         PhoneEntryEditorRow(
                             row = row,
+                            enabled = !isSubmitting,
+                            isRussian = isRussian,
                             onValueChange = { updatedNumber ->
                                 phones = phones.map { item ->
                                     if (item.id == row.id) item.copy(number = updatedNumber) else item
@@ -524,6 +700,7 @@ fun ContactEditorScreen(
                     }
                     AddFieldRowButton(
                         label = stringResource(R.string.editor_add_phone),
+                        enabled = !isSubmitting,
                         onClick = {
                             val assignedId = nextRowId++
                             phones = phones + EditablePhoneRow(
@@ -546,6 +723,7 @@ fun ContactEditorScreen(
                         }
                         EmailEntryEditorRow(
                             row = row,
+                            enabled = !isSubmitting,
                             onValueChange = { updatedAddress ->
                                 emails = emails.map { item ->
                                     if (item.id == row.id) item.copy(address = updatedAddress) else item
@@ -575,6 +753,7 @@ fun ContactEditorScreen(
                     }
                     AddFieldRowButton(
                         label = stringResource(R.string.editor_add_email),
+                        enabled = !isSubmitting,
                         onClick = {
                             val assignedId = nextRowId++
                             emails = emails + EditableEmailRow(
@@ -599,7 +778,14 @@ fun ContactEditorScreen(
                     OutlinedTextField(
                         value = organization,
                         onValueChange = { organization = it },
-                        label = { Text(stringResource(R.string.editor_org_label)) },
+                        enabled = !isSubmitting,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.editor_org_label),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         shape = FieldShape,
                         keyboardOptions = KeyboardOptions(
@@ -611,7 +797,14 @@ fun ContactEditorScreen(
                     OutlinedTextField(
                         value = jobTitle,
                         onValueChange = { jobTitle = it },
-                        label = { Text(stringResource(R.string.editor_job_title_label)) },
+                        enabled = !isSubmitting,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.editor_job_title_label),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         shape = FieldShape,
                         keyboardOptions = KeyboardOptions(
@@ -633,6 +826,7 @@ fun ContactEditorScreen(
                 ) {
                     BirthdayEditorRow(
                         birthday = birthday,
+                        enabled = !isSubmitting,
                         onPickClick = { showDatePicker = true },
                         onClearClick = { birthday = null }
                     )
@@ -645,6 +839,7 @@ fun ContactEditorScreen(
                         }
                         AddressEntryEditorRow(
                             row = row,
+                            enabled = !isSubmitting,
                             onValueChange = { updatedText ->
                                 addresses = addresses.map { item ->
                                     if (item.id == row.id) item.copy(formatted = updatedText) else item
@@ -662,6 +857,7 @@ fun ContactEditorScreen(
                     }
                     AddFieldRowButton(
                         label = stringResource(R.string.editor_add_address),
+                        enabled = !isSubmitting,
                         onClick = {
                             val assignedId = nextRowId++
                             addresses = addresses + EditableAddressRow(
@@ -680,6 +876,7 @@ fun ContactEditorScreen(
                         }
                         WebsiteEntryEditorRow(
                             row = row,
+                            enabled = !isSubmitting,
                             onValueChange = { updatedUrl ->
                                 websites = websites.map { item ->
                                     if (item.id == row.id) item.copy(url = updatedUrl) else item
@@ -692,6 +889,7 @@ fun ContactEditorScreen(
                     }
                     AddFieldRowButton(
                         label = stringResource(R.string.editor_add_website),
+                        enabled = !isSubmitting,
                         onClick = {
                             val assignedId = nextRowId++
                             websites = websites + EditableWebsiteRow(id = assignedId, url = "")
@@ -703,7 +901,14 @@ fun ContactEditorScreen(
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it },
-                        label = { Text(stringResource(R.string.editor_note_label)) },
+                        enabled = !isSubmitting,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.editor_note_label),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         minLines = NOTE_MIN_LINES,
                         maxLines = NOTE_MAX_LINES,
                         shape = FieldShape,
@@ -724,6 +929,8 @@ fun ContactEditorScreen(
                     selectedGroups = groups,
                     availableGroups = availableGroups,
                     draftGroup = newGroupDraft,
+                    enabled = !isSubmitting,
+                    isRussian = isRussian,
                     onDraftGroupChange = { newGroupDraft = it },
                     onAddGroup = { rawTitle ->
                         val cleaned = rawTitle.trim()
@@ -759,14 +966,32 @@ fun ContactEditorScreen(
                             birthday = formatUtcMillisToIsoDate(selectedMillis)
                         }
                         showDatePicker = false
-                    }
+                    },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
-                    Text(stringResource(R.string.editor_save))
+                    Text(
+                        text = stringResource(R.string.editor_save),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text(stringResource(R.string.action_cancel))
+                TextButton(
+                    onClick = { showDatePicker = false },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         ) {
@@ -777,24 +1002,48 @@ fun ContactEditorScreen(
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
-            title = { Text(stringResource(R.string.editor_discard_title)) },
+            title = {
+                Text(
+                    text = stringResource(R.string.editor_discard_title),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             text = { Text(stringResource(R.string.editor_discard_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         showDiscardDialog = false
-                        onCancel()
-                    }
+                        if (!isSubmitting) {
+                            onCancel()
+                        }
+                    },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(
                         text = stringResource(R.string.editor_discard_confirm),
-                        color = PharosTheme.colors.danger
+                        color = PharosTheme.colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
-                    Text(stringResource(R.string.editor_keep_editing))
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.editor_keep_editing),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -802,15 +1051,57 @@ fun ContactEditorScreen(
 }
 
 @Composable
+private fun EditorValidationBanner(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = FieldShape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun EditorPhotoHeader(
     displayName: String,
     photoPreview: ImageBitmap?,
     isFavorite: Boolean,
     hasPhoto: Boolean,
     isProcessing: Boolean,
+    isSubmitting: Boolean,
     onPickPhoto: () -> Unit,
     onRemovePhoto: () -> Unit
 ) {
+    val actionsEnabled = !isProcessing && !isSubmitting
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -823,7 +1114,7 @@ private fun EditorPhotoHeader(
                 .size(EditorAvatarSize)
                 .clip(CircleShape)
                 .clickable(
-                    enabled = !isProcessing,
+                    enabled = actionsEnabled,
                     role = Role.Button,
                     onClick = onPickPhoto
                 ),
@@ -870,26 +1161,39 @@ private fun EditorPhotoHeader(
             }
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
             FilledTonalButton(
                 onClick = onPickPhoto,
-                enabled = !isProcessing,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                enabled = actionsEnabled,
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
-                Text(stringResource(R.string.editor_photo_change))
+                Text(
+                    text = stringResource(R.string.editor_photo_change),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (hasPhoto) {
                 TextButton(
                     onClick = onRemovePhoto,
-                    enabled = !isProcessing,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    enabled = actionsEnabled,
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = PharosSpacing.minTouchTarget,
+                        minHeight = PharosSpacing.minTouchTarget
+                    )
                 ) {
                     Text(
                         text = stringResource(R.string.editor_photo_remove),
-                        color = PharosTheme.colors.danger
+                        color = PharosTheme.colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -900,11 +1204,17 @@ private fun EditorPhotoHeader(
 @Composable
 private fun PhoneEntryEditorRow(
     row: EditablePhoneRow,
+    enabled: Boolean,
+    isRussian: Boolean,
     onValueChange: (String) -> Unit,
     onTypeChange: (ContactFieldType) -> Unit,
     onTogglePrimary: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val formattedPreview = remember(row.number) {
+        formatEditorPhonePreview(row.number)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -913,13 +1223,35 @@ private fun PhoneEntryEditorRow(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
         ) {
             OutlinedTextField(
                 value = row.number,
                 onValueChange = onValueChange,
-                label = { Text(stringResource(R.string.editor_phone_label)) },
+                enabled = enabled,
+                label = {
+                    Text(
+                        text = stringResource(R.string.editor_phone_label),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                supportingText = if (formattedPreview != null) {
+                    {
+                        Text(
+                            text = formatEditorPhoneHintLabel(formattedPreview, isRussian = isRussian),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFeatureSettings = TABULAR_NUMBERS
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
                 shape = FieldShape,
                 keyboardOptions = KeyboardOptions(
@@ -930,7 +1262,10 @@ private fun PhoneEntryEditorRow(
             )
             IconButton(
                 onClick = onTogglePrimary,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                enabled = enabled,
+                modifier = Modifier
+                    .padding(top = PharosSpacing.xs)
+                    .size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
                     imageVector = if (row.isPrimary) Icons.Rounded.Star else Icons.Rounded.StarOutline,
@@ -944,7 +1279,10 @@ private fun PhoneEntryEditorRow(
             }
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                enabled = enabled,
+                modifier = Modifier
+                    .padding(top = PharosSpacing.xs)
+                    .size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
@@ -956,6 +1294,7 @@ private fun PhoneEntryEditorRow(
 
         FieldTypeSelector(
             selectedType = row.type,
+            enabled = enabled,
             onTypeSelected = onTypeChange
         )
     }
@@ -964,6 +1303,7 @@ private fun PhoneEntryEditorRow(
 @Composable
 private fun EmailEntryEditorRow(
     row: EditableEmailRow,
+    enabled: Boolean,
     onValueChange: (String) -> Unit,
     onTypeChange: (ContactFieldType) -> Unit,
     onTogglePrimary: () -> Unit,
@@ -983,7 +1323,14 @@ private fun EmailEntryEditorRow(
             OutlinedTextField(
                 value = row.address,
                 onValueChange = onValueChange,
-                label = { Text(stringResource(R.string.editor_email_label)) },
+                enabled = enabled,
+                label = {
+                    Text(
+                        text = stringResource(R.string.editor_email_label),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 singleLine = true,
                 shape = FieldShape,
                 keyboardOptions = KeyboardOptions(
@@ -994,6 +1341,7 @@ private fun EmailEntryEditorRow(
             )
             IconButton(
                 onClick = onTogglePrimary,
+                enabled = enabled,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
@@ -1008,6 +1356,7 @@ private fun EmailEntryEditorRow(
             }
             IconButton(
                 onClick = onRemove,
+                enabled = enabled,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
@@ -1020,6 +1369,7 @@ private fun EmailEntryEditorRow(
 
         FieldTypeSelector(
             selectedType = row.type,
+            enabled = enabled,
             onTypeSelected = onTypeChange
         )
     }
@@ -1028,6 +1378,7 @@ private fun EmailEntryEditorRow(
 @Composable
 private fun AddressEntryEditorRow(
     row: EditableAddressRow,
+    enabled: Boolean,
     onValueChange: (String) -> Unit,
     onTypeChange: (ContactFieldType) -> Unit,
     onRemove: () -> Unit
@@ -1046,7 +1397,14 @@ private fun AddressEntryEditorRow(
             OutlinedTextField(
                 value = row.formatted,
                 onValueChange = onValueChange,
-                label = { Text(stringResource(R.string.editor_address_label)) },
+                enabled = enabled,
+                label = {
+                    Text(
+                        text = stringResource(R.string.editor_address_label),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 maxLines = ADDRESS_MAX_LINES,
                 shape = FieldShape,
                 keyboardOptions = KeyboardOptions(
@@ -1056,6 +1414,7 @@ private fun AddressEntryEditorRow(
             )
             IconButton(
                 onClick = onRemove,
+                enabled = enabled,
                 modifier = Modifier
                     .padding(top = PharosSpacing.xxs)
                     .size(PharosSpacing.minTouchTarget)
@@ -1070,6 +1429,7 @@ private fun AddressEntryEditorRow(
 
         FieldTypeSelector(
             selectedType = row.type,
+            enabled = enabled,
             onTypeSelected = onTypeChange
         )
     }
@@ -1078,6 +1438,7 @@ private fun AddressEntryEditorRow(
 @Composable
 private fun WebsiteEntryEditorRow(
     row: EditableWebsiteRow,
+    enabled: Boolean,
     onValueChange: (String) -> Unit,
     onRemove: () -> Unit
 ) {
@@ -1091,7 +1452,14 @@ private fun WebsiteEntryEditorRow(
         OutlinedTextField(
             value = row.url,
             onValueChange = onValueChange,
-            label = { Text(stringResource(R.string.editor_website_label)) },
+            enabled = enabled,
+            label = {
+                Text(
+                    text = stringResource(R.string.editor_website_label),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             singleLine = true,
             shape = FieldShape,
             keyboardOptions = KeyboardOptions(
@@ -1102,6 +1470,7 @@ private fun WebsiteEntryEditorRow(
         )
         IconButton(
             onClick = onRemove,
+            enabled = enabled,
             modifier = Modifier.size(PharosSpacing.minTouchTarget)
         ) {
             Icon(
@@ -1116,6 +1485,7 @@ private fun WebsiteEntryEditorRow(
 @Composable
 private fun BirthdayEditorRow(
     birthday: String?,
+    enabled: Boolean,
     onPickClick: () -> Unit,
     onClearClick: () -> Unit
 ) {
@@ -1123,7 +1493,7 @@ private fun BirthdayEditorRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
-            .clickable(role = Role.Button, onClick = onPickClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onPickClick)
             .padding(start = PharosSpacing.md, end = PharosSpacing.xxs, top = PharosSpacing.xs, bottom = PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1138,7 +1508,9 @@ private fun BirthdayEditorRow(
             Text(
                 text = stringResource(R.string.editor_birthday_label),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = birthday?.takeIf { it.isNotBlank() }
@@ -1148,12 +1520,15 @@ private fun BirthdayEditorRow(
                     PharosTheme.colors.accentInk
                 } else {
                     MaterialTheme.colorScheme.onSurface
-                }
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
         if (!birthday.isNullOrBlank()) {
             IconButton(
                 onClick = onClearClick,
+                enabled = enabled,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
             ) {
                 Icon(
@@ -1169,6 +1544,7 @@ private fun BirthdayEditorRow(
 @Composable
 private fun FieldTypeSelector(
     selectedType: ContactFieldType,
+    enabled: Boolean,
     onTypeSelected: (ContactFieldType) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1176,12 +1552,18 @@ private fun FieldTypeSelector(
     Box {
         TextButton(
             onClick = { expanded = true },
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            enabled = enabled,
+            modifier = Modifier.defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
         ) {
             Text(
                 text = stringResource(fieldTypeLabelRes(selectedType)),
                 style = MaterialTheme.typography.labelLarge,
-                color = PharosTheme.colors.accentInk
+                color = PharosTheme.colors.accentInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             Icon(
                 imageVector = Icons.Rounded.ArrowDropDown,
@@ -1190,16 +1572,23 @@ private fun FieldTypeSelector(
             )
         }
         DropdownMenu(
-            expanded = expanded,
+            expanded = expanded && enabled,
             onDismissRequest = { expanded = false }
         ) {
             ContactFieldType.entries.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text(stringResource(fieldTypeLabelRes(option))) },
+                    text = {
+                        Text(
+                            text = stringResource(fieldTypeLabelRes(option)),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     onClick = {
                         expanded = false
                         onTypeSelected(option)
-                    }
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 )
             }
         }
@@ -1209,13 +1598,17 @@ private fun FieldTypeSelector(
 @Composable
 private fun AddFieldRowButton(
     label: String,
+    enabled: Boolean,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-            .clickable(role = Role.Button, onClick = onClick)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
@@ -1229,7 +1622,9 @@ private fun AddFieldRowButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = PharosTheme.colors.accentInk
+            color = PharosTheme.colors.accentInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1292,6 +1687,8 @@ private fun GroupsEditorSection(
     selectedGroups: List<String>,
     availableGroups: List<String>,
     draftGroup: String,
+    enabled: Boolean,
+    isRussian: Boolean,
     onDraftGroupChange: (String) -> Unit,
     onAddGroup: (String) -> Unit,
     onRemoveGroup: (String) -> Unit
@@ -1320,15 +1717,25 @@ private fun GroupsEditorSection(
                     FilterChip(
                         selected = true,
                         onClick = { onRemoveGroup(group) },
-                        label = { Text(group) },
+                        enabled = enabled,
+                        label = {
+                            Text(
+                                text = group,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         trailingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = editorLocalized("Удалить группу", "Remove group"),
+                                contentDescription = editorLocalized("Удалить группу", "Remove group", isRussian),
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     )
                 }
             }
@@ -1342,7 +1749,14 @@ private fun GroupsEditorSection(
             OutlinedTextField(
                 value = draftGroup,
                 onValueChange = onDraftGroupChange,
-                label = { Text(editorLocalized("Добавить группу или метку", "Add group or label")) },
+                enabled = enabled,
+                label = {
+                    Text(
+                        text = editorLocalized("Добавить группу или метку", "Add group or label", isRussian),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 singleLine = true,
                 shape = FieldShape,
                 keyboardOptions = KeyboardOptions(
@@ -1351,7 +1765,7 @@ private fun GroupsEditorSection(
                 ),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        if (draftGroup.trim().isNotEmpty()) {
+                        if (enabled && draftGroup.trim().isNotEmpty()) {
                             onAddGroup(draftGroup)
                         }
                     }
@@ -1360,10 +1774,17 @@ private fun GroupsEditorSection(
             )
             FilledTonalButton(
                 onClick = { onAddGroup(draftGroup) },
-                enabled = draftGroup.trim().isNotEmpty(),
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                enabled = enabled && draftGroup.trim().isNotEmpty(),
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
-                Text(editorLocalized("Добавить", "Add"))
+                Text(
+                    text = editorLocalized("Добавить", "Add", isRussian),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -1377,7 +1798,14 @@ private fun GroupsEditorSection(
                     FilterChip(
                         selected = false,
                         onClick = { onAddGroup(suggestion) },
-                        label = { Text(suggestion) },
+                        enabled = enabled,
+                        label = {
+                            Text(
+                                text = suggestion,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
@@ -1385,7 +1813,10 @@ private fun GroupsEditorSection(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     )
                 }
             }
@@ -1393,8 +1824,11 @@ private fun GroupsEditorSection(
     }
 }
 
-private fun editorLocalized(ru: String, en: String): String =
-    if (Locale.getDefault().language == "ru") ru else en
+private fun editorLocalized(
+    ru: String,
+    en: String,
+    isRussian: Boolean = Locale.getDefault().language == "ru"
+): String = if (isRussian) ru else en
 
 private data class EditorSnapshot(
     val displayName: String,
@@ -1627,10 +2061,22 @@ private fun normalizePhoneRows(rows: List<EditablePhoneRow>): List<PhoneEntry> =
         if (number.isEmpty()) null else PhoneEntry(number, row.type, row.label, row.isPrimary)
     }
 
+private fun normalizePhoneEntries(entries: List<PhoneEntry>): List<PhoneEntry> =
+    entries.mapNotNull { entry ->
+        val number = entry.number.trim()
+        if (number.isEmpty()) null else entry.copy(number = number)
+    }
+
 private fun normalizeEmailRows(rows: List<EditableEmailRow>): List<EmailEntry> =
     rows.mapNotNull { row ->
         val address = row.address.trim()
         if (address.isEmpty()) null else EmailEntry(address, row.type, row.label, row.isPrimary)
+    }
+
+private fun normalizeEmailEntries(entries: List<EmailEntry>): List<EmailEntry> =
+    entries.mapNotNull { entry ->
+        val address = entry.address.trim()
+        if (address.isEmpty()) null else entry.copy(address = address)
     }
 
 private fun normalizeAddressRows(rows: List<EditableAddressRow>): List<PostalAddressEntry> =
@@ -1639,8 +2085,17 @@ private fun normalizeAddressRows(rows: List<EditableAddressRow>): List<PostalAdd
         if (formatted.isEmpty()) null else PostalAddressEntry(formatted, row.type, row.label)
     }
 
+private fun normalizeAddressEntries(entries: List<PostalAddressEntry>): List<PostalAddressEntry> =
+    entries.mapNotNull { entry ->
+        val formatted = entry.formatted.trim()
+        if (formatted.isEmpty()) null else entry.copy(formatted = formatted)
+    }
+
 private fun normalizeWebsiteRows(rows: List<EditableWebsiteRow>): List<String> =
     rows.map { it.url.trim() }.filter { it.isNotEmpty() }
+
+private fun normalizeWebsiteUrls(urls: List<String>): List<String> =
+    urls.map(String::trim).filter(String::isNotEmpty)
 
 private suspend fun loadPreviewBitmapFromUri(
     resolver: ContentResolver,

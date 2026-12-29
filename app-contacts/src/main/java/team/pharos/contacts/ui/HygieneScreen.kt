@@ -83,6 +83,15 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
+internal const val HYGIENE_MIN_TOUCH_TARGET_DP = 48
+internal const val CONTENT_TYPE_HYGIENE_EMPTY = "hygiene_empty_state"
+internal const val CONTENT_TYPE_HYGIENE_OVERVIEW = "hygiene_overview_card"
+internal const val CONTENT_TYPE_HYGIENE_SECTION_HEADER = "hygiene_section_header"
+internal const val CONTENT_TYPE_HYGIENE_PHONE_ROW = "hygiene_phone_row"
+internal const val CONTENT_TYPE_HYGIENE_NAME_ROW = "hygiene_name_row"
+internal const val CONTENT_TYPE_HYGIENE_INCOMPLETE_ROW = "hygiene_incomplete_row"
+internal const val CONTENT_TYPE_HYGIENE_TOGGLE = "hygiene_toggle_row"
+
 private const val MAX_PREVIEW_ITEMS = 12
 private const val MAX_PHONE_CHANGES_PER_ROW = 2
 private const val TRANSFORM_ARROW = " \u2192 "
@@ -114,7 +123,8 @@ private enum class PendingBatchApply {
 
 private data class PhoneFormatChange(
     val raw: String,
-    val normalized: String
+    val normalized: String,
+    val displayTransition: String
 )
 
 private data class PhoneFixItem(
@@ -131,8 +141,68 @@ private data class NameSuggestionItem(
 private data class IncompleteContactItem(
     val contact: ContactRecord,
     val missingInfo: Boolean,
-    val unnamed: Boolean
+    val unnamed: Boolean,
+    val formattedPrimaryPhone: String?,
+    val primaryEmail: String?
 )
+
+internal fun hygieneIssueItemKey(section: String, contactId: Long, index: Int): String {
+    val normalizedSection = section.trim().ifEmpty { "issue" }
+    return if (contactId > 0L) {
+        "hygiene_${normalizedSection}_$contactId"
+    } else {
+        "hygiene_${normalizedSection}_idx_$index"
+    }
+}
+
+internal fun formatHygienePhoneTransition(raw: String, normalized: String): String {
+    val trimmedRaw = raw.trim()
+    val trimmedNormalized = normalized.trim()
+    if (trimmedNormalized.isEmpty()) return trimmedRaw
+    val formattedTarget = PhoneNormalizer.format(trimmedNormalized).ifBlank { trimmedNormalized }
+    val targetDisplay = if (formattedTarget == trimmedRaw) trimmedNormalized else formattedTarget
+    return if (trimmedRaw.isEmpty()) targetDisplay else "$trimmedRaw$TRANSFORM_ARROW$targetDisplay"
+}
+
+internal fun formatHygienePrimaryPhone(contact: ContactRecord): String? {
+    val phones = contact.effectivePhones()
+    val primaryRaw = phones
+        .firstOrNull { it.isPrimary && it.number.isNotBlank() }
+        ?.number
+        ?.trim()
+        ?: phones
+            .firstOrNull { it.number.isNotBlank() }
+            ?.number
+            ?.trim()
+        ?: return null
+    return PhoneNormalizer.format(primaryRaw).takeIf(String::isNotBlank)
+}
+
+internal fun formatHygieneTrashSummary(
+    trashCount: Int,
+    undoCount: Int,
+    isRussian: Boolean
+): String {
+    val safeTrash = trashCount.coerceAtLeast(0)
+    val safeUndo = undoCount.coerceAtLeast(0)
+    if (safeTrash == 0 && safeUndo == 0) {
+        return if (isRussian) {
+            "Хранение 30 дн. и история отмен"
+        } else {
+            "30-day retention and undo history"
+        }
+    }
+    return if (isRussian) {
+        "В корзине: $safeTrash · В истории: $safeUndo"
+    } else {
+        "In trash: $safeTrash · Undo history: $safeUndo"
+    }
+}
+
+internal fun isAddressBookClean(
+    duplicateClusterCount: Int,
+    attentionContactCount: Int
+): Boolean = duplicateClusterCount <= 0 && attentionContactCount <= 0
 
 @Composable
 fun HygieneScreen(
@@ -168,7 +238,10 @@ fun HygieneScreen(
         }.size
     }
 
-    val isAllClean = duplicateClusterCount == 0 && attentionContactCount == 0
+    val isAllClean = isAddressBookClean(
+        duplicateClusterCount = duplicateClusterCount,
+        attentionContactCount = attentionContactCount
+    )
 
     var phoneListExpanded by rememberSaveable { mutableStateOf(true) }
     var nameListExpanded by rememberSaveable { mutableStateOf(true) }
@@ -225,6 +298,24 @@ fun HygieneScreen(
     } else {
         overviewBaseTitle
     }
+    val overviewFooter = remember(phoneFixItems.isNotEmpty(), nameSuggestionItems.isNotEmpty(), isRussian) {
+        if (phoneFixItems.isNotEmpty() || nameSuggestionItems.isNotEmpty()) {
+            if (isRussian) {
+                "Перед применением изменений исходные значения сохраняются в истории отмен."
+            } else {
+                "Original values are saved in undo history before cleanup changes are applied."
+            }
+        } else {
+            null
+        }
+    }
+    val trashSummarySubtitle = remember(trashCount, undoCount, isRussian) {
+        formatHygieneTrashSummary(trashCount, undoCount, isRussian)
+    }
+    val trashTotalCountText = remember(trashCount, undoCount) {
+        val total = trashCount.coerceAtLeast(0) + undoCount.coerceAtLeast(0)
+        if (total > 0) total.toString() else null
+    }
 
     LazyColumn(
         modifier = modifier
@@ -237,7 +328,7 @@ fun HygieneScreen(
         )
     ) {
         if (isAllClean) {
-            item(key = "hygiene_clean_state", contentType = "empty_state") {
+            item(key = "hygiene_clean_state", contentType = CONTENT_TYPE_HYGIENE_EMPTY) {
                 PharosEmptyState(
                     icon = Icons.Rounded.VerifiedUser,
                     title = cleanTitle,
@@ -245,27 +336,30 @@ fun HygieneScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (trashCount > 0 || undoCount > 0) {
-                item(key = "hygiene_clean_trash", contentType = "overview_card") {
-                    Spacer(modifier = Modifier.height(PharosSpacing.lg))
-                    PharosGroupedSection {
-                        OverviewNavigationRow(
-                            icon = Icons.Rounded.RestoreFromTrash,
-                            title = trashTitle,
-                            countText = "$trashCount / $undoCount",
-                            onClick = onOpenTrash
-                        )
-                    }
+            item(key = "hygiene_clean_trash", contentType = CONTENT_TYPE_HYGIENE_OVERVIEW) {
+                Spacer(modifier = Modifier.height(PharosSpacing.lg))
+                PharosGroupedSection {
+                    OverviewNavigationRow(
+                        icon = Icons.Rounded.RestoreFromTrash,
+                        title = trashTitle,
+                        subtitle = trashSummarySubtitle,
+                        countText = trashTotalCountText,
+                        onClick = onOpenTrash
+                    )
                 }
             }
             return@LazyColumn
         }
 
-        item(key = "hygiene_overview", contentType = "overview_card") {
-            PharosGroupedSection(title = overviewTitle) {
+        item(key = "hygiene_overview", contentType = CONTENT_TYPE_HYGIENE_OVERVIEW) {
+            PharosGroupedSection(
+                title = overviewTitle,
+                footer = overviewFooter
+            ) {
                 OverviewNavigationRow(
                     icon = Icons.Rounded.ContentCopy,
                     title = duplicatesTitle,
+                    subtitle = null,
                     countText = duplicateClusterCount.toString(),
                     onClick = onOpenDuplicates
                 )
@@ -305,7 +399,8 @@ fun HygieneScreen(
                 OverviewNavigationRow(
                     icon = Icons.Rounded.RestoreFromTrash,
                     title = trashTitle,
-                    countText = "$trashCount / $undoCount",
+                    subtitle = trashSummarySubtitle,
+                    countText = trashTotalCountText,
                     onClick = onOpenTrash
                 )
             }
@@ -313,7 +408,7 @@ fun HygieneScreen(
 
         if (phoneFixItems.isNotEmpty()) {
             val hasMore = phoneFixItems.size > MAX_PREVIEW_ITEMS
-            item(key = "phone_header", contentType = "section_header") {
+            item(key = "phone_header", contentType = CONTENT_TYPE_HYGIENE_SECTION_HEADER) {
                 Spacer(modifier = Modifier.height(PharosSpacing.lg))
                 CollapsibleSectionHeader(
                     title = phoneSectionTitle,
@@ -325,8 +420,8 @@ fun HygieneScreen(
             if (phoneListExpanded) {
                 itemsIndexed(
                     items = visiblePhoneItems,
-                    key = { _, item -> "phone_${item.contact.id}" },
-                    contentType = { _, _ -> "phone_row" }
+                    key = { index, item -> hygieneIssueItemKey("phone", item.contact.id, index) },
+                    contentType = { _, _ -> CONTENT_TYPE_HYGIENE_PHONE_ROW }
                 ) { index, item ->
                     val isFirst = index == 0
                     val isLast = index == visiblePhoneItems.lastIndex && !hasMore
@@ -335,6 +430,7 @@ fun HygieneScreen(
                             item = item,
                             unnamedLabel = unnamedLabel,
                             applyLabel = applyLabel,
+                            isRussian = isRussian,
                             onOpen = { onOpenContact(item.contact) },
                             onApply = {
                                 val now = SystemClock.elapsedRealtime()
@@ -354,12 +450,11 @@ fun HygieneScreen(
                     }
                 }
                 if (hasMore) {
-                    item(key = "phone_toggle", contentType = "toggle_row") {
+                    item(key = "phone_toggle", contentType = CONTENT_TYPE_HYGIENE_TOGGLE) {
                         HygieneGroupedItemSurface(isFirst = false, isLast = true) {
                             ShowAllToggleRow(
                                 totalCount = phoneFixItems.size,
                                 showingAll = showAllPhoneItems,
-                                isRussian = isRussian,
                                 onToggle = {
                                     haptics.tick()
                                     showAllPhoneItems = !showAllPhoneItems
@@ -373,7 +468,7 @@ fun HygieneScreen(
 
         if (nameSuggestionItems.isNotEmpty()) {
             val hasMore = nameSuggestionItems.size > MAX_PREVIEW_ITEMS
-            item(key = "name_header", contentType = "section_header") {
+            item(key = "name_header", contentType = CONTENT_TYPE_HYGIENE_SECTION_HEADER) {
                 Spacer(modifier = Modifier.height(PharosSpacing.lg))
                 CollapsibleSectionHeader(
                     title = nameSectionTitle,
@@ -385,8 +480,8 @@ fun HygieneScreen(
             if (nameListExpanded) {
                 itemsIndexed(
                     items = visibleNameItems,
-                    key = { _, item -> "name_${item.contact.id}" },
-                    contentType = { _, _ -> "name_row" }
+                    key = { index, item -> hygieneIssueItemKey("name", item.contact.id, index) },
+                    contentType = { _, _ -> CONTENT_TYPE_HYGIENE_NAME_ROW }
                 ) { index, item ->
                     val isFirst = index == 0
                     val isLast = index == visibleNameItems.lastIndex && !hasMore
@@ -415,12 +510,11 @@ fun HygieneScreen(
                     }
                 }
                 if (hasMore) {
-                    item(key = "name_toggle", contentType = "toggle_row") {
+                    item(key = "name_toggle", contentType = CONTENT_TYPE_HYGIENE_TOGGLE) {
                         HygieneGroupedItemSurface(isFirst = false, isLast = true) {
                             ShowAllToggleRow(
                                 totalCount = nameSuggestionItems.size,
                                 showingAll = showAllNameItems,
-                                isRussian = isRussian,
                                 onToggle = {
                                     haptics.tick()
                                     showAllNameItems = !showAllNameItems
@@ -434,7 +528,7 @@ fun HygieneScreen(
 
         if (incompleteContacts.isNotEmpty()) {
             val hasMore = incompleteContacts.size > MAX_PREVIEW_ITEMS
-            item(key = "incomplete_header", contentType = "section_header") {
+            item(key = "incomplete_header", contentType = CONTENT_TYPE_HYGIENE_SECTION_HEADER) {
                 Spacer(modifier = Modifier.height(PharosSpacing.lg))
                 CollapsibleSectionHeader(
                     title = incompleteSectionTitle,
@@ -446,8 +540,8 @@ fun HygieneScreen(
             if (incompleteListExpanded) {
                 itemsIndexed(
                     items = visibleIncompleteItems,
-                    key = { _, item -> "incomplete_${item.contact.id}" },
-                    contentType = { _, _ -> "incomplete_row" }
+                    key = { index, item -> hygieneIssueItemKey("incomplete", item.contact.id, index) },
+                    contentType = { _, _ -> CONTENT_TYPE_HYGIENE_INCOMPLETE_ROW }
                 ) { index, item ->
                     val contact = item.contact
                     val resolvedName = contact.displayName.trim().ifBlank { unnamedLabel }
@@ -455,6 +549,8 @@ fun HygieneScreen(
                     val subtitle = when {
                         item.missingInfo && item.unnamed -> "$missingSubtitle · $missingNameLabel"
                         item.missingInfo -> missingSubtitle
+                        item.formattedPrimaryPhone != null -> "$missingNameLabel · ${item.formattedPrimaryPhone}"
+                        item.primaryEmail != null -> "$missingNameLabel · ${item.primaryEmail}"
                         else -> missingNameLabel
                     }
                     val isFirst = index == 0
@@ -463,6 +559,7 @@ fun HygieneScreen(
                         PharosListRow(
                             title = resolvedName,
                             subtitle = subtitle,
+                            subtitleMaxLines = 2,
                             leading = {
                                 PharosAvatar(
                                     name = resolvedName,
@@ -481,19 +578,18 @@ fun HygieneScreen(
                             onClick = { onOpenContact(contact) }
                         )
                         if (index < visibleIncompleteItems.lastIndex) {
-                            PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
+                            PharosInsetDivider(startIndent = PreviewRowDividerIndent)
                         } else if (hasMore) {
                             PharosInsetDivider(startIndent = PharosSpacing.md)
                         }
                     }
                 }
                 if (hasMore) {
-                    item(key = "incomplete_toggle", contentType = "toggle_row") {
+                    item(key = "incomplete_toggle", contentType = CONTENT_TYPE_HYGIENE_TOGGLE) {
                         HygieneGroupedItemSurface(isFirst = false, isLast = true) {
                             ShowAllToggleRow(
                                 totalCount = incompleteContacts.size,
                                 showingAll = showAllIncompleteItems,
-                                isRussian = isRussian,
                                 onToggle = {
                                     haptics.tick()
                                     showAllIncompleteItems = !showAllIncompleteItems
@@ -539,7 +635,13 @@ fun HygieneScreen(
             }
             AlertDialog(
                 onDismissRequest = { pendingBatchApply = null },
-                title = { Text(text = title) },
+                title = {
+                    Text(
+                        text = title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 text = { Text(text = message) },
                 confirmButton = {
                     TextButton(
@@ -562,17 +664,33 @@ fun HygieneScreen(
                                     }
                                 }
                             }
-                        }
+                        },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Text(
                             text = applyAllLabel,
-                            color = PharosTheme.colors.accentInk
+                            color = PharosTheme.colors.accentInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingBatchApply = null }) {
-                        Text(text = stringResource(R.string.action_cancel))
+                    TextButton(
+                        onClick = { pendingBatchApply = null },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             )
@@ -662,7 +780,8 @@ private fun HygieneGroupedItemSurface(
 private fun OverviewNavigationRow(
     icon: ImageVector,
     title: String,
-    countText: String,
+    subtitle: String?,
+    countText: String?,
     onClick: () -> Unit
 ) {
     Row(
@@ -680,21 +799,36 @@ private fun OverviewNavigationRow(
             modifier = Modifier.size(OverviewIconSize)
         )
         Spacer(modifier = Modifier.width(IconSlotSpacing))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(PharosSpacing.sm))
-        Text(
-            text = countText,
-            style = PharosTextStyles.tabularNumberBody,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!countText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(PharosSpacing.sm))
+            Text(
+                text = countText,
+                style = PharosTextStyles.tabularNumberBody,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
@@ -750,7 +884,10 @@ private fun OverviewActionRow(
             Spacer(modifier = Modifier.width(PharosSpacing.xxs))
             TextButton(
                 onClick = onAction,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Text(
                     text = actionLabel,
@@ -849,19 +986,21 @@ private fun CollapsibleSectionHeader(
 private fun ShowAllToggleRow(
     totalCount: Int,
     showingAll: Boolean,
-    isRussian: Boolean,
     onToggle: () -> Unit
 ) {
     val label = if (showingAll) {
-        if (isRussian) "Свернуть" else "Show less"
+        stringResource(R.string.hygiene_show_less)
     } else {
-        if (isRussian) "Показать все ($totalCount)" else "Show all ($totalCount)"
+        stringResource(R.string.hygiene_show_all, totalCount)
     }
     TextButton(
         onClick = onToggle,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
             .padding(horizontal = PharosSpacing.xs)
     ) {
         Text(
@@ -880,11 +1019,13 @@ private fun PhoneFixPreviewRow(
     item: PhoneFixItem,
     unnamedLabel: String,
     applyLabel: String,
+    isRussian: Boolean,
     onOpen: () -> Unit,
     onApply: () -> Unit
 ) {
     val resolvedName = item.contact.displayName.trim().ifBlank { unnamedLabel }
     val photo = rememberContactPhotoBitmap(item.contact.photoUri)
+    val extraChangeCount = (item.changes.size - MAX_PHONE_CHANGES_PER_ROW).coerceAtLeast(0)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -918,8 +1059,17 @@ private fun PhoneFixPreviewRow(
             )
             item.changes.take(MAX_PHONE_CHANGES_PER_ROW).forEach { change ->
                 Text(
-                    text = "${change.raw}$TRANSFORM_ARROW${change.normalized}",
+                    text = change.displayTransition,
                     style = PharosTextStyles.tabularNumberBody,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (extraChangeCount > 0) {
+                Text(
+                    text = if (isRussian) "И ещё $extraChangeCount" else "+$extraChangeCount more",
+                    style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -929,7 +1079,10 @@ private fun PhoneFixPreviewRow(
         Spacer(modifier = Modifier.width(PharosSpacing.xs))
         TextButton(
             onClick = onApply,
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            modifier = Modifier.defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
         ) {
             Text(
                 text = applyLabel,
@@ -982,7 +1135,7 @@ private fun NameSuggestionPreviewRow(
                 text = "${item.rawName}$TRANSFORM_ARROW${item.suggestion.cleanName}",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (item.suggestion.note.isNotBlank()) {
@@ -998,7 +1151,10 @@ private fun NameSuggestionPreviewRow(
         Spacer(modifier = Modifier.width(PharosSpacing.xs))
         TextButton(
             onClick = onApply,
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            modifier = Modifier.defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
         ) {
             Text(
                 text = applyLabel,
@@ -1019,7 +1175,11 @@ private fun collectPhoneFixItems(contacts: List<ContactRecord>): List<PhoneFixIt
             if (trimmed.isEmpty()) return@mapNotNull null
             val normalized = PhoneNormalizer.normalize(trimmed) ?: return@mapNotNull null
             if (normalized == trimmed) return@mapNotNull null
-            PhoneFormatChange(raw = trimmed, normalized = normalized)
+            PhoneFormatChange(
+                raw = trimmed,
+                normalized = normalized,
+                displayTransition = formatHygienePhoneTransition(trimmed, normalized)
+            )
         }
         if (changes.isEmpty()) null else PhoneFixItem(contact = contact, changes = changes)
     }
@@ -1041,10 +1201,25 @@ private fun collectIncompleteContacts(contacts: List<ContactRecord>): List<Incom
         val unnamed = isUnnamedDisplayName(contact.displayName)
         val missingInfo = hasNoContactInfo(contact)
         if (unnamed || missingInfo) {
+            val formattedPhone = if (unnamed && !missingInfo) {
+                formatHygienePrimaryPhone(contact)
+            } else {
+                null
+            }
+            val primaryEmail = if (unnamed && !missingInfo && formattedPhone == null) {
+                contact.effectiveEmails()
+                    .firstOrNull { it.address.isNotBlank() }
+                    ?.address
+                    ?.trim()
+            } else {
+                null
+            }
             IncompleteContactItem(
                 contact = contact,
                 missingInfo = missingInfo,
-                unnamed = unnamed
+                unnamed = unnamed,
+                formattedPrimaryPhone = formattedPhone,
+                primaryEmail = primaryEmail
             )
         } else {
             null

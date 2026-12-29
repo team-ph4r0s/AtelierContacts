@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.ContactsContract
 import android.view.View
 import android.widget.RemoteViews
@@ -23,17 +24,24 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext ?: context
         val idsCopy = appWidgetIds.copyOf()
         val pendingResult = runCatching { goAsync() }.getOrNull()
-        widgetExecutor.execute {
-            try {
-                for (appWidgetId in idsCopy) {
-                    updateWidget(appContext, appWidgetManager, appWidgetId)
+        try {
+            widgetExecutor.execute {
+                try {
+                    for (appWidgetId in idsCopy) {
+                        runCatching {
+                            updateWidget(appContext, appWidgetManager, appWidgetId)
+                        }
+                    }
+                } finally {
+                    runCatching { pendingResult?.finish() }
                 }
-            } finally {
-                runCatching { pendingResult?.finish() }
             }
+        } catch (_: Throwable) {
+            runCatching { pendingResult?.finish() }
         }
     }
 
@@ -45,7 +53,6 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
         }
 
         private const val MAX_FAVORITES = 4
-        private const val REQUEST_CODE_STRIDE = 100
         private const val REQUEST_CODE_HEADER = 0
         private const val REQUEST_CODE_ROW_BASE = 10
 
@@ -79,18 +86,17 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_favorites)
-            val baseRequestCode = appWidgetId * REQUEST_CODE_STRIDE
-
             val openAppIntent = createOpenContactPendingIntent(
                 context = context,
-                requestCode = baseRequestCode + REQUEST_CODE_HEADER,
+                requestCode = widgetRequestCode(appWidgetId, REQUEST_CODE_HEADER),
                 contactId = null
             )
+            views.setOnClickPendingIntent(android.R.id.background, openAppIntent)
             views.setOnClickPendingIntent(R.id.widget_favorites_title, openAppIntent)
 
             if (!hasReadContactsPermission(context)) {
                 showMessageState(views, context.getString(R.string.widget_permission_needed), openAppIntent)
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
                 return
             }
 
@@ -103,12 +109,12 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
                     if (result.contacts.isEmpty()) {
                         showMessageState(views, context.getString(R.string.widget_no_favorites), openAppIntent)
                     } else {
-                        bindFavorites(context, views, result.contacts, baseRequestCode)
+                        bindFavorites(context, views, result.contacts, appWidgetId)
                     }
                 }
             }
 
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
         }
 
         private fun showMessageState(
@@ -129,14 +135,14 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
             context: Context,
             views: RemoteViews,
             contacts: List<FavoriteContact>,
-            baseRequestCode: Int
+            appWidgetId: Int
         ) {
             views.setViewVisibility(R.id.widget_favorites_empty, View.GONE)
             val unnamedLabel = context.getString(R.string.contacts_unnamed)
 
             for (index in ROW_CONTAINER_IDS.indices) {
                 val contact = contacts.getOrNull(index)
-                if (contact == null) {
+                if (contact == null || contact.id <= 0L) {
                     views.setViewVisibility(ROW_CONTAINER_IDS[index], View.GONE)
                     continue
                 }
@@ -149,7 +155,7 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
                     ROW_CONTAINER_IDS[index],
                     createOpenContactPendingIntent(
                         context = context,
-                        requestCode = baseRequestCode + REQUEST_CODE_ROW_BASE + index,
+                        requestCode = widgetRequestCode(appWidgetId, REQUEST_CODE_ROW_BASE + index),
                         contactId = contact.id
                     )
                 )
@@ -158,6 +164,7 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
 
         private fun loadStarredContacts(context: Context): FavoriteLoadResult {
             val contacts = ArrayList<FavoriteContact>(MAX_FAVORITES)
+            val seenIds = HashSet<Long>(MAX_FAVORITES)
             return try {
                 val cursor = context.contentResolver.query(
                     ContactsContract.Contacts.CONTENT_URI,
@@ -173,7 +180,7 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
 
                     while (c.moveToNext() && contacts.size < MAX_FAVORITES) {
                         val id = c.getLong(idIndex)
-                        if (id <= 0L) continue
+                        if (id <= 0L || !seenIds.add(id)) continue
                         val name = if (nameIndex >= 0) {
                             sanitizeSingleLine(c.getString(nameIndex).orEmpty())
                         } else {
@@ -192,6 +199,11 @@ class FavoritesWidgetProvider : AppWidgetProvider() {
     }
 }
 
+internal const val WIDGET_MAX_LABEL_LENGTH = 80
+internal const val WIDGET_REQUEST_CODE_STRIDE = 100
+
+private val WidgetInitialsSplitRegex = Regex("[\\s\\-_]+")
+
 internal data class FavoriteContact(
     val id: Long,
     val displayName: String
@@ -203,10 +215,23 @@ private sealed class FavoriteLoadResult {
 }
 
 internal fun hasReadContactsPermission(context: Context): Boolean {
-    return ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.READ_CONTACTS
-    ) == PackageManager.PERMISSION_GRANTED
+    return runCatching {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+}
+
+internal fun buildWidgetOpenContactUri(contactId: Long?): String? {
+    if (contactId == null || contactId <= 0L) return null
+    return "pharos://contacts/open?id=$contactId"
+}
+
+internal fun widgetRequestCode(appWidgetId: Int, slot: Int): Int {
+    val safeWidgetId = appWidgetId and 0x00FFFFFF
+    val safeSlot = slot.coerceIn(0, WIDGET_REQUEST_CODE_STRIDE - 1)
+    return safeWidgetId * WIDGET_REQUEST_CODE_STRIDE + safeSlot
 }
 
 internal fun createOpenContactPendingIntent(
@@ -214,10 +239,14 @@ internal fun createOpenContactPendingIntent(
     requestCode: Int,
     contactId: Long?
 ): PendingIntent {
+    val openUri = buildWidgetOpenContactUri(contactId)
     val intent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         if (contactId != null && contactId > 0L) {
             putExtra(FavoritesWidgetProvider.EXTRA_CONTACT_ID, contactId)
+            if (openUri != null) {
+                data = Uri.parse(openUri)
+            }
         }
     }
     return PendingIntent.getActivity(
@@ -228,25 +257,65 @@ internal fun createOpenContactPendingIntent(
     )
 }
 
-internal fun extractInitial(name: String): String {
-    val trimmed = name.trim()
-    if (trimmed.isEmpty()) return "?"
-    val firstLetterIndex = trimmed.indexOfFirst { it.isLetterOrDigit() }
-    val startIndex = if (firstLetterIndex >= 0) firstLetterIndex else 0
-    val codePoint = trimmed.codePointAt(startIndex)
-    return String(Character.toChars(codePoint)).uppercase(Locale.getDefault())
+internal fun extractInitial(name: String): String =
+    extractWidgetDisplayInitials(name, maxChars = 1)
+
+internal fun extractWidgetDisplayInitials(name: String, maxChars: Int = 2): String {
+    if (maxChars <= 0) return "?"
+    val cleaned = sanitizeSingleLine(name)
+    if (cleaned.isEmpty()) return "?"
+    val tokens = cleaned
+        .split(WidgetInitialsSplitRegex)
+        .mapNotNull(::firstAlphanumericCodePoint)
+    return when {
+        tokens.isEmpty() -> "?"
+        maxChars == 1 || tokens.size == 1 -> uppercaseCodePoint(tokens.first())
+        else -> uppercaseCodePoint(tokens.first()) + uppercaseCodePoint(tokens.last())
+    }
 }
 
-internal fun sanitizeSingleLine(raw: String): String {
-    return buildString(raw.length) {
-        for (ch in raw) {
-            when {
-                ch in '\u200B'..'\u200F' || ch == '\u061C' ||
-                    ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' ||
-                    ch == '\uFEFF' || ch in '\u0080'..'\u009F' -> Unit
-                ch < ' ' || ch == '\u007F' -> append(' ')
-                else -> append(ch)
+internal fun sanitizeSingleLine(raw: String, maxLength: Int = WIDGET_MAX_LABEL_LENGTH): String {
+    if (raw.isEmpty() || maxLength <= 0) return ""
+    val out = StringBuilder(minOf(raw.length, maxLength))
+    var lastWasSpace = false
+    for (ch in raw) {
+        when {
+            ch in '\u200B'..'\u200F' || ch == '\u061C' ||
+                ch in '\u2028'..'\u202E' || ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF' || ch in '\u0080'..'\u009F' -> Unit
+            ch < ' ' || ch == '\u007F' || ch.isWhitespace() -> {
+                if (out.isNotEmpty() && !lastWasSpace) {
+                    out.append(' ')
+                    lastWasSpace = true
+                }
+            }
+            else -> {
+                out.append(ch)
+                lastWasSpace = false
             }
         }
-    }.trim()
+    }
+    val trimmed = out.toString().trim()
+    if (trimmed.length <= maxLength) return trimmed
+    val end = if (Character.isHighSurrogate(trimmed[maxLength - 1])) {
+        maxLength - 1
+    } else {
+        maxLength
+    }
+    return trimmed.substring(0, end).trimEnd()
 }
+
+private fun firstAlphanumericCodePoint(token: String): Int? {
+    var index = 0
+    while (index < token.length) {
+        val codePoint = token.codePointAt(index)
+        if (Character.isLetterOrDigit(codePoint)) {
+            return codePoint
+        }
+        index += Character.charCount(codePoint)
+    }
+    return null
+}
+
+private fun uppercaseCodePoint(codePoint: Int): String =
+    String(Character.toChars(codePoint)).uppercase(Locale.getDefault())

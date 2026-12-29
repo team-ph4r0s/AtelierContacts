@@ -10,6 +10,7 @@ import android.provider.ContactsContract
 import android.view.View
 import android.widget.RemoteViews
 import java.util.concurrent.Executors
+import team.pharos.common.PhoneNormalizer
 import team.pharos.contacts.R
 
 class QuickContactWidgetProvider : AppWidgetProvider() {
@@ -19,17 +20,24 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext ?: context
         val idsCopy = appWidgetIds.copyOf()
         val pendingResult = runCatching { goAsync() }.getOrNull()
-        widgetExecutor.execute {
-            try {
-                for (appWidgetId in idsCopy) {
-                    updateWidget(appContext, appWidgetManager, appWidgetId)
+        try {
+            widgetExecutor.execute {
+                try {
+                    for (appWidgetId in idsCopy) {
+                        runCatching {
+                            updateWidget(appContext, appWidgetManager, appWidgetId)
+                        }
+                    }
+                } finally {
+                    runCatching { pendingResult?.finish() }
                 }
-            } finally {
-                runCatching { pendingResult?.finish() }
             }
+        } catch (_: Throwable) {
+            runCatching { pendingResult?.finish() }
         }
     }
 
@@ -37,7 +45,6 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
         private val widgetExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "pharos-quick-widget").apply { isDaemon = true }
         }
-        private const val REQUEST_CODE_STRIDE = 100
         private const val REQUEST_CODE_OPEN = 0
         private const val REQUEST_CODE_CALL = 1
 
@@ -57,16 +64,15 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int
         ) {
             val views = RemoteViews(context.packageName, R.layout.widget_quick_contact)
-            val baseRequestCode = appWidgetId * REQUEST_CODE_STRIDE
             val fallbackOpenIntent = createOpenContactPendingIntent(
                 context = context,
-                requestCode = baseRequestCode + REQUEST_CODE_OPEN,
+                requestCode = widgetRequestCode(appWidgetId, REQUEST_CODE_OPEN),
                 contactId = null
             )
 
             if (!hasReadContactsPermission(context)) {
                 showMessageState(views, context.getString(R.string.widget_permission_needed), fallbackOpenIntent)
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
                 return
             }
 
@@ -77,15 +83,15 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
 
                 is QuickContactLoadResult.Success -> {
                     val contact = result.contact
-                    if (contact == null) {
+                    if (contact == null || contact.id <= 0L) {
                         showMessageState(views, context.getString(R.string.widget_no_favorites), fallbackOpenIntent)
                     } else {
-                        bindContact(context, views, contact, baseRequestCode)
+                        bindContact(context, views, contact, appWidgetId)
                     }
                 }
             }
 
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            runCatching { appWidgetManager.updateAppWidget(appWidgetId, views) }
         }
 
         private fun showMessageState(
@@ -98,6 +104,7 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_quick_empty, message)
             views.setViewVisibility(R.id.widget_quick_empty, View.VISIBLE)
             views.setOnClickPendingIntent(android.R.id.background, clickIntent)
+            views.setOnClickPendingIntent(R.id.widget_quick_title, clickIntent)
             views.setOnClickPendingIntent(R.id.widget_quick_empty, clickIntent)
         }
 
@@ -105,47 +112,58 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
             context: Context,
             views: RemoteViews,
             contact: QuickContact,
-            baseRequestCode: Int
+            appWidgetId: Int
         ) {
             val label = contact.displayName.ifBlank { context.getString(R.string.contacts_unnamed) }
             val openContactIntent = createOpenContactPendingIntent(
                 context = context,
-                requestCode = baseRequestCode + REQUEST_CODE_OPEN,
+                requestCode = widgetRequestCode(appWidgetId, REQUEST_CODE_OPEN),
                 contactId = contact.id
             )
 
             views.setViewVisibility(R.id.widget_quick_empty, View.GONE)
             views.setViewVisibility(R.id.widget_quick_content, View.VISIBLE)
-            views.setTextViewText(R.id.widget_quick_initial, extractInitial(label))
+            views.setTextViewText(
+                R.id.widget_quick_initial,
+                extractWidgetDisplayInitials(label, maxChars = 2)
+            )
             views.setTextViewText(R.id.widget_quick_name, label)
             views.setOnClickPendingIntent(android.R.id.background, openContactIntent)
+            views.setOnClickPendingIntent(R.id.widget_quick_title, openContactIntent)
             views.setOnClickPendingIntent(R.id.widget_quick_content, openContactIntent)
 
-            val phone = contact.phoneNumber
-            if (phone.isNullOrBlank()) {
+            val rawPhone = contact.phoneNumber.orEmpty()
+            val formattedPhone = formatWidgetPhoneDisplay(rawPhone)
+            val dialUri = buildWidgetDialUri(rawPhone)
+
+            if (formattedPhone.isEmpty()) {
                 views.setViewVisibility(R.id.widget_quick_phone, View.GONE)
                 views.setViewVisibility(R.id.widget_quick_call_button, View.GONE)
             } else {
-                views.setTextViewText(R.id.widget_quick_phone, phone)
+                views.setTextViewText(R.id.widget_quick_phone, formattedPhone)
                 views.setViewVisibility(R.id.widget_quick_phone, View.VISIBLE)
-                views.setViewVisibility(R.id.widget_quick_call_button, View.VISIBLE)
-                views.setOnClickPendingIntent(
-                    R.id.widget_quick_call_button,
-                    createDialPendingIntent(
-                        context = context,
-                        requestCode = baseRequestCode + REQUEST_CODE_CALL,
-                        phoneNumber = phone
+                if (dialUri != null) {
+                    views.setViewVisibility(R.id.widget_quick_call_button, View.VISIBLE)
+                    views.setOnClickPendingIntent(
+                        R.id.widget_quick_call_button,
+                        createDialPendingIntent(
+                            context = context,
+                            requestCode = widgetRequestCode(appWidgetId, REQUEST_CODE_CALL),
+                            dialUri = dialUri
+                        )
                     )
-                )
+                } else {
+                    views.setViewVisibility(R.id.widget_quick_call_button, View.GONE)
+                }
             }
         }
 
         private fun createDialPendingIntent(
             context: Context,
             requestCode: Int,
-            phoneNumber: String
+            dialUri: String
         ): PendingIntent {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", phoneNumber, null)).apply {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse(dialUri)).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             return PendingIntent.getActivity(
@@ -209,29 +227,76 @@ class QuickContactWidgetProvider : AppWidgetProvider() {
         }
 
         private fun loadPrimaryPhone(context: Context, contactId: Long): String? {
-            val cursor = context.contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                PHONE_PROJECTION,
-                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                arrayOf(contactId.toString()),
-                "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, " +
-                    "${ContactsContract.CommonDataKinds.Phone.IS_PRIMARY} DESC"
-            )
-            return cursor?.use { c ->
-                val numberIndex = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                if (numberIndex < 0) return@use null
-                var found: String? = null
-                while (c.moveToNext()) {
-                    val candidate = sanitizeSingleLine(c.getString(numberIndex).orEmpty())
-                    if (candidate.isNotEmpty()) {
-                        found = candidate
-                        break
+            return try {
+                val cursor = context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    PHONE_PROJECTION,
+                    "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                    arrayOf(contactId.toString()),
+                    "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, " +
+                        "${ContactsContract.CommonDataKinds.Phone.IS_PRIMARY} DESC"
+                )
+                cursor?.use { c ->
+                    val numberIndex = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    if (numberIndex < 0) return@use null
+                    var found: String? = null
+                    while (c.moveToNext()) {
+                        val candidate = sanitizeSingleLine(
+                            c.getString(numberIndex).orEmpty(),
+                            maxLength = WIDGET_MAX_RAW_PHONE_LENGTH
+                        )
+                        if (candidate.isNotEmpty()) {
+                            found = candidate
+                            break
+                        }
                     }
+                    found
                 }
-                found
+            } catch (e: SecurityException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
         }
     }
+}
+
+internal const val WIDGET_MAX_PHONE_LENGTH = 32
+private const val WIDGET_MAX_RAW_PHONE_LENGTH = 64
+
+/**
+ * Formats a contact phone number for display inside home-screen widgets.
+ */
+internal fun formatWidgetPhoneDisplay(rawPhone: String): String {
+    val cleaned = sanitizeSingleLine(rawPhone, maxLength = WIDGET_MAX_RAW_PHONE_LENGTH)
+    if (cleaned.isEmpty()) return ""
+    return PhoneNormalizer.format(cleaned).take(WIDGET_MAX_LABEL_LENGTH)
+}
+
+/**
+ * Builds a validated `tel:` URI for safe widget dialing, rejecting USSD/MMI and DTMF injections.
+ */
+internal fun buildWidgetDialUri(rawPhone: String): String? {
+    val cleaned = sanitizeSingleLine(rawPhone, maxLength = WIDGET_MAX_RAW_PHONE_LENGTH)
+    if (cleaned.isEmpty()) return null
+    if (cleaned.any { it == '*' || it == '#' || it == ';' || it == ',' }) return null
+
+    val base = PhoneNormalizer.stripExtension(cleaned)
+    val normalized = PhoneNormalizer.normalize(base)
+    if (normalized != null) {
+        return if (normalized.length <= WIDGET_MAX_PHONE_LENGTH) "tel:$normalized" else null
+    }
+
+    if (base.any(Char::isLetter)) return null
+    val digits = base.filter(Char::isDigit)
+    if (digits.isEmpty()) return null
+    val dialTarget = if (base.trimStart().startsWith('+') && !digits.startsWith('0')) {
+        "+$digits"
+    } else {
+        digits
+    }
+    if (dialTarget.length > WIDGET_MAX_PHONE_LENGTH) return null
+    return "tel:$dialTarget"
 }
 
 private data class QuickContact(
