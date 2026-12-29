@@ -1,6 +1,7 @@
 package team.pharos.notes.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -34,7 +35,8 @@ data class NotebookEntity(
         Index(value = ["updatedAtMillis"]),
         Index(value = ["uid"], unique = true),
         Index(value = ["isTrashed"]),
-        Index(value = ["isArchived"])
+        Index(value = ["isArchived"]),
+        Index(value = ["reminderAtMillis"])
     ]
 )
 data class NoteEntity(
@@ -52,7 +54,12 @@ data class NoteEntity(
     val encryptedPayload: ByteArray? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
-    val trashedAtMillis: Long? = null
+    val trashedAtMillis: Long? = null,
+    val reminderAtMillis: Long? = null,
+    @ColumnInfo(defaultValue = "0") val manualSortOrder: Int = 0,
+    @ColumnInfo(defaultValue = "'PLAIN'") val paperStyle: String = "PLAIN",
+    @ColumnInfo(defaultValue = "'DEFAULT'") val fontStyle: String = "DEFAULT",
+    @ColumnInfo(defaultValue = "''") val badgeKey: String = ""
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -75,6 +82,11 @@ data class NoteEntity(
         if (createdAtMillis != other.createdAtMillis) return false
         if (updatedAtMillis != other.updatedAtMillis) return false
         if (trashedAtMillis != other.trashedAtMillis) return false
+        if (reminderAtMillis != other.reminderAtMillis) return false
+        if (manualSortOrder != other.manualSortOrder) return false
+        if (paperStyle != other.paperStyle) return false
+        if (fontStyle != other.fontStyle) return false
+        if (badgeKey != other.badgeKey) return false
 
         return true
     }
@@ -95,6 +107,11 @@ data class NoteEntity(
         result = 31 * result + createdAtMillis.hashCode()
         result = 31 * result + updatedAtMillis.hashCode()
         result = 31 * result + (trashedAtMillis?.hashCode() ?: 0)
+        result = 31 * result + (reminderAtMillis?.hashCode() ?: 0)
+        result = 31 * result + manualSortOrder
+        result = 31 * result + paperStyle.hashCode()
+        result = 31 * result + fontStyle.hashCode()
+        result = 31 * result + badgeKey.hashCode()
         return result
     }
 }
@@ -250,6 +267,38 @@ interface PharosNotesDao {
     )
     suspend fun purgeTrashOlderThan(cutoffMillis: Long): Int
 
+    @Query("UPDATE notes SET reminderAtMillis = :reminderAtMillis WHERE id = :id")
+    suspend fun updateReminder(id: Long, reminderAtMillis: Long?): Int
+
+    @Query(
+        "SELECT * FROM notes " +
+            "WHERE isTrashed = 0 AND reminderAtMillis IS NOT NULL AND reminderAtMillis > :nowMillis " +
+            "ORDER BY reminderAtMillis ASC, id ASC"
+    )
+    suspend fun getNotesWithFutureReminders(nowMillis: Long): List<NoteEntity>
+
+    @Query("UPDATE notes SET manualSortOrder = :sortOrder WHERE id = :id")
+    suspend fun updateManualSortOrder(id: Long, sortOrder: Int): Int
+
+    @Query(
+        "UPDATE notes SET paperStyle = :paperStyle, fontStyle = :fontStyle, badgeKey = :badgeKey " +
+            "WHERE id = :id"
+    )
+    suspend fun updateNoteAppearance(
+        id: Long,
+        paperStyle: String,
+        fontStyle: String,
+        badgeKey: String
+    ): Int
+
+    @Query(
+        "SELECT * FROM notes " +
+            "WHERE isTrashed = 0 AND isArchived = 0 " +
+            "ORDER BY isPinned DESC, manualSortOrder ASC, updatedAtMillis DESC, id DESC " +
+            "LIMIT :limit"
+    )
+    suspend fun getPinnedOrRecentNotesForWidget(limit: Int): List<NoteEntity>
+
     // FTS4 search (locked notes are excluded so plaintext is never leaked via search)
     @Query(
         "SELECT notes.* FROM notes " +
@@ -318,7 +367,7 @@ interface PharosNotesDao {
         NoteRevisionEntity::class,
         NoteAttachmentEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PharosNotesDatabase : RoomDatabase() {
@@ -395,6 +444,29 @@ abstract class PharosNotesDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_2_3_STATEMENTS: List<String> = listOf(
+            "ALTER TABLE `notes` ADD COLUMN `reminderAtMillis` INTEGER DEFAULT NULL",
+            "ALTER TABLE `notes` ADD COLUMN `manualSortOrder` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `notes` ADD COLUMN `paperStyle` TEXT NOT NULL DEFAULT 'PLAIN'",
+            "ALTER TABLE `notes` ADD COLUMN `fontStyle` TEXT NOT NULL DEFAULT 'DEFAULT'",
+            "ALTER TABLE `notes` ADD COLUMN `badgeKey` TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS `index_notes_reminderAtMillis` ON `notes` (`reminderAtMillis`)"
+        )
+
+        /**
+         * Migrates schema v2 -> v3 non-destructively:
+         * Adds reminder timestamp, manual sort order, paper style, font style, and badge key
+         * columns with safe defaults plus an index on `reminderAtMillis`, preserving `notes_fts`
+         * and all existing note records.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (statement in MIGRATION_2_3_STATEMENTS) {
+                    db.execSQL(statement)
+                }
+            }
+        }
+
         @Volatile
         private var instance: PharosNotesDatabase? = null
 
@@ -405,7 +477,7 @@ abstract class PharosNotesDatabase : RoomDatabase() {
                     PharosNotesDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { created ->
                         instance = created

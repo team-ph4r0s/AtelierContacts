@@ -11,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,9 +61,13 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.SearchOff
@@ -73,6 +78,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,8 +90,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -94,13 +102,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -113,7 +125,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.os.ConfigurationCompat
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -189,6 +204,8 @@ private const val TIME_PATTERN_24H = "HH:mm"
 private const val TIME_PATTERN_12H = "h:mm a"
 private const val SHORT_DATE_PATTERN = "d MMM"
 private const val FULL_DATE_PATTERN = "d MMM yyyy"
+private const val CARD_DRAG_SWAP_RATIO = 0.55f
+private const val CARD_DRAG_SCALE = 1.015f
 
 private val fencedBlockRegex = Regex("""(?s)(`{3,}|~{3,}).*?\1""")
 private val cardFenceOpenRegex = Regex("""^[ \t]{0,3}(`{3,}|~{3,})(.*)$""")
@@ -616,8 +633,20 @@ fun NotesListScreen(
     useMasonryGrid: Boolean = false,
     onToggleMasonryGrid: () -> Unit = {},
     onToggleChecklistLine: (noteId: Long, lineIndex: Int) -> Unit = { _, _ -> },
+    onReorderNotes: ((List<Long>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val resolvedOnReorderNotes: (List<Long>) -> Unit = if (onReorderNotes != null) {
+        onReorderNotes
+    } else {
+        val owner = LocalViewModelStoreOwner.current
+        if (owner != null) {
+            val vm: NotesViewModel = viewModel(viewModelStoreOwner = owner)
+            vm::reorderNotesManually
+        } else {
+            {}
+        }
+    }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
@@ -784,6 +813,109 @@ fun NotesListScreen(
         )
     }
 
+    val nowMillis = System.currentTimeMillis()
+    val canManualReorder = uiState.sortOrder == NoteSortOrder.MANUAL &&
+        !isSelectionMode &&
+        effectiveFilterMode != NoteFilterMode.TRASH &&
+        activeSearchQuery.isBlank() &&
+        uiState.selectedTag == null
+
+    var draggedSectionKey by remember { mutableStateOf<String?>(null) }
+    var draggedNoteId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var localOrderBySection by remember { mutableStateOf<Map<String, List<Long>>>(emptyMap()) }
+
+    LaunchedEffect(effectiveNotes, canManualReorder) {
+        localOrderBySection = emptyMap()
+        draggedSectionKey = null
+        draggedNoteId = null
+        dragOffsetY = 0f
+    }
+
+    val displayedPinned = remember(sections.pinned, localOrderBySection) {
+        applyManualOrderOverride(sections.pinned, localOrderBySection["pinned"])
+    }
+    val displayedOther = remember(sections.other, localOrderBySection) {
+        applyManualOrderOverride(sections.other, localOrderBySection["note"])
+    }
+    val displayedFlat = remember(effectiveNotes, localOrderBySection) {
+        applyManualOrderOverride(effectiveNotes, localOrderBySection["flat"])
+    }
+
+    fun commitSectionOrder(sectionKey: String, orderedSectionIds: List<Long>) {
+        if (orderedSectionIds.isEmpty()) return
+        val fullOrder = if (sections.showSectionHeaders) {
+            if (sectionKey == "pinned") {
+                orderedSectionIds + sections.other.map { it.id }
+            } else {
+                sections.pinned.map { it.id } + orderedSectionIds
+            }
+        } else {
+            orderedSectionIds
+        }
+        resolvedOnReorderNotes(fullOrder)
+    }
+
+    fun handleMoveNoteByDelta(sectionKey: String, sectionNotes: List<NoteItem>, noteId: Long, delta: Int) {
+        val nextIds = moveNoteIdByDelta(sectionNotes.map { it.id }, noteId, delta) ?: return
+        haptics.tick()
+        commitSectionOrder(sectionKey, nextIds)
+    }
+
+    fun handleDragStart(sectionKey: String, sectionNotes: List<NoteItem>, noteId: Long) {
+        if (!canManualReorder) return
+        haptics.tick()
+        draggedSectionKey = sectionKey
+        draggedNoteId = noteId
+        dragOffsetY = 0f
+        localOrderBySection = mapOf(sectionKey to sectionNotes.map { it.id })
+    }
+
+    fun handleDragDelta(sectionKey: String, noteId: Long, deltaY: Float, cardHeightPx: Float) {
+        if (draggedSectionKey != sectionKey || draggedNoteId != noteId) return
+        val currentIds = localOrderBySection[sectionKey] ?: return
+        val idx = currentIds.indexOf(noteId)
+        if (idx < 0) return
+        val stepPx = cardHeightPx.coerceAtLeast(64f)
+        val threshold = stepPx * CARD_DRAG_SWAP_RATIO
+        dragOffsetY += deltaY
+        if (dragOffsetY > threshold && idx < currentIds.lastIndex) {
+            val mutable = currentIds.toMutableList()
+            val moved = mutable.removeAt(idx)
+            mutable.add(idx + 1, moved)
+            localOrderBySection = mapOf(sectionKey to mutable)
+            dragOffsetY -= stepPx
+            haptics.tick()
+        } else if (dragOffsetY < -threshold && idx > 0) {
+            val mutable = currentIds.toMutableList()
+            val moved = mutable.removeAt(idx)
+            mutable.add(idx - 1, moved)
+            localOrderBySection = mapOf(sectionKey to mutable)
+            dragOffsetY += stepPx
+            haptics.tick()
+        }
+    }
+
+    fun handleDragEnd(sectionKey: String, originalSectionNotes: List<NoteItem>) {
+        val finalIds = localOrderBySection[sectionKey]
+        val originalIds = originalSectionNotes.map { it.id }
+        draggedSectionKey = null
+        draggedNoteId = null
+        dragOffsetY = 0f
+        if (finalIds != null && finalIds != originalIds) {
+            commitSectionOrder(sectionKey, finalIds)
+        } else {
+            localOrderBySection = emptyMap()
+        }
+    }
+
+    fun handleDragCancel() {
+        localOrderBySection = emptyMap()
+        draggedSectionKey = null
+        draggedNoteId = null
+        dragOffsetY = 0f
+    }
+
     var sawContentOrSettled by rememberSaveable { mutableStateOf(!uiState.isLoading) }
     val hasActiveFilter = uiState.searchQuery.isNotBlank() || uiState.selectedTag != null
     LaunchedEffect(uiState.isLoading, effectiveNotes.isNotEmpty(), hasActiveFilter) {
@@ -940,7 +1072,7 @@ fun NotesListScreen(
                                 )
                             }
                             noteGridCardItems(
-                                notes = sections.pinned,
+                                notes = displayedPinned,
                                 keyPrefix = "pinned",
                                 filterMode = effectiveFilterMode,
                                 searchQuery = activeSearchQuery,
@@ -948,6 +1080,10 @@ fun NotesListScreen(
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
+                                nowMillis = nowMillis,
+                                canManualReorder = canManualReorder,
+                                draggedNoteId = if (draggedSectionKey == "pinned") draggedNoteId else null,
+                                dragOffsetY = dragOffsetY,
                                 haptics = haptics,
                                 onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
@@ -957,13 +1093,18 @@ fun NotesListScreen(
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
                                 onToggleChecklistLine = safeToggleChecklistLine,
+                                onMoveNote = { noteId, delta -> handleMoveNoteByDelta("pinned", displayedPinned, noteId, delta) },
+                                onDragStart = { noteId -> handleDragStart("pinned", displayedPinned, noteId) },
+                                onDragDelta = { noteId, dy, h -> handleDragDelta("pinned", noteId, dy, h) },
+                                onDragEnd = { handleDragEnd("pinned", sections.pinned) },
+                                onDragCancel = ::handleDragCancel,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
                                 }
                             )
 
-                            if (sections.other.isNotEmpty()) {
+                            if (displayedOther.isNotEmpty()) {
                                 item(
                                     key = "section_notes",
                                     contentType = "section_header",
@@ -975,7 +1116,7 @@ fun NotesListScreen(
                                     )
                                 }
                                 noteGridCardItems(
-                                    notes = sections.other,
+                                    notes = displayedOther,
                                     keyPrefix = "note",
                                     filterMode = effectiveFilterMode,
                                     searchQuery = activeSearchQuery,
@@ -983,6 +1124,10 @@ fun NotesListScreen(
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
+                                    nowMillis = nowMillis,
+                                    canManualReorder = canManualReorder,
+                                    draggedNoteId = if (draggedSectionKey == "note") draggedNoteId else null,
+                                    dragOffsetY = dragOffsetY,
                                     haptics = haptics,
                                     onNoteClick = safeNoteClick,
                                     onToggleSelection = onToggleSelection,
@@ -992,6 +1137,11 @@ fun NotesListScreen(
                                     onTrashNote = safeTrashNote,
                                     onRestoreNote = safeRestoreNote,
                                     onToggleChecklistLine = safeToggleChecklistLine,
+                                    onMoveNote = { noteId, delta -> handleMoveNoteByDelta("note", displayedOther, noteId, delta) },
+                                    onDragStart = { noteId -> handleDragStart("note", displayedOther, noteId) },
+                                    onDragDelta = { noteId, dy, h -> handleDragDelta("note", noteId, dy, h) },
+                                    onDragEnd = { handleDragEnd("note", sections.other) },
+                                    onDragCancel = ::handleDragCancel,
                                     onRequestPermanentDelete = {
                                         haptics.tick()
                                         pendingPermanentDelete = it
@@ -1000,7 +1150,7 @@ fun NotesListScreen(
                             }
                         } else {
                             noteGridCardItems(
-                                notes = effectiveNotes,
+                                notes = displayedFlat,
                                 keyPrefix = "note",
                                 filterMode = effectiveFilterMode,
                                 searchQuery = activeSearchQuery,
@@ -1008,6 +1158,10 @@ fun NotesListScreen(
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
+                                nowMillis = nowMillis,
+                                canManualReorder = canManualReorder,
+                                draggedNoteId = if (draggedSectionKey == "flat") draggedNoteId else null,
+                                dragOffsetY = dragOffsetY,
                                 haptics = haptics,
                                 onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
@@ -1017,6 +1171,11 @@ fun NotesListScreen(
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
                                 onToggleChecklistLine = safeToggleChecklistLine,
+                                onMoveNote = { noteId, delta -> handleMoveNoteByDelta("flat", displayedFlat, noteId, delta) },
+                                onDragStart = { noteId -> handleDragStart("flat", displayedFlat, noteId) },
+                                onDragDelta = { noteId, dy, h -> handleDragDelta("flat", noteId, dy, h) },
+                                onDragEnd = { handleDragEnd("flat", effectiveNotes) },
+                                onDragCancel = ::handleDragCancel,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -1045,7 +1204,7 @@ fun NotesListScreen(
                                 )
                             }
                             noteCardItems(
-                                notes = sections.pinned,
+                                notes = displayedPinned,
                                 keyPrefix = "pinned",
                                 filterMode = effectiveFilterMode,
                                 searchQuery = activeSearchQuery,
@@ -1053,6 +1212,10 @@ fun NotesListScreen(
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
+                                nowMillis = nowMillis,
+                                canManualReorder = canManualReorder,
+                                draggedNoteId = if (draggedSectionKey == "pinned") draggedNoteId else null,
+                                dragOffsetY = dragOffsetY,
                                 haptics = haptics,
                                 onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
@@ -1062,13 +1225,18 @@ fun NotesListScreen(
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
                                 onToggleChecklistLine = safeToggleChecklistLine,
+                                onMoveNote = { noteId, delta -> handleMoveNoteByDelta("pinned", displayedPinned, noteId, delta) },
+                                onDragStart = { noteId -> handleDragStart("pinned", displayedPinned, noteId) },
+                                onDragDelta = { noteId, dy, h -> handleDragDelta("pinned", noteId, dy, h) },
+                                onDragEnd = { handleDragEnd("pinned", sections.pinned) },
+                                onDragCancel = ::handleDragCancel,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
                                 }
                             )
 
-                            if (sections.other.isNotEmpty()) {
+                            if (displayedOther.isNotEmpty()) {
                                 item(key = "section_notes", contentType = "section_header") {
                                     NoteSectionLabel(
                                         title = stringResource(R.string.notes_list_section_notes),
@@ -1076,7 +1244,7 @@ fun NotesListScreen(
                                     )
                                 }
                                 noteCardItems(
-                                    notes = sections.other,
+                                    notes = displayedOther,
                                     keyPrefix = "note",
                                     filterMode = effectiveFilterMode,
                                     searchQuery = activeSearchQuery,
@@ -1084,6 +1252,10 @@ fun NotesListScreen(
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
                                     dateFormatters = dateFormatters,
+                                    nowMillis = nowMillis,
+                                    canManualReorder = canManualReorder,
+                                    draggedNoteId = if (draggedSectionKey == "note") draggedNoteId else null,
+                                    dragOffsetY = dragOffsetY,
                                     haptics = haptics,
                                     onNoteClick = safeNoteClick,
                                     onToggleSelection = onToggleSelection,
@@ -1093,6 +1265,11 @@ fun NotesListScreen(
                                     onTrashNote = safeTrashNote,
                                     onRestoreNote = safeRestoreNote,
                                     onToggleChecklistLine = safeToggleChecklistLine,
+                                    onMoveNote = { noteId, delta -> handleMoveNoteByDelta("note", displayedOther, noteId, delta) },
+                                    onDragStart = { noteId -> handleDragStart("note", displayedOther, noteId) },
+                                    onDragDelta = { noteId, dy, h -> handleDragDelta("note", noteId, dy, h) },
+                                    onDragEnd = { handleDragEnd("note", sections.other) },
+                                    onDragCancel = ::handleDragCancel,
                                     onRequestPermanentDelete = {
                                         haptics.tick()
                                         pendingPermanentDelete = it
@@ -1101,7 +1278,7 @@ fun NotesListScreen(
                             }
                         } else {
                             noteCardItems(
-                                notes = effectiveNotes,
+                                notes = displayedFlat,
                                 keyPrefix = "note",
                                 filterMode = effectiveFilterMode,
                                 searchQuery = activeSearchQuery,
@@ -1109,6 +1286,10 @@ fun NotesListScreen(
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
                                 dateFormatters = dateFormatters,
+                                nowMillis = nowMillis,
+                                canManualReorder = canManualReorder,
+                                draggedNoteId = if (draggedSectionKey == "flat") draggedNoteId else null,
+                                dragOffsetY = dragOffsetY,
                                 haptics = haptics,
                                 onNoteClick = safeNoteClick,
                                 onToggleSelection = onToggleSelection,
@@ -1118,6 +1299,11 @@ fun NotesListScreen(
                                 onTrashNote = safeTrashNote,
                                 onRestoreNote = safeRestoreNote,
                                 onToggleChecklistLine = safeToggleChecklistLine,
+                                onMoveNote = { noteId, delta -> handleMoveNoteByDelta("flat", displayedFlat, noteId, delta) },
+                                onDragStart = { noteId -> handleDragStart("flat", displayedFlat, noteId) },
+                                onDragDelta = { noteId, dy, h -> handleDragDelta("flat", noteId, dy, h) },
+                                onDragEnd = { handleDragEnd("flat", effectiveNotes) },
+                                onDragCancel = ::handleDragCancel,
                                 onRequestPermanentDelete = {
                                     haptics.tick()
                                     pendingPermanentDelete = it
@@ -1214,6 +1400,10 @@ private fun LazyListScope.noteCardItems(
     selectedNoteIds: Set<Long>,
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
+    nowMillis: Long,
+    canManualReorder: Boolean,
+    draggedNoteId: Long?,
+    dragOffsetY: Float,
     haptics: PharosHaptics,
     onNoteClick: (NoteItem) -> Unit,
     onToggleSelection: (Long) -> Unit,
@@ -1223,13 +1413,23 @@ private fun LazyListScope.noteCardItems(
     onTrashNote: (NoteItem) -> Unit,
     onRestoreNote: (NoteItem) -> Unit,
     onToggleChecklistLine: (Long, Int) -> Unit,
+    onMoveNote: (noteId: Long, delta: Int) -> Unit,
+    onDragStart: (noteId: Long) -> Unit,
+    onDragDelta: (noteId: Long, deltaY: Float, cardHeightPx: Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onRequestPermanentDelete: (NoteItem) -> Unit
 ) {
+    val indexByKey = HashMap<Pair<Long, String>, Int>(notes.size)
+    notes.forEachIndexed { idx, item -> indexByKey[item.id to item.uid] = idx }
+    val showReorder = canManualReorder && notes.size > 1
     items(
         items = notes,
         key = { "${keyPrefix}_${it.id}_${it.uid}" },
         contentType = { if (it.isLocked || it.hasEncryptedPayload) "note_locked" else "note_card" }
     ) { note ->
+        val noteIndex = indexByKey[note.id to note.uid] ?: -1
+        val isDragged = draggedNoteId != null && draggedNoteId == note.id
         NoteListCard(
             note = note,
             filterMode = filterMode,
@@ -1238,6 +1438,12 @@ private fun LazyListScope.noteCardItems(
             isSelected = note.id in selectedNoteIds,
             isSelectionMode = isSelectionMode,
             dateFormatters = dateFormatters,
+            nowMillis = nowMillis,
+            showManualReorderControls = showReorder,
+            canMoveUp = noteIndex > 0,
+            canMoveDown = noteIndex in 0 until notes.lastIndex,
+            isDragged = isDragged,
+            dragTranslationY = if (isDragged) dragOffsetY else 0f,
             onClick = {
                 if (isSelectionMode) {
                     haptics.tick()
@@ -1275,7 +1481,13 @@ private fun LazyListScope.noteCardItems(
             },
             onToggleChecklistLine = { lineIndex ->
                 onToggleChecklistLine(note.id, lineIndex)
-            }
+            },
+            onMoveUp = { onMoveNote(note.id, -1) },
+            onMoveDown = { onMoveNote(note.id, 1) },
+            onDragStart = { onDragStart(note.id) },
+            onDragDelta = { dy, cardHeightPx -> onDragDelta(note.id, dy, cardHeightPx) },
+            onDragEnd = onDragEnd,
+            onDragCancel = onDragCancel
         )
     }
 }
@@ -1289,6 +1501,10 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
     selectedNoteIds: Set<Long>,
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
+    nowMillis: Long,
+    canManualReorder: Boolean,
+    draggedNoteId: Long?,
+    dragOffsetY: Float,
     haptics: PharosHaptics,
     onNoteClick: (NoteItem) -> Unit,
     onToggleSelection: (Long) -> Unit,
@@ -1298,13 +1514,23 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
     onTrashNote: (NoteItem) -> Unit,
     onRestoreNote: (NoteItem) -> Unit,
     onToggleChecklistLine: (Long, Int) -> Unit,
+    onMoveNote: (noteId: Long, delta: Int) -> Unit,
+    onDragStart: (noteId: Long) -> Unit,
+    onDragDelta: (noteId: Long, deltaY: Float, cardHeightPx: Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onRequestPermanentDelete: (NoteItem) -> Unit
 ) {
+    val indexByKey = HashMap<Pair<Long, String>, Int>(notes.size)
+    notes.forEachIndexed { idx, item -> indexByKey[item.id to item.uid] = idx }
+    val showReorder = canManualReorder && notes.size > 1
     staggeredItems(
         items = notes,
         key = { "${keyPrefix}_${it.id}_${it.uid}" },
         contentType = { if (it.isLocked || it.hasEncryptedPayload) "note_grid_locked" else "note_grid_card" }
     ) { note ->
+        val noteIndex = indexByKey[note.id to note.uid] ?: -1
+        val isDragged = draggedNoteId != null && draggedNoteId == note.id
         NoteListCard(
             note = note,
             filterMode = filterMode,
@@ -1313,6 +1539,12 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
             isSelected = note.id in selectedNoteIds,
             isSelectionMode = isSelectionMode,
             dateFormatters = dateFormatters,
+            nowMillis = nowMillis,
+            showManualReorderControls = showReorder,
+            canMoveUp = noteIndex > 0,
+            canMoveDown = noteIndex in 0 until notes.lastIndex,
+            isDragged = isDragged,
+            dragTranslationY = if (isDragged) dragOffsetY else 0f,
             compactMode = true,
             onClick = {
                 if (isSelectionMode) {
@@ -1351,7 +1583,13 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
             },
             onToggleChecklistLine = { lineIndex ->
                 onToggleChecklistLine(note.id, lineIndex)
-            }
+            },
+            onMoveUp = { onMoveNote(note.id, -1) },
+            onMoveDown = { onMoveNote(note.id, 1) },
+            onDragStart = { onDragStart(note.id) },
+            onDragDelta = { dy, cardHeightPx -> onDragDelta(note.id, dy, cardHeightPx) },
+            onDragEnd = onDragEnd,
+            onDragCancel = onDragCancel
         )
     }
 }
@@ -1433,6 +1671,14 @@ private fun NotesSearchAndSortBar(
                             onClick = {
                                 sortMenuExpanded = false
                                 onSelectSortOrder(NoteSortOrder.TITLE_ASC)
+                            }
+                        )
+                        SortMenuItem(
+                            label = stringResource(R.string.notes_list_sort_manual),
+                            selected = sortOrder == NoteSortOrder.MANUAL,
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSelectSortOrder(NoteSortOrder.MANUAL)
                             }
                         )
                     }
@@ -1775,6 +2021,12 @@ private fun NoteListCard(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     dateFormatters: NoteDateFormatters,
+    nowMillis: Long = System.currentTimeMillis(),
+    showManualReorderControls: Boolean = false,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    isDragged: Boolean = false,
+    dragTranslationY: Float = 0f,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onTagClick: (String) -> Unit,
@@ -1785,6 +2037,12 @@ private fun NoteListCard(
     onRequestPermanentDelete: () -> Unit,
     onToggleSelection: () -> Unit,
     onToggleChecklistLine: (Int) -> Unit = {},
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
+    onDragStart: () -> Unit = {},
+    onDragDelta: (deltaY: Float, cardHeightPx: Float) -> Unit = { _, _ -> },
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
     compactMode: Boolean = false
 ) {
     val isEncrypted = note.isLocked || note.hasEncryptedPayload
@@ -1910,7 +2168,7 @@ private fun NoteListCard(
         )
     }
     val border = when {
-        isSelected -> BorderStroke(SelectedBorderWidth, primaryColor)
+        isSelected || isDragged -> BorderStroke(SelectedBorderWidth, primaryColor)
         hasColorTint -> BorderStroke(
             HairlineBorderWidth,
             Color(note.colorArgb).copy(
@@ -1939,10 +2197,17 @@ private fun NoteListCard(
     val highlightedSnippet = remember(snippet, snippetHighlightRanges, highlightStyle) {
         buildHighlightedAnnotatedString(snippet, snippetHighlightRanges, highlightStyle)
     }
-    val showMetadataRow = (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
+    val activeReminderMillis = note.reminderAtMillis?.takeIf { it > nowMillis }
+    val showMetadataRow = activeReminderMillis != null ||
+        (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
         formattedDate.isNotEmpty()
 
     var overflowExpanded by remember { mutableStateOf(false) }
+    var cardHeightPx by remember { mutableFloatStateOf(0f) }
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
     Surface(
         shape = cardShape,
@@ -1952,6 +2217,14 @@ private fun NoteListCard(
         shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .zIndex(if (isDragged) 1f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragged) dragTranslationY else 0f
+                val scale = if (isDragged) CARD_DRAG_SCALE else 1f
+                scaleX = scale
+                scaleY = scale
+            }
+            .onSizeChanged { cardHeightPx = it.height.toFloat().coerceAtLeast(1f) }
             .clip(cardShape)
             .semantics { this.selected = isSelected }
             .combinedClickable(
@@ -2252,13 +2525,22 @@ private fun NoteListCard(
                 if (showMetadataRow) {
                     val stackMetadata = compactMode ||
                         LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-                    val hasBadges = !isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())
+                    val hasBadges = activeReminderMillis != null ||
+                        (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty()))
                     val badgesContent: @Composable (Modifier) -> Unit = { flowModifier ->
                         FlowRow(
                             modifier = flowModifier,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (activeReminderMillis != null) {
+                                ReminderBadge(
+                                    triggerAtMillis = activeReminderMillis,
+                                    isEncrypted = isEncrypted,
+                                    isTintedCard = isTintedCard,
+                                    dateFormatters = dateFormatters
+                                )
+                            }
                             if (!isEncrypted && checklistStats.total > 0) {
                                 ChecklistBadge(
                                     stats = checklistStats,
@@ -2334,6 +2616,69 @@ private fun NoteListCard(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (showManualReorderControls) {
+                    val dragHandleDesc = stringResource(R.string.notes_list_drag_handle_cd)
+                    val moveUpDesc = stringResource(R.string.notes_list_move_up)
+                    val moveDownDesc = stringResource(R.string.notes_list_move_down)
+                    HorizontalDivider(
+                        thickness = HairlineBorderWidth,
+                        color = PharosTheme.colors.hairline,
+                        modifier = Modifier.padding(end = PharosSpacing.sm, top = PharosSpacing.xxs)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(PharosSpacing.minTouchTarget)
+                                .pointerInput(note.id, showManualReorderControls) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { latestOnDragStart() },
+                                        onDragEnd = { latestOnDragEnd() },
+                                        onDragCancel = { latestOnDragCancel() },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            latestOnDragDelta(dragAmount, cardHeightPx)
+                                        }
+                                    )
+                                }
+                                .semantics { contentDescription = dragHandleDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DragHandle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(ActionIconSize)
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = onMoveUp,
+                            enabled = canMoveUp,
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = moveUpDesc,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onMoveDown,
+                            enabled = canMoveDown,
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = moveDownDesc,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
@@ -2496,6 +2841,54 @@ private fun SelectionIndicator(
             color = Color.Transparent,
             border = BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.outline)
         ) {}
+    }
+}
+
+@Composable
+private fun ReminderBadge(
+    triggerAtMillis: Long,
+    isEncrypted: Boolean,
+    isTintedCard: Boolean = false,
+    dateFormatters: NoteDateFormatters
+) {
+    val isDark = PharosTheme.colors.isDark
+    val bgColor = if (isTintedCard) {
+        MaterialTheme.colorScheme.surface.copy(
+            alpha = if (isDark) TINTED_CHIP_DARK_ALPHA else TINTED_CHIP_LIGHT_ALPHA
+        )
+    } else {
+        PharosTheme.colors.accentSoft
+    }
+    val fgColor = PharosTheme.colors.accentInk
+    val label = if (isEncrypted) {
+        stringResource(R.string.notes_list_reminder_masked)
+    } else {
+        remember(triggerAtMillis, dateFormatters) {
+            formatReminderTimestamp(triggerAtMillis, dateFormatters)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(ChipShape)
+            .background(bgColor)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.NotificationsActive,
+            contentDescription = null,
+            tint = fgColor,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = label,
+            style = PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium),
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -2924,4 +3317,53 @@ private fun formatNoteTimestamp(
         date.year == formatters.today.year -> formatters.sameYearFormatter.format(date)
         else -> formatters.otherYearFormatter.format(date)
     }
+}
+
+private fun formatReminderTimestamp(
+    millis: Long,
+    formatters: NoteDateFormatters
+): String {
+    if (millis <= 0L) return ""
+    val dateTime = Instant.ofEpochMilli(millis).atZone(formatters.zone)
+    val date = dateTime.toLocalDate()
+    val timeText = formatters.timeFormatter.format(dateTime)
+    return when {
+        date == formatters.today -> timeText
+        date.year == formatters.today.year -> "${formatters.sameYearFormatter.format(date)}, $timeText"
+        else -> "${formatters.otherYearFormatter.format(date)}, $timeText"
+    }
+}
+
+private fun applyManualOrderOverride(
+    notes: List<NoteItem>,
+    overrideIds: List<Long>?
+): List<NoteItem> {
+    if (overrideIds.isNullOrEmpty() || notes.size <= 1) return notes
+    val byId = notes.associateBy { it.id }
+    val ordered = ArrayList<NoteItem>(notes.size)
+    val seen = HashSet<Long>(notes.size)
+    for (id in overrideIds) {
+        val note = byId[id] ?: continue
+        if (seen.add(id)) ordered.add(note)
+    }
+    for (note in notes) {
+        if (seen.add(note.id)) ordered.add(note)
+    }
+    return ordered
+}
+
+private fun moveNoteIdByDelta(
+    ids: List<Long>,
+    noteId: Long,
+    delta: Int
+): List<Long>? {
+    if (ids.size < 2 || delta == 0) return null
+    val currentIndex = ids.indexOf(noteId)
+    if (currentIndex < 0) return null
+    val targetIndex = (currentIndex + delta).coerceIn(0, ids.lastIndex)
+    if (targetIndex == currentIndex) return null
+    val updated = ids.toMutableList()
+    val moved = updated.removeAt(currentIndex)
+    updated.add(targetIndex, moved)
+    return updated
 }

@@ -145,14 +145,15 @@ class NotesManifestAndComplianceTest {
     }
 
     @Test
-    fun databaseSchemaCompliance_declaresVersion2MigrationAndUniqueUidIndex() {
+    fun databaseSchemaCompliance_declaresVersion3MigrationsAndUniqueUidIndex() {
         val dbText = resolveExistingFile(
             "src/main/java/team/pharos/notes/data/PharosNotesDatabase.kt",
             "app-notes/src/main/java/team/pharos/notes/data/PharosNotesDatabase.kt"
         ).readText(Charsets.UTF_8)
 
-        assertTrue("PharosNotesDatabase.kt must declare version = 2", dbText.contains("version = 2"))
+        assertTrue("PharosNotesDatabase.kt must declare version = 3", dbText.contains("version = 3"))
         assertTrue("PharosNotesDatabase.kt must declare MIGRATION_1_2", dbText.contains("MIGRATION_1_2"))
+        assertTrue("PharosNotesDatabase.kt must declare MIGRATION_2_3", dbText.contains("MIGRATION_2_3"))
         assertTrue("PharosNotesDatabase.kt must reference index_notes_uid", dbText.contains("index_notes_uid"))
         assertTrue("PharosNotesDatabase.kt must declare unique = true", dbText.contains("unique = true"))
     }

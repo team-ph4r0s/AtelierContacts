@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -71,11 +73,14 @@ import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.ChecklistStats
 import team.pharos.notes.core.MarkdownBlockParser
 import team.pharos.notes.core.NoteAttachment
+import team.pharos.notes.core.NoteFontStyle
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteLinkColorState
+import team.pharos.notes.core.NotePaperStyle
 import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.core.WikilinkParser
+import team.pharos.notes.core.moveChecklistLine
 import team.pharos.notes.core.normalizeLinkTag
 import team.pharos.notes.core.resolveWikilinkColorArgb
 import team.pharos.notes.media.DEFAULT_WAVEFORM_BAR_COUNT
@@ -115,7 +120,7 @@ internal fun shouldStartNewUndoEntry(
 }
 
 private enum class ActiveEditorOverlay {
-    NOTEBOOK, COLOR, ADD_TAG, LINK, TABLE, SKETCH, VOICE_LEGAL, VOICE, REVISIONS, TRASH, MORE_FORMATTING
+    NOTEBOOK, COLOR, ADD_TAG, LINK, TABLE, SKETCH, VOICE_LEGAL, VOICE, REVISIONS, TRASH, MORE_FORMATTING, REMINDER
 }
 
 private data class SavedEditorSnapshot(
@@ -155,7 +160,7 @@ fun NoteEditorScreen(
     onOpenOrCreateContact: (title: String, body: String, tags: List<String>) -> Unit = { _, _, _ -> },
     onOpenFiles: () -> Unit = {}, linkColorState: NoteLinkColorState = NoteLinkColorState(),
     openAttachmentsOnlyInArca: Boolean = true, arcaStatus: ArcaInstallStatus = ArcaInstallStatus.NotInstalled,
-    onInstallArcaInSuite: () -> Unit = {}, modifier: Modifier = Modifier
+    onInstallArcaInSuite: () -> Unit = {}, onSetReminder: ((noteId: Long, triggerAtMillis: Long?) -> Unit)? = null, modifier: Modifier = Modifier
 ) {
     val explicitUid = initialNote?.uid?.trim()?.takeIf { it.isNotEmpty() }
     val explicitId = initialNote?.id?.takeIf { it > 0L } ?: 0L
@@ -190,6 +195,7 @@ fun NoteEditorScreen(
     }
     val snapshotSaver = remember(sessionKey) { buildSnapshotSaver(currentIsLocked, currentInitialPlaintext) }
 
+    val resolvedOnSetReminder: (Long, Long?) -> Unit = onSetReminder ?: LocalViewModelStoreOwner.current?.let { viewModel<NotesViewModel>(viewModelStoreOwner = it)::setNoteReminder } ?: { _, _ -> }
     var title by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.title.orEmpty()) }
     var bodyField by rememberSaveable(sessionKey, stateSaver = bodyFieldSaver) {
         mutableStateOf(TextFieldValue(initialPlaintext, TextRange(initialPlaintext.length)))
@@ -198,6 +204,8 @@ fun NoteEditorScreen(
     var tags by rememberSaveable(sessionKey, stateSaver = tagsSaver) { mutableStateOf(initialTags) }
     var colorArgb by rememberSaveable(sessionKey) { mutableIntStateOf(initialNote?.colorArgb ?: 0) }
     var isPinned by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.isPinned ?: false) }
+    var reminderAtMillis by rememberSaveable(sessionKey) { mutableStateOf(initialNote?.reminderAtMillis) }
+    var showChecklistReorder by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var isPreviewMode by rememberSaveable(sessionKey) { mutableStateOf(false) }
     var savedSnapshot by rememberSaveable(sessionKey, stateSaver = snapshotSaver) {
         mutableStateOf(SavedEditorSnapshot(initialNote?.title.orEmpty(), initialPlaintext, initialNotebookId, initialTags, initialNote?.colorArgb ?: 0, initialNote?.isPinned ?: false))
@@ -214,10 +222,11 @@ fun NoteEditorScreen(
     val authoritativeNote = remember(allNotes, persistedNoteId) {
         if (persistedNoteId > 0L) allNotes.firstOrNull { it.id == persistedNoteId } else null
     }
-    LaunchedEffect(authoritativeNote?.id, authoritativeNote?.isPinned) {
-        val dbPinned = authoritativeNote?.isPinned ?: return@LaunchedEffect
-        if (isPinned != dbPinned) isPinned = dbPinned
-        if (savedSnapshot.isPinned != dbPinned) savedSnapshot = savedSnapshot.copy(isPinned = dbPinned)
+    LaunchedEffect(authoritativeNote?.id, authoritativeNote?.isPinned, authoritativeNote?.reminderAtMillis) {
+        val note = authoritativeNote ?: return@LaunchedEffect
+        if (isPinned != note.isPinned) isPinned = note.isPinned
+        if (savedSnapshot.isPinned != note.isPinned) savedSnapshot = savedSnapshot.copy(isPinned = note.isPinned)
+        if (reminderAtMillis != note.reminderAtMillis) reminderAtMillis = note.reminderAtMillis
     }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -304,6 +313,8 @@ fun NoteEditorScreen(
             colorArgb = colorArgb, isPinned = pinnedOverride, isArchived = archivedOverride, isTrashed = trashedOverride,
             isLocked = isLocked, hasEncryptedPayload = initialNote?.hasEncryptedPayload ?: false,
             createdAtMillis = initialNote?.createdAtMillis?.takeIf { it > 0L } ?: now, updatedAtMillis = now, trashedAtMillis = trashedAtMillisOverride,
+            reminderAtMillis = reminderAtMillis, manualSortOrder = authoritativeNote?.manualSortOrder ?: initialNote?.manualSortOrder ?: 0,
+            paperStyle = authoritativeNote?.paperStyle ?: initialNote?.paperStyle ?: NotePaperStyle.PLAIN, fontStyle = authoritativeNote?.fontStyle ?: initialNote?.fontStyle ?: NoteFontStyle.DEFAULT, badgeKey = authoritativeNote?.badgeKey ?: initialNote?.badgeKey ?: "",
         )
     }
     fun persistNote(
@@ -517,6 +528,8 @@ fun NoteEditorScreen(
     }
     val voiceAttachments = remember(attachments) { attachments.filter { it.kind == AttachmentKind.VOICE } }
     val otherAttachments = remember(attachments) { attachments.filter { it.kind != AttachmentKind.VOICE } }
+    val openReminderDialog = { ensurePersistedDraftThen { haptics.tick(); openOverlay(ActiveEditorOverlay.REMINDER) } }
+    val hasActiveReminder = reminderAtMillis?.let { it > System.currentTimeMillis() } == true
 
     Surface(modifier = modifier.fillMaxSize(), color = editorBackground, contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -554,6 +567,7 @@ fun NoteEditorScreen(
                 onColorClick = { openOverlay(ActiveEditorOverlay.COLOR) },
                 onAddTagClick = if (!isLocked) ({ openOverlay(ActiveEditorOverlay.ADD_TAG) }) else null,
                 onHelpClick = { haptics.tick(); onOpenMarkdownCheatSheet() },
+                hasActiveReminder = hasActiveReminder, onReminderClick = openReminderDialog,
             )
             HorizontalDivider(thickness = EditorHairlineWidth, color = PharosTheme.colors.hairline)
 
@@ -569,6 +583,7 @@ fun NoteEditorScreen(
                     onColorClick = { openOverlay(ActiveEditorOverlay.COLOR) },
                     onAddTagClick = { if (!isLocked) openOverlay(ActiveEditorOverlay.ADD_TAG) },
                     onRemoveTag = { t -> if (!isLocked) { haptics.tick(); tags = tags.filterNot { it == t } } },
+                    reminderAtMillis = reminderAtMillis, onReminderClick = openReminderDialog,
                 )
                 if (otherAttachments.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
@@ -586,6 +601,14 @@ fun NoteEditorScreen(
                         onRequestDelete = { att -> if (!isLocked) { haptics.warning(); pendingDeleteAttachmentId = att.id } },
                     )
                 }
+                EditorChecklistReorderSection(
+                    bodyText = bodyText, expanded = showChecklistReorder,
+                    onToggleExpanded = { haptics.tick(); showChecklistReorder = !showChecklistReorder },
+                    onMoveChecklistItem = { from, to ->
+                        val u = moveChecklistLine(bodyField.text, from, to)
+                        if (u != bodyField.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(bodyField.selection.start.coerceIn(0, u.length), bodyField.selection.end.coerceIn(0, u.length))), forceBreak = true) }
+                    },
+                )
                 Spacer(modifier = Modifier.height(PharosSpacing.md))
                 if (isPreviewMode) {
                     MarkdownPreviewContent(
@@ -685,6 +708,10 @@ fun NoteEditorScreen(
         onDismissArcaDialog = { haptics.tick(); arcaBlockDialogReasonName = null },
         showMoreFormattingSheet = activeOverlay == ActiveEditorOverlay.MORE_FORMATTING,
         onDismissMoreFormattingSheet = closeOverlay, moreFormattingSheetTitle = null,
+        showReminderDialog = activeOverlay == ActiveEditorOverlay.REMINDER, currentReminderAtMillis = reminderAtMillis,
+        onScheduleReminder = { ts -> haptics.confirm(); reminderAtMillis = ts; resolvedOnSetReminder(persistedNoteId, ts); closeOverlay() },
+        onClearReminder = { haptics.tick(); reminderAtMillis = null; resolvedOnSetReminder(persistedNoteId, null); closeOverlay() },
+        onDismissReminderDialog = closeOverlay,
         moreFormattingSheetContent = {
             MoreFormattingSheetContent(
                 onHeading1 = { haptics.tick(); applyLinePrefix("# ") }, onHeading2 = { haptics.tick(); applyLinePrefix("## ") },

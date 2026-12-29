@@ -61,6 +61,8 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -165,6 +167,8 @@ internal fun EditorTopBar(
     onColorClick: (() -> Unit)? = null,
     onAddTagClick: (() -> Unit)? = null,
     onHelpClick: (() -> Unit)? = null,
+    hasActiveReminder: Boolean = false,
+    onReminderClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isRu = rememberIsRussianLocale()
@@ -207,11 +211,17 @@ internal fun EditorTopBar(
                 if (!isLocked) {
                     OverflowMenuRow(stringResource(R.string.notes_editor_backlinks_graph), Icons.Rounded.Hub) { closeMenu(); onBacklinksClick() }
                 }
-                val hasMeta = onNotebookClick != null || onColorClick != null || (!isLocked && onAddTagClick != null) || onHelpClick != null
+                val hasMeta = onNotebookClick != null || onColorClick != null || onReminderClick != null || (!isLocked && onAddTagClick != null) || onHelpClick != null
                 if (hasMeta) {
                     MenuHairline()
                     onNotebookClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_notebook_picker_title), Icons.Rounded.MenuBook) { closeMenu(); cb() } }
                     onColorClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_color_label), Icons.Rounded.Brush) { closeMenu(); cb() } }
+                    onReminderClick?.let { cb ->
+                        OverflowMenuRow(
+                            label = stringResource(R.string.notes_editor_reminder),
+                            icon = if (hasActiveReminder) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                        ) { closeMenu(); cb() }
+                    }
                     if (!isLocked) {
                         onAddTagClick?.let { cb -> OverflowMenuRow(stringResource(R.string.notes_editor_add_tag), Icons.Rounded.Tag) { closeMenu(); cb() } }
                     }
@@ -338,6 +348,8 @@ internal fun EditorMetadataStrip(
     onColorClick: () -> Unit,
     onAddTagClick: () -> Unit,
     onRemoveTag: (String) -> Unit,
+    reminderAtMillis: Long? = null,
+    onReminderClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val chipShape = RoundedCornerShape(PharosCornerRadius.chip)
@@ -379,6 +391,28 @@ internal fun EditorMetadataStrip(
             }
         }
 
+        if (onReminderClick != null) {
+            val context = LocalContext.current
+            val cfg = LocalConfiguration.current
+            val locale = remember(cfg) { cfg.locales.get(0) ?: Locale.getDefault() }
+            val activeReminder = reminderAtMillis?.takeIf { it > System.currentTimeMillis() }
+            val formatted = remember(context, activeReminder, locale) { activeReminder?.let { formatReminderCompactLabel(context, it, locale) }.orEmpty() }
+            val desc = if (formatted.isNotEmpty()) stringResource(R.string.notes_editor_reminder_active_cd, formatted) else stringResource(R.string.notes_editor_reminder_cd)
+            val tint = if (activeReminder != null) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+            MetadataChipTrigger(onClick = onReminderClick, contentDesc = desc) {
+                Surface(shape = chipShape, color = if (activeReminder != null) PharosTheme.colors.accentSoft else Color.Transparent, border = if (activeReminder != null) null else hairlineBorder) {
+                    Row(modifier = Modifier.heightIn(min = 32.dp).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(if (activeReminder != null) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone, null, tint = tint, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = if (formatted.isNotEmpty()) formatted else stringResource(R.string.notes_editor_reminder),
+                            style = if (formatted.isNotEmpty()) PharosTextStyles.tabularNumberCaption.copy(fontWeight = FontWeight.Medium) else MaterialTheme.typography.labelMedium,
+                            color = tint, maxLines = 1, softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+
         if (isLocked) {
             Surface(shape = chipShape, color = PharosTheme.colors.accentSoft.copy(alpha = 0.72f)) {
                 Row(
@@ -413,9 +447,10 @@ internal fun EditorMetadataStrip(
 }
 
 @Composable
-private fun MetadataChipTrigger(onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun MetadataChipTrigger(onClick: () -> Unit, contentDesc: String? = null, content: @Composable () -> Unit) {
+    val base = Modifier.defaultMinSize(minWidth = PharosSpacing.minTouchTarget, minHeight = PharosSpacing.minTouchTarget).clip(RoundedCornerShape(PharosCornerRadius.chip)).clickable(role = Role.Button, onClick = onClick)
     Box(
-        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget).clip(RoundedCornerShape(PharosCornerRadius.chip)).clickable(role = Role.Button, onClick = onClick),
+        modifier = if (contentDesc != null) base.semantics { contentDescription = contentDesc } else base,
         contentAlignment = Alignment.Center,
     ) { content() }
 }

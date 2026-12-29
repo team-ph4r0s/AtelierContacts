@@ -18,10 +18,14 @@ import team.pharos.common.runCatchingCancellable
 import team.pharos.notes.core.AttachmentKind
 import team.pharos.notes.core.DEFAULT_NOTEBOOK_COLOR_ARGB
 import team.pharos.notes.core.NoteAttachment
+import team.pharos.notes.core.NoteBadgeCatalog
+import team.pharos.notes.core.NoteFontStyle
 import team.pharos.notes.core.NoteItem
+import team.pharos.notes.core.NotePaperStyle
 import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.Notebook
 import team.pharos.notes.core.WikilinkParser
+import team.pharos.notes.core.computeManualSortUpdates
 import team.pharos.notes.crypto.LockedNoteCrypto
 import team.pharos.notes.media.NoteAttachmentHelper
 
@@ -293,6 +297,29 @@ class NotesRepository(
             note.createdAtMillis > 0L -> note.createdAtMillis
             else -> now
         }
+        val reminderAtMillisToStore = note.reminderAtMillis?.takeIf { it > 0L }
+            ?: existing?.reminderAtMillis
+        val manualSortOrderToStore = if (existing != null && note.manualSortOrder == 0) {
+            existing.manualSortOrder
+        } else {
+            note.manualSortOrder
+        }
+        val paperStyleToStore = if (existing != null && note.paperStyle == NotePaperStyle.PLAIN) {
+            NotePaperStyle.fromStorage(existing.paperStyle).name
+        } else {
+            note.paperStyle.name
+        }
+        val fontStyleToStore = if (existing != null && note.fontStyle == NoteFontStyle.DEFAULT) {
+            NoteFontStyle.fromStorage(existing.fontStyle).name
+        } else {
+            note.fontStyle.name
+        }
+        val normalizedNoteBadge = sanitizeBadgeKey(note.badgeKey)
+        val badgeKeyToStore = if (existing != null && normalizedNoteBadge.isEmpty()) {
+            sanitizeBadgeKey(existing.badgeKey)
+        } else {
+            normalizedNoteBadge
+        }
         return NoteEntity(
             id = existing?.id ?: 0L,
             uid = existing?.uid?.ifBlank { resolvedUid } ?: resolvedUid,
@@ -309,6 +336,11 @@ class NotesRepository(
             createdAtMillis = createdAt,
             updatedAtMillis = now,
             trashedAtMillis = if (note.isTrashed) note.trashedAtMillis ?: now else null,
+            reminderAtMillis = reminderAtMillisToStore,
+            manualSortOrder = manualSortOrderToStore,
+            paperStyle = paperStyleToStore,
+            fontStyle = fontStyleToStore,
+            badgeKey = badgeKeyToStore,
         )
     }
 
@@ -498,6 +530,56 @@ class NotesRepository(
     suspend fun restoreFromTrash(id: Long) = withContext(ioDispatcher) {
         if (id <= 0L) return@withContext
         dao.setTrashed(id, trashed = false, trashedAtMillis = null)
+    }
+
+    suspend fun updateReminder(noteId: Long, reminderAtMillis: Long?) {
+        if (noteId <= 0L) return
+        val sanitizedReminder = reminderAtMillis?.takeIf { it > 0L }
+        withContext(ioDispatcher) {
+            dao.updateReminder(noteId, sanitizedReminder)
+        }
+    }
+
+    suspend fun getNotesWithFutureReminders(
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<NoteItem> = withContext(ioDispatcher) {
+        dao.getNotesWithFutureReminders(nowMillis).map { it.toDomain() }
+    }
+
+    suspend fun updateManualSortOrders(orderedNoteIds: List<Long>) {
+        val updates = computeManualSortUpdates(orderedNoteIds)
+        if (updates.isEmpty()) return
+        withContext(ioDispatcher) {
+            database.withTransaction {
+                for ((noteId, sortOrder) in updates) {
+                    dao.updateManualSortOrder(noteId, sortOrder)
+                }
+            }
+        }
+    }
+
+    suspend fun updateNoteAppearance(
+        noteId: Long,
+        paperStyle: NotePaperStyle,
+        fontStyle: NoteFontStyle,
+        badgeKey: String,
+    ) {
+        if (noteId <= 0L) return
+        val sanitizedBadge = sanitizeBadgeKey(badgeKey)
+        withContext(ioDispatcher) {
+            dao.updateNoteAppearance(
+                id = noteId,
+                paperStyle = paperStyle.name,
+                fontStyle = fontStyle.name,
+                badgeKey = sanitizedBadge,
+            )
+        }
+    }
+
+    suspend fun getWidgetNotes(limit: Int = 5): List<NoteItem> = withContext(ioDispatcher) {
+        if (limit <= 0) return@withContext emptyList()
+        dao.getPinnedOrRecentNotesForWidget(limit.coerceAtMost(MAX_WIDGET_NOTES_LIMIT))
+            .map { it.toDomain() }
     }
 
     suspend fun deletePermanently(id: Long) = withContext(ioDispatcher) {
@@ -737,6 +819,11 @@ class NotesRepository(
         createdAtMillis = createdAtMillis,
     )
 
+    private fun sanitizeBadgeKey(raw: String?): String {
+        val candidate = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return if (NoteBadgeCatalog.isValidKey(candidate)) candidate else ""
+    }
+
     private fun NoteEntity.toDomain(): NoteItem = NoteItem(
         id = id,
         uid = uid,
@@ -753,6 +840,11 @@ class NotesRepository(
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
         trashedAtMillis = trashedAtMillis,
+        reminderAtMillis = reminderAtMillis,
+        manualSortOrder = manualSortOrder,
+        paperStyle = NotePaperStyle.fromStorage(paperStyle),
+        fontStyle = NoteFontStyle.fromStorage(fontStyle),
+        badgeKey = sanitizeBadgeKey(badgeKey),
     )
 
     private fun NoteRevisionEntity.toDomain(): NoteRevision = NoteRevision(
@@ -784,6 +876,7 @@ class NotesRepository(
         const val ORPHAN_ATTACHMENT_MIN_AGE_MS: Long = 10L * 60L * 1_000L
 
         private const val INVALID_NOTE_ID = -1L
+        private const val MAX_WIDGET_NOTES_LIMIT = 500
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val UID_DOMAIN = "pharos.local"
         private const val MAX_SEARCH_TOKENS = 32

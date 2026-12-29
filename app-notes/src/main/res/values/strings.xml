@@ -454,4 +454,43 @@
     <string name="notes_arca_disable_confirm_title">Allow other attachment viewers?</string>
     <string name="notes_arca_disable_confirm_body">When turned off, non-voice attachments can open in the built-in preview or system viewers outside the Arca sandbox. You can turn Arca-only mode back on at any time.</string>
     <string name="notes_arca_disable_confirm_action">Turn off</string>
+
+    <!-- Manual order & drag-and-drop -->
+    <string name="notes_list_sort_manual">Manual order</string>
+    <string name="notes_list_reminder_masked">Reminder</string>
+    <string name="notes_list_drag_handle_cd">Drag to reorder note</string>
+    <string name="notes_list_move_up">Move note up</string>
+    <string name="notes_list_move_down">Move note down</string>
+
+    <!-- Reminders & checklist reorder -->
+    <string name="notes_editor_reminder">Reminder</string>
+    <string name="notes_editor_reminder_cd">Set note reminder</string>
+    <string name="notes_editor_reminder_active_cd">Reminder set for %1$s</string>
+    <string name="notes_reminder_dialog_title">Reminder</string>
+    <string name="notes_reminder_current_label">Scheduled for %1$s</string>
+    <string name="notes_reminder_preset_1h">In 1 hour</string>
+    <string name="notes_reminder_preset_evening">This evening (19:00)</string>
+    <string name="notes_reminder_preset_tomorrow">Tomorrow morning (09:00)</string>
+    <string name="notes_reminder_pick_custom">Pick date and time</string>
+    <string name="notes_reminder_pick_time_title">Choose reminder time</string>
+    <string name="notes_reminder_confirm">Set</string>
+    <string name="notes_reminder_clear">Clear reminder</string>
+    <string name="notes_reminder_past_time_error">Choose a time in the future</string>
+    <string name="notes_reminder_permission_needed">Allow notifications to receive note reminders.</string>
+    <string name="notes_editor_checklist_reorder">Reorder items</string>
+    <string name="notes_editor_checklist_reorder_done">Done</string>
+    <string name="notes_editor_checklist_move_up">Move item up</string>
+    <string name="notes_editor_checklist_move_down">Move item down</string>
+
+    <!-- Home-screen widgets -->
+    <string name="widget_sticky_note_title">Sticky note</string>
+    <string name="widget_pinned_notes_title">Pinned notes</string>
+    <string name="widget_sticky_note_desc">Display one pinned or selected note on your home screen</string>
+    <string name="widget_pinned_notes_desc">Quick access to pinned and recent notes with fast create buttons</string>
+    <string name="widget_new_note">+ Note</string>
+    <string name="widget_new_checklist">+ Checklist</string>
+    <string name="widget_locked_note_masked">Locked note</string>
+    <string name="widget_empty_hint">Tap to create a note</string>
+    <string name="widget_choose_note_title">Choose note for widget</string>
+    <string name="widget_latest_pinned_option">Latest pinned note</string>
 </resources>

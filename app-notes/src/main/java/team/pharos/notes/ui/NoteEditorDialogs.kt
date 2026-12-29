@@ -140,6 +140,11 @@ internal fun NoteEditorModalHost(
     onDismissMoreFormattingSheet: () -> Unit = {},
     moreFormattingSheetTitle: String? = null,
     moreFormattingSheetContent: @Composable () -> Unit = {},
+    showReminderDialog: Boolean = false,
+    currentReminderAtMillis: Long? = null,
+    onScheduleReminder: (Long) -> Unit = {},
+    onClearReminder: () -> Unit = {},
+    onDismissReminderDialog: () -> Unit = {},
 ) {
     if (showNotebookDialog) {
         NotebookPickerDialog(notebooks, selectedNotebookId, onSelectNotebook, onDismissNotebookDialog)
@@ -219,6 +224,14 @@ internal fun NoteEditorModalHost(
     }
     if (arcaBlockDialogReason != null && !isLocked) {
         ArcaRequiredDialog(reason = arcaBlockDialogReason, onInstall = onInstallArca, onDismiss = onDismissArcaDialog)
+    }
+    if (showReminderDialog && hasExistingNote) {
+        NoteReminderDialog(
+            currentReminderAtMillis = currentReminderAtMillis,
+            onScheduleReminder = onScheduleReminder,
+            onClearReminder = onClearReminder,
+            onDismiss = onDismissReminderDialog,
+        )
     }
     if (showMoreFormattingSheet) {
         EditorModalBottomSheet(onDismissMoreFormattingSheet) {

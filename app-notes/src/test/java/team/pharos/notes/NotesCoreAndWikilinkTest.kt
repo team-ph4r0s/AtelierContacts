@@ -65,7 +65,12 @@ class NotesCoreAndWikilinkTest {
             AttachmentKind.entries,
         )
         assertEquals(
-            listOf(NoteSortOrder.UPDATED_DESC, NoteSortOrder.CREATED_DESC, NoteSortOrder.TITLE_ASC),
+            listOf(
+                NoteSortOrder.UPDATED_DESC,
+                NoteSortOrder.CREATED_DESC,
+                NoteSortOrder.TITLE_ASC,
+                NoteSortOrder.MANUAL,
+            ),
             NoteSortOrder.entries,
         )
         assertEquals(

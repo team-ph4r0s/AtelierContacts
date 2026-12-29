@@ -454,4 +454,43 @@
     <string name="notes_arca_disable_confirm_title">Разрешить другие просмотрщики?</string>
     <string name="notes_arca_disable_confirm_body">Если выключить этот режим, неаудио-вложения смогут открываться во встроенном предпросмотре или системных приложениях вне песочницы Arca. Режим можно вернуть в любой момент.</string>
     <string name="notes_arca_disable_confirm_action">Выключить</string>
+
+    <!-- Manual order & drag-and-drop -->
+    <string name="notes_list_sort_manual">Свой порядок</string>
+    <string name="notes_list_reminder_masked">Напоминание</string>
+    <string name="notes_list_drag_handle_cd">Перетащите для изменения порядка</string>
+    <string name="notes_list_move_up">Переместить выше</string>
+    <string name="notes_list_move_down">Переместить ниже</string>
+
+    <!-- Reminders & checklist reorder -->
+    <string name="notes_editor_reminder">Напоминание</string>
+    <string name="notes_editor_reminder_cd">Настроить напоминание</string>
+    <string name="notes_editor_reminder_active_cd">Напоминание на %1$s</string>
+    <string name="notes_reminder_dialog_title">Напоминание</string>
+    <string name="notes_reminder_current_label">Запланировано на %1$s</string>
+    <string name="notes_reminder_preset_1h">Через 1 час</string>
+    <string name="notes_reminder_preset_evening">Сегодня вечером (19:00)</string>
+    <string name="notes_reminder_preset_tomorrow">Завтра утром (09:00)</string>
+    <string name="notes_reminder_pick_custom">Выбрать дату и время</string>
+    <string name="notes_reminder_pick_time_title">Время напоминания</string>
+    <string name="notes_reminder_confirm">Установить</string>
+    <string name="notes_reminder_clear">Убрать напоминание</string>
+    <string name="notes_reminder_past_time_error">Выберите время в будущем</string>
+    <string name="notes_reminder_permission_needed">Разрешите уведомления, чтобы получать напоминания о заметках.</string>
+    <string name="notes_editor_checklist_reorder">Порядок пунктов</string>
+    <string name="notes_editor_checklist_reorder_done">Готово</string>
+    <string name="notes_editor_checklist_move_up">Поднять пункт выше</string>
+    <string name="notes_editor_checklist_move_down">Опустить пункт ниже</string>
+
+    <!-- Home-screen widgets -->
+    <string name="widget_sticky_note_title">Заметка-стикер</string>
+    <string name="widget_pinned_notes_title">Закреплённые заметки</string>
+    <string name="widget_sticky_note_desc">Показывает одну закреплённую или выбранную заметку на главном экране</string>
+    <string name="widget_pinned_notes_desc">Быстрый доступ к закреплённым и недавним заметкам с кнопками создания</string>
+    <string name="widget_new_note">+ Заметка</string>
+    <string name="widget_new_checklist">+ Список</string>
+    <string name="widget_locked_note_masked">Защищённая заметка</string>
+    <string name="widget_empty_hint">Нажмите, чтобы создать заметку</string>
+    <string name="widget_choose_note_title">Выберите заметку для виджета</string>
+    <string name="widget_latest_pinned_option">Последняя закреплённая заметка</string>
 </resources>

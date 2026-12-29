@@ -47,10 +47,12 @@ import team.pharos.notes.core.MarkdownBlockParser
 import team.pharos.notes.core.NoteAttachment
 import team.pharos.notes.core.NoteBacklink
 import team.pharos.notes.core.NoteFilterMode
+import team.pharos.notes.core.NoteFontStyle
 import team.pharos.notes.core.NoteGraph
 import team.pharos.notes.core.NoteItem
 import team.pharos.notes.core.NoteLinkColorMode
 import team.pharos.notes.core.NoteLinkColorState
+import team.pharos.notes.core.NotePaperStyle
 import team.pharos.notes.core.NoteRevision
 import team.pharos.notes.core.NoteSortOrder
 import team.pharos.notes.core.Notebook
@@ -61,7 +63,9 @@ import team.pharos.notes.data.NotesRepository
 import team.pharos.notes.export.NoteExportEngine
 import team.pharos.notes.export.NotePdfExporter
 import team.pharos.notes.media.NoteAttachmentHelper
+import team.pharos.notes.reminder.NoteReminderScheduler
 import team.pharos.notes.sync.NotesSyncController
+import team.pharos.notes.widget.NotesWidgetUpdater
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
@@ -398,21 +402,28 @@ private fun computeDisplayedNotesFromInput(input: DisplayFilterInput): List<Note
         byNotebook
     }
 
-    val secondaryComparator: Comparator<NoteItem> = when (input.sortOrder) {
-        NoteSortOrder.UPDATED_DESC -> compareByDescending<NoteItem> { it.updatedAtMillis }
+    val comparator: Comparator<NoteItem> = if (input.sortOrder == NoteSortOrder.MANUAL) {
+        compareBy<NoteItem>({ !it.isPinned }, { it.manualSortOrder }, { -it.updatedAtMillis })
             .thenByDescending { it.id }
-        NoteSortOrder.CREATED_DESC -> compareByDescending<NoteItem> { it.createdAtMillis }
-            .thenByDescending { it.id }
-        NoteSortOrder.TITLE_ASC -> compareBy<NoteItem> { it.title.lowercase(Locale.ROOT) }
-            .thenByDescending { it.updatedAtMillis }
-            .thenByDescending { it.id }
-    }
-
-    val pinFirst = input.filterMode == NoteFilterMode.ALL || input.filterMode == NoteFilterMode.PINNED
-    val comparator = if (pinFirst) {
-        compareByDescending<NoteItem> { it.isPinned }.then(secondaryComparator)
     } else {
-        secondaryComparator
+        val secondaryComparator: Comparator<NoteItem> = when (input.sortOrder) {
+            NoteSortOrder.UPDATED_DESC -> compareByDescending<NoteItem> { it.updatedAtMillis }
+                .thenByDescending { it.id }
+            NoteSortOrder.CREATED_DESC -> compareByDescending<NoteItem> { it.createdAtMillis }
+                .thenByDescending { it.id }
+            NoteSortOrder.TITLE_ASC -> compareBy<NoteItem> { it.title.lowercase(Locale.ROOT) }
+                .thenByDescending { it.updatedAtMillis }
+                .thenByDescending { it.id }
+            NoteSortOrder.MANUAL -> compareBy<NoteItem> { it.manualSortOrder }
+                .thenByDescending { it.updatedAtMillis }
+                .thenByDescending { it.id }
+        }
+        val pinFirst = input.filterMode == NoteFilterMode.ALL || input.filterMode == NoteFilterMode.PINNED
+        if (pinFirst) {
+            compareByDescending<NoteItem> { it.isPinned }.then(secondaryComparator)
+        } else {
+            secondaryComparator
+        }
     }
 
     return byTag.sortedWith(comparator)
@@ -936,7 +947,92 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     val saved = persistedNote ?: return@runSafely
                     updateActiveNoteIfMatching(saved.id) { saved }
                     refreshSearchIfActive()
+                    NotesWidgetUpdater.requestRefresh(appContext)
                 }
+            }
+        }
+    }
+
+    fun setNoteReminder(noteId: Long, triggerAtMillis: Long?) {
+        if (noteId <= 0L) return
+        val normalizedTrigger = triggerAtMillis?.takeIf { it > System.currentTimeMillis() }
+        if (triggerAtMillis != null && normalizedTrigger == null) {
+            showSnackbar(
+                ru = "Выберите время в будущем",
+                en = "Choose a time in the future",
+            )
+            return
+        }
+        viewModelScope.launch {
+            runSafely {
+                val note = repository.getNoteById(noteId) ?: return@runSafely
+                if (note.isTrashed) return@runSafely
+                repository.updateReminder(noteId, normalizedTrigger)
+                if (normalizedTrigger != null) {
+                    val isLockedNote = note.isLocked || note.hasEncryptedPayload
+                    val scheduled = NoteReminderScheduler.scheduleReminder(
+                        context = appContext,
+                        noteId = noteId,
+                        title = if (isLockedNote) "" else note.title,
+                        triggerAtMillis = normalizedTrigger,
+                        isLocked = isLockedNote,
+                    )
+                    if (scheduled) {
+                        updateActiveNoteIfMatching(noteId) { it.copy(reminderAtMillis = normalizedTrigger) }
+                        NotesWidgetUpdater.requestRefresh(appContext)
+                        showSnackbar(ru = "Напоминание установлено", en = "Reminder set")
+                    } else {
+                        repository.updateReminder(noteId, null)
+                        updateActiveNoteIfMatching(noteId) { it.copy(reminderAtMillis = null) }
+                        NotesWidgetUpdater.requestRefresh(appContext)
+                        showSnackbar(
+                            ru = "Не удалось установить напоминание",
+                            en = "Could not set reminder",
+                        )
+                    }
+                } else {
+                    NoteReminderScheduler.cancelReminder(appContext, noteId)
+                    updateActiveNoteIfMatching(noteId) { it.copy(reminderAtMillis = null) }
+                    NotesWidgetUpdater.requestRefresh(appContext)
+                    showSnackbar(ru = "Напоминание убрано", en = "Reminder cleared")
+                }
+            }
+        }
+    }
+
+    fun reorderNotesManually(orderedNoteIds: List<Long>) {
+        if (orderedNoteIds.isEmpty()) return
+        viewModelScope.launch {
+            runSafely {
+                repository.updateManualSortOrders(orderedNoteIds)
+                NotesWidgetUpdater.requestRefresh(appContext)
+            }
+        }
+    }
+
+    fun updateNoteAppearance(
+        noteId: Long,
+        paperStyle: NotePaperStyle,
+        fontStyle: NoteFontStyle,
+        badgeKey: String,
+    ) {
+        if (noteId <= 0L) return
+        viewModelScope.launch {
+            runSafely {
+                repository.updateNoteAppearance(
+                    noteId = noteId,
+                    paperStyle = paperStyle,
+                    fontStyle = fontStyle,
+                    badgeKey = badgeKey,
+                )
+                updateActiveNoteIfMatching(noteId) {
+                    it.copy(
+                        paperStyle = paperStyle,
+                        fontStyle = fontStyle,
+                        badgeKey = badgeKey,
+                    )
+                }
+                NotesWidgetUpdater.requestRefresh(appContext)
             }
         }
     }
@@ -955,6 +1051,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     repository.setPinned(note.id, nextPinned)
                     updateActiveNoteIfMatching(note.id) { it.copy(isPinned = nextPinned) }
                     refreshSearchIfActive()
+                    NotesWidgetUpdater.requestRefresh(appContext)
                 }
             }
         }
@@ -968,6 +1065,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     repository.setPinned(noteId, pinned)
                     updateActiveNoteIfMatching(noteId) { it.copy(isPinned = pinned) }
                     refreshSearchIfActive()
+                    NotesWidgetUpdater.requestRefresh(appContext)
                 }
             }
         }
@@ -981,6 +1079,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 removeFromSelection(noteId)
                 updateActiveNoteIfMatching(noteId) { it.copy(isArchived = true) }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(ru = "Заметка в архиве", en = "Note archived")
             }
         }
@@ -994,6 +1093,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 removeFromSelection(noteId)
                 updateActiveNoteIfMatching(noteId) { it.copy(isArchived = false) }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(ru = "Заметка возвращена из архива", en = "Note unarchived")
             }
         }
@@ -1004,12 +1104,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         bumpLockEpochAndClearSession(noteId)
         viewModelScope.launch {
             runSafely {
+                NoteReminderScheduler.cancelReminder(appContext, noteId)
                 saveMutex.withLock {
+                    repository.updateReminder(noteId, null)
                     repository.moveToTrash(noteId)
                 }
                 removeFromSelection(noteId)
-                updateActiveNoteIfMatching(noteId) { it.copy(isTrashed = true) }
+                updateActiveNoteIfMatching(noteId) { it.copy(isTrashed = true, reminderAtMillis = null) }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(ru = "Заметка перемещена в корзину", en = "Note moved to trash")
             }
         }
@@ -1023,6 +1126,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 removeFromSelection(noteId)
                 updateActiveNoteIfMatching(noteId) { it.copy(isTrashed = false, trashedAtMillis = null) }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(ru = "Заметка восстановлена", en = "Note restored")
             }
         }
@@ -1033,6 +1137,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         bumpLockEpochAndClearSession(noteId)
         viewModelScope.launch {
             runSafely {
+                NoteReminderScheduler.cancelReminder(appContext, noteId)
                 saveMutex.withLock {
                     repository.deletePermanently(noteId)
                 }
@@ -1042,6 +1147,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     publishAttachmentRefCountsLocked()
                 }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(ru = "Заметка удалена навсегда", en = "Note permanently deleted")
             }
         }
@@ -1052,6 +1158,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         trashedIds.forEach(::bumpLockEpochAndClearSession)
         viewModelScope.launch {
             runSafely {
+                trashedIds.forEach { id -> NoteReminderScheduler.cancelReminder(appContext, id) }
                 val removedCount = saveMutex.withLock {
                     repository.emptyTrash()
                 }
@@ -1060,6 +1167,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     publishAttachmentRefCountsLocked()
                 }
                 clearSelection()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 if (removedCount > 0) {
                     showSnackbar(
                         ru = "Корзина очищена ($removedCount)",
@@ -1101,6 +1209,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         }.getOrElse { error -> Result.failure(error) }
                     }
                     result.onSuccess {
+                        val lockedNote = runCatchingCancellable { repository.getNoteById(noteId) }.getOrNull()
+                        val futureReminder = lockedNote?.reminderAtMillis?.takeIf { it > System.currentTimeMillis() }
+                        if (futureReminder != null) {
+                            NoteReminderScheduler.scheduleReminder(
+                                context = appContext,
+                                noteId = noteId,
+                                title = "",
+                                triggerAtMillis = futureReminder,
+                                isLocked = true,
+                            )
+                        }
                         updateActiveNoteIfMatching(noteId) {
                             it.copy(
                                 contentMarkdown = "",
@@ -1110,6 +1229,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         refreshSearchIfActive()
+                        NotesWidgetUpdater.requestRefresh(appContext)
                         showSnackbar(ru = "Заметка защищена паролем", en = "Note locked")
                     }.onFailure { error ->
                         showCryptoErrorSnackbar(error)
@@ -1192,6 +1312,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         refreshSearchIfActive()
+                        NotesWidgetUpdater.requestRefresh(appContext)
                         showSnackbar(ru = "Блокировка снята", en = "Lock removed")
                     }.onFailure { error ->
                         showCryptoErrorSnackbar(error)
@@ -1315,10 +1436,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             runSafely {
                 saveMutex.withLock {
                     for (id in ids) {
+                        NoteReminderScheduler.cancelReminder(appContext, id)
+                        repository.updateReminder(id, null)
                         repository.moveToTrash(id)
                     }
                 }
                 refreshSearchIfActive()
+                NotesWidgetUpdater.requestRefresh(appContext)
                 showSnackbar(
                     ru = "Перемещено в корзину: ${ids.size}",
                     en = "Moved to trash: ${ids.size}",
@@ -1562,19 +1686,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     when (format) {
                         NoteExportFormat.MARKDOWN ->
                             SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
-                                NoteExportEngine.exportMarkdown(exportNote).toByteArray(Charsets.UTF_8)
+                                NoteExportEngine.exportMarkdown(exportNote, decryptedContent = plaintext).toByteArray(Charsets.UTF_8)
                             }
                         NoteExportFormat.PLAIN_TEXT ->
                             SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
-                                NoteExportEngine.exportPlainText(exportNote).toByteArray(Charsets.UTF_8)
+                                NoteExportEngine.exportPlainText(exportNote, decryptedContent = plaintext).toByteArray(Charsets.UTF_8)
                             }
                         NoteExportFormat.HTML ->
                             SafFileHelper.writeBytesAfterPrepare(appContext.contentResolver, uri) {
-                                NoteExportEngine.exportHtml(exportNote).toByteArray(Charsets.UTF_8)
+                                NoteExportEngine.exportHtml(exportNote, decryptedContent = plaintext).toByteArray(Charsets.UTF_8)
                             }
                         NoteExportFormat.PDF -> {
                             SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri).use { output ->
-                                NotePdfExporter.writeNotePdf(exportNote, output).getOrThrow()
+                                NotePdfExporter.writeNotePdf(exportNote, output, decryptedContent = plaintext).getOrThrow()
                             }
                         }
                     }
@@ -2274,6 +2398,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         savedNote = metadataOnly.copy(id = savedId),
                     )
                     refreshSearchIfActive()
+                    NotesWidgetUpdater.requestRefresh(appContext)
                 }.onFailure {
                     showSnackbar(ru = "Операция не выполнена", en = "Action failed")
                 }
@@ -2301,6 +2426,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 savedNote = noteToSave.copy(id = savedId),
             )
             refreshSearchIfActive()
+            NotesWidgetUpdater.requestRefresh(appContext)
         }.onFailure {
             showSnackbar(ru = "Операция не выполнена", en = "Action failed")
         }
