@@ -52,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,22 +91,46 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.dialer.R
+import team.pharos.dialer.data.DialerContactInfo
 import team.pharos.dialer.data.SpeedDialEntity
 import team.pharos.dialer.telecom.SimAccountInfo
 
+internal const val KEYPAD_MIN_TOUCH_TARGET_DP = 48
+internal const val KEYPAD_KEY_MIN_HEIGHT_DP = 62
+internal const val KEYPAD_CALL_BUTTON_SIZE_DP = 64
+internal const val KEYPAD_SPEED_DIAL_CHIP_CONTENT_TYPE = "speed_dial_chip"
+internal const val KEYPAD_MATCH_CONTENT_TYPE = "keypad_contact_match"
+internal const val KEYPAD_NO_MATCHES_CONTENT_TYPE = "keypad_no_matches_hint"
+internal const val KEYPAD_QUICK_ACTIONS_CONTENT_TYPE = "keypad_quick_actions"
+
+private const val KEYPAD_NO_MATCHES_KEY = "keypad_no_matches_hint"
+private const val KEYPAD_QUICK_ACTIONS_KEY = "keypad_quick_actions"
 private const val DTMF_TONE_VOLUME = 60
 private const val DTMF_TONE_DURATION_MS = 65
 private const val TABULAR_NUMBERS = "tnum"
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val KEYPAD_ACTION_COOLDOWN_MS = 450L
 private const val KEY_PRESSED_SCALE = 0.94f
+private const val SCORE_RU_EQUIVALENT_EXACT = 900
+private const val SCORE_RU_EQUIVALENT_PREFIX = 450
+private const val MAX_RU_PREFIX_BONUS = 30
 
-private val KeyHeight = 62.dp
+private val RU_NSN_FIRST_DIGITS = charArrayOf('3', '4', '6', '7', '8', '9')
+private val DIAL_HINT_TECH_SUFFIX_REGEX = Regex("""\s*\(\s*[tT]9\s*\)""")
+private val DIAL_HINT_TECH_WORD_REGEX = Regex("""\b[tT]9\b""")
+private val COLLAPSE_WHITESPACE_REGEX = Regex("""\s{2,}""")
+
+private val KeyHeight = KEYPAD_KEY_MIN_HEIGHT_DP.dp
 private val KeySpacingHorizontal = 10.dp
 private val KeySpacingVertical = 8.dp
 private val KeyShape = RoundedCornerShape(PharosCornerRadius.surface)
-private val CallButtonSize = 64.dp
+private val CallButtonSize = KEYPAD_CALL_BUTTON_SIZE_DP.dp
 private val DisplayWellHeight = 60.dp
+
+internal sealed interface KeypadLongPressAction {
+    data class AppendChar(val value: Char) : KeypadLongPressAction
+    data class TriggerSpeedDial(val slot: Int) : KeypadLongPressAction
+}
 
 @Immutable
 private data class KeypadKey(
@@ -296,6 +321,14 @@ fun KeypadScreen(
             .toSet()
     }
 
+    val resolvedSuggestions = remember(uiState.dialInput, uiState.t9Matches, uiState.contacts) {
+        resolveKeypadSuggestions(
+            dialInput = uiState.dialInput,
+            t9Matches = uiState.t9Matches,
+            contacts = uiState.contacts
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -308,9 +341,9 @@ fun KeypadScreen(
                 .fillMaxWidth()
         ) {
             if (uiState.dialInput.isNotEmpty()) {
-                T9ResultsArea(
+                KeypadSuggestionsArea(
                     dialInput = uiState.dialInput,
-                    results = uiState.t9Matches,
+                    results = resolvedSuggestions,
                     isLoading = uiState.isLoading,
                     haptics = haptics,
                     onCallClick = guardedOnCallClick,
@@ -365,10 +398,18 @@ private fun IdleKeypadHeader(
     onLongPressSpeedDial: (Int) -> Unit,
     onOpenSpeedDial: () -> Unit
 ) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
+    }
+    val rawDialHint = stringResource(R.string.keypad_dial_hint)
+    val dialHint = remember(rawDialHint, isRu) {
+        sanitizeKeypadDialHint(rawHint = rawDialHint, isRu = isRu)
+    }
     val assigned = remember(speedDials) {
         speedDials
             .filter { it.slot in 1..9 && it.phoneNumber.isNotBlank() }
+            .distinctBy { it.slot }
             .sortedBy { it.slot }
     }
 
@@ -387,8 +428,8 @@ private fun IdleKeypadHeader(
             ) {
                 items(
                     items = assigned,
-                    key = { it.slot },
-                    contentType = { "speed_dial_chip" }
+                    key = { "speed_dial_chip_${it.slot}" },
+                    contentType = { KEYPAD_SPEED_DIAL_CHIP_CONTENT_TYPE }
                 ) { entry ->
                     SpeedDialChip(
                         entry = entry,
@@ -402,7 +443,10 @@ private fun IdleKeypadHeader(
 
         TextButton(
             onClick = onOpenSpeedDial,
-            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            modifier = Modifier.defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
         ) {
             Icon(
                 imageVector = Icons.Rounded.Speed,
@@ -423,11 +467,11 @@ private fun IdleKeypadHeader(
 
         if (assigned.isEmpty()) {
             Text(
-                text = stringResource(R.string.keypad_dial_hint),
+                text = dialHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
                     horizontal = PharosSpacing.xl,
@@ -459,7 +503,10 @@ private fun SpeedDialChip(
     val speedDialLabel = stringResource(R.string.keypad_speed_dial)
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
             .widthIn(max = 180.dp)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
             .background(PharosTheme.colors.surfaceSubtle)
@@ -500,7 +547,7 @@ private fun SpeedDialChip(
 }
 
 @Composable
-private fun T9ResultsArea(
+private fun KeypadSuggestionsArea(
     dialInput: String,
     results: List<T9ContactResult>,
     isLoading: Boolean,
@@ -510,13 +557,7 @@ private fun T9ResultsArea(
     onAddContactClick: (String) -> Unit
 ) {
     val itemKeys = remember(results) {
-        val seen = HashMap<String, Int>(results.size)
-        results.map { item ->
-            val base = "${item.contact.contactId}_${item.matchedPhone}"
-            val occurrence = seen.getOrDefault(base, 0)
-            seen[base] = occurrence + 1
-            if (occurrence == 0) base else "${base}_dup$occurrence"
-        }
+        buildKeypadSuggestionKeys(results)
     }
 
     LazyColumn(
@@ -526,10 +567,11 @@ private fun T9ResultsArea(
         itemsIndexed(
             items = results,
             key = { index, _ -> itemKeys[index] },
-            contentType = { _, _ -> "t9_match" }
+            contentType = { _, _ -> KEYPAD_MATCH_CONTENT_TYPE }
         ) { index, result ->
-            T9MatchRow(
+            KeypadSuggestionRow(
                 result = result,
+                dialInput = dialInput,
                 onCallClick = onCallClick
             )
             if (index < results.lastIndex) {
@@ -538,12 +580,14 @@ private fun T9ResultsArea(
         }
 
         if (results.isEmpty() && !isLoading) {
-            item(key = "no_matches_hint", contentType = "no_matches_hint") {
+            item(key = KEYPAD_NO_MATCHES_KEY, contentType = KEYPAD_NO_MATCHES_CONTENT_TYPE) {
                 Text(
                     text = stringResource(R.string.keypad_no_matches),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.sm)
@@ -551,7 +595,7 @@ private fun T9ResultsArea(
             }
         }
 
-        item(key = "quick_actions", contentType = "quick_actions") {
+        item(key = KEYPAD_QUICK_ACTIONS_KEY, contentType = KEYPAD_QUICK_ACTIONS_CONTENT_TYPE) {
             QuickDialActionsRow(
                 dialInput = dialInput,
                 haptics = haptics,
@@ -563,16 +607,17 @@ private fun T9ResultsArea(
 }
 
 @Composable
-private fun T9MatchRow(
+private fun KeypadSuggestionRow(
     result: T9ContactResult,
+    dialInput: String,
     onCallClick: (String) -> Unit
 ) {
     val colors = PharosTheme.colors
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val callLabel = stringResource(R.string.action_call)
     val displayName = result.contact.displayName
     val highlightedName = remember(displayName, result.highlightRanges, colors.accentSoft, colors.accentInk) {
-        buildHighlightedName(
-            name = displayName,
+        buildHighlightedText(
+            text = displayName,
             ranges = result.highlightRanges,
             highlightBg = colors.accentSoft,
             highlightFg = colors.accentInk
@@ -580,6 +625,25 @@ private fun T9MatchRow(
     }
     val formattedPhone = remember(result.matchedPhone) {
         PhoneNormalizer.format(result.matchedPhone)
+    }
+    val highlightedPhone = remember(
+        formattedPhone,
+        dialInput,
+        result.highlightRanges,
+        colors.accentSoft,
+        colors.accentInk
+    ) {
+        if (result.highlightRanges.isNotEmpty()) {
+            AnnotatedString(formattedPhone)
+        } else {
+            val phoneRanges = findKeypadPhoneHighlightRanges(formattedPhone, dialInput)
+            buildHighlightedText(
+                text = formattedPhone,
+                ranges = phoneRanges,
+                highlightBg = colors.accentSoft,
+                highlightFg = colors.accentInk
+            )
+        }
     }
     val onClick = remember(onCallClick, result.matchedPhone) {
         { onCallClick(result.matchedPhone) }
@@ -591,6 +655,7 @@ private fun T9MatchRow(
             .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
             .clickable(
                 role = Role.Button,
+                onClickLabel = callLabel,
                 onClick = onClick
             )
             .padding(horizontal = PharosSpacing.md, vertical = 8.dp),
@@ -613,7 +678,7 @@ private fun T9MatchRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = formattedPhone,
+                text = highlightedPhone,
                 style = PharosTextStyles.tabularNumberBody,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -623,7 +688,7 @@ private fun T9MatchRow(
         Spacer(modifier = Modifier.width(PharosSpacing.xs))
         Icon(
             imageVector = Icons.Rounded.Call,
-            contentDescription = stringResource(R.string.action_call),
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(20.dp)
         )
@@ -700,10 +765,12 @@ private fun QuickActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
             .clip(RoundedCornerShape(PharosCornerRadius.control))
             .background(PharosTheme.colors.surfaceSubtle)
             .clickable(role = Role.Button, onClick = onClick)
@@ -737,7 +804,7 @@ private fun NumberDisplayWell(
     onClearInput: () -> Unit
 ) {
     val formatted = remember(dialInput) {
-        if (dialInput.isEmpty()) "" else PhoneNormalizer.format(dialInput)
+        formatKeypadDisplay(dialInput)
     }
     val displayFontSize = remember(formatted.length) {
         dialDisplayFontSize(formatted.length)
@@ -808,6 +875,12 @@ private fun DialpadGrid(
     onLongPressSpeedDial: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        Locale.getDefault().language.equals("ru", ignoreCase = true)
+    }
+    val speedDialLabel = stringResource(R.string.keypad_speed_dial)
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(KeySpacingVertical)
@@ -826,19 +899,21 @@ private fun DialpadGrid(
                         }
                     }
                     val onLongClick = remember(key, onAppendDigit, onLongPressSpeedDial) {
-                        when {
-                            key.longPressAppend != null -> {
-                                { onAppendDigit(key.longPressAppend) }
+                        when (val action = resolveKeypadLongPressAction(key.primary)) {
+                            is KeypadLongPressAction.AppendChar -> {
+                                { onAppendDigit(action.value) }
                             }
-                            key.speedDialSlot != null -> {
-                                { onLongPressSpeedDial(key.speedDialSlot) }
+                            is KeypadLongPressAction.TriggerSpeedDial -> {
+                                { onLongPressSpeedDial(action.slot) }
                             }
-                            else -> null
+                            null -> null
                         }
                     }
                     DialpadKeyButton(
                         key = key,
                         hasSpeedDial = hasSpeedDial,
+                        isRu = isRu,
+                        speedDialLabel = speedDialLabel,
                         onClick = onClick,
                         onLongClick = onLongClick,
                         modifier = Modifier.weight(1f)
@@ -854,15 +929,12 @@ private fun DialpadGrid(
 private fun DialpadKeyButton(
     key: KeypadKey,
     hasSpeedDial: Boolean,
+    isRu: Boolean,
+    speedDialLabel: String,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val configuration = LocalConfiguration.current
-    val isRu = remember(configuration) {
-        Locale.getDefault().language.equals("ru", ignoreCase = true)
-    }
-    val speedDialLabel = stringResource(R.string.keypad_speed_dial)
     val labelDescription = remember(key, hasSpeedDial, isRu, speedDialLabel) {
         buildKeypadKeyContentDescription(
             key = key,
@@ -872,10 +944,10 @@ private fun DialpadKeyButton(
         )
     }
     val longClickLabel = remember(key, isRu, speedDialLabel) {
-        when {
-            key.longPressAppend == '+' -> if (isRu) "Плюс" else "Plus"
-            key.speedDialSlot != null -> speedDialLabel
-            else -> null
+        when (resolveKeypadLongPressAction(key.primary)) {
+            is KeypadLongPressAction.AppendChar -> if (isRu) "Плюс" else "Plus"
+            is KeypadLongPressAction.TriggerSpeedDial -> speedDialLabel
+            null -> null
         }
     }
     val interactionSource = remember { MutableInteractionSource() }
@@ -888,7 +960,10 @@ private fun DialpadKeyButton(
 
     Box(
         modifier = modifier
-            .heightIn(min = KeyHeight)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = KeyHeight
+            )
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
@@ -1111,6 +1186,7 @@ private fun SimSelectorChip(
                 val isSelected = index == safeIndex
                 val accountName = account.label.removePrefix("SIM").trim().ifEmpty { (index + 1).toString() }
                 DropdownMenuItem(
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                     text = {
                         Text(
                             text = stringResource(R.string.keypad_sim_label, accountName),
@@ -1121,7 +1197,9 @@ private fun SimSelectorChip(
                                 PharosTheme.colors.accentInk
                             } else {
                                 MaterialTheme.colorScheme.onSurface
-                            }
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     onClick = {
@@ -1134,8 +1212,257 @@ private fun SimSelectorChip(
     }
 }
 
+internal fun sanitizeKeypadDialHint(rawHint: String, isRu: Boolean = false): String {
+    val cleaned = rawHint
+        .replace(DIAL_HINT_TECH_SUFFIX_REGEX, "")
+        .replace(DIAL_HINT_TECH_WORD_REGEX, "")
+        .replace(COLLAPSE_WHITESPACE_REGEX, " ")
+        .trim()
+        .trimEnd(',', '.', ';', ':')
+        .trim()
+    if (cleaned.isNotEmpty()) return cleaned
+    return if (isRu) "Введите номер или имя" else "Enter a number or name"
+}
+
+internal fun resolveKeypadLongPressAction(primary: Char): KeypadLongPressAction? = when (primary) {
+    '0' -> KeypadLongPressAction.AppendChar('+')
+    in '1'..'9' -> KeypadLongPressAction.TriggerSpeedDial(primary - '0')
+    else -> null
+}
+
+internal fun formatKeypadDisplay(dialInput: String): String {
+    val trimmed = dialInput.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.contains('*') || trimmed.contains('#')) {
+        return trimmed
+    }
+    val digits = PhoneNormalizer.searchableDigits(trimmed)
+    val isPartialRuTrunk = !trimmed.startsWith('+') &&
+        digits.startsWith('8') &&
+        !digits.startsWith("810") &&
+        digits.length in 7..10
+    if (isPartialRuTrunk) {
+        return trimmed
+    }
+    return PhoneNormalizer.format(trimmed)
+}
+
+internal fun normalizeRuKeypadPrefixDigits(raw: String): String? {
+    val trimmed = PhoneNormalizer.stripExtension(raw).trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith('*') || trimmed.startsWith('#') || trimmed.contains('*') || trimmed.contains('#')) {
+        return null
+    }
+    if (trimmed.any(Char::isLetter)) return null
+    val hasLeadingPlus = trimmed.startsWith('+')
+    val digits = PhoneNormalizer.searchableDigits(trimmed)
+    if (digits.isEmpty()) return null
+    if (!hasLeadingPlus && digits.startsWith("810")) return null
+    return when {
+        hasLeadingPlus && digits == "7" -> "7"
+        digits.length == 10 && !hasLeadingPlus && digits[0] in RU_NSN_FIRST_DIGITS && digits[0] != '8' ->
+            "7$digits"
+        digits.length in 2..11 && digits[0] == '7' && digits[1] in RU_NSN_FIRST_DIGITS ->
+            digits
+        digits.length in 2..11 && digits[0] == '8' && !hasLeadingPlus && digits[1] in RU_NSN_FIRST_DIGITS ->
+            "7${digits.substring(1)}"
+        else -> null
+    }
+}
+
+internal fun matchesKeypadRuPhoneEquivalent(phone: String, query: String): Boolean {
+    val trimmedQuery = query.trim()
+    if (trimmedQuery.isEmpty() || phone.isBlank() || trimmedQuery.any(Char::isLetter)) return false
+    val canonicalQuery = normalizeRuKeypadPrefixDigits(trimmedQuery)
+    val canonicalPhone = normalizeRuKeypadPrefixDigits(phone)
+    if (canonicalQuery != null && canonicalPhone != null && canonicalPhone.startsWith(canonicalQuery)) {
+        return true
+    }
+    val queryDigits = PhoneNormalizer.searchableDigits(trimmedQuery)
+    if (queryDigits.isEmpty()) return false
+    if (trimmedQuery.startsWith('+')) {
+        val normalizedPhone = PhoneNormalizer.normalize(phone)
+        val compactQuery = "+$queryDigits"
+        return normalizedPhone != null && normalizedPhone.startsWith(compactQuery)
+    }
+    val phoneDigits = PhoneNormalizer.searchableDigits(phone)
+    return phoneDigits.contains(queryDigits)
+}
+
+internal fun resolveKeypadSuggestions(
+    dialInput: String,
+    t9Matches: List<T9ContactResult>,
+    contacts: List<DialerContactInfo>,
+    limit: Int = DialerT9Engine.DEFAULT_LIMIT
+): List<T9ContactResult> {
+    if (dialInput.isBlank() || limit <= 0) return emptyList()
+    val trimmed = dialInput.trim()
+    val boundedBase = if (t9Matches.size <= limit) t9Matches else t9Matches.take(limit)
+    val canonicalQuery = normalizeRuKeypadPrefixDigits(trimmed)
+    if (canonicalQuery == null || boundedBase.size >= limit || contacts.isEmpty()) {
+        return boundedBase
+    }
+
+    val existingContactIds = HashSet<Long>(boundedBase.size)
+    for (item in boundedBase) {
+        existingContactIds.add(item.contact.contactId)
+    }
+
+    val supplemental = ArrayList<T9ContactResult>()
+    for (contact in contacts) {
+        if (contact.contactId in existingContactIds) continue
+        var bestPhone = ""
+        var bestScore = 0
+        for (phone in contact.phones) {
+            val canonicalPhone = normalizeRuKeypadPrefixDigits(phone) ?: continue
+            if (!canonicalPhone.startsWith(canonicalQuery)) continue
+            val score = if (canonicalQuery.length == canonicalPhone.length) {
+                SCORE_RU_EQUIVALENT_EXACT
+            } else {
+                val bonus = minOf(
+                    MAX_RU_PREFIX_BONUS,
+                    (canonicalQuery.length * MAX_RU_PREFIX_BONUS) / canonicalPhone.length
+                )
+                SCORE_RU_EQUIVALENT_PREFIX + bonus
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestPhone = phone
+            }
+        }
+        if (bestScore > 0) {
+            supplemental.add(
+                T9ContactResult(
+                    contact = contact,
+                    matchedPhone = bestPhone,
+                    score = bestScore,
+                    highlightRanges = emptyList()
+                )
+            )
+        }
+    }
+
+    if (supplemental.isEmpty()) return boundedBase
+    supplemental.sortWith(
+        compareByDescending<T9ContactResult> { it.score }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.contact.displayName }
+    )
+    return (boundedBase + supplemental).take(limit)
+}
+
+internal fun buildKeypadSuggestionKeys(results: List<T9ContactResult>): List<String> {
+    if (results.isEmpty()) return emptyList()
+    val seen = HashMap<String, Int>(results.size)
+    return results.map { item ->
+        val base = "keypad_${item.contact.contactId}_${item.matchedPhone}"
+        val occurrence = seen.getOrDefault(base, 0)
+        seen[base] = occurrence + 1
+        if (occurrence == 0) base else "${base}_dup$occurrence"
+    }
+}
+
+internal fun findKeypadPhoneHighlightRanges(
+    formattedPhone: String,
+    dialInput: String
+): List<IntRange> {
+    if (formattedPhone.isEmpty() || dialInput.isBlank()) return emptyList()
+    val trimmedInput = dialInput.trim()
+    val queryDigits = PhoneNormalizer.searchableDigits(trimmedInput)
+    if (queryDigits.isEmpty()) return emptyList()
+
+    val digitPositions = ArrayList<Int>(formattedPhone.length)
+    val phoneDigitsBuilder = StringBuilder(formattedPhone.length)
+    for (index in formattedPhone.indices) {
+        val ch = formattedPhone[index]
+        if (ch in '0'..'9') {
+            digitPositions.add(index)
+            phoneDigitsBuilder.append(ch)
+        }
+    }
+    if (digitPositions.isEmpty()) return emptyList()
+    val phoneDigits = phoneDigitsBuilder.toString()
+
+    val canonicalQuery = normalizeRuKeypadPrefixDigits(trimmedInput)
+    val canonicalPhone = normalizeRuKeypadPrefixDigits(formattedPhone)
+    if (canonicalQuery != null && canonicalPhone != null && canonicalPhone.startsWith(canonicalQuery)) {
+        val syntheticLeadingSeven = phoneDigits.length == 10 &&
+            canonicalPhone.length == 11 &&
+            phoneDigits[0] != '7' &&
+            phoneDigits[0] != '8'
+        val matchedDigitsCount = if (syntheticLeadingSeven) {
+            (canonicalQuery.length - 1).coerceIn(0, digitPositions.size)
+        } else {
+            canonicalQuery.length.coerceAtMost(digitPositions.size)
+        }
+        if (matchedDigitsCount > 0) {
+            val includePlus = !syntheticLeadingSeven &&
+                digitPositions[0] == 1 &&
+                formattedPhone[0] == '+'
+            return buildContiguousHighlightRanges(
+                digitPositions = digitPositions,
+                startDigitIndex = 0,
+                count = matchedDigitsCount,
+                includeLeadingPlus = includePlus
+            )
+        }
+    }
+
+    if (trimmedInput.startsWith('+')) {
+        if (!formattedPhone.trimStart().startsWith('+') || !phoneDigits.startsWith(queryDigits)) {
+            return emptyList()
+        }
+        val includePlus = digitPositions[0] > 0 && formattedPhone[digitPositions[0] - 1] == '+'
+        return buildContiguousHighlightRanges(
+            digitPositions = digitPositions,
+            startDigitIndex = 0,
+            count = queryDigits.length,
+            includeLeadingPlus = includePlus
+        )
+    }
+
+    val startIndex = phoneDigits.indexOf(queryDigits)
+    if (startIndex < 0) return emptyList()
+    return buildContiguousHighlightRanges(
+        digitPositions = digitPositions,
+        startDigitIndex = startIndex,
+        count = queryDigits.length,
+        includeLeadingPlus = false
+    )
+}
+
+private fun buildContiguousHighlightRanges(
+    digitPositions: List<Int>,
+    startDigitIndex: Int,
+    count: Int,
+    includeLeadingPlus: Boolean
+): List<IntRange> {
+    if (count <= 0 || startDigitIndex < 0 || startDigitIndex + count > digitPositions.size) {
+        return emptyList()
+    }
+    val ranges = ArrayList<IntRange>(4)
+    val firstPos = digitPositions[startDigitIndex]
+    var runStart = if (includeLeadingPlus && startDigitIndex == 0 && firstPos > 0) {
+        firstPos - 1
+    } else {
+        firstPos
+    }
+    var runEnd = firstPos
+    for (offset in 1 until count) {
+        val pos = digitPositions[startDigitIndex + offset]
+        if (pos == runEnd + 1) {
+            runEnd = pos
+        } else {
+            ranges.add(runStart..runEnd)
+            runStart = pos
+            runEnd = pos
+        }
+    }
+    ranges.add(runStart..runEnd)
+    return ranges
+}
+
 private fun tryAcquireActionCooldown(
-    lastActionTimeMs: androidx.compose.runtime.MutableLongState,
+    lastActionTimeMs: MutableLongState,
     cooldownMs: Long
 ): Boolean {
     val now = SystemClock.elapsedRealtime()
@@ -1156,6 +1483,7 @@ private fun buildKeypadKeyContentDescription(
     append(key.primary)
     when {
         key.isVoicemailKey -> append(if (isRu) ", голосовая почта" else ", voicemail")
+        key.longPressAppend == '+' -> append(if (isRu) ", плюс" else ", plus")
         key.primary == '*' -> append(if (isRu) ", звёздочка" else ", star")
         key.primary == '#' -> append(if (isRu) ", решётка" else ", hash")
         else -> {
@@ -1182,15 +1510,15 @@ private fun dialDisplayFontSize(length: Int): TextUnit = when {
     else -> 20.sp
 }
 
-private fun buildHighlightedName(
-    name: String,
+private fun buildHighlightedText(
+    text: String,
     ranges: List<IntRange>,
     highlightBg: Color,
     highlightFg: Color
 ): AnnotatedString {
-    if (name.isEmpty() || ranges.isEmpty()) return AnnotatedString(name)
+    if (text.isEmpty() || ranges.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
-        append(name)
+        append(text)
         val style = SpanStyle(
             background = highlightBg,
             color = highlightFg,
@@ -1198,7 +1526,7 @@ private fun buildHighlightedName(
         )
         for (range in ranges) {
             val start = range.first.coerceAtLeast(0)
-            val endExclusive = (range.last + 1).coerceAtMost(name.length)
+            val endExclusive = (range.last + 1).coerceAtMost(text.length)
             if (start < endExclusive) {
                 addStyle(style = style, start = start, end = endExclusive)
             }

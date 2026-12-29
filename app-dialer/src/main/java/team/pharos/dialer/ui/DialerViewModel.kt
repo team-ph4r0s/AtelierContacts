@@ -4,7 +4,12 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
+import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -17,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +63,19 @@ import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
 
+internal const val DIALER_OBSERVER_DEBOUNCE_MS: Long = 300L
+
+internal fun shouldApplyDialerSnapshot(
+    requestGeneration: Long,
+    latestGeneration: Long
+): Boolean = requestGeneration > 0L && requestGeneration == latestGeneration
+
+internal fun shouldRegisterDialerObserver(
+    hasPermission: Boolean,
+    isAlreadyRegistered: Boolean,
+    isCleared: Boolean = false
+): Boolean = hasPermission && !isAlreadyRegistered && !isCleared
+
 class DialerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val dao = PharosDialerDatabase.getInstance(appContext).dialerDao()
@@ -85,6 +104,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     private val pendingPurgeAfterCurrent = AtomicBoolean(false)
     private val recordingRuleGuard = KeyedActionGuard<String>()
     private val callLogUpdateGeneration = AtomicLong(0L)
+    private val loadGeneration = AtomicLong(0L)
+    private val observerLock = Any()
+
+    @Volatile
+    private var isCleared = false
+    @Volatile
+    private var callLogContentObserver: ContentObserver? = null
+    @Volatile
+    private var contactsContentObserver: ContentObserver? = null
+    private var observerDebounceJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         DialerUiState(
@@ -138,7 +167,112 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         observeRecordingRules()
         observeAuditEntries()
         refreshSyncSetupState()
+        ensureObserversRegistered()
         refreshAll()
+    }
+
+    override fun onCleared() {
+        isCleared = true
+        loadGeneration.incrementAndGet()
+        cancelPendingObserverRefresh()
+        refreshJob?.cancel()
+        refreshJob = null
+        t9Job?.cancel()
+        t9Job = null
+        callLogGroupJob?.cancel()
+        callLogGroupJob = null
+        recordingsReloadJob?.cancel()
+        recordingsReloadJob = null
+        purgeExpiredJob?.cancel()
+        purgeExpiredJob = null
+        unregisterCallLogObserver()
+        unregisterContactsObserver()
+        super.onCleared()
+    }
+
+    fun ensureObserversRegistered() {
+        if (isCleared) return
+        val hasCallLog = hasPermission(Manifest.permission.READ_CALL_LOG)
+        val hasContacts = hasPermission(Manifest.permission.READ_CONTACTS)
+
+        if (!hasCallLog && callLogContentObserver != null) {
+            unregisterCallLogObserver()
+        }
+        if (!hasContacts && contactsContentObserver != null) {
+            unregisterContactsObserver()
+        }
+        if (!hasCallLog && !hasContacts) {
+            cancelPendingObserverRefresh()
+            return
+        }
+
+        val needsCallLog = shouldRegisterDialerObserver(
+            hasPermission = hasCallLog,
+            isAlreadyRegistered = callLogContentObserver != null,
+            isCleared = isCleared
+        )
+        val needsContacts = shouldRegisterDialerObserver(
+            hasPermission = hasContacts,
+            isAlreadyRegistered = contactsContentObserver != null,
+            isCleared = isCleared
+        )
+        if (!needsCallLog && !needsContacts) {
+            return
+        }
+
+        synchronized(observerLock) {
+            if (isCleared) return
+            val resolver = appContext.contentResolver
+            val handler = Handler(Looper.getMainLooper())
+
+            val liveHasCallLog = hasPermission(Manifest.permission.READ_CALL_LOG)
+            if (!liveHasCallLog) {
+                unregisterCallLogObserverLocked()
+            } else if (shouldRegisterDialerObserver(
+                    hasPermission = true,
+                    isAlreadyRegistered = callLogContentObserver != null,
+                    isCleared = isCleared
+                )
+            ) {
+                val observer = createContentObserver(handler)
+                try {
+                    resolver.registerContentObserver(
+                        CallLog.Calls.CONTENT_URI,
+                        true,
+                        observer
+                    )
+                    callLogContentObserver = observer
+                } catch (_: SecurityException) {
+                    callLogContentObserver = null
+                }
+            }
+
+            val liveHasContacts = hasPermission(Manifest.permission.READ_CONTACTS)
+            if (!liveHasContacts) {
+                unregisterContactsObserverLocked()
+            } else if (shouldRegisterDialerObserver(
+                    hasPermission = true,
+                    isAlreadyRegistered = contactsContentObserver != null,
+                    isCleared = isCleared
+                )
+            ) {
+                val observer = createContentObserver(handler)
+                try {
+                    resolver.registerContentObserver(
+                        ContactsContract.Contacts.CONTENT_URI,
+                        true,
+                        observer
+                    )
+                    contactsContentObserver = observer
+                } catch (_: SecurityException) {
+                    contactsContentObserver = null
+                }
+            }
+
+            if (!liveHasCallLog && !liveHasContacts) {
+                cancelPendingObserverRefreshLocked()
+            }
+        }
     }
 
     fun selectTab(tab: PharosDialerTab) {
@@ -164,37 +298,138 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 hasCallLogPermission = hasCallLog
             )
         }
+        ensureObserversRegistered()
         if (changed) {
             refreshAll()
         }
     }
 
     fun refreshAll() {
+        cancelPendingObserverRefresh()
+        launchDialerLoad(showLoadingIndicator = true)
+    }
+
+    private fun createContentObserver(handler: Handler): ContentObserver =
+        object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleObserverRefresh()
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                scheduleObserverRefresh()
+            }
+        }
+
+    private fun scheduleObserverRefresh() {
+        if (isCleared) return
+        synchronized(observerLock) {
+            if (isCleared) return
+            observerDebounceJob?.cancel()
+            observerDebounceJob = viewModelScope.launch {
+                delay(DIALER_OBSERVER_DEBOUNCE_MS)
+                if (isCleared) return@launch
+                val hasCallLog = hasPermission(Manifest.permission.READ_CALL_LOG)
+                val hasContacts = hasPermission(Manifest.permission.READ_CONTACTS)
+                if (!hasCallLog) {
+                    unregisterCallLogObserver()
+                }
+                if (!hasContacts) {
+                    unregisterContactsObserver()
+                }
+                if (!hasCallLog && !hasContacts) {
+                    return@launch
+                }
+                launchDialerLoad(showLoadingIndicator = false)
+            }
+        }
+    }
+
+    private fun cancelPendingObserverRefresh() {
+        synchronized(observerLock) {
+            cancelPendingObserverRefreshLocked()
+        }
+    }
+
+    private fun cancelPendingObserverRefreshLocked() {
+        observerDebounceJob?.cancel()
+        observerDebounceJob = null
+    }
+
+    private fun unregisterCallLogObserver() {
+        synchronized(observerLock) {
+            unregisterCallLogObserverLocked()
+        }
+    }
+
+    private fun unregisterContactsObserver() {
+        synchronized(observerLock) {
+            unregisterContactsObserverLocked()
+        }
+    }
+
+    private fun unregisterCallLogObserverLocked() {
+        val observer = callLogContentObserver ?: return
+        callLogContentObserver = null
+        runCatching {
+            appContext.contentResolver.unregisterContentObserver(observer)
+        }
+    }
+
+    private fun unregisterContactsObserverLocked() {
+        val observer = contactsContentObserver ?: return
+        contactsContentObserver = null
+        runCatching {
+            appContext.contentResolver.unregisterContentObserver(observer)
+        }
+    }
+
+    private fun launchDialerLoad(showLoadingIndicator: Boolean) {
+        if (isCleared) return
+        val requestGeneration = loadGeneration.incrementAndGet()
+        recordingsReloadJob?.cancel()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            if (showLoadingIndicator) {
+                _uiState.update { state ->
+                    if (!shouldApplyDialerSnapshot(requestGeneration, loadGeneration.get())) {
+                        state
+                    } else {
+                        state.copy(isLoading = true)
+                    }
+                }
+            }
 
-            val snapshot = _uiState.value
+            val hasContacts = hasPermission(Manifest.permission.READ_CONTACTS)
+            val hasCallLog = hasPermission(Manifest.permission.READ_CALL_LOG)
             val isDefault = withContext(Dispatchers.Default) {
                 DefaultDialerHelper.isDefaultDialer(appContext)
             }
             val simAccounts = withContext(Dispatchers.Default) {
                 DefaultDialerHelper.listSimAccounts(appContext)
             }
-            val contacts = if (snapshot.hasContactsPermission) {
+            val contacts = if (hasContacts) {
                 repository.loadContactsForDialer()
             } else {
                 emptyList()
             }
-            val callLog = if (snapshot.hasCallLogPermission) {
+            val callLog = if (hasCallLog) {
                 repository.loadCallLog(recordedNumbersOrTimes = latestRecordings)
             } else {
                 emptyList()
             }
 
-            val latestInput = _uiState.value.dialInput
-            val latestFilter = _uiState.value.callLogFilter
-            val latestQuery = _uiState.value.callLogQuery
+            if (isCleared || !isActive ||
+                !shouldApplyDialerSnapshot(requestGeneration, loadGeneration.get())
+            ) {
+                return@launch
+            }
+
+            ensureObserversRegistered()
+
+            val latestState = _uiState.value
+            val latestInput = latestState.dialInput
+            val latestFilter = latestState.callLogFilter
+            val latestQuery = latestState.callLogQuery
             val (grouped, missedCount, rejectedCount, t9Matches) = withContext(Dispatchers.Default) {
                 Quadruple(
                     groupCallLogWithLocalZone(
@@ -212,11 +447,22 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            if (!isActive) return@launch
+            if (isCleared || !isActive ||
+                !shouldApplyDialerSnapshot(requestGeneration, loadGeneration.get())
+            ) {
+                return@launch
+            }
+
+            var applied = false
             var needsRegroup = false
             var needsT9 = false
             var latestDialInputAfterUpdate = ""
             _uiState.update { state ->
+                applied = false
+                if (isCleared || !shouldApplyDialerSnapshot(requestGeneration, loadGeneration.get())) {
+                    return@update state
+                }
+                applied = true
                 val regroup = state.callLogFilter != latestFilter ||
                     state.callLogQuery != latestQuery
                 val recomputeT9 = state.dialInput != latestInput
@@ -235,6 +481,8 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 state.copy(
                     isDefaultDialer = isDefault,
+                    hasContactsPermission = hasContacts,
+                    hasCallLogPermission = hasCallLog,
                     simAccounts = simAccounts,
                     selectedSimIndex = boundedSimIndex,
                     contacts = contacts,
@@ -246,6 +494,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     isLoading = false
                 )
             }
+            if (!applied) return@launch
             if (needsRegroup) {
                 scheduleCallLogGrouping()
             } else {
@@ -1069,9 +1318,19 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun reloadCallLogForRecordings(recordings: List<CallRecordingEntity>) {
+        if (isCleared) return
+        val startLoadGeneration = loadGeneration.get()
+        val callLogGeneration = callLogUpdateGeneration.incrementAndGet()
         recordingsReloadJob?.cancel()
         recordingsReloadJob = viewModelScope.launch {
+            if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return@launch
             val callLog = repository.loadCallLog(recordedNumbersOrTimes = recordings)
+            if (isCleared || !isActive ||
+                loadGeneration.get() != startLoadGeneration ||
+                callLogUpdateGeneration.get() != callLogGeneration
+            ) {
+                return@launch
+            }
             val state = _uiState.value
             val latestFilter = state.callLogFilter
             val latestQuery = state.callLogQuery
@@ -1086,9 +1345,23 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     countUnreadRejected(callLog)
                 )
             }
-            if (!isActive) return@launch
+            if (isCleared || !isActive ||
+                loadGeneration.get() != startLoadGeneration ||
+                callLogUpdateGeneration.get() != callLogGeneration
+            ) {
+                return@launch
+            }
+            var applied = false
             var needsRegroup = false
             _uiState.update { current ->
+                applied = false
+                if (isCleared ||
+                    loadGeneration.get() != startLoadGeneration ||
+                    callLogUpdateGeneration.get() != callLogGeneration
+                ) {
+                    return@update current
+                }
+                applied = true
                 val regroup = current.callLogFilter != latestFilter ||
                     current.callLogQuery != latestQuery
                 needsRegroup = regroup
@@ -1099,6 +1372,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                     unreadRejectedCount = rejectedCount
                 )
             }
+            if (!applied) return@launch
             if (needsRegroup) {
                 scheduleCallLogGrouping()
             } else {
@@ -1263,7 +1537,9 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun hasPermission(permission: String): Boolean =
-        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+        runCatching {
+            ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
 
     private data class CallLogComputed(
         val entries: List<CallLogEntry>,

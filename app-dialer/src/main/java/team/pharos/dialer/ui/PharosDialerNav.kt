@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -132,10 +133,24 @@ private const val PHAROS_DIALER_RELEASES_URL =
     "https://github.com/team-ph4r0s/PharosDialer/releases"
 private const val ALLOWED_RELEASE_HOST = "github.com"
 private const val ALLOWED_RELEASE_PATH_PREFIX = "/team-ph4r0s/PharosDialer/"
-private val SetDefaultChipMaxWidth = 180.dp
+private val SetDefaultChipMaxWidth = 216.dp
+
+internal fun isRussianLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
+
+internal fun resolvePrimaryDialerTitle(isRussian: Boolean): String =
+    if (isRussian) "Телефон" else "Phone"
+
+internal fun resolveDefaultDialerPillLabel(isRussian: Boolean): String =
+    if (isRussian) "Сделать основным" else "Set as default"
+
+internal fun shouldShowDefaultDialerPill(
+    isDefaultDialer: Boolean,
+    selectedTab: PharosDialerTab = PharosDialerTab.KEYPAD
+): Boolean = !isDefaultDialer && selectedTab == PharosDialerTab.KEYPAD
 
 private fun navLocalized(ru: String, en: String): String =
-    if (Locale.getDefault().language.equals("ru", ignoreCase = true)) ru else en
+    if (isRussianLocale()) ru else en
 
 private val DIALER_RUNTIME_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
@@ -193,7 +208,15 @@ fun PharosDialerApp(
     val auditEntries by viewModel.auditEntries.collectAsStateWithLifecycle()
     val syncSetupState by viewModel.syncSetupState.collectAsStateWithLifecycle()
     val showSupportBanner by viewModel.showSupportBanner.collectAsStateWithLifecycle()
-    val isRu = remember { Locale.getDefault().language.equals("ru", ignoreCase = true) }
+    val configuration = LocalConfiguration.current
+    val isRu = remember(configuration) {
+        val primaryLocale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0] ?: Locale.getDefault()
+        }
+        isRussianLocale(primaryLocale)
+    }
 
     val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
     val updateChecker = remember(appContext, isOfflineFlavor) {
@@ -379,6 +402,7 @@ fun PharosDialerApp(
         permissionLaunchInFlight = false
         permissionPrefs.edit { putBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, true) }
         refreshPermissions()
+        viewModel.ensureObserversRegistered()
     }
 
     var defaultDialerLaunchInFlight by remember { mutableStateOf(false) }
@@ -387,6 +411,7 @@ fun PharosDialerApp(
     ) { _ ->
         defaultDialerLaunchInFlight = false
         refreshPermissions()
+        viewModel.ensureObserversRegistered()
         viewModel.refreshAll()
     }
 
@@ -416,6 +441,7 @@ fun PharosDialerApp(
 
     LaunchedEffect(Unit) {
         refreshPermissions()
+        viewModel.ensureObserversRegistered()
         val alreadyRequested = permissionPrefs.getBoolean(KEY_RUNTIME_PERMISSIONS_REQUESTED, false)
         val hasMissingPermission = DIALER_RUNTIME_PERMISSIONS.any { !context.hasPermission(it) }
         if (!alreadyRequested && hasMissingPermission && !permissionLaunchInFlight) {
@@ -508,13 +534,14 @@ fun PharosDialerApp(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, viewModel, refreshPermissions) {
         var wasPaused = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> wasPaused = true
                 Lifecycle.Event.ON_RESUME -> {
                     refreshPermissions()
+                    viewModel.ensureObserversRegistered()
                     if (wasPaused) {
                         wasPaused = false
                         viewModel.refreshAll()
@@ -533,6 +560,8 @@ fun PharosDialerApp(
         when (val link = event.link) {
             is PharosDeepLink.DialNumber -> {
                 recordingsFilterPhone = null
+                dismissedStateFilterPhone = null
+                viewModel.clearRecordingsFilterPhone()
                 val number = link.phone.trim().takeIf { it.isNotEmpty() }
                 if (number != null) {
                     viewModel.setDialInput(number)
@@ -557,32 +586,44 @@ fun PharosDialerApp(
         viewModel.clearSnackbar()
     }
 
-    val navItems = listOf(
-        PharosNavItem(
-            id = PharosDialerTab.KEYPAD.name,
-            label = stringResource(R.string.tab_keypad),
-            icon = Icons.Rounded.Dialpad
-        ),
-        PharosNavItem(
-            id = PharosDialerTab.RECENTS.name,
-            label = stringResource(R.string.tab_recents),
-            icon = Icons.Rounded.History,
-            badgeCount = uiState.missedCount
-        ),
-        PharosNavItem(
-            id = PharosDialerTab.RECORDINGS.name,
-            label = stringResource(R.string.tab_recordings),
-            icon = Icons.Rounded.Mic,
-            badgeCount = uiState.recordingsCount
-        ),
-        PharosNavItem(
-            id = PharosDialerTab.SETTINGS.name,
-            label = stringResource(R.string.tab_settings),
-            icon = Icons.Rounded.Settings
+    val tabKeypadLabel = stringResource(R.string.tab_keypad)
+    val tabRecentsLabel = stringResource(R.string.tab_recents)
+    val tabRecordingsLabel = stringResource(R.string.tab_recordings)
+    val tabSettingsLabel = stringResource(R.string.tab_settings)
+    val navItems = remember(
+        tabKeypadLabel,
+        tabRecentsLabel,
+        tabRecordingsLabel,
+        tabSettingsLabel,
+        uiState.missedCount,
+        uiState.recordingsCount
+    ) {
+        listOf(
+            PharosNavItem(
+                id = PharosDialerTab.KEYPAD.name,
+                label = tabKeypadLabel,
+                icon = Icons.Rounded.Dialpad
+            ),
+            PharosNavItem(
+                id = PharosDialerTab.RECENTS.name,
+                label = tabRecentsLabel,
+                icon = Icons.Rounded.History,
+                badgeCount = uiState.missedCount
+            ),
+            PharosNavItem(
+                id = PharosDialerTab.RECORDINGS.name,
+                label = tabRecordingsLabel,
+                icon = Icons.Rounded.Mic,
+                badgeCount = uiState.recordingsCount
+            ),
+            PharosNavItem(
+                id = PharosDialerTab.SETTINGS.name,
+                label = tabSettingsLabel,
+                icon = Icons.Rounded.Settings
+            )
         )
-    )
+    }
 
-    val appName = stringResource(R.string.app_name)
     val editionLabel = stringResource(
         if (BuildConfig.FLAVOR == "offline") R.string.edition_offline else R.string.edition_standard
     )
@@ -617,8 +658,8 @@ fun PharosDialerApp(
             topBar = {
                 DialerTopBar(
                     activeTab = uiState.activeTab,
-                    appName = appName,
                     isDefaultDialer = uiState.isDefaultDialer,
+                    isRu = isRu,
                     onSetDefaultDialer = {
                         haptics.tick()
                         requestDefaultDialer()
@@ -636,8 +677,13 @@ fun PharosDialerApp(
                 val nextTab = tabFromId(nextId)
                 if (nextTab != uiState.activeTab) {
                     haptics.tick()
+                    if (hasOverlay) {
+                        clearAllOverlays()
+                    }
                     if (uiState.activeTab == PharosDialerTab.RECORDINGS) {
                         recordingsFilterPhone = null
+                        dismissedStateFilterPhone = null
+                        viewModel.clearRecordingsFilterPhone()
                     }
                     viewModel.selectTab(nextTab)
                     if (nextTab == PharosDialerTab.RECENTS && hasUnreadMissedOrRejected(uiState)) {
@@ -780,6 +826,7 @@ fun PharosDialerApp(
                                         haptics.tick()
                                         recordingsFilterPhone = null
                                         dismissedStateFilterPhone = stateFilterPhone
+                                        viewModel.clearRecordingsFilterPhone()
                                     }
                                 )
                             }
@@ -1256,7 +1303,7 @@ fun PharosDialerApp(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             PharosAboutSupportContent(
-                appName = appName,
+                appName = stringResource(R.string.app_name),
                 versionName = BuildConfig.VERSION_NAME,
                 editionLabel = editionLabel,
                 onOpenUrl = openLinkWithFallback,
@@ -1296,33 +1343,44 @@ fun PharosDialerApp(
 @Composable
 private fun DialerTopBar(
     activeTab: PharosDialerTab,
-    appName: String,
     isDefaultDialer: Boolean,
+    isRu: Boolean,
     onSetDefaultDialer: () -> Unit
 ) {
     val title = when (activeTab) {
-        PharosDialerTab.KEYPAD -> appName
+        PharosDialerTab.KEYPAD -> resolvePrimaryDialerTitle(isRussian = isRu)
         PharosDialerTab.RECENTS -> stringResource(R.string.tab_recents)
         PharosDialerTab.RECORDINGS -> stringResource(R.string.tab_recordings)
         PharosDialerTab.SETTINGS -> stringResource(R.string.tab_settings)
     }
+    val showDefaultPill = shouldShowDefaultDialerPill(
+        isDefaultDialer = isDefaultDialer,
+        selectedTab = activeTab
+    )
 
     PharosTopBar(
         title = title,
         actions = {
-            if (activeTab == PharosDialerTab.KEYPAD && !isDefaultDialer) {
-                SetDefaultDialerChip(onClick = onSetDefaultDialer)
+            if (showDefaultPill) {
+                SetDefaultDialerChip(
+                    label = resolveDefaultDialerPillLabel(isRussian = isRu),
+                    onClick = onSetDefaultDialer
+                )
             }
         }
     )
 }
 
 @Composable
-private fun SetDefaultDialerChip(onClick: () -> Unit) {
+private fun SetDefaultDialerChip(
+    label: String,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
-            .heightIn(min = PharosSpacing.minTouchTarget)
             .padding(end = PharosSpacing.xs)
+            .widthIn(min = PharosSpacing.minTouchTarget)
+            .heightIn(min = PharosSpacing.minTouchTarget)
             .clip(RoundedCornerShape(PharosCornerRadius.pill))
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -1336,7 +1394,7 @@ private fun SetDefaultDialerChip(onClick: () -> Unit) {
             shadowElevation = 0.dp
         ) {
             Text(
-                text = stringResource(R.string.dialer_set_default),
+                text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = PharosTheme.colors.accentInk,
                 maxLines = 1,

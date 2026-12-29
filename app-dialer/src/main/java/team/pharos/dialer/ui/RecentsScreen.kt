@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -60,6 +61,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -96,10 +98,53 @@ import team.pharos.dialer.R
 import team.pharos.dialer.data.CallDirection
 import team.pharos.dialer.data.CallLogEntry
 import team.pharos.dialer.data.CallLogFilter
+import team.pharos.dialer.data.CallLogGrouper
+import team.pharos.dialer.data.CallLogPresentation
 import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.data.CallStatusBadge
+import team.pharos.dialer.data.CallStatusBadgeKind
 import team.pharos.dialer.data.DialerRepository
 import team.pharos.dialer.data.GroupedCallLogItem
 import team.pharos.dialer.telecom.SimAccountInfo
+
+internal const val CONTENT_TYPE_RECENT_CALL_ROW = "recent_call_row"
+internal const val RECENTS_INFO_ACTION_MIN_TOUCH_DP = 48
+
+internal enum class RecentRowTapAction {
+    CALL,
+    DETAILS
+}
+
+internal fun resolveRecentRowTapAction(number: String): RecentRowTapAction =
+    if (number.isNotBlank()) RecentRowTapAction.CALL else RecentRowTapAction.DETAILS
+
+internal fun detailsActionContentDescription(isRu: Boolean): String =
+    if (isRu) "Подробнее о вызове" else "Call details"
+
+internal fun buildSimSlotLookup(simAccounts: List<SimAccountInfo>): Map<String, Int> {
+    if (simAccounts.isEmpty()) return emptyMap()
+    val result = HashMap<String, Int>(simAccounts.size * 2)
+    simAccounts.forEachIndexed { index, account ->
+        val slotNumber = (account.subInfoIndex.takeIf { it >= 0 } ?: index) + 1
+        val idKey = account.id.trim().lowercase(Locale.ROOT)
+        if (idKey.isNotEmpty()) {
+            result[idKey] = slotNumber
+        }
+        val labelKey = account.label.trim().lowercase(Locale.ROOT)
+        if (labelKey.isNotEmpty()) {
+            result.putIfAbsent(labelKey, slotNumber)
+        }
+    }
+    return result
+}
+
+internal fun resolveSimSlotIndicator(
+    rawSimLabel: String?,
+    simAccounts: List<SimAccountInfo>
+): String? = CallLogPresentation.resolveSimSlotIndicator(
+    rawSimLabel = rawSimLabel,
+    slotNumberByAccountId = buildSimSlotLookup(simAccounts)
+)
 
 private val RowAvatarSize = 42.dp
 private val SheetAvatarSize = 44.dp
@@ -109,6 +154,8 @@ private val TrailingIconSize = 20.dp
 private val SheetIconSize = 22.dp
 private val CallRowMinHeight = 64.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val CompactBadgeShape = RoundedCornerShape(6.dp)
+private const val BADGE_BACKGROUND_ALPHA = 0.12f
 private const val MILLIS_PER_SECOND = 1000L
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val RECENTS_ACTION_COOLDOWN_MS = 450L
@@ -255,6 +302,9 @@ fun RecentsScreen(
     val callLogById = remember(uiState.callLog) {
         uiState.callLog.associateBy { it.id }
     }
+    val simSlotLookup = remember(uiState.simAccounts) {
+        buildSimSlotLookup(uiState.simAccounts)
+    }
     val recordingLookup = remember(recordings) {
         GroupRecordingLookup.from(recordings)
     }
@@ -379,12 +429,13 @@ fun RecentsScreen(
                         itemsIndexed(
                             items = items,
                             key = { _, item -> item.key },
-                            contentType = { _, _ -> "recent_call_row" }
+                            contentType = { _, _ -> CONTENT_TYPE_RECENT_CALL_ROW }
                         ) { index, item ->
                             val groupRecordings = groupRecordingsByKey[item.key].orEmpty()
                             RecentCallRow(
                                 item = item,
                                 groupRecordings = groupRecordings,
+                                simSlotLookup = simSlotLookup,
                                 isRejectedCleared = item.primary.id in clearedRejectedIds,
                                 locale = locale,
                                 isRu = isRu,
@@ -425,6 +476,7 @@ fun RecentsScreen(
                 item = activeGroup,
                 groupRecordings = activeGroupRecordings,
                 simAccounts = uiState.simAccounts,
+                simSlotLookup = simSlotLookup,
                 locale = locale,
                 isRu = isRu,
                 zone = zone,
@@ -465,7 +517,10 @@ fun RecentsScreen(
                         if (!actionDispatched) {
                             actionDispatched = true
                             val number = activeGroup.primary.number
-                            val name = activeGroup.primary.contactName.trim().takeIf { it.isNotEmpty() }
+                            val name = CallLogPresentation.sanitizeCallerDisplayName(
+                                contactName = activeGroup.primary.contactName,
+                                contactId = activeGroup.primary.contactId
+                            ).takeIf { it.isNotEmpty() }
                             selectedGroup = null
                             haptics.tick()
                             latestOnOpenContact?.invoke(number, name)
@@ -496,7 +551,10 @@ fun RecentsScreen(
                     if (actionDispatched) return@CallLogActionsSheet
                     actionDispatched = true
                     val number = activeGroup.primary.number
-                    val label = activeGroup.primary.contactName
+                    val label = CallLogPresentation.sanitizeCallerDisplayName(
+                        contactName = activeGroup.primary.contactName,
+                        contactId = activeGroup.primary.contactId
+                    )
                     selectedGroup = null
                     latestOnBlockNumberClick(number, label)
                 },
@@ -569,6 +627,7 @@ private fun CallLogFilterChipRow(
 private fun RecentCallRow(
     item: GroupedCallLogItem,
     groupRecordings: List<GroupRecordingRef>,
+    simSlotLookup: Map<String, Int>,
     isRejectedCleared: Boolean,
     locale: Locale,
     isRu: Boolean,
@@ -581,14 +640,25 @@ private fun RecentCallRow(
     val entry = item.primary
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
+    val callActionLabel = stringResource(R.string.action_call)
+    val detailsCd = remember(isRu) { detailsActionContentDescription(isRu) }
     val formattedPhone = remember(entry.number) {
-        if (entry.number.isBlank()) "" else PhoneNormalizer.format(entry.number)
+        CallLogGrouper.formatDisplayPhone(entry.number)
     }
-    val hasContactName = entry.contactName.isNotBlank()
+    val cleanContactName = remember(entry.contactName, entry.contactId) {
+        CallLogPresentation.sanitizeCallerDisplayName(entry.contactName, entry.contactId)
+    }
+    val hasContactName = cleanContactName.isNotEmpty()
     val displayTitle = when {
-        hasContactName -> entry.contactName
+        hasContactName -> cleanContactName
         formattedPhone.isNotEmpty() -> formattedPhone
         else -> unknownLabel
+    }
+    val statusBadge = remember(entry.direction, entry.contactId, entry.contactName, entry.organization, isRu) {
+        CallLogPresentation.resolveStatusBadge(entry, isRu)
+    }
+    val simSlotLabel = remember(entry.simLabel, simSlotLookup) {
+        CallLogPresentation.resolveSimSlotIndicator(entry.simLabel, simSlotLookup)
     }
     val isMissedOrRejected = entry.direction == CallDirection.MISSED ||
         entry.direction == CallDirection.REJECTED
@@ -617,11 +687,20 @@ private fun RecentCallRow(
     val countCd = remember(isRu, item.count) {
         if (isRu) "Количество: ${item.count}" else "Count: ${item.count}"
     }
-    val onRowClick = remember(onOpenSheet, item) {
-        { onOpenSheet(item) }
+    val rowTapAction = remember(entry.number) {
+        resolveRecentRowTapAction(entry.number)
     }
-    val onRowCallClick = remember(onCallClick, entry.number) {
-        { onCallClick(entry.number, null) }
+    val onRowPrimaryClick = remember(rowTapAction, onCallClick, onOpenSheet, item, entry.number) {
+        {
+            when (rowTapAction) {
+                RecentRowTapAction.CALL -> onCallClick(entry.number, null)
+                RecentRowTapAction.DETAILS -> onOpenSheet(item)
+            }
+        }
+    }
+    val rowClickLabel = if (rowTapAction == RecentRowTapAction.CALL) callActionLabel else detailsCd
+    val onRowDetailsClick = remember(onOpenSheet, item) {
+        { onOpenSheet(item) }
     }
     val recordingId = groupRecordings.firstOrNull()?.recordingId
     val onRowOpenRecording = remember(onOpenRecording, recordingId) {
@@ -631,70 +710,96 @@ private fun RecentCallRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = CallRowMinHeight)
-            .clickable(role = Role.Button, onClick = onRowClick)
-            .padding(
-                start = PharosSpacing.screenHorizontal,
-                end = PharosSpacing.xxs,
-                top = 10.dp,
-                bottom = 10.dp
-            ),
+            .defaultMinSize(minHeight = CallRowMinHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        PharosAvatar(
-            name = displayTitle,
-            size = RowAvatarSize
-        )
-
-        Spacer(modifier = Modifier.width(RowSlotSpacing))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (isUnreadMissed) FontWeight.SemiBold else FontWeight.Normal
-                    ),
-                    color = titleColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = CallRowMinHeight)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = rowClickLabel,
+                    onClick = onRowPrimaryClick
                 )
-                if (item.count > 1) {
+                .padding(
+                    start = PharosSpacing.screenHorizontal,
+                    end = PharosSpacing.xs,
+                    top = 10.dp,
+                    bottom = 10.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PharosAvatar(
+                name = displayTitle,
+                size = RowAvatarSize
+            )
+
+            Spacer(modifier = Modifier.width(RowSlotSpacing))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = "(${item.count})",
+                        text = displayTitle,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (isUnreadMissed) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = titleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (item.count > 1) {
+                        Text(
+                            text = "(${item.count})",
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.semantics { contentDescription = countCd }
+                        )
+                    }
+                    if (!isLargeFontScale && statusBadge != null) {
+                        CallStatusBadgePill(badge = statusBadge)
+                    }
+                }
+
+                if (isLargeFontScale && statusBadge != null) {
+                    CallStatusBadgePill(badge = statusBadge)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = directionIcon,
+                        contentDescription = directionCd,
+                        tint = directionTint,
+                        modifier = Modifier.size(DirectionIconSize)
+                    )
+                    if (!isLargeFontScale && simSlotLabel != null) {
+                        SimSlotIndicatorPill(label = simSlotLabel)
+                    }
+                    Text(
+                        text = metaLine,
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.semantics { contentDescription = countCd }
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Icon(
-                    imageVector = directionIcon,
-                    contentDescription = directionCd,
-                    tint = directionTint,
-                    modifier = Modifier.size(DirectionIconSize)
-                )
-                Text(
-                    text = metaLine,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (isLargeFontScale && simSlotLabel != null) {
+                    SimSlotIndicatorPill(label = simSlotLabel)
+                }
             }
         }
 
@@ -712,19 +817,63 @@ private fun RecentCallRow(
             }
         }
 
-        if (entry.number.isNotBlank()) {
-            IconButton(
-                onClick = onRowCallClick,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Call,
-                    contentDescription = stringResource(R.string.action_call),
-                    tint = PharosTheme.colors.accentInk,
-                    modifier = Modifier.size(TrailingIconSize)
-                )
-            }
+        IconButton(
+            onClick = onRowDetailsClick,
+            modifier = Modifier
+                .padding(end = PharosSpacing.xxs)
+                .size(PharosSpacing.minTouchTarget)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Info,
+                contentDescription = detailsCd,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(TrailingIconSize)
+            )
         }
+    }
+}
+
+@Composable
+private fun SimSlotIndicatorPill(label: String) {
+    Box(
+        modifier = Modifier
+            .clip(CompactBadgeShape)
+            .background(PharosTheme.colors.surfaceSubtle)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun CallStatusBadgePill(badge: CallStatusBadge) {
+    val tint = when (badge.kind) {
+        CallStatusBadgeKind.BLOCKED -> PharosTheme.colors.danger
+        CallStatusBadgeKind.SPAM -> PharosTheme.colors.warning
+    }
+    Box(
+        modifier = Modifier
+            .clip(CompactBadgeShape)
+            .background(tint.copy(alpha = BADGE_BACKGROUND_ALPHA))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = badge.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -733,6 +882,7 @@ private fun CallLogActionsSheet(
     item: GroupedCallLogItem,
     groupRecordings: List<GroupRecordingRef>,
     simAccounts: List<SimAccountInfo>,
+    simSlotLookup: Map<String, Int>,
     locale: Locale,
     isRu: Boolean,
     zone: ZoneId,
@@ -751,13 +901,22 @@ private fun CallLogActionsSheet(
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val unknownLabel = stringResource(R.string.recents_unknown)
     val formattedPhone = remember(entry.number) {
-        if (entry.number.isBlank()) "" else PhoneNormalizer.format(entry.number)
+        CallLogGrouper.formatDisplayPhone(entry.number)
+    }
+    val cleanContactName = remember(entry.contactName, entry.contactId) {
+        CallLogPresentation.sanitizeCallerDisplayName(entry.contactName, entry.contactId)
     }
     val hasNumber = entry.number.isNotBlank()
     val displayTitle = when {
-        entry.contactName.isNotBlank() -> entry.contactName
+        cleanContactName.isNotEmpty() -> cleanContactName
         formattedPhone.isNotEmpty() -> formattedPhone
         else -> unknownLabel
+    }
+    val statusBadge = remember(entry.direction, entry.contactId, entry.contactName, entry.organization, isRu) {
+        CallLogPresentation.resolveStatusBadge(entry, isRu)
+    }
+    val simSlotLabel = remember(entry.simLabel, simSlotLookup) {
+        CallLogPresentation.resolveSimSlotIndicator(entry.simLabel, simSlotLookup)
     }
     val timeSummary = remember(entry.timestampMillis, entry.durationSeconds, locale, zone, today) {
         formatCallTimestampAndDuration(
@@ -777,11 +936,11 @@ private fun CallLogActionsSheet(
     val createCalendarEventLabel = remember(isRu) {
         if (isRu) "Событие в PharosCalendar" else "Event in PharosCalendar"
     }
-    val noteBody = remember(entry.direction, entry.contactName, formattedPhone, timeSummary, isRu) {
+    val noteBody = remember(entry.direction, cleanContactName, formattedPhone, timeSummary, isRu) {
         val directionLabel = directionContentDescription(entry.direction, isRu)
         buildList {
             add(directionLabel)
-            if (entry.contactName.isNotBlank() && formattedPhone.isNotEmpty()) {
+            if (cleanContactName.isNotEmpty() && formattedPhone.isNotEmpty()) {
                 add(formattedPhone)
             }
             if (timeSummary.isNotBlank()) {
@@ -809,27 +968,67 @@ private fun CallLogActionsSheet(
             Spacer(modifier = Modifier.width(RowSlotSpacing))
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (item.count > 1) {
+                        Text(
+                            text = "(${item.count})",
+                            style = PharosTextStyles.tabularNumberCaption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (!isLargeFontScale && statusBadge != null) {
+                        CallStatusBadgePill(badge = statusBadge)
+                    }
+                }
                 val subtitle = when {
-                    entry.contactName.isNotBlank() && formattedPhone.isNotEmpty() ->
+                    cleanContactName.isNotEmpty() && formattedPhone.isNotEmpty() ->
                         "$formattedPhone · $timeSummary"
                     else -> timeSummary
                 }
-                Text(
-                    text = subtitle,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!isLargeFontScale && simSlotLabel != null) {
+                        SimSlotIndicatorPill(label = simSlotLabel)
+                    }
+                    Text(
+                        text = subtitle,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (isLargeFontScale && (statusBadge != null || simSlotLabel != null)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (statusBadge != null) {
+                            CallStatusBadgePill(badge = statusBadge)
+                        }
+                        if (simSlotLabel != null) {
+                            SimSlotIndicatorPill(label = simSlotLabel)
+                        }
+                    }
+                }
             }
         }
 
@@ -1131,10 +1330,10 @@ private class GroupRecordingLookup(
         usedRecordingIds: Set<Long>
     ): Long? {
         if (number.isBlank() || (byCanonicalKey.isEmpty() && bySuffix10.isEmpty())) return null
-        val trimmed = number.trim()
-        val key = PhoneNormalizer.normalize(trimmed) ?: trimmed
+        val cleaned = CallLogGrouper.sanitizePhoneInput(number)
+        val key = CallLogGrouper.canonicalPhoneKey(cleaned)
         val candidates = (if (key.isNotEmpty()) byCanonicalKey[key] else null)
-            ?: PhoneNormalizer.suffix10(trimmed)?.let { bySuffix10[it] }
+            ?: PhoneNormalizer.suffix10(cleaned)?.let { bySuffix10[it] }
             ?: return null
 
         var bestId: Long? = null
@@ -1158,13 +1357,13 @@ private class GroupRecordingLookup(
             val byCanonical = HashMap<String, MutableList<CallRecordingEntity>>()
             val bySuffix10 = HashMap<String, MutableList<CallRecordingEntity>>()
             for (recording in recordings) {
-                val trimmed = recording.phoneNumber.trim()
-                if (trimmed.isEmpty()) continue
-                val key = PhoneNormalizer.normalize(trimmed) ?: trimmed
+                val cleaned = CallLogGrouper.sanitizePhoneInput(recording.phoneNumber)
+                if (cleaned.isEmpty()) continue
+                val key = CallLogGrouper.canonicalPhoneKey(cleaned)
                 if (key.isNotEmpty()) {
                     byCanonical.getOrPut(key) { ArrayList(2) }.add(recording)
                 }
-                val suffix = PhoneNormalizer.suffix10(trimmed)
+                val suffix = PhoneNormalizer.suffix10(cleaned)
                 if (!suffix.isNullOrEmpty()) {
                     bySuffix10.getOrPut(suffix) { ArrayList(2) }.add(recording)
                 }
