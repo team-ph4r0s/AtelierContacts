@@ -575,6 +575,18 @@ class ClockWave25Test {
         assertTrue(cloudSignInUnavailableMessage(isOfflineFlavor = true, locale = enLocale).contains("Offline"))
         assertEquals("Encrypted backup saved (4 entries)", humanizeClockMessage("Backup saved (4 items)", false, enLocale))
         assertEquals("Восстановлено записей: 3", humanizeClockMessage("Восстановлено объектов: 3", false, ruLocale))
+        assertEquals(
+            "Sync completed (5 entries, 1 conflicts)",
+            humanizeClockMessage("Sync completed (5 items, 1 conflicts)", false, enLocale)
+        )
+        val cleanedClockMsg = humanizeClockMessage("SAF OAuth E2EE PBKDF2 AES-256-GCM WebDAV issue", false, enLocale)
+        for (jargon in listOf("SAF", "OAuth", "E2EE", "PBKDF2", "AES-256-GCM", "WebDAV")) {
+            assertFalse("humanizeClockMessage must strip $jargon", cleanedClockMsg.contains(jargon, ignoreCase = true))
+        }
+        assertTrue(
+            humanizeClockMessage("WebDAV transport is not configured", true, ruLocale)
+                .contains("офлайн-версии")
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -626,6 +638,8 @@ class ClockWave25Test {
         assertEquals("Ок", clockVmLocalizedText("Ок", "Ok", ruLocale))
         assertTrue(clockVmFormatSyncConflictsMessage(5, 2, enLocale).contains("5 entries, 2 conflicts"))
         assertEquals("Fallback", clockVmSanitizeUserMessage("IOException at /data/db", "Fallback"))
+        assertEquals("Fallback", clockVmSanitizeUserMessage("OAuth error with PHAR02", "Fallback"))
+        assertEquals("Fallback", clockVmSanitizeUserMessage("Line 1\nLine 2", "Fallback"))
         assertEquals("Saved safely", clockVmSanitizeUserMessage("  Saved safely  ", "Fallback"))
     }
 
@@ -766,6 +780,22 @@ class ClockWave25Test {
             assertFalse("$relPath must not contain Log.* calls", logCallRegex.containsMatchIn(text))
             assertFalse("$relPath must not contain world-accessible mode flags", worldModePrefixRegex.containsMatchIn(text))
         }
+
+        val clockNavText = resolveSourceFile("app-clock/src/main/java/team/pharos/clock/ui/PharosClockNav.kt").readText(Charsets.UTF_8)
+        assertTrue("PharosClockNav.kt must delegate to SyncErrorFormatter", clockNavText.contains("SyncErrorFormatter.formatSyncMessage("))
+        assertFalse(
+            "PharosClockNav.kt must retire duplicate LEGACY_* regex scrubbers",
+            clockNavText.contains("LEGACY_JARGON_TERM_REGEX") ||
+                clockNavText.contains("LEGACY_VAULT_") ||
+                clockNavText.contains("LEGACY_SYNC_")
+        )
+
+        val vmSupportText = resolveSourceFile("app-clock/src/main/java/team/pharos/clock/ui/ClockViewModelSupport.kt").readText(Charsets.UTF_8)
+        assertTrue("ClockViewModelSupport.kt must delegate to SyncErrorFormatter", vmSupportText.contains("SyncErrorFormatter."))
+        assertFalse(
+            "ClockViewModelSupport.kt must retire duplicate CLOCK_VM_TECHNICAL_JARGON_REGEX scrubber",
+            vmSupportText.contains("CLOCK_VM_TECHNICAL_JARGON_REGEX")
+        )
     }
 
     private fun resolveSourceFile(repoRelPath: String): File {

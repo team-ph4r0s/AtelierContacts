@@ -1,19 +1,21 @@
 package team.pharos.sync.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,19 +35,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.os.ConfigurationCompat
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
@@ -53,12 +64,15 @@ import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.sync.network.HostAllowlist
+import team.pharos.sync.providers.WebDavPreset
 
 private val DialogMaxWidth = 520.dp
 private val FieldShape = RoundedCornerShape(PharosCornerRadius.control)
 private val DialogShape = RoundedCornerShape(PharosCornerRadius.sheet)
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val TestSpinnerSize = 18.dp
+private val ActionButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+internal const val WEBDAV_DIALOG_LARGE_FONT_SCALE: Float = 1.3f
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,12 +82,62 @@ fun WebDavDialog(
     onDismiss: () -> Unit,
     onTestConnection: (WebDavConfigDraft) -> Unit,
     onSave: (WebDavConfigDraft) -> Unit,
-    strings: SyncStrings = remember { SyncStrings.defaultFor() }
+    strings: SyncStrings = SyncStrings.defaultFor(
+        ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.getDefault()
+    )
 ) {
     val presets = remember(strings) { strings.webDavPresets() }
-    var draft by remember(initialConfig) { mutableStateOf(initialConfig) }
+    var draft by remember(initialConfig) { mutableStateOf(initialConfig.withoutPassword()) }
+    val passwordBuffer = remember(initialConfig) { WebDavPasswordBuffer(initialConfig.password) }
+    var passwordVersion by remember(initialConfig) { mutableIntStateOf(0) }
     var passwordVisible by remember { mutableStateOf(false) }
 
+    val passwordFieldValue = remember(passwordBuffer, passwordVersion) {
+        passwordBuffer.snapshotForField()
+    }
+
+    fun clearPasswordState() {
+        passwordVisible = false
+        passwordVersion = passwordBuffer.clear()
+        draft = draft.withoutPassword()
+    }
+
+    DisposableEffect(passwordBuffer) {
+        onDispose {
+            passwordVisible = false
+            passwordBuffer.close()
+            draft = draft.withoutPassword()
+        }
+    }
+
+    val handleDismiss: () -> Unit = {
+        try {
+            clearPasswordState()
+        } finally {
+            onDismiss()
+        }
+    }
+
+    val handleTestConnection: () -> Unit = {
+        val passwordChars = passwordBuffer.copyChars()
+        try {
+            onTestConnection(sanitizeWebDavDraft(draft, passwordChars))
+        } finally {
+            passwordChars.fill('\u0000')
+        }
+    }
+
+    val handleSave: () -> Unit = {
+        val passwordChars = passwordBuffer.copyChars()
+        try {
+            onSave(sanitizeWebDavDraft(draft, passwordChars))
+        } finally {
+            passwordChars.fill('\u0000')
+            clearPasswordState()
+        }
+    }
+
+    val selectedPreset = remember(draft.presetId) { WebDavPreset.fromId(draft.presetId) }
     val urlValidation = remember(draft.serverUrl, draft.allowInsecureLocalLan, strings) {
         validateWebDavUrl(
             rawUrl = draft.serverUrl,
@@ -83,14 +147,16 @@ fun WebDavDialog(
     }
     val isTesting = testState is WebDavTestState.Testing
     val canSubmit = draft.serverUrl.isNotBlank() && urlValidation == null && !isTesting
+    val stackActions = shouldStackWebDavDialogActions(LocalDensity.current.fontScale)
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.lg)
                 .widthIn(max = DialogMaxWidth),
             shape = DialogShape,
@@ -113,11 +179,18 @@ fun WebDavDialog(
                         text = strings.webDavTitle,
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { heading() }
                     )
                     IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        onClick = handleDismiss,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -130,7 +203,9 @@ fun WebDavDialog(
                 Text(
                     text = strings.webDavPresetsLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 FlowRow(
@@ -140,32 +215,23 @@ fun WebDavDialog(
                 ) {
                     presets.forEach { preset ->
                         FilterChip(
-                            selected = draft.presetId == preset.id,
+                            selected = selectedPreset == preset,
                             onClick = {
-                                draft = draft.copy(
-                                    presetId = preset.id,
-                                    serverUrl = if (preset.id == WEBDAV_PRESET_CUSTOM) {
-                                        draft.serverUrl
-                                    } else {
-                                        preset.defaultUrl
-                                    },
-                                    folderPath = preset.defaultFolder,
-                                    allowInsecureLocalLan = if (preset.id == WEBDAV_PRESET_CUSTOM) {
-                                        draft.allowInsecureLocalLan
-                                    } else {
-                                        false
-                                    }
-                                )
+                                draft = applyWebDavPreset(draft, preset)
                             },
                             label = {
                                 Text(
-                                    text = preset.label,
+                                    text = strings.webDavPresetLabel(preset),
                                     style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             shape = ChipShape,
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                         )
                     }
                 }
@@ -173,14 +239,35 @@ fun WebDavDialog(
                 OutlinedTextField(
                     value = draft.serverUrl,
                     onValueChange = { updated ->
-                        draft = draft.copy(serverUrl = updated, presetId = resolvePresetId(updated, presets))
+                        draft = draft.copy(
+                            serverUrl = updated,
+                            presetId = WebDavPreset.resolveFromUrl(updated).id
+                        )
                     },
-                    label = { Text(text = strings.webDavUrlLabel) },
-                    placeholder = { Text(text = strings.webDavUrlPlaceholder) },
+                    label = {
+                        Text(
+                            text = strings.webDavUrlLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = strings.webDavUrlPlaceholder,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     isError = draft.serverUrl.isNotBlank() && urlValidation != null,
                     supportingText = if (draft.serverUrl.isNotBlank() && urlValidation != null) {
-                        { Text(text = urlValidation) }
+                        {
+                            Text(
+                                text = urlValidation,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     } else {
                         null
                     },
@@ -197,8 +284,20 @@ fun WebDavDialog(
                     onValueChange = { updated ->
                         draft = draft.copy(folderPath = updated)
                     },
-                    label = { Text(text = strings.webDavFolderLabel) },
-                    placeholder = { Text(text = strings.webDavFolderPlaceholder) },
+                    label = {
+                        Text(
+                            text = strings.webDavFolderLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = strings.webDavFolderPlaceholder,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     shape = FieldShape,
@@ -210,7 +309,13 @@ fun WebDavDialog(
                     onValueChange = { updated ->
                         draft = draft.copy(username = updated)
                     },
-                    label = { Text(text = strings.webDavUsernameLabel) },
+                    label = {
+                        Text(
+                            text = strings.webDavUsernameLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     shape = FieldShape,
@@ -218,11 +323,17 @@ fun WebDavDialog(
                 )
 
                 OutlinedTextField(
-                    value = draft.password,
+                    value = passwordFieldValue,
                     onValueChange = { updated ->
-                        draft = draft.copy(password = updated)
+                        passwordVersion = passwordBuffer.update(updated)
                     },
-                    label = { Text(text = strings.webDavPasswordLabel) },
+                    label = {
+                        Text(
+                            text = strings.webDavPasswordLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = if (passwordVisible) {
                         VisualTransformation.None
@@ -236,7 +347,10 @@ fun WebDavDialog(
                     trailingIcon = {
                         IconButton(
                             onClick = { passwordVisible = !passwordVisible },
-                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                         ) {
                             Icon(
                                 imageVector = if (passwordVisible) {
@@ -261,9 +375,13 @@ fun WebDavDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                        .clickable(role = Role.Switch) {
-                            draft = draft.copy(allowInsecureLocalLan = !draft.allowInsecureLocalLan)
-                        }
+                        .toggleable(
+                            value = draft.allowInsecureLocalLan,
+                            role = Role.Switch,
+                            onValueChange = { checked ->
+                                draft = draft.copy(allowInsecureLocalLan = checked)
+                            }
+                        )
                         .padding(vertical = PharosSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
@@ -275,19 +393,21 @@ fun WebDavDialog(
                         Text(
                             text = strings.webDavAllowLanHttp,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = strings.webDavAllowLanHttpSubtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Switch(
                         checked = draft.allowInsecureLocalLan,
-                        onCheckedChange = { checked ->
-                            draft = draft.copy(allowInsecureLocalLan = checked)
-                        }
+                        onCheckedChange = null
                     )
                 }
 
@@ -298,43 +418,93 @@ fun WebDavDialog(
 
                 Spacer(modifier = Modifier.height(PharosSpacing.xxs))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { onTestConnection(draft.sanitized()) },
-                        enabled = canSubmit,
-                        shape = FieldShape,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                    ) {
-                        Text(
-                            text = strings.webDavTestButton,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1
-                        )
-                    }
-                    Button(
-                        onClick = { onSave(draft.sanitized()) },
-                        enabled = canSubmit,
-                        shape = FieldShape,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                    ) {
-                        Text(
-                            text = strings.webDavSaveButton,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1
-                        )
-                    }
-                }
+                WebDavDialogActions(
+                    stackActions = stackActions,
+                    canSubmit = canSubmit,
+                    testLabel = strings.webDavTestButton,
+                    saveLabel = strings.webDavSaveButton,
+                    onTestConnection = handleTestConnection,
+                    onSave = handleSave
+                )
             }
         }
     }
+}
+
+@Composable
+private fun WebDavDialogActions(
+    stackActions: Boolean,
+    canSubmit: Boolean,
+    testLabel: String,
+    saveLabel: String,
+    onTestConnection: () -> Unit,
+    onSave: () -> Unit
+) {
+    val minTouchModifier = Modifier.defaultMinSize(
+        minWidth = PharosSpacing.minTouchTarget,
+        minHeight = PharosSpacing.minTouchTarget
+    )
+    if (stackActions) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+        ) {
+            Button(
+                onClick = onSave,
+                enabled = canSubmit,
+                shape = FieldShape,
+                contentPadding = ActionButtonPadding,
+                modifier = Modifier.fillMaxWidth().then(minTouchModifier)
+            ) {
+                WebDavActionLabel(text = saveLabel)
+            }
+            OutlinedButton(
+                onClick = onTestConnection,
+                enabled = canSubmit,
+                shape = FieldShape,
+                contentPadding = ActionButtonPadding,
+                modifier = Modifier.fillMaxWidth().then(minTouchModifier)
+            ) {
+                WebDavActionLabel(text = testLabel)
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onTestConnection,
+                enabled = canSubmit,
+                shape = FieldShape,
+                contentPadding = ActionButtonPadding,
+                modifier = Modifier.weight(1f).then(minTouchModifier)
+            ) {
+                WebDavActionLabel(text = testLabel)
+            }
+            Button(
+                onClick = onSave,
+                enabled = canSubmit,
+                shape = FieldShape,
+                contentPadding = ActionButtonPadding,
+                modifier = Modifier.weight(1f).then(minTouchModifier)
+            ) {
+                WebDavActionLabel(text = saveLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebDavActionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 @Composable
@@ -358,7 +528,9 @@ private fun WebDavTestFeedback(
                 Text(
                     text = strings.webDavTestingLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -367,41 +539,55 @@ private fun WebDavTestFeedback(
                 text = testState.message?.takeIf { it.isNotBlank() }
                     ?: strings.webDavTestSuccessDefault,
                 style = MaterialTheme.typography.bodySmall,
-                color = extended.success
+                color = extended.success,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
             )
         }
         is WebDavTestState.Error -> {
             Text(
                 text = testState.message,
                 style = MaterialTheme.typography.bodySmall,
-                color = extended.danger
+                color = extended.danger,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
-private fun WebDavConfigDraft.sanitized(): WebDavConfigDraft {
-    val trimmedFolder = folderPath.trim().ifEmpty { "/Pharos" }
+internal fun shouldStackWebDavDialogActions(fontScale: Float): Boolean =
+    fontScale.isFinite() && fontScale >= WEBDAV_DIALOG_LARGE_FONT_SCALE
+
+internal fun applyWebDavPreset(
+    draft: WebDavConfigDraft,
+    preset: WebDavPreset
+): WebDavConfigDraft = draft.copy(
+    presetId = preset.id,
+    serverUrl = if (preset.isCustom) draft.serverUrl else preset.defaultUrl,
+    folderPath = preset.defaultFolder,
+    allowInsecureLocalLan = if (preset.isCustom) draft.allowInsecureLocalLan else false
+)
+
+internal fun sanitizeWebDavDraft(
+    draft: WebDavConfigDraft,
+    passwordChars: CharArray? = null
+): WebDavConfigDraft {
+    val trimmedFolder = draft.folderPath.trim().ifEmpty { WebDavPreset.CUSTOM.defaultFolder }
     val normalizedFolder = if (trimmedFolder.startsWith('/')) trimmedFolder else "/$trimmedFolder"
-    return copy(
-        serverUrl = serverUrl.trim(),
+    val normalizedUrl = draft.serverUrl.trim()
+    val resolvedPreset = WebDavPreset.resolveFromUrl(normalizedUrl).takeUnless { it.isCustom }
+        ?: WebDavPreset.fromId(draft.presetId)
+    return draft.copy(
+        presetId = resolvedPreset.id,
+        serverUrl = normalizedUrl,
         folderPath = normalizedFolder,
-        username = username.trim()
+        username = draft.username.trim(),
+        password = if (passwordChars != null && passwordChars.isNotEmpty()) String(passwordChars) else ""
     )
 }
 
-private fun resolvePresetId(
-    rawUrl: String,
-    presets: List<WebDavPreset>
-): String {
-    val trimmed = rawUrl.trim()
-    val match = presets.firstOrNull { preset ->
-        preset.id != WEBDAV_PRESET_CUSTOM && trimmed.equals(preset.defaultUrl, ignoreCase = true)
-    }
-    return match?.id ?: WEBDAV_PRESET_CUSTOM
-}
-
-private fun validateWebDavUrl(
+internal fun validateWebDavUrl(
     rawUrl: String,
     allowInsecureLocalLan: Boolean,
     strings: SyncStrings
@@ -413,7 +599,7 @@ private fun validateWebDavUrl(
     } catch (_: URISyntaxException) {
         return strings.webDavInvalidUrlError
     }
-    if (uri.rawUserInfo != null) {
+    if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) {
         return strings.webDavInvalidUrlError
     }
     val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return strings.webDavInvalidUrlError

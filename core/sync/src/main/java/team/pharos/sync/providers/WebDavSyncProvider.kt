@@ -11,6 +11,7 @@ import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
 import team.pharos.sync.network.PharosHttpClient
 import team.pharos.sync.network.redactSensitiveUrlAndText
+import java.io.Closeable
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
@@ -20,59 +21,179 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Locale
 
-data class WebDavPreset(
+/**
+ * Canonical WebDAV server presets shared across the provider and setup UI.
+ *
+ * Every preset defaults to HTTPS and the standard `PharosSuite` collection folder.
+ */
+enum class WebDavPreset(
     val id: String,
     val label: String,
     val baseUrl: String,
-    val suggestedFolder: String = "PharosSuite"
-)
+    val suggestedFolder: String = DEFAULT_SUGGESTED_FOLDER,
+    val defaultUrl: String = baseUrl,
+    val defaultFolder: String = "/$suggestedFolder"
+) {
+    NEXTCLOUD("nextcloud", "Nextcloud", "https://your-server.example/remote.php/dav/files/USERNAME/"),
+    OWNCLOUD("owncloud", "ownCloud", "https://your-server.example/remote.php/webdav/"),
+    YANDEX_WEBDAV("yandex_webdav", "Yandex Disk WebDAV", "https://webdav.yandex.ru/"),
+    KOOFR("koofr", "Koofr", "https://app.koofr.net/dav/Koofr/"),
+    HETZNER("hetzner", "Hetzner Storage Box", "https://uXXXXX.your-storagebox.de/"),
+    CUSTOM("custom", "Custom HTTPS WebDAV", "https://", defaultUrl = "");
 
-val DEFAULT_WEBDAV_PRESETS: List<WebDavPreset> = listOf(
-    WebDavPreset(
-        id = "nextcloud",
-        label = "Nextcloud",
-        baseUrl = "https://your-server.example/remote.php/dav/files/USERNAME/",
-        suggestedFolder = "PharosSuite"
-    ),
-    WebDavPreset(
-        id = "owncloud",
-        label = "ownCloud",
-        baseUrl = "https://your-server.example/remote.php/webdav/",
-        suggestedFolder = "PharosSuite"
-    ),
-    WebDavPreset(
-        id = "yandex_webdav",
-        label = "Yandex Disk WebDAV",
-        baseUrl = "https://webdav.yandex.ru/",
-        suggestedFolder = "PharosSuite"
-    ),
-    WebDavPreset(
-        id = "koofr",
-        label = "Koofr",
-        baseUrl = "https://app.koofr.net/dav/Koofr/",
-        suggestedFolder = "PharosSuite"
-    ),
-    WebDavPreset(
-        id = "hetzner",
-        label = "Hetzner Storage Box",
-        baseUrl = "https://uXXXXX.your-storagebox.de/",
-        suggestedFolder = "PharosSuite"
-    ),
-    WebDavPreset(
-        id = "custom",
-        label = "Custom HTTPS WebDAV",
-        baseUrl = "https://",
-        suggestedFolder = "PharosSuite"
-    )
-)
+    val isCustom: Boolean
+        get() = this == CUSTOM
+
+    companion object {
+        const val DEFAULT_SUGGESTED_FOLDER: String = "PharosSuite"
+
+        fun fromId(rawId: String?): WebDavPreset {
+            val normalized = rawId?.trim()?.lowercase(Locale.ROOT) ?: return CUSTOM
+            if (normalized == "yandex") return YANDEX_WEBDAV
+            return entries.firstOrNull { it.id == normalized } ?: CUSTOM
+        }
+
+        fun resolveFromUrl(rawUrl: String): WebDavPreset {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return CUSTOM
+            return entries.firstOrNull { preset ->
+                !preset.isCustom && trimmed.equals(preset.baseUrl.trimEnd('/'), ignoreCase = true)
+            } ?: CUSTOM
+        }
+    }
+}
+
+val DEFAULT_WEBDAV_PRESETS: List<WebDavPreset> = WebDavPreset.entries
+
+/**
+ * Wipeable Basic-auth credential container for WebDAV requests.
+ *
+ * Keeps username, password, and the pre-encoded Authorization header exclusively
+ * in mutable [CharArray] buffers and overwrites all buffers on [close].
+ */
+class WebDavCredentials(
+    username: String,
+    password: CharArray
+) : Closeable {
+    private val lock = Any()
+    private val usernameChars: CharArray
+    private val passwordChars: CharArray
+    private val authHeaderChars: CharArray
+
+    @Volatile
+    private var closed: Boolean = false
+
+    init {
+        val userCopy = username.toCharArray()
+        val passCopy = password.copyOf()
+        val encodedHeader = try {
+            validateCredentialChars(userCopy, passCopy)
+            encodeBasicAuthHeaderChars(userCopy, passCopy)
+        } catch (t: Throwable) {
+            userCopy.fill('\u0000')
+            passCopy.fill('\u0000')
+            throw t
+        }
+        usernameChars = userCopy
+        passwordChars = passCopy
+        authHeaderChars = encodedHeader
+    }
+
+    val isClosed: Boolean
+        get() = closed
+
+    fun <T> useAuthorizationHeaderChars(block: (CharArray) -> T): T {
+        val ephemeralHeader = synchronized(lock) {
+            check(!closed) { "WebDAV credentials have been closed" }
+            authHeaderChars.copyOf()
+        }
+        return try {
+            block(ephemeralHeader)
+        } finally {
+            ephemeralHeader.fill('\u0000')
+        }
+    }
+
+    internal fun isBufferWiped(): Boolean = synchronized(lock) {
+        closed &&
+            usernameChars.all { it == '\u0000' } &&
+            passwordChars.all { it == '\u0000' } &&
+            authHeaderChars.all { it == '\u0000' }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            usernameChars.fill('\u0000')
+            passwordChars.fill('\u0000')
+            authHeaderChars.fill('\u0000')
+        }
+    }
+
+    override fun toString(): String =
+        "WebDavCredentials(username=[REDACTED], password=[REDACTED], closed=$closed)"
+
+    companion object {
+        private val BASIC_AUTH_PREFIX = "Basic ".toCharArray()
+
+        internal fun validateCredentialChars(usernameChars: CharArray, passwordChars: CharArray) {
+            require(':' !in usernameChars) { "WebDAV username must not contain ':'" }
+            require(usernameChars.none(::isControlChar)) { "WebDAV username must not contain control characters" }
+            require(passwordChars.none(::isControlChar)) { "WebDAV password must not contain control characters" }
+        }
+
+        private fun isControlChar(ch: Char): Boolean = ch.code < 0x20 || ch.code == 0x7F
+
+        internal fun encodeBasicAuthHeaderChars(
+            usernameChars: CharArray,
+            passwordChars: CharArray
+        ): CharArray {
+            validateCredentialChars(usernameChars, passwordChars)
+            val combined = CharArray(usernameChars.size + 1 + passwordChars.size)
+            usernameChars.copyInto(combined, destinationOffset = 0)
+            combined[usernameChars.size] = ':'
+            passwordChars.copyInto(combined, destinationOffset = usernameChars.size + 1)
+
+            val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(combined))
+            val credentialBytes = ByteArray(byteBuffer.remaining())
+            byteBuffer.get(credentialBytes)
+            var encodedBytes: ByteArray? = null
+
+            return try {
+                val b64 = Base64.getEncoder().encode(credentialBytes)
+                encodedBytes = b64
+                val headerChars = CharArray(BASIC_AUTH_PREFIX.size + b64.size)
+                BASIC_AUTH_PREFIX.copyInto(headerChars, destinationOffset = 0)
+                for (i in b64.indices) {
+                    headerChars[BASIC_AUTH_PREFIX.size + i] = (b64[i].toInt() and 0xFF).toChar()
+                }
+                headerChars
+            } finally {
+                combined.fill('\u0000')
+                credentialBytes.fill(0)
+                encodedBytes?.fill(0)
+                if (byteBuffer.hasArray()) {
+                    byteBuffer.array().fill(0)
+                }
+            }
+        }
+    }
+}
 
 data class WebDavConfig(
     val baseUrl: String,
-    val folderPath: String = "PharosSuite",
+    val folderPath: String = WebDavPreset.DEFAULT_SUGGESTED_FOLDER,
     val username: String,
     val password: CharArray,
     val allowInsecureLocalLan: Boolean = false
-) {
+) : Closeable {
+    internal fun isPasswordWiped(): Boolean = password.all { it == '\u0000' }
+
+    override fun close() {
+        password.fill('\u0000')
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is WebDavConfig) return false
@@ -123,17 +244,37 @@ class WebDavSyncProvider(
     ),
     private val httpClient: PharosHttpClient = PharosHttpClient(allowlist = allowlist),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-) : SyncRemoteStorage {
+) : SyncRemoteStorage, Closeable {
 
     private val baseUri: URI = parseAndValidateBaseUrl(config.baseUrl)
     private val folderSegments: List<String> = parseAndValidateFolderPath(config.folderPath)
     private val collectionUrl: String = buildCollectionUrl(baseUri, folderSegments)
     private val collectionPath: String = normalizeCollectionPath(URI(collectionUrl).rawPath)
-    private val authHeaderValue: String = buildBasicAuthHeader(config.username, config.password)
+    private val credentials: WebDavCredentials = WebDavCredentials(
+        username = config.username,
+        password = config.password
+    )
 
     init {
-        registerHostIfPermitted(baseUri, config.allowInsecureLocalLan)
+        try {
+            registerHostIfPermitted(baseUri, config.allowInsecureLocalLan)
+        } catch (t: Throwable) {
+            credentials.close()
+            throw t
+        }
     }
+
+    val isClosed: Boolean
+        get() = credentials.isClosed
+
+    override fun close() {
+        credentials.close()
+    }
+
+    internal fun areCredentialsWiped(): Boolean = credentials.isBufferWiped()
+
+    override fun toString(): String =
+        "WebDavSyncProvider(endpoint=${redactSensitiveUrlAndText(collectionUrl)}, closed=$isClosed)"
 
     override suspend fun downloadLatest(remoteKey: String): ByteArray? =
         downloadLatestVersioned(remoteKey)?.bytes
@@ -270,19 +411,8 @@ class WebDavSyncProvider(
         val prefix = StringBuilder(normalizeBaseUrl(baseUri))
         for (segment in allSegments) {
             prefix.append('/').append(encodePathSegment(segment))
-            val response = executeDavRequest(
-                method = "MKCOL",
-                url = "$prefix/"
-            )
-            val createdOrExists = response.statusCode in setOf(
-                HTTP_OK,
-                HTTP_CREATED,
-                HTTP_NO_CONTENT,
-                HTTP_METHOD_NOT_ALLOWED
-            )
-            if (!createdOrExists) {
-                return false
-            }
+            val response = executeDavRequest(method = "MKCOL", url = "$prefix/")
+            if (response.statusCode !in MKCOL_SUCCESS_CODES) return false
         }
         return true
     }
@@ -294,20 +424,26 @@ class WebDavSyncProvider(
         body: ByteArray? = null,
         contentType: String? = null
     ): HttpResponse {
-        val requestHeaders = LinkedHashMap<String, String>(headers.size + 1).apply {
-            putAll(headers)
-            put("Authorization", authHeaderValue)
+        return credentials.useAuthorizationHeaderChars { authHeaderChars ->
+            val requestHeaders = LinkedHashMap<String, String>(headers.size + 1).apply {
+                putAll(headers)
+                put("Authorization", String(authHeaderChars))
+            }
+            try {
+                httpClient.execute(
+                    HttpRequest(
+                        method = method,
+                        url = url,
+                        headers = requestHeaders,
+                        body = body,
+                        contentType = contentType,
+                        providerType = PROVIDER_TYPE
+                    )
+                )
+            } finally {
+                requestHeaders.remove("Authorization")
+            }
         }
-        return httpClient.execute(
-            HttpRequest(
-                method = method,
-                url = url,
-                headers = requestHeaders,
-                body = body,
-                contentType = contentType,
-                providerType = PROVIDER_TYPE
-            )
-        )
     }
 
     private fun buildFileUrl(segments: List<String>): String {
@@ -349,58 +485,38 @@ class WebDavSyncProvider(
         private const val MAX_REMOTE_KEY_LENGTH = 255
         private const val MAX_NESTED_REMOTE_KEY_LENGTH = 512
 
+        private val MKCOL_SUCCESS_CODES = setOf(
+            HTTP_OK, HTTP_CREATED, HTTP_NO_CONTENT, HTTP_METHOD_NOT_ALLOWED
+        )
         private val PROPFIND_REQUEST_XML: ByteArray = (
             """<?xml version="1.0" encoding="utf-8"?>""" +
-                """<d:propfind xmlns:d="DAV:">""" +
-                """<d:prop>""" +
-                """<d:resourcetype/>""" +
-                """<d:displayname/>""" +
-                """<d:getcontentlength/>""" +
-                """<d:getlastmodified/>""" +
-                """<d:getetag/>""" +
-                """</d:prop>""" +
-                """</d:propfind>"""
+                """<d:propfind xmlns:d="DAV:"><d:prop>""" +
+                """<d:resourcetype/><d:displayname/><d:getcontentlength/><d:getlastmodified/><d:getetag/>""" +
+                """</d:prop></d:propfind>"""
             ).toByteArray(StandardCharsets.UTF_8)
 
-        private val DOCTYPE_OR_ENTITY_REGEX = Regex(
-            pattern = """<!\s*(?:DOCTYPE|ENTITY)\b""",
-            option = RegexOption.IGNORE_CASE
-        )
+        private val DOCTYPE_OR_ENTITY_REGEX = Regex("""<!\s*(?:DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
         private val RESPONSE_TAG_REGEX = tagRegex("response")
         private val PROPSTAT_TAG_REGEX = tagRegex("propstat")
         private val STATUS_TAG_REGEX = tagRegex("status")
         private val HREF_TAG_REGEX = tagRegex("href")
         private val DISPLAY_NAME_TAG_REGEX = tagRegex("displayname")
         private val RESOURCE_TYPE_TAG_REGEX = tagRegex("resourcetype")
-        private val COLLECTION_TAG_REGEX = Regex(
-            pattern = """<(?:[a-zA-Z0-9_-]+:)?collection\b""",
-            option = RegexOption.IGNORE_CASE
-        )
+        private val COLLECTION_TAG_REGEX = Regex("""<(?:[a-zA-Z0-9_-]+:)?collection\b""", RegexOption.IGNORE_CASE)
         private val CONTENT_LENGTH_TAG_REGEX = tagRegex("getcontentlength")
         private val LAST_MODIFIED_TAG_REGEX = tagRegex("getlastmodified")
         private val ETAG_TAG_REGEX = tagRegex("getetag")
         private val NUMERIC_ENTITY_REGEX = Regex("""&#(x[0-9a-fA-F]+|[0-9]+);""")
-        private val ENCODED_TRAVERSAL_REGEX = Regex(
-            pattern = """%(?:2f|5c)|%2e%2e""",
-            option = RegexOption.IGNORE_CASE
-        )
+        private val ENCODED_TRAVERSAL_REGEX = Regex("""%(?:2f|5c)|%2e%2e""", RegexOption.IGNORE_CASE)
 
         fun validateRemoteKey(remoteKey: String): String {
             require(remoteKey.isNotEmpty() && remoteKey.length <= MAX_REMOTE_KEY_LENGTH) {
                 "Remote key must be non-empty and at most $MAX_REMOTE_KEY_LENGTH characters"
             }
-            require(remoteKey.trim() == remoteKey) {
-                "Remote key must not have leading or trailing whitespace"
-            }
-            require(remoteKey != "." && ".." !in remoteKey) {
-                "Remote key must not contain path traversal segments"
-            }
-            require('/' !in remoteKey && '\\' !in remoteKey) {
-                "Remote key must not contain path separators"
-            }
-            require('?' !in remoteKey && '#' !in remoteKey) {
-                "Remote key must not contain query or fragment delimiters"
-            }
+            require(remoteKey.trim() == remoteKey) { "Remote key must not have leading or trailing whitespace" }
+            require(remoteKey != "." && ".." !in remoteKey) { "Remote key must not contain path traversal segments" }
+            require('/' !in remoteKey && '\\' !in remoteKey) { "Remote key must not contain path separators" }
+            require('?' !in remoteKey && '#' !in remoteKey) { "Remote key must not contain query or fragment delimiters" }
             require(!ENCODED_TRAVERSAL_REGEX.containsMatchIn(remoteKey)) {
                 "Remote key must not contain encoded path separators or traversal"
             }
@@ -414,12 +530,8 @@ class WebDavSyncProvider(
             require(remoteKey.isNotEmpty() && remoteKey.length <= MAX_NESTED_REMOTE_KEY_LENGTH) {
                 "Remote key must be non-empty and at most $MAX_NESTED_REMOTE_KEY_LENGTH characters"
             }
-            require(!remoteKey.startsWith('/') && !remoteKey.endsWith('/')) {
-                "Remote key must not start or end with '/'"
-            }
-            require('\\' !in remoteKey) {
-                "Remote key must not contain backslashes"
-            }
+            require(!remoteKey.startsWith('/') && !remoteKey.endsWith('/')) { "Remote key must not start or end with '/'" }
+            require('\\' !in remoteKey) { "Remote key must not contain backslashes" }
             require('?' !in remoteKey && '#' !in remoteKey && ':' !in remoteKey) {
                 "Remote key must not contain query, fragment, or ':' delimiters"
             }
@@ -429,17 +541,11 @@ class WebDavSyncProvider(
             require(remoteKey.none { it.code < 0x20 || it.code == 0x7F }) {
                 "Remote key must not contain control characters"
             }
-            require(remoteKey.none { it.isWhitespace() }) {
-                "Remote key must not contain whitespace"
-            }
+            require(remoteKey.none { it.isWhitespace() }) { "Remote key must not contain whitespace" }
             val segments = remoteKey.split('/')
-            require(segments.isNotEmpty()) {
-                "Remote key must contain at least one path segment"
-            }
+            require(segments.isNotEmpty()) { "Remote key must contain at least one path segment" }
             return segments.map { segment ->
-                require(segment.isNotEmpty()) {
-                    "Remote key must not contain empty path segments"
-                }
+                require(segment.isNotEmpty()) { "Remote key must not contain empty path segments" }
                 validateRemoteKey(segment)
             }
         }
@@ -508,34 +614,12 @@ class WebDavSyncProvider(
             return entries
         }
 
-        internal fun buildBasicAuthHeader(username: String, password: CharArray): String {
-            require(':' !in username) { "WebDAV username must not contain ':'" }
-            require(username.none { it.code < 0x20 || it.code == 0x7F }) {
-                "WebDAV username must not contain control characters"
-            }
-            require(password.none { it.code < 0x20 || it.code == 0x7F }) {
-                "WebDAV password must not contain control characters"
-            }
-
+        internal fun buildBasicAuthHeaderChars(username: String, password: CharArray): CharArray {
             val userChars = username.toCharArray()
-            val combined = CharArray(userChars.size + 1 + password.size)
-            userChars.copyInto(combined, destinationOffset = 0)
-            combined[userChars.size] = ':'
-            password.copyInto(combined, destinationOffset = userChars.size + 1)
-
-            val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(combined))
-            val credentialBytes = ByteArray(byteBuffer.remaining())
-            byteBuffer.get(credentialBytes)
-
             return try {
-                "Basic " + Base64.getEncoder().encodeToString(credentialBytes)
+                WebDavCredentials.encodeBasicAuthHeaderChars(userChars, password)
             } finally {
-                combined.fill('\u0000')
                 userChars.fill('\u0000')
-                credentialBytes.fill(0)
-                if (byteBuffer.hasArray()) {
-                    byteBuffer.array().fill(0)
-                }
             }
         }
 
@@ -627,24 +711,20 @@ class WebDavSyncProvider(
             return uri?.rawPath?.takeIf { it.isNotEmpty() } ?: href
         }
 
+        private fun decodePathUtf8(rawPath: String): String = try {
+            URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
+        } catch (_: IllegalArgumentException) {
+            rawPath
+        }
+
         private fun normalizeCollectionPath(rawPath: String?): String {
             if (rawPath.isNullOrBlank()) return "/"
-            val decoded = try {
-                URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
-            } catch (_: IllegalArgumentException) {
-                rawPath
-            }
-            val trimmed = decoded.trim().trimEnd('/')
+            val trimmed = decodePathUtf8(rawPath).trim().trimEnd('/')
             return if (trimmed.isEmpty()) "/" else "$trimmed/"
         }
 
         private fun deriveNameFromPath(rawPath: String): String {
-            val decoded = try {
-                URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
-            } catch (_: IllegalArgumentException) {
-                rawPath
-            }
-            val trimmed = decoded.trimEnd('/')
+            val trimmed = decodePathUtf8(rawPath).trimEnd('/')
             val lastSlash = trimmed.lastIndexOf('/')
             return if (lastSlash >= 0) trimmed.substring(lastSlash + 1) else trimmed
         }

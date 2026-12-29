@@ -1,26 +1,24 @@
 package team.pharos.sync.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -48,13 +46,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import java.util.Locale
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosGroupedSection
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
+import team.pharos.design.theme.PharosExtendedColors
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -62,11 +69,81 @@ import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 
+internal const val SYNC_LARGE_FONT_SCALE = 1.3f
+
+internal object SyncSetupContentTypes {
+    const val STATUS = "sync_setup_status"
+    const val PROVIDERS = "sync_setup_providers"
+    const val ENCRYPTION_AND_SCHEDULE = "sync_setup_encryption_and_schedule"
+    const val REVIEW = "sync_setup_review"
+}
+
 private val LeadingPlateSize = 40.dp
 private val LeadingIconSize = 20.dp
 private val StatusSpinnerSize = 20.dp
+private val ConnectedIconSize = 18.dp
+private val ConnectedLabelMaxWidth = 132.dp
 private val ActionButtonShape = RoundedCornerShape(PharosCornerRadius.control)
 private val BadgeShape = RoundedCornerShape(PharosCornerRadius.pill)
+private val SetupListContentPadding = PaddingValues(
+    start = PharosSpacing.screenHorizontal,
+    end = PharosSpacing.screenHorizontal,
+    top = PharosSpacing.xs,
+    bottom = PharosSpacing.xxl
+)
+private val TouchTargetModifier = Modifier.defaultMinSize(
+    minWidth = PharosSpacing.minTouchTarget,
+    minHeight = PharosSpacing.minTouchTarget
+)
+
+@Composable
+internal fun rememberSyncLocale(): Locale {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        resolveSyncUiLocale(
+            configurationLocale = ConfigurationCompat.getLocales(configuration)[0],
+            defaultLocale = Locale.getDefault()
+        )
+    }
+}
+
+@Composable
+internal fun rememberSyncStrings(): SyncStrings {
+    val locale = rememberSyncLocale()
+    return remember(locale.toLanguageTag()) { SyncStrings.defaultFor(locale) }
+}
+
+internal fun resolveSyncUiLocale(
+    configurationLocale: Locale?,
+    defaultLocale: Locale = Locale.getDefault()
+): Locale = configurationLocale ?: defaultLocale
+
+internal fun resolveSyncDisplayLocale(
+    configurationLocale: Locale,
+    isRussianStrings: Boolean
+): Locale {
+    val configIsRu = configurationLocale.language.equals("ru", ignoreCase = true)
+    return when {
+        configIsRu == isRussianStrings -> configurationLocale
+        isRussianStrings -> Locale.forLanguageTag("ru")
+        else -> Locale.ENGLISH
+    }
+}
+
+internal fun stripSyncTrailingEllipsis(text: String): String =
+    text.trim().trimEnd('.', '\u2026').trimEnd()
+
+internal fun formatSyncProviderTitle(rawTitle: String, isRussian: Boolean): String {
+    val cleaned = stripSyncTrailingEllipsis(rawTitle)
+    return if (cleaned.contains("webdav", ignoreCase = true)) {
+        if (isRussian) "Nextcloud и свой сервер" else "Nextcloud & private server"
+    } else {
+        cleaned
+    }
+}
+
+internal fun shouldStackSyncActions(fontScale: Float): Boolean =
+    fontScale.isFinite() && fontScale >= SYNC_LARGE_FONT_SCALE
 
 @Composable
 fun SyncSetupScreen(
@@ -84,9 +161,13 @@ fun SyncSetupScreen(
     onOpenConflicts: () -> Unit,
     onOpenAuditLog: () -> Unit,
     modifier: Modifier = Modifier,
-    strings: SyncStrings = remember { SyncStrings.defaultFor() }
+    strings: SyncStrings = rememberSyncStrings()
 ) {
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    val configLocale = rememberSyncLocale()
+    val displayLocale = remember(configLocale, strings.isRussian) {
+        resolveSyncDisplayLocale(configLocale, strings.isRussian)
+    }
 
     PharosScaffold(
         modifier = modifier,
@@ -102,24 +183,20 @@ fun SyncSetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(
-                start = PharosSpacing.screenHorizontal,
-                end = PharosSpacing.screenHorizontal,
-                top = PharosSpacing.xs,
-                bottom = PharosSpacing.xxl
-            ),
+            contentPadding = SetupListContentPadding,
             verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {
-            item(key = "status") {
+            item(key = "status", contentType = SyncSetupContentTypes.STATUS) {
                 SyncStatusSection(
                     state = state,
                     strings = strings,
+                    displayLocale = displayLocale,
                     onSyncNow = onSyncNow,
                     onRequestDisconnect = { showDisconnectConfirm = true }
                 )
             }
 
-            item(key = "providers") {
+            item(key = "providers", contentType = SyncSetupContentTypes.PROVIDERS) {
                 SyncProvidersSection(
                     activeProvider = state.activeProvider,
                     strings = strings,
@@ -130,7 +207,10 @@ fun SyncSetupScreen(
                 )
             }
 
-            item(key = "encryption_and_schedule") {
+            item(
+                key = "encryption_and_schedule",
+                contentType = SyncSetupContentTypes.ENCRYPTION_AND_SCHEDULE
+            ) {
                 EncryptionAndScheduleSection(
                     state = state,
                     strings = strings,
@@ -140,7 +220,7 @@ fun SyncSetupScreen(
                 )
             }
 
-            item(key = "review") {
+            item(key = "review", contentType = SyncSetupContentTypes.REVIEW) {
                 SyncReviewSection(
                     conflictCount = state.conflictCount,
                     strings = strings,
@@ -171,26 +251,27 @@ fun SyncSetupScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        showDisconnectConfirm = false
-                        onDisconnect()
-                    },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    onClick = { showDisconnectConfirm = false; onDisconnect() },
+                    modifier = TouchTargetModifier
                 ) {
                     Text(
                         text = strings.actionDisconnect,
-                        color = PharosTheme.colors.danger
+                        color = PharosTheme.colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showDisconnectConfirm = false },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = TouchTargetModifier
                 ) {
                     Text(
                         text = strings.actionCancel,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -202,28 +283,30 @@ fun SyncSetupScreen(
 private fun SyncStatusSection(
     state: SyncSetupUiState,
     strings: SyncStrings,
+    displayLocale: Locale,
     onSyncNow: () -> Unit,
     onRequestDisconnect: () -> Unit
 ) {
     val extended = PharosTheme.colors
+    val stackActions = shouldStackSyncActions(LocalDensity.current.fontScale)
     val presentation = resolveStatusPresentation(state, strings, extended)
-    val lastSyncFormatted = remember(state.status.lastSyncEpochMillis) {
-        formatSyncTimestamp(state.status.lastSyncEpochMillis)
+    val lastSyncFormatted = remember(state.status.lastSyncEpochMillis, displayLocale) {
+        formatSyncTimestamp(state.status.lastSyncEpochMillis, displayLocale)
     }
-    val statusSubtitle = buildStatusSubtitle(
-        state = state,
-        lastSyncFormatted = lastSyncFormatted,
-        strings = strings
-    )
+    val statusSubtitle = remember(state, lastSyncFormatted, strings) {
+        buildStatusSubtitle(state, lastSyncFormatted, strings)
+    }
     val shortHash = state.shortSnapshotHash
     val hasError = !state.inlineError.isNullOrBlank() ||
         (state.status.state == SyncState.FAILED && !state.status.errorMessage.isNullOrBlank())
-    val errorText = state.inlineError ?: state.status.errorMessage
+    val errorText = (state.inlineError ?: state.status.errorMessage)?.trim()
 
     PharosGroupedSection(title = strings.statusSectionTitle) {
         PharosListRow(
             title = presentation.title,
             subtitle = statusSubtitle,
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
             leading = {
                 IconPlate(
                     icon = presentation.icon,
@@ -253,6 +336,7 @@ private fun SyncStatusSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
             )
         }
 
@@ -263,11 +347,15 @@ private fun SyncStatusSection(
             if (shortHash != null) {
                 PharosListRow(
                     title = strings.statusSnapshotLabel,
+                    singleLineTitle = false,
+                    subtitleMaxLines = 6,
                     trailing = {
                         Text(
                             text = shortHash,
                             style = PharosTextStyles.monoCode,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -278,11 +366,15 @@ private fun SyncStatusSection(
                 }
                 PharosListRow(
                     title = strings.statusPendingChangesLabel,
+                    singleLineTitle = false,
+                    subtitleMaxLines = 6,
                     trailing = {
                         Text(
                             text = state.status.pendingChanges.toString(),
                             style = PharosTextStyles.tabularNumberBody,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -291,43 +383,81 @@ private fun SyncStatusSection(
 
         if (state.isConfigured) {
             PharosInsetDivider(startIndent = PharosSpacing.md)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onSyncNow,
-                    enabled = !state.isSyncingNow,
-                    shape = ActionButtonShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = strings.actionSyncNow,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1
-                    )
-                }
-                TextButton(
-                    onClick = onRequestDisconnect,
-                    enabled = !state.isSyncingNow,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                ) {
-                    Text(
-                        text = strings.actionDisconnect,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (state.isSyncingNow) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            extended.danger
-                        }
-                    )
-                }
-            }
+            SyncActionButtons(
+                syncNowLabel = strings.actionSyncNow,
+                disconnectLabel = strings.actionDisconnect,
+                enabled = !state.isSyncingNow,
+                stackVertically = stackActions,
+                disconnectColor = if (state.isSyncingNow) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    extended.danger
+                },
+                onSyncNow = onSyncNow,
+                onRequestDisconnect = onRequestDisconnect
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncActionButtons(
+    syncNowLabel: String,
+    disconnectLabel: String,
+    enabled: Boolean,
+    stackVertically: Boolean,
+    disconnectColor: Color,
+    onSyncNow: () -> Unit,
+    onRequestDisconnect: () -> Unit
+) {
+    val primaryAction: @Composable (Modifier) -> Unit = { buttonModifier ->
+        Button(
+            onClick = onSyncNow,
+            enabled = enabled,
+            shape = ActionButtonShape,
+            modifier = buttonModifier.then(TouchTargetModifier)
+        ) {
+            Text(
+                text = syncNowLabel,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    val disconnectAction: @Composable (Modifier) -> Unit = { buttonModifier ->
+        TextButton(
+            onClick = onRequestDisconnect,
+            enabled = enabled,
+            modifier = buttonModifier.then(TouchTargetModifier)
+        ) {
+            Text(
+                text = disconnectLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = disconnectColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    val containerModifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm)
+    val rowSpacing = Arrangement.spacedBy(PharosSpacing.xs)
+    if (stackVertically) {
+        Column(modifier = containerModifier, verticalArrangement = rowSpacing) {
+            primaryAction(Modifier.fillMaxWidth())
+            disconnectAction(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = containerModifier,
+            horizontalArrangement = rowSpacing,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            primaryAction(Modifier.weight(1f))
+            disconnectAction(Modifier)
         }
     }
 }
@@ -343,40 +473,38 @@ private fun SyncProvidersSection(
 ) {
     PharosGroupedSection(title = strings.providersSectionTitle) {
         ProviderRow(
-            title = strings.providerGoogleDrive,
+            rawTitle = strings.providerGoogleDrive,
             subtitle = strings.providerGoogleDriveSubtitle,
             icon = Icons.Rounded.Cloud,
             connected = activeProvider == SyncProviderType.GOOGLE_DRIVE,
-            connectedBadge = strings.providerConnectedBadge,
+            strings = strings,
             onClick = onConnectGoogleDrive
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-
         ProviderRow(
-            title = strings.providerYandexDisk,
+            rawTitle = strings.providerYandexDisk,
             subtitle = strings.providerYandexDiskSubtitle,
             icon = Icons.Rounded.CloudUpload,
             connected = activeProvider == SyncProviderType.YANDEX_DISK,
-            connectedBadge = strings.providerConnectedBadge,
+            strings = strings,
             onClick = onConnectYandexDisk
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-
         ProviderRow(
-            title = strings.providerWebDav,
+            rawTitle = strings.providerWebDav,
             subtitle = strings.providerWebDavSubtitle,
             icon = Icons.Rounded.Dns,
             connected = activeProvider == SyncProviderType.WEBDAV,
-            connectedBadge = strings.providerConnectedBadge,
+            strings = strings,
             onClick = onOpenWebDavSetup
         )
         PharosInsetDivider(startIndent = PharosSpacing.listInsetStart)
-
-        ProtonDriveProviderRow(
-            title = strings.providerProtonDrive,
-            caption = strings.providerProtonDriveCaption,
+        ProviderRow(
+            rawTitle = strings.providerProtonDrive,
+            subtitle = strings.providerProtonDriveCaption,
+            icon = Icons.Rounded.FolderOpen,
             connected = activeProvider == SyncProviderType.PROTON_DRIVE_BRIDGE,
-            connectedBadge = strings.providerConnectedBadge,
+            strings = strings,
             onClick = onPickSafFolder
         )
     }
@@ -384,17 +512,22 @@ private fun SyncProvidersSection(
 
 @Composable
 private fun ProviderRow(
-    title: String,
+    rawTitle: String,
     subtitle: String,
     icon: ImageVector,
     connected: Boolean,
-    connectedBadge: String,
+    strings: SyncStrings,
     onClick: () -> Unit
 ) {
     val extended = PharosTheme.colors
+    val title = remember(rawTitle, strings.isRussian) {
+        formatSyncProviderTitle(rawTitle, strings.isRussian)
+    }
     PharosListRow(
         title = title,
         subtitle = subtitle,
+        singleLineTitle = false,
+        subtitleMaxLines = 6,
         leading = {
             IconPlate(
                 icon = icon,
@@ -404,74 +537,13 @@ private fun ProviderRow(
         },
         trailing = {
             if (connected) {
-                ConnectedIndicator(label = connectedBadge)
+                ConnectedIndicator(label = strings.providerConnectedBadge)
             } else {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                SyncNavChevron()
             }
         },
         onClick = onClick
     )
-}
-
-@Composable
-private fun ProtonDriveProviderRow(
-    title: String,
-    caption: String,
-    connected: Boolean,
-    connectedBadge: String,
-    onClick: () -> Unit
-) {
-    val extended = PharosTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = PharosSpacing.md, vertical = 12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconPlate(
-                icon = Icons.Rounded.FolderOpen,
-                containerColor = if (connected) extended.accentSoft else extended.surfaceSubtle,
-                tint = if (connected) extended.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            if (connected) {
-                ConnectedIndicator(label = connectedBadge)
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -490,42 +562,47 @@ private fun EncryptionAndScheduleSection(
             } else {
                 strings.passphraseMissingSubtitle
             },
-            trailing = {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
+            trailing = { SyncNavChevron() },
             onClick = onSetupPassphrase
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
 
-        PharosListRow(
+        SyncSwitchRow(
             title = strings.wifiOnlyTitle,
             subtitle = strings.wifiOnlySubtitle,
-            trailing = {
-                Switch(
-                    checked = state.autoSyncWifiOnly,
-                    onCheckedChange = onToggleWifiOnly
-                )
-            },
-            onClick = { onToggleWifiOnly(!state.autoSyncWifiOnly) }
+            checked = state.autoSyncWifiOnly,
+            onCheckedChange = onToggleWifiOnly
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
 
-        PharosListRow(
+        SyncSwitchRow(
             title = strings.chargingOnlyTitle,
             subtitle = strings.chargingOnlySubtitle,
-            trailing = {
-                Switch(
-                    checked = state.autoSyncChargingOnly,
-                    onCheckedChange = onToggleChargingOnly
-                )
-            },
-            onClick = { onToggleChargingOnly(!state.autoSyncChargingOnly) }
+            checked = state.autoSyncChargingOnly,
+            onCheckedChange = onToggleChargingOnly
         )
     }
+}
+
+@Composable
+private fun SyncSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    PharosListRow(
+        title = title,
+        subtitle = subtitle,
+        singleLineTitle = false,
+        subtitleMaxLines = 6,
+        trailing = { Switch(checked = checked, onCheckedChange = null) },
+        modifier = Modifier
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+    )
 }
 
 @Composable
@@ -536,10 +613,16 @@ private fun SyncReviewSection(
     onOpenAuditLog: () -> Unit
 ) {
     val extended = PharosTheme.colors
+    val warningBadgeBg = remember(extended.warning) {
+        extended.warning.copy(alpha = 0.14f)
+    }
+
     PharosGroupedSection(title = strings.reviewSectionTitle) {
         PharosListRow(
             title = strings.conflictsTitle,
             subtitle = strings.conflictsCountSubtitle(conflictCount),
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
             trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -549,22 +632,20 @@ private fun SyncReviewSection(
                         Box(
                             modifier = Modifier
                                 .clip(BadgeShape)
-                                .background(extended.warning.copy(alpha = 0.14f))
+                                .background(warningBadgeBg)
                                 .padding(horizontal = PharosSpacing.xs, vertical = 3.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = conflictCount.toString(),
                                 style = PharosTextStyles.tabularNumberCaption,
-                                color = extended.warning
+                                color = extended.warning,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    SyncNavChevron()
                 }
             },
             onClick = onOpenConflicts
@@ -574,16 +655,21 @@ private fun SyncReviewSection(
         PharosListRow(
             title = strings.auditLogTitle,
             subtitle = strings.auditLogSubtitle,
-            trailing = {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
+            singleLineTitle = false,
+            subtitleMaxLines = 6,
+            trailing = { SyncNavChevron() },
             onClick = onOpenAuditLog
         )
     }
+}
+
+@Composable
+private fun SyncNavChevron() {
+    Icon(
+        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable
@@ -619,13 +705,15 @@ private fun ConnectedIndicator(label: String) {
             imageVector = Icons.Rounded.Check,
             contentDescription = null,
             tint = extended.accentInk,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(ConnectedIconSize)
         )
         Text(
-            text = label,
+            text = stripSyncTrailingEllipsis(label),
             style = MaterialTheme.typography.labelMedium,
             color = extended.accentInk,
-            maxLines = 1
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = ConnectedLabelMaxWidth)
         )
     }
 }
@@ -641,57 +729,25 @@ private data class StatusPresentation(
 private fun resolveStatusPresentation(
     state: SyncSetupUiState,
     strings: SyncStrings,
-    extended: team.pharos.design.theme.PharosExtendedColors
+    extended: PharosExtendedColors
 ): StatusPresentation {
-    if (!state.isConfigured || !state.enabled) {
-        return StatusPresentation(
-            title = strings.statusDisabled,
-            icon = Icons.Rounded.CloudOff,
-            containerColor = extended.surfaceSubtle,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    val mutedTint = MaterialTheme.colorScheme.onSurfaceVariant
+    val effectiveState = if (!state.isConfigured || !state.enabled) {
+        SyncState.UNCONFIGURED
+    } else {
+        state.status.state
     }
-    return when (state.status.state) {
-        SyncState.SYNCING -> StatusPresentation(
-            title = strings.statusSyncing,
-            icon = Icons.Rounded.CloudSync,
-            containerColor = extended.accentSoft,
-            tint = extended.accentInk
-        )
-        SyncState.SUCCEEDED -> StatusPresentation(
-            title = strings.statusSynced,
-            icon = Icons.Rounded.CloudDone,
-            containerColor = extended.success.copy(alpha = 0.14f),
-            tint = extended.success
-        )
-        SyncState.FAILED -> StatusPresentation(
-            title = strings.statusError,
-            icon = Icons.Rounded.ErrorOutline,
-            containerColor = extended.danger.copy(alpha = 0.14f),
-            tint = extended.danger
-        )
-        SyncState.OFFLINE -> StatusPresentation(
-            title = strings.statusOffline,
-            icon = Icons.Rounded.CloudOff,
-            containerColor = extended.warning.copy(alpha = 0.14f),
-            tint = extended.warning
-        )
-        SyncState.IDLE -> StatusPresentation(
-            title = strings.statusIdle,
-            icon = Icons.Rounded.CloudQueue,
-            containerColor = extended.accentSoft,
-            tint = extended.accentInk
-        )
-        SyncState.UNCONFIGURED -> StatusPresentation(
-            title = strings.statusDisabled,
-            icon = Icons.Rounded.CloudOff,
-            containerColor = extended.surfaceSubtle,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    return when (effectiveState) {
+        SyncState.SYNCING -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusSyncing), Icons.Rounded.CloudSync, extended.accentSoft, extended.accentInk)
+        SyncState.SUCCEEDED -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusSynced), Icons.Rounded.CloudDone, extended.success.copy(alpha = 0.14f), extended.success)
+        SyncState.FAILED -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusError), Icons.Rounded.ErrorOutline, extended.danger.copy(alpha = 0.14f), extended.danger)
+        SyncState.OFFLINE -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusOffline), Icons.Rounded.CloudOff, extended.warning.copy(alpha = 0.14f), extended.warning)
+        SyncState.IDLE -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusIdle), Icons.Rounded.CloudQueue, extended.accentSoft, extended.accentInk)
+        SyncState.UNCONFIGURED -> StatusPresentation(stripSyncTrailingEllipsis(strings.statusDisabled), Icons.Rounded.CloudOff, extended.surfaceSubtle, mutedTint)
     }
 }
 
-private fun buildStatusSubtitle(
+internal fun buildStatusSubtitle(
     state: SyncSetupUiState,
     lastSyncFormatted: String?,
     strings: SyncStrings
@@ -699,7 +755,7 @@ private fun buildStatusSubtitle(
     if (!state.isConfigured) return null
     val parts = buildList {
         state.activeProvider?.let { provider ->
-            add(strings.providerTitle(provider))
+            add(formatSyncProviderTitle(strings.providerTitle(provider), strings.isRussian))
         }
         state.connectedAccountLabel?.takeIf { it.isNotBlank() }?.let { account ->
             add(account)

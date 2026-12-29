@@ -8,6 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.network.HostAllowlist
 import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
@@ -291,7 +293,9 @@ class GoogleDriveProviderTest {
             fail("Expected GoogleDriveUnauthorizedException on list")
         } catch (e: GoogleDriveUnauthorizedException) {
             assertEquals(401, e.statusCode)
+            assertEquals(SyncErrorCode.TOKEN_EXPIRED, e.userError.code)
             assertFalse(e.message.orEmpty().contains(TEST_ACCESS_TOKEN))
+            assertFalse(e.message.orEmpty().contains("HTTP 401", ignoreCase = true))
         }
 
         try {
@@ -325,11 +329,14 @@ class GoogleDriveProviderTest {
             fail("Expected GoogleDriveUnauthorizedException for missing token")
         } catch (e: GoogleDriveUnauthorizedException) {
             assertEquals(401, e.statusCode)
+            assertEquals(SyncErrorCode.NOT_SIGNED_IN, e.userError.code)
+            assertFalse(e.message.orEmpty().contains("OAuth", ignoreCase = true))
+            assertFalse(e.message.orEmpty().contains("HTTP", ignoreCase = true))
         }
     }
 
     @Test
-    fun blankClientIdReportsUnconfiguredWithSafGuidance() = runTest {
+    fun blankClientIdReportsUnconfiguredWithHumanGuidance() = runTest {
         var transportCalled = false
         val httpClient = PharosHttpClient(
             allowlist = HostAllowlist(),
@@ -350,8 +357,13 @@ class GoogleDriveProviderTest {
             provider.listAppDataFiles()
             fail("Expected GoogleDriveNotConfiguredException")
         } catch (e: GoogleDriveNotConfiguredException) {
-            assertTrue(e.message.orEmpty().contains("PHAROS_GDRIVE_CLIENT_ID"))
-            assertTrue(e.message.orEmpty().contains("SAF"))
+            assertEquals(SyncErrorCode.CLOUD_NOT_CONFIGURED, e.userError.code)
+            val msg = e.message.orEmpty()
+            assertEquals(SyncErrorFormatter.format(SyncErrorCode.CLOUD_NOT_CONFIGURED), msg)
+            assertTrue(msg.isNotBlank())
+            assertFalse(msg.contains("PHAROS_GDRIVE_CLIENT_ID", ignoreCase = true))
+            assertFalse(msg.contains("SAF", ignoreCase = true))
+            assertFalse(msg.contains("OAuth", ignoreCase = true))
         }
         assertFalse(transportCalled)
     }

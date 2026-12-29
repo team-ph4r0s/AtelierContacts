@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -28,20 +30,65 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.design.chrome.PharosScaffold
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
+import team.pharos.design.theme.PharosExtendedColors
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.sync.network.NetworkAuditEntry
 
+internal object NetworkAuditContentTypes {
+    const val PRIVACY_NOTE = "network_audit_privacy_note"
+    const val ENTRY = "network_audit_entry"
+}
+
 private val BlockedBadgeShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val AuditListContentPadding = PaddingValues(bottom = PharosSpacing.xxl)
+private val AuditRowSpacing = Arrangement.spacedBy(PharosSpacing.xxs)
+private val AuditMetaSpacing = Arrangement.spacedBy(PharosSpacing.xs)
+private val AuditMetricsSpacing = Arrangement.spacedBy(PharosSpacing.sm)
+private val AuditMetricsVerticalSpacing = Arrangement.spacedBy(PharosSpacing.xxs)
+private val AuditTouchTargetModifier = Modifier.defaultMinSize(
+    minWidth = PharosSpacing.minTouchTarget,
+    minHeight = PharosSpacing.minTouchTarget
+)
+
+internal fun formatAuditBlockedBadge(
+    rawBadge: String,
+    isRussian: Boolean
+): String {
+    val trimmed = stripSyncTrailingEllipsis(rawBadge)
+    if (trimmed.isEmpty()) {
+        return if (isRussian) "Заблокировано" else "Blocked"
+    }
+    val hasLetters = trimmed.any { it.isLetter() }
+    val isAllCaps = hasLetters && trimmed.none { it.isLowerCase() }
+    if (!isAllCaps) return trimmed
+    val locale = if (isRussian) Locale.forLanguageTag("ru") else Locale.ENGLISH
+    val lowered = trimmed.lowercase(locale)
+    return lowered.replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(locale) else ch.toString()
+    }
+}
+
+internal fun buildNetworkAuditEntryKey(
+    index: Int,
+    entry: NetworkAuditEntry
+): String = "${entry.timestampMillis}|${entry.method}|${entry.host}|${entry.sanitizedPath}|${entry.statusCode}|${entry.blocked}|$index"
+
+internal fun shouldStackAuditHeader(fontScale: Float): Boolean =
+    fontScale.isFinite() && fontScale >= SYNC_LARGE_FONT_SCALE
 
 @Composable
 fun NetworkAuditLogScreen(
@@ -49,7 +96,7 @@ fun NetworkAuditLogScreen(
     onBack: () -> Unit,
     onClearLog: () -> Unit,
     modifier: Modifier = Modifier,
-    strings: SyncStrings = remember { SyncStrings.defaultFor() }
+    strings: SyncStrings = rememberSyncStrings()
 ) {
     var showClearConfirm by remember { mutableStateOf(false) }
     val sortedEntries = remember(entries) {
@@ -60,6 +107,12 @@ fun NetworkAuditLogScreen(
     }
     val subtitle = remember(sortedEntries.size, blockedCount, strings) {
         strings.auditSubtitle(total = sortedEntries.size, blocked = blockedCount).ifEmpty { null }
+    }
+    val blockedBadgeLabel = remember(strings.auditBlockedBadge, strings.isRussian) {
+        formatAuditBlockedBadge(
+            rawBadge = strings.auditBlockedBadge,
+            isRussian = strings.isRussian
+        )
     }
 
     PharosScaffold(
@@ -75,12 +128,14 @@ fun NetworkAuditLogScreen(
                     if (sortedEntries.isNotEmpty()) {
                         TextButton(
                             onClick = { showClearConfirm = true },
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            modifier = AuditTouchTargetModifier
                         ) {
                             Text(
                                 text = strings.auditClearAction,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = PharosTheme.colors.accentInk
+                                color = PharosTheme.colors.accentInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -106,9 +161,12 @@ fun NetworkAuditLogScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(bottom = PharosSpacing.xxl)
+                contentPadding = AuditListContentPadding
             ) {
-                item(key = "privacy_note") {
+                item(
+                    key = "privacy_note",
+                    contentType = NetworkAuditContentTypes.PRIVACY_NOTE
+                ) {
                     Text(
                         text = strings.auditPrivacyNote,
                         style = MaterialTheme.typography.bodySmall,
@@ -125,12 +183,12 @@ fun NetworkAuditLogScreen(
 
                 itemsIndexed(
                     items = sortedEntries,
-                    key = { index, entry ->
-                        "${entry.timestampMillis}-${entry.method}-${entry.host}-${entry.sanitizedPath}-$index"
-                    }
+                    key = ::buildNetworkAuditEntryKey,
+                    contentType = { _, _ -> NetworkAuditContentTypes.ENTRY }
                 ) { index, entry ->
                     NetworkAuditRow(
                         entry = entry,
+                        blockedBadgeLabel = blockedBadgeLabel,
                         strings = strings
                     )
                     if (index < sortedEntries.lastIndex) {
@@ -165,22 +223,26 @@ fun NetworkAuditLogScreen(
                         showClearConfirm = false
                         onClearLog()
                     },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = AuditTouchTargetModifier
                 ) {
                     Text(
                         text = strings.auditClearAction,
-                        color = PharosTheme.colors.danger
+                        color = PharosTheme.colors.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showClearConfirm = false },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = AuditTouchTargetModifier
                 ) {
                     Text(
                         text = strings.actionCancel,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -188,13 +250,27 @@ fun NetworkAuditLogScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NetworkAuditRow(
     entry: NetworkAuditEntry,
+    blockedBadgeLabel: String,
     strings: SyncStrings
 ) {
     val extended = PharosTheme.colors
+    val stackHeader = shouldStackAuditHeader(LocalDensity.current.fontScale)
     val statusColor = resolveStatusColor(entry = entry, extended = extended)
+    val blockedBadgeBg = remember(extended.danger) {
+        extended.danger.copy(alpha = 0.14f)
+    }
+    val monoCode = PharosTextStyles.monoCode
+    val monoMediumStyle = remember(monoCode) {
+        monoCode.copy(fontWeight = FontWeight.Medium)
+    }
+    val labelSmall = MaterialTheme.typography.labelSmall
+    val badgeTextStyle = remember(labelSmall) {
+        labelSmall.copy(fontWeight = FontWeight.Medium)
+    }
     val timestampText = remember(entry.timestampMillis) {
         formatAuditTimestamp(entry.timestampMillis)
     }
@@ -206,85 +282,106 @@ private fun NetworkAuditRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        verticalArrangement = AuditRowSpacing
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                modifier = Modifier.weight(1f)
+        if (stackHeader) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = AuditRowSpacing
             ) {
-                Text(
-                    text = entry.method,
-                    style = PharosTextStyles.monoCode.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (entry.blocked) {
-                    Box(
-                        modifier = Modifier
-                            .clip(BlockedBadgeShape)
-                            .background(extended.danger.copy(alpha = 0.14f))
-                            .padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = strings.auditBlockedBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = extended.danger
-                        )
-                    }
-                } else {
-                    Text(
-                        text = if (entry.statusCode > 0) entry.statusCode.toString() else "—",
-                        style = PharosTextStyles.monoCode.copy(fontWeight = FontWeight.Medium),
-                        color = statusColor
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = AuditMetaSpacing,
+                    verticalArrangement = AuditRowSpacing
+                ) {
+                    AuditMethodAndStatus(
+                        entry = entry,
+                        blockedBadgeLabel = blockedBadgeLabel,
+                        blockedBadgeBg = blockedBadgeBg,
+                        monoMediumStyle = monoMediumStyle,
+                        badgeTextStyle = badgeTextStyle,
+                        statusColor = statusColor,
+                        dangerColor = extended.danger
                     )
                 }
                 Text(
-                    text = entry.host,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = timestampText,
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-
-            Text(
-                text = timestampText,
-                style = PharosTextStyles.tabularNumberCaption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = AuditMetaSpacing
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = AuditMetaSpacing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    AuditMethodAndStatus(
+                        entry = entry,
+                        blockedBadgeLabel = blockedBadgeLabel,
+                        blockedBadgeBg = blockedBadgeBg,
+                        monoMediumStyle = monoMediumStyle,
+                        badgeTextStyle = badgeTextStyle,
+                        statusColor = statusColor,
+                        dangerColor = extended.danger
+                    )
+                }
+                Text(
+                    text = timestampText,
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Text(
-            text = entry.sanitizedPath,
-            style = PharosTextStyles.monoCode,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = entry.host,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
         )
 
-        Row(
+        Text(
+            text = entry.sanitizedPath,
+            style = monoCode,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            horizontalArrangement = AuditMetricsSpacing,
+            verticalArrangement = AuditMetricsVerticalSpacing
         ) {
             Text(
                 text = bytesSummary,
-                style = PharosTextStyles.monoCode,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = monoCode,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             if (entry.durationMs > 0L) {
                 Text(
                     text = "${entry.durationMs} ${strings.auditDurationSuffix}",
                     style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -294,17 +391,62 @@ private fun NetworkAuditRow(
                 text = entry.errorNote,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (entry.blocked) extended.danger else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
 }
 
 @Composable
+private fun AuditMethodAndStatus(
+    entry: NetworkAuditEntry,
+    blockedBadgeLabel: String,
+    blockedBadgeBg: Color,
+    monoMediumStyle: TextStyle,
+    badgeTextStyle: TextStyle,
+    statusColor: Color,
+    dangerColor: Color
+) {
+    Text(
+        text = entry.method,
+        style = monoMediumStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+    if (entry.blocked) {
+        Box(
+            modifier = Modifier
+                .clip(BlockedBadgeShape)
+                .background(blockedBadgeBg)
+                .padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = blockedBadgeLabel,
+                style = badgeTextStyle,
+                color = dangerColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        Text(
+            text = if (entry.statusCode > 0) entry.statusCode.toString() else "—",
+            style = monoMediumStyle,
+            color = statusColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun resolveStatusColor(
     entry: NetworkAuditEntry,
-    extended: team.pharos.design.theme.PharosExtendedColors
+    extended: PharosExtendedColors
 ): Color = when {
     entry.blocked -> extended.danger
     entry.statusCode in 200..299 -> extended.success

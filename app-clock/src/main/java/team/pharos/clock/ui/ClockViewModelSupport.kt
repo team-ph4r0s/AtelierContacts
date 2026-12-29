@@ -33,6 +33,7 @@ import team.pharos.clock.sync.ClockSyncController
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.ui.SyncSetupUiState
 
@@ -57,14 +58,9 @@ internal const val CLOCK_VM_AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
 private const val CLOCK_VM_MAX_LAPS_JSON_LENGTH = 64_000
 private const val CLOCK_VM_TIMER_PRESET_UID_PREFIX = "tp-"
 private const val CLOCK_VM_TIMER_PRESET_UID_SUFFIX = "@pharos.local"
-private const val CLOCK_VM_MAX_USER_MESSAGE_LENGTH = 240
 
 private val CLOCK_VM_LAP_JSON_ENTRY_REGEX = Regex(
     """\{\s*"n"\s*:\s*(\d+)\s*,\s*"l"\s*:\s*(\d+)\s*,\s*"t"\s*:\s*(\d+)\s*\}"""
-)
-private val CLOCK_VM_TECHNICAL_JARGON_REGEX = Regex(
-    """(объектов:|снимок|в этой сборке|in this build|/data/|/storage/|content://|\b(OAuth|SAF|E2EE|HLC|PBKDF2|PHAR02|PHCLK\d*|PHRK01|ATEL01|AES|GCM|SHA-256|KDF|UTF-8|WebDAV|SQLite|Exception|Throwable|IOException|IllegalArgument|SecurityException)\b)""",
-    RegexOption.IGNORE_CASE
 )
 
 internal fun clockVmShouldApplyGeneration(requestGeneration: Long, latestGeneration: Long): Boolean =
@@ -140,12 +136,7 @@ internal fun clockVmFormatSyncConflictsMessage(
 
 internal fun clockVmSanitizeUserMessage(raw: String, fallback: String): String {
     val trimmed = raw.trim()
-    val rejected = trimmed.isEmpty() ||
-        trimmed.length > CLOCK_VM_MAX_USER_MESSAGE_LENGTH ||
-        trimmed.contains('\n') ||
-        trimmed.contains('\r') ||
-        CLOCK_VM_TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)
-    return if (rejected) fallback else trimmed
+    return if (SyncErrorFormatter.isSafeUserMessage(trimmed)) trimmed else fallback
 }
 
 internal fun clockVmWipePassphrase(buffer: CharArray?) {
@@ -658,7 +649,10 @@ internal class ClockVmSyncCoordinator(
                         onPostInfoMessage(safeReason)
                     }
                     is SyncResult.Failure -> reportSyncFailure(
-                        clockVmSanitizeUserMessage(result.message, defaultSyncFailureMessage())
+                        SyncErrorFormatter.formatSyncMessage(
+                            raw = result.message,
+                            isOfflineFlavor = syncController.isOfflineFlavor()
+                        )
                     )
                 }
             }.onFailure { reportSyncFailure(defaultSyncFailureMessage()) }

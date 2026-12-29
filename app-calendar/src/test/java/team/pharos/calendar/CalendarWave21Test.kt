@@ -557,10 +557,17 @@ class CalendarWave21Test {
             "Зашифрованная копия сохранена (записей: 12)",
             humanizeCalendarMessage("Резервная копия сохранена (объектов: 12)", false, ru)
         )
+        assertEquals(
+            "Sync completed (5 entries, 2 conflicts)",
+            humanizeCalendarMessage("Sync completed (5 items, 2 conflicts)", false, en)
+        )
         assertTrue(
             humanizeCalendarMessage("Cloud login is disabled в этой сборке", true, ru)
                 .contains("офлайн-версии")
         )
+        val rateLimitedEn = humanizeCalendarMessage("HTTP 429 Too Many Requests", false, en)
+        assertFalse("humanizeCalendarMessage must not expose raw HTTP status", rateLimitedEn.contains("429"))
+        assertTrue(rateLimitedEn.isNotBlank())
 
         val release = GitHubReleaseInfo(
             tagName = "v2.5.0",
@@ -652,13 +659,23 @@ class CalendarWave21Test {
             val content = resolveSourceFile(relPath).readText(Charsets.UTF_8)
             assertFalse("$relPath must contain zero AI traces", aiRegex.containsMatchIn(content))
             assertFalse("$relPath must contain zero emojis", containsEmojiCodePoint(content))
-            if (relPath != "ui/CalendarNavHelpers.kt") {
-                assertFalse(
-                    "$relPath must not contain user-facing cryptographic jargon",
-                    jargonRegex.containsMatchIn(content)
-                )
-            }
+            assertFalse(
+                "$relPath must not contain user-facing cryptographic jargon",
+                jargonRegex.containsMatchIn(content)
+            )
         }
+
+        val navHelpersSrc = resolveSourceFile("ui/CalendarNavHelpers.kt").readText(Charsets.UTF_8)
+        assertTrue(
+            "CalendarNavHelpers.kt must delegate message formatting to SyncErrorFormatter",
+            navHelpersSrc.contains("SyncErrorFormatter.formatSyncMessage(")
+        )
+        assertFalse(
+            "CalendarNavHelpers.kt must retire duplicate LEGACY_JARGON_TERM_REGEX scrubber",
+            navHelpersSrc.contains("LEGACY_JARGON_TERM_REGEX") ||
+                navHelpersSrc.contains("LEGACY_VAULT_") ||
+                navHelpersSrc.contains("LEGACY_SYNC_")
+        )
     }
 
     private fun makeOccurrence(

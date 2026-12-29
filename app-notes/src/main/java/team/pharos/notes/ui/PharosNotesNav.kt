@@ -177,6 +177,8 @@ import team.pharos.notes.sanitizeIncomingExtra
 import team.pharos.notes.sanitizeNoteDeepLink
 import team.pharos.notes.sync.NotesSyncController
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.ui.NetworkAuditLogScreen
 import team.pharos.sync.ui.SyncSetupScreen
@@ -458,15 +460,14 @@ internal fun shouldShowCreateFab(
 }
 
 @Composable
-private fun rememberNavIsRussian(): Boolean {
+private fun rememberNavLocale(): Locale {
     val configuration = LocalConfiguration.current
     return remember(configuration) {
-        val locale = if (configuration.locales.isEmpty) {
+        if (configuration.locales.isEmpty) {
             Locale.getDefault()
         } else {
             configuration.locales[0]
         }
-        locale.language.equals("ru", ignoreCase = true)
     }
 }
 
@@ -552,17 +553,14 @@ private fun buildNoteMessageExcerpt(title: String, body: String): String {
     return if (truncated.isEmpty()) "" else "$truncated…"
 }
 
-private fun cloudSignInUnavailableMessage(isOfflineFlavor: Boolean): String = if (isOfflineFlavor) {
-    navLocalized(
-        ru = "Облачная синхронизация отключена в офлайн-версии. Выберите локальную папку или сохраните резервную копию .phvault.",
-        en = "Cloud sync is turned off in the Offline edition. Choose a local folder or save a .phvault backup.",
-    )
-} else {
-    navLocalized(
-        ru = "Вход в этот облачный сервис пока недоступен. Выберите локальную папку или сохраните резервную копию .phvault.",
-        en = "Sign-in for this cloud service is not available yet. Choose a local folder or save a .phvault backup.",
-    )
-}
+private fun cloudSignInUnavailableMessage(
+    isOfflineFlavor: Boolean,
+    locale: Locale = Locale.getDefault(),
+): String = SyncErrorFormatter.format(
+    code = SyncErrorCode.CLOUD_NOT_CONFIGURED,
+    locale = locale,
+    isOfflineFlavor = isOfflineFlavor,
+)
 
 private fun formatZipExportSummary(
     exportedCount: Int,
@@ -624,65 +622,15 @@ private fun formatVaultExportSummary(
     }
 }
 
-private val LEGACY_VAULT_SAVED_RU = Regex("""Резервная копия сохранена \(объектов: (\d+)\)""")
-private val LEGACY_VAULT_SAVED_EN = Regex("""Encrypted backup saved \((\d+) items\)""")
-private val LEGACY_VAULT_RESTORED_RU = Regex("""Восстановлено объектов: (\d+)""")
-private val LEGACY_VAULT_RESTORED_EN = Regex("""Restored (\d+) items""")
-private val LEGACY_SYNC_CONFLICTS_RU = Regex("""Синхронизация завершена \(объектов: (\d+), конфликтов: (\d+)\)""")
-private val LEGACY_SYNC_CONFLICTS_EN = Regex("""Sync completed \((\d+) items, (\d+) conflicts\)""")
-private val LEGACY_SYNC_OK_RU = Regex("""Синхронизация завершена \(объектов: (\d+)\)""")
-private val LEGACY_SYNC_OK_EN = Regex("""Sync completed \((\d+) items\)""")
-private val LEGACY_JARGON_TERM_REGEX = Regex(
-    """\b(SAF|OAuth|E2EE|PBKDF2|AES-256-GCM|WebDAV)\b""",
-    RegexOption.IGNORE_CASE,
+internal fun humanizeNotesMessage(
+    raw: String,
+    isOfflineFlavor: Boolean,
+    locale: Locale = Locale.getDefault(),
+): String = SyncErrorFormatter.formatSyncMessage(
+    raw = raw,
+    isOfflineFlavor = isOfflineFlavor,
+    locale = locale,
 )
-
-private fun humanizeNotesMessage(raw: String, isOfflineFlavor: Boolean): String {
-    if (raw.contains("в этой сборке", ignoreCase = true) ||
-        raw.contains("in this build", ignoreCase = true)
-    ) {
-        return cloudSignInUnavailableMessage(isOfflineFlavor)
-    }
-    LEGACY_VAULT_SAVED_RU.matchEntire(raw)?.let { m ->
-        return "Зашифрованная копия сохранена (записей: ${m.groupValues[1]})"
-    }
-    LEGACY_VAULT_SAVED_EN.matchEntire(raw)?.let { m ->
-        return "Encrypted backup saved (${m.groupValues[1]} entries)"
-    }
-    LEGACY_VAULT_RESTORED_RU.matchEntire(raw)?.let { m ->
-        return "Восстановлено записей: ${m.groupValues[1]}"
-    }
-    LEGACY_VAULT_RESTORED_EN.matchEntire(raw)?.let { m ->
-        return "Restored ${m.groupValues[1]} entries"
-    }
-    LEGACY_SYNC_CONFLICTS_RU.matchEntire(raw)?.let { m ->
-        return "Синхронизация завершена (записей: ${m.groupValues[1]}, конфликтов: ${m.groupValues[2]})"
-    }
-    LEGACY_SYNC_CONFLICTS_EN.matchEntire(raw)?.let { m ->
-        return "Sync completed (${m.groupValues[1]} entries, ${m.groupValues[2]} conflicts)"
-    }
-    LEGACY_SYNC_OK_RU.matchEntire(raw)?.let { m ->
-        return "Синхронизация завершена (записей: ${m.groupValues[1]})"
-    }
-    LEGACY_SYNC_OK_EN.matchEntire(raw)?.let { m ->
-        return "Sync completed (${m.groupValues[1]} entries)"
-    }
-    return raw
-        .replace("снимка синхронизации", "копии синхронизации", ignoreCase = true)
-        .replace("снимок синхронизации", "копию синхронизации", ignoreCase = true)
-        .replace("снимок", "копия", ignoreCase = true)
-        .replace("sync snapshot", "sync copy", ignoreCase = true)
-        .replace(LEGACY_JARGON_TERM_REGEX) { match ->
-            when (match.value.uppercase(Locale.ROOT)) {
-                "SAF" -> navLocalized("локальная папка", "local folder")
-                "OAUTH" -> navLocalized("вход в облако", "cloud sign-in")
-                "WEBDAV" -> navLocalized("сервер синхронизации", "sync server")
-                "E2EE", "AES-256-GCM" -> navLocalized("шифрование", "encryption")
-                "PBKDF2" -> navLocalized("пароль", "passphrase")
-                else -> match.value
-            }
-        }
-}
 
 private data class NotebookColorOption(
     val colorArgb: Int,
@@ -835,7 +783,8 @@ private fun PharosNotesAppImpl(
     var showQuickVoiceLegalDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickVoiceSheet by rememberSaveable { mutableStateOf(false) }
     var pendingQuickVoiceAttachment by remember { mutableStateOf<PendingQuickVoiceAttachment?>(null) }
-    val isRu = rememberNavIsRussian()
+    val navLocale = rememberNavLocale()
+    val isRu = remember(navLocale) { navLocale.language.equals("ru", ignoreCase = true) }
     val voiceNoteDefaultTitle = stringResource(R.string.notes_voice_title)
 
     var pendingCleartextExportKindName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1126,7 +1075,7 @@ private fun PharosNotesAppImpl(
         }
     }
 
-    LaunchedEffect(uiState.pendingSnackbarMessage) {
+    LaunchedEffect(uiState.pendingSnackbarMessage, navLocale) {
         val rawMessage = uiState.pendingSnackbarMessage ?: return@LaunchedEffect
         if (suppressOrphanDraftDeleteNotice &&
             (rawMessage == "Заметка удалена навсегда" || rawMessage == "Note permanently deleted")
@@ -1135,7 +1084,7 @@ private fun PharosNotesAppImpl(
             viewModel.clearSnackbar()
             return@LaunchedEffect
         }
-        snackbarHostState.showSnackbar(humanizeNotesMessage(rawMessage, isOfflineFlavor))
+        snackbarHostState.showSnackbar(humanizeNotesMessage(rawMessage, isOfflineFlavor, navLocale))
         viewModel.clearSnackbar()
     }
 
@@ -2173,19 +2122,19 @@ private fun PharosNotesAppImpl(
                 onConnectGoogleDrive = {
                     haptics.tick()
                     scope.launch {
-                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor, navLocale))
                     }
                 },
                 onConnectYandexDisk = {
                     haptics.tick()
                     scope.launch {
-                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor, navLocale))
                     }
                 },
                 onOpenWebDavSetup = {
                     haptics.tick()
                     scope.launch {
-                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor))
+                        snackbarHostState.showSnackbar(cloudSignInUnavailableMessage(isOfflineFlavor, navLocale))
                     }
                 },
                 onPickSafFolder = {

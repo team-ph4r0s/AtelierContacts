@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,8 +39,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.theme.PharosTheme
@@ -50,12 +56,36 @@ import team.pharos.sync.model.ConflictResolution
 import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncFieldValue
 
+internal object ConflictSheetContentTypes {
+    const val CONFLICT_ITEM = "conflict_resolver_item"
+}
+
 private val SheetShape = RoundedCornerShape(
     topStart = PharosCornerRadius.sheet,
     topEnd = PharosCornerRadius.sheet
 )
 private val ValueBlockShape = RoundedCornerShape(PharosCornerRadius.control)
 private val ActionShape = RoundedCornerShape(PharosCornerRadius.control)
+private val ConflictListContentPadding = PaddingValues(bottom = PharosSpacing.lg)
+private val ConflictItemSpacing = Arrangement.spacedBy(PharosSpacing.sm)
+private val ConflictBlocksSpacing = Arrangement.spacedBy(PharosSpacing.xs)
+private val ConflictHeaderSpacing = Arrangement.spacedBy(PharosSpacing.xs)
+private val ConflictBlockInnerSpacing = Arrangement.spacedBy(2.dp)
+private val ConflictEditorActionEndSpacing = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End)
+private val HeadingModifier = Modifier.semantics { heading() }
+private val ConflictTouchTargetModifier = Modifier.defaultMinSize(
+    minWidth = PharosSpacing.minTouchTarget,
+    minHeight = PharosSpacing.minTouchTarget
+)
+
+internal fun seedConflictCustomText(conflict: SyncConflict): String = when {
+    !conflict.localValue.deleted && conflict.localValue.value.isNotBlank() -> conflict.localValue.value
+    !conflict.remoteValue.deleted -> conflict.remoteValue.value
+    else -> ""
+}
+
+internal fun shouldStackConflictMetadata(fontScale: Float): Boolean =
+    fontScale.isFinite() && fontScale >= SYNC_LARGE_FONT_SCALE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,9 +94,13 @@ fun ConflictResolverSheet(
     onResolve: (conflict: SyncConflict, resolution: ConflictResolution, customValue: String?) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    strings: SyncStrings = remember { SyncStrings.defaultFor() }
+    strings: SyncStrings = rememberSyncStrings()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val configLocale = rememberSyncLocale()
+    val displayLocale = remember(configLocale, strings.isRussian) {
+        resolveSyncDisplayLocale(configLocale, strings.isRussian)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -81,6 +115,7 @@ fun ConflictResolverSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             Row(
                 modifier = Modifier
@@ -92,13 +127,18 @@ fun ConflictResolverSheet(
                     Text(
                         text = strings.conflictsSheetTitle,
                         style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = HeadingModifier
                     )
                     if (conflicts.isNotEmpty()) {
                         Text(
                             text = strings.conflictsCountSubtitle(conflicts.size),
                             style = PharosTextStyles.tabularNumberCaption,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -125,19 +165,26 @@ fun ConflictResolverSheet(
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = PharosSpacing.lg)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = ConflictListContentPadding
                 ) {
                     itemsIndexed(
                         items = conflicts,
-                        key = { _, conflict -> conflict.id }
+                        key = { _, conflict -> conflict.id },
+                        contentType = { _, _ -> ConflictSheetContentTypes.CONFLICT_ITEM }
                     ) { index, conflict ->
+                        val resolveItem = remember(conflict, onResolve) {
+                            { resolution: ConflictResolution, customValue: String? ->
+                                onResolve(conflict, resolution, customValue)
+                            }
+                        }
                         ConflictItemRow(
                             conflict = conflict,
                             strings = strings,
-                            onResolve = { resolution, customValue ->
-                                onResolve(conflict, resolution, customValue)
-                            }
+                            displayLocale = displayLocale,
+                            onResolve = resolveItem
                         )
                         if (index < conflicts.lastIndex) {
                             PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -154,99 +201,137 @@ fun ConflictResolverSheet(
 private fun ConflictItemRow(
     conflict: SyncConflict,
     strings: SyncStrings,
+    displayLocale: Locale,
     onResolve: (ConflictResolution, String?) -> Unit
 ) {
+    val stackMetadata = shouldStackConflictMetadata(LocalDensity.current.fontScale)
     var editingCustom by remember(conflict.id) { mutableStateOf(false) }
     var customText by remember(conflict.id) {
-        val seed = when {
-            !conflict.localValue.deleted && conflict.localValue.value.isNotBlank() -> conflict.localValue.value
-            !conflict.remoteValue.deleted -> conflict.remoteValue.value
-            else -> ""
-        }
-        mutableStateOf(seed)
+        mutableStateOf(seedConflictCustomText(conflict))
     }
 
     val fieldTitle = remember(conflict.fieldName, strings) {
         strings.fieldDisplayName(conflict.fieldName)
     }
-    val detectedLabel = remember(conflict.detectedAtMillis) {
-        formatSyncTimestamp(conflict.detectedAtMillis)
+    val detectedLabel = remember(conflict.detectedAtMillis, displayLocale) {
+        formatSyncTimestamp(conflict.detectedAtMillis, displayLocale)
     }
-    val localTimestamp = remember(conflict.localValue.hlc) {
-        formatHlcTimestamp(conflict.localValue.hlc)
+    val localTimestamp = remember(conflict.localValue.hlc, displayLocale) {
+        formatHlcTimestamp(conflict.localValue.hlc, displayLocale)
     }
-    val remoteTimestamp = remember(conflict.remoteValue.hlc) {
-        formatHlcTimestamp(conflict.remoteValue.hlc)
+    val remoteTimestamp = remember(conflict.remoteValue.hlc, displayLocale) {
+        formatHlcTimestamp(conflict.remoteValue.hlc, displayLocale)
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PharosSpacing.md, vertical = PharosSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        verticalArrangement = ConflictItemSpacing
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = fieldTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            if (detectedLabel != null) {
+        if (stackMetadata) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = ConflictBlockInnerSpacing
+            ) {
                 Text(
-                    text = detectedLabel,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = fieldTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = HeadingModifier
                 )
+                if (detectedLabel != null) {
+                    Text(
+                        text = detectedLabel,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = ConflictHeaderSpacing
+            ) {
+                Text(
+                    text = fieldTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(HeadingModifier)
+                )
+                if (detectedLabel != null) {
+                    Text(
+                        text = detectedLabel,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            verticalArrangement = ConflictBlocksSpacing
         ) {
             ConflictValueBlock(
                 label = strings.conflictLocalLabel,
                 timestamp = localTimestamp,
                 fieldValue = conflict.localValue,
-                strings = strings
+                strings = strings,
+                stackMetadata = stackMetadata
             )
             ConflictValueBlock(
                 label = strings.conflictRemoteLabel,
                 timestamp = remoteTimestamp,
                 fieldValue = conflict.remoteValue,
-                strings = strings
+                strings = strings,
+                stackMetadata = stackMetadata
             )
         }
 
         if (editingCustom) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+                verticalArrangement = ConflictBlocksSpacing
             ) {
                 OutlinedTextField(
                     value = customText,
                     onValueChange = { customText = it },
-                    label = { Text(text = strings.conflictCustomFieldLabel) },
+                    label = {
+                        Text(
+                            text = strings.conflictCustomFieldLabel,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     shape = ActionShape,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = ConflictEditorActionEndSpacing,
+                    verticalArrangement = ConflictBlocksSpacing
                 ) {
                     TextButton(
                         onClick = { editingCustom = false },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = ConflictTouchTargetModifier
                     ) {
                         Text(
                             text = strings.actionCancel,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Button(
@@ -255,46 +340,56 @@ private fun ConflictItemRow(
                             onResolve(ConflictResolution.MERGE_CUSTOM, customText)
                         },
                         shape = ActionShape,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = ConflictTouchTargetModifier
                     ) {
-                        Text(text = strings.conflictApplyCustom)
+                        Text(
+                            text = strings.conflictApplyCustom,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         } else {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                horizontalArrangement = ConflictBlocksSpacing,
+                verticalArrangement = ConflictBlocksSpacing
             ) {
                 OutlinedButton(
                     onClick = { onResolve(ConflictResolution.KEEP_LOCAL, null) },
                     shape = ActionShape,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = ConflictTouchTargetModifier
                 ) {
                     Text(
                         text = strings.conflictKeepLocal,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 OutlinedButton(
                     onClick = { onResolve(ConflictResolution.KEEP_REMOTE, null) },
                     shape = ActionShape,
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = ConflictTouchTargetModifier
                 ) {
                     Text(
                         text = strings.conflictKeepRemote,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TextButton(
                     onClick = { editingCustom = true },
-                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                    modifier = ConflictTouchTargetModifier
                 ) {
                     Text(
                         text = strings.conflictCustomValue,
                         style = MaterialTheme.typography.labelLarge,
-                        color = PharosTheme.colors.accentInk
+                        color = PharosTheme.colors.accentInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -307,8 +402,13 @@ private fun ConflictValueBlock(
     label: String,
     timestamp: String?,
     fieldValue: SyncFieldValue,
-    strings: SyncStrings
+    strings: SyncStrings,
+    stackMetadata: Boolean
 ) {
+    val labelMedium = MaterialTheme.typography.labelMedium
+    val blockLabelStyle = remember(labelMedium) {
+        labelMedium.copy(fontWeight = FontWeight.Medium)
+    }
     val displayText = when {
         fieldValue.deleted -> strings.conflictDeletedValue
         fieldValue.value.isBlank() -> strings.conflictEmptyValue
@@ -321,25 +421,55 @@ private fun ConflictValueBlock(
             .fillMaxWidth()
             .clip(ValueBlockShape)
             .background(PharosTheme.colors.surfaceSubtle)
+            .semantics(mergeDescendants = true) {}
             .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = ConflictBlockInnerSpacing
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (timestamp != null) {
+        if (stackMetadata) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = ConflictBlockInnerSpacing
+            ) {
                 Text(
-                    text = timestamp,
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = label,
+                    style = blockLabelStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (timestamp != null) {
+                    Text(
+                        text = timestamp,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = ConflictHeaderSpacing
+            ) {
+                Text(
+                    text = label,
+                    style = blockLabelStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (timestamp != null) {
+                    Text(
+                        text = timestamp,
+                        style = PharosTextStyles.tabularNumberCaption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         Text(

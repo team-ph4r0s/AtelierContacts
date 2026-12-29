@@ -58,6 +58,8 @@ import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.interop.DeepLinkEvent
 import team.pharos.interop.PharosDeepLink
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.network.PersistentNetworkAudit
 import team.pharos.sync.update.GitHubReleaseInfo
 import team.pharos.sync.update.GitHubReleaseUpdateChecker
@@ -79,71 +81,21 @@ internal fun resolveClockDeepLinkTarget(rawTab: String): Pair<PharosClockTab, Cl
 internal fun cloudSignInUnavailableMessage(
     isOfflineFlavor: Boolean,
     locale: Locale = Locale.getDefault()
-): String = if (isOfflineFlavor) {
-    clockNavLocalized(
-        "Облачная синхронизация отключена в офлайн-версии. Выберите локальную папку или сохраните резервную копию .phvault.",
-        "Cloud sync is turned off in the Offline edition. Choose a local folder or save a .phvault backup.",
-        locale
-    )
-} else {
-    clockNavLocalized(
-        "Вход в этот облачный сервис пока недоступен. Выберите локальную папку или сохраните резервную копию .phvault.",
-        "Sign-in for this cloud service is not available yet. Choose a local folder or save a .phvault backup.",
-        locale
-    )
-}
-
-private val LEGACY_VAULT_SAVED_RU = Regex("""Резервная копия сохранена \(объектов: (\d+)\)""")
-private val LEGACY_VAULT_SAVED_EN = Regex("""(?:Encrypted backup|Backup) (?:saved|exported) \((\d+) items\)""")
-private val LEGACY_VAULT_RESTORED_RU = Regex("""Восстановлено объектов: (\d+)""")
-private val LEGACY_VAULT_RESTORED_EN = Regex("""(?:Backup restored|Restored) \(?(\d+) items\)?""")
-private val LEGACY_SYNC_CONFLICTS_RU = Regex("""Синхронизация завершена \(объектов: (\d+), конфликтов: (\d+)\)""")
-private val LEGACY_SYNC_CONFLICTS_EN = Regex("""Sync completed \((\d+) items, (\d+) conflicts\)""")
-private val LEGACY_SYNC_OK_RU = Regex("""Синхронизация завершена \(объектов: (\d+)\)""")
-private val LEGACY_SYNC_OK_EN = Regex("""Sync completed \((\d+) items\)""")
-private val LEGACY_JARGON_TERM_REGEX = Regex("""\b(SAF|OAuth|E2EE|PBKDF2|AES-256-GCM|WebDAV)\b""", RegexOption.IGNORE_CASE)
+): String = SyncErrorFormatter.format(
+    code = SyncErrorCode.CLOUD_NOT_CONFIGURED,
+    locale = locale,
+    isOfflineFlavor = isOfflineFlavor
+)
 
 internal fun humanizeClockMessage(
     raw: String,
     isOfflineFlavor: Boolean,
     locale: Locale = Locale.getDefault()
-): String {
-    if (raw.contains("в этой сборке", ignoreCase = true) ||
-        raw.contains("in this build", ignoreCase = true) ||
-        raw.contains("WebDAV transport is not configured", ignoreCase = true)
-    ) {
-        return cloudSignInUnavailableMessage(isOfflineFlavor, locale)
-    }
-    LEGACY_VAULT_SAVED_RU.matchEntire(raw)?.let { return "Зашифрованная копия сохранена (записей: ${it.groupValues[1]})" }
-    LEGACY_VAULT_SAVED_EN.matchEntire(raw)?.let { return "Encrypted backup saved (${it.groupValues[1]} entries)" }
-    LEGACY_VAULT_RESTORED_RU.matchEntire(raw)?.let { return "Восстановлено записей: ${it.groupValues[1]}" }
-    LEGACY_VAULT_RESTORED_EN.matchEntire(raw)?.let { return "Restored ${it.groupValues[1]} entries" }
-    LEGACY_SYNC_CONFLICTS_RU.matchEntire(raw)?.let {
-        return "Синхронизация завершена (записей: ${it.groupValues[1]}, конфликтов: ${it.groupValues[2]})"
-    }
-    LEGACY_SYNC_CONFLICTS_EN.matchEntire(raw)?.let {
-        return "Sync completed (${it.groupValues[1]} entries, ${it.groupValues[2]} conflicts)"
-    }
-    LEGACY_SYNC_OK_RU.matchEntire(raw)?.let { return "Синхронизация завершена (записей: ${it.groupValues[1]})" }
-    LEGACY_SYNC_OK_EN.matchEntire(raw)?.let { return "Sync completed (${it.groupValues[1]} entries)" }
-    return raw
-        .replace("снимков синхронизации", "копий синхронизации", ignoreCase = true)
-        .replace("снимка синхронизации", "копии синхронизации", ignoreCase = true)
-        .replace("снимок синхронизации", "копию синхронизации", ignoreCase = true)
-        .replace("снимок", "копия", ignoreCase = true)
-        .replace("sync snapshot", "sync copy", ignoreCase = true)
-        .replace("synced snapshots", "sync copies", ignoreCase = true)
-        .replace(LEGACY_JARGON_TERM_REGEX) { match ->
-            when (match.value.uppercase(Locale.ROOT)) {
-                "SAF" -> clockNavLocalized("локальная папка", "local folder", locale)
-                "OAUTH" -> clockNavLocalized("вход в облако", "cloud sign-in", locale)
-                "WEBDAV" -> clockNavLocalized("сервер синхронизации", "sync server", locale)
-                "E2EE", "AES-256-GCM" -> clockNavLocalized("шифрование", "encryption", locale)
-                "PBKDF2" -> clockNavLocalized("пароль", "passphrase", locale)
-                else -> match.value
-            }
-        }
-}
+): String = SyncErrorFormatter.formatSyncMessage(
+    raw = raw,
+    isOfflineFlavor = isOfflineFlavor,
+    locale = locale
+)
 
 @Composable
 fun PharosClockApp(

@@ -4,6 +4,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
+import team.pharos.sync.model.SyncUserError
 import team.pharos.sync.network.HttpRequest
 import team.pharos.sync.network.HttpResponse
 import team.pharos.sync.network.PharosHttpClient
@@ -25,16 +28,15 @@ data class DriveAppDataFile(
 )
 
 /**
- * Thrown when Google Drive REST sync is invoked without a configured OAuth client ID.
+ * Thrown when Google Drive cloud sync is invoked before sign-in configuration is available.
  */
 class GoogleDriveNotConfiguredException(
-    message: String = DEFAULT_MESSAGE
+    message: String = SyncErrorFormatter.format(SyncErrorCode.CLOUD_NOT_CONFIGURED),
+    val userError: SyncUserError = SyncUserError(SyncErrorCode.CLOUD_NOT_CONFIGURED)
 ) : IllegalStateException(message) {
     companion object {
-        const val DEFAULT_MESSAGE: String =
-            "Google Drive sync is not configured (missing PHAROS_GDRIVE_CLIENT_ID). " +
-                "In self-compiled builds without a Google OAuth client ID, " +
-                "use the instant Drive SAF Folder mode instead."
+        val DEFAULT_MESSAGE: String
+            get() = SyncErrorFormatter.format(SyncErrorCode.CLOUD_NOT_CONFIGURED)
     }
 }
 
@@ -43,15 +45,21 @@ class GoogleDriveNotConfiguredException(
  */
 open class GoogleDriveApiException(
     val statusCode: Int,
-    message: String
+    message: String = SyncErrorFormatter.format(SyncErrorFormatter.fromHttpStatus(statusCode)),
+    val userError: SyncUserError = SyncUserError(SyncErrorFormatter.fromHttpStatus(statusCode))
 ) : IOException(message)
 
 /**
- * Thrown when the Google Drive access token is missing, expired, or rejected (HTTP 401).
+ * Thrown when the Google Drive access token is missing, expired, or rejected.
  */
 class GoogleDriveUnauthorizedException(
-    message: String = "Google Drive authorization is required (HTTP 401)"
-) : GoogleDriveApiException(statusCode = HTTP_UNAUTHORIZED, message = message) {
+    message: String = SyncErrorFormatter.format(SyncErrorCode.TOKEN_EXPIRED),
+    userError: SyncUserError = SyncUserError(SyncErrorCode.TOKEN_EXPIRED)
+) : GoogleDriveApiException(
+    statusCode = HTTP_UNAUTHORIZED,
+    message = message,
+    userError = userError
+) {
     private companion object {
         const val HTTP_UNAUTHORIZED = 401
     }
@@ -102,7 +110,9 @@ class GoogleDriveSyncProvider(
             HTTP_NOT_FOUND -> null
             else -> throw GoogleDriveApiException(
                 statusCode = response.statusCode,
-                message = "Google Drive download failed (HTTP ${response.statusCode})"
+                message = SyncErrorFormatter.format(
+                    SyncErrorFormatter.fromHttpStatus(response.statusCode)
+                )
             )
         }
     }
@@ -111,7 +121,7 @@ class GoogleDriveSyncProvider(
         requireConfigured()
         val validKey = validateRemoteKey(remoteKey)
         require(encryptedBytes.size.toLong() <= PharosHttpClient.MAX_RESPONSE_BYTES) {
-            "Encrypted payload exceeds maximum upload size"
+            SyncErrorFormatter.format(SyncErrorCode.OVERSIZED_SNAPSHOT)
         }
         val token = requireAccessToken()
 
@@ -205,7 +215,9 @@ class GoogleDriveSyncProvider(
             HTTP_UNAUTHORIZED -> throw GoogleDriveUnauthorizedException()
             else -> throw GoogleDriveApiException(
                 statusCode = response.statusCode,
-                message = "Google Drive file listing failed (HTTP ${response.statusCode})"
+                message = SyncErrorFormatter.format(
+                    SyncErrorFormatter.fromHttpStatus(response.statusCode)
+                )
             )
         }
     }
@@ -225,10 +237,16 @@ class GoogleDriveSyncProvider(
     private suspend fun requireAccessToken(): String {
         val token = accessTokenProvider()
         if (token.isNullOrBlank()) {
-            throw GoogleDriveUnauthorizedException("Google Drive access token is unavailable")
+            throw GoogleDriveUnauthorizedException(
+                message = SyncErrorFormatter.format(SyncErrorCode.NOT_SIGNED_IN),
+                userError = SyncUserError(SyncErrorCode.NOT_SIGNED_IN)
+            )
         }
         if (token.any { it.code < 0x20 || it.code == 0x7F }) {
-            throw GoogleDriveUnauthorizedException("Google Drive access token is invalid")
+            throw GoogleDriveUnauthorizedException(
+                message = SyncErrorFormatter.format(SyncErrorCode.TOKEN_EXPIRED),
+                userError = SyncUserError(SyncErrorCode.TOKEN_EXPIRED)
+            )
         }
         return token
     }
@@ -246,7 +264,7 @@ class GoogleDriveSyncProvider(
                 return candidate
             }
         }
-        throw IllegalStateException("Failed to generate a unique multipart boundary")
+        throw IllegalStateException(SyncErrorFormatter.format(SyncErrorCode.UPLOAD_FAILED))
     }
 
     companion object {
@@ -282,27 +300,27 @@ class GoogleDriveSyncProvider(
 
         internal fun validateRemoteKey(remoteKey: String): String {
             require(remoteKey.isNotEmpty() && remoteKey.length <= MAX_REMOTE_KEY_LENGTH) {
-                "Invalid remoteKey length"
+                SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
             }
             require(!remoteKey.startsWith('/') && !remoteKey.endsWith('/')) {
-                "remoteKey must not start or end with '/'"
+                SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
             }
             require(REMOTE_KEY_REGEX.matches(remoteKey)) {
-                "remoteKey contains disallowed characters"
+                SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
             }
             val segments = remoteKey.split('/')
             require(segments.none { it.isEmpty() || it == "." || it == ".." }) {
-                "remoteKey must not contain empty or traversal path segments"
+                SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
             }
             return remoteKey
         }
 
         internal fun validateFileId(fileId: String): String {
             require(fileId.isNotEmpty() && fileId.length <= MAX_FILE_ID_LENGTH) {
-                "Invalid Drive fileId length"
+                SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT)
             }
             require(FILE_ID_REGEX.matches(fileId) && fileId != "." && fileId != "..") {
-                "Drive fileId contains disallowed characters"
+                SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT)
             }
             return fileId
         }
@@ -394,15 +412,21 @@ internal object DriveJsonParser {
     private const val MAX_DEPTH = 16
 
     fun parseFileList(body: ByteArray): List<DriveAppDataFile> {
-        require(body.isNotEmpty()) { "Google Drive response body is empty" }
-        require(body.size <= MAX_JSON_BYTES) { "Google Drive response body exceeds maximum size" }
+        require(body.isNotEmpty()) { SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT) }
+        require(body.size <= MAX_JSON_BYTES) {
+            SyncErrorFormatter.format(SyncErrorCode.OVERSIZED_SNAPSHOT)
+        }
         val text = String(body, StandardCharsets.UTF_8)
-        val reader = JsonReader(text)
-        reader.skipWhitespace()
-        val files = reader.readFileListResponse()
-        reader.skipWhitespace()
-        require(reader.isAtEnd()) { "Unexpected trailing JSON content" }
-        return files
+        return try {
+            val reader = JsonReader(text)
+            reader.skipWhitespace()
+            val files = reader.readFileListResponse()
+            reader.skipWhitespace()
+            require(reader.isAtEnd()) { SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT) }
+            files
+        } catch (_: IllegalArgumentException) {
+            throw IllegalArgumentException(SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT))
+        }
     }
 
     private class JsonReader(private val input: String) {

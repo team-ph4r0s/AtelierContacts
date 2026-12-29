@@ -13,11 +13,15 @@ import team.pharos.sync.hlc.HybridLogicalClock
 import team.pharos.sync.merge.SyncMergeEngine
 import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.model.SyncSnapshot
 import team.pharos.sync.network.HostNotAllowedException
 import team.pharos.sync.network.SyncConsentRequiredException
+import team.pharos.sync.providers.GoogleDriveApiException
+import team.pharos.sync.providers.GoogleDriveNotConfiguredException
 import team.pharos.sync.providers.GoogleDriveUnauthorizedException
 import team.pharos.sync.providers.YandexDiskAuthException
 
@@ -47,7 +51,7 @@ data class RemoteDownload(
  * snapshot between download and upload (e.g. HTTP 412 Precondition Failed).
  */
 class RemoteConflictException(
-    message: String = "Remote sync snapshot changed concurrently"
+    message: String = SyncErrorFormatter.format(SyncErrorCode.CONFLICT)
 ) : IOException(message)
 
 /**
@@ -119,7 +123,9 @@ class SyncEngine(
         val passphrase = passphraseProvider()
         if (passphrase == null || passphrase.isEmpty()) {
             passphrase?.fill('\u0000')
-            return SyncResult.Skipped("Sync passphrase is unavailable") to localEntities
+            return SyncResult.Skipped(
+                SyncErrorFormatter.format(SyncErrorCode.PASSPHRASE_MISSING)
+            ) to localEntities
         }
 
         try {
@@ -150,7 +156,7 @@ class SyncEngine(
 
                     if (remoteSnapshot.appId != appId) {
                         return SyncResult.Failure(
-                            message = "Remote sync snapshot does not match app identifier",
+                            message = SyncErrorFormatter.format(SyncErrorCode.APP_MISMATCH),
                             reason = SyncFailureReason.APP_MISMATCH,
                             retryable = false
                         ) to localEntities
@@ -206,13 +212,13 @@ class SyncEngine(
                             continue
                         }
                         return SyncResult.Failure(
-                            message = "Remote sync snapshot changed concurrently",
+                            message = SyncErrorFormatter.format(SyncErrorCode.CONFLICT),
                             reason = SyncFailureReason.UPLOAD_FAILED
                         ) to localEntities
                     }
                     if (!uploaded) {
                         return SyncResult.Failure(
-                            message = "Failed to upload encrypted sync snapshot",
+                            message = SyncErrorFormatter.format(SyncErrorCode.UPLOAD_FAILED),
                             reason = SyncFailureReason.UPLOAD_FAILED
                         ) to localEntities
                     }
@@ -239,50 +245,69 @@ class SyncEngine(
             throw cancelled
         } catch (_: DecryptionAuthException) {
             return SyncResult.Failure(
-                message = "Failed to authenticate remote sync snapshot",
+                message = SyncErrorFormatter.format(SyncErrorCode.WRONG_PASSPHRASE),
                 reason = SyncFailureReason.AUTH_FAILED,
                 retryable = false
             ) to localEntities
         } catch (_: CorruptSnapshotException) {
             return SyncResult.Failure(
-                message = "Remote sync snapshot is invalid or corrupted",
+                message = SyncErrorFormatter.format(SyncErrorCode.CORRUPT_SNAPSHOT),
                 reason = SyncFailureReason.CORRUPT_SNAPSHOT,
+                retryable = false
+            ) to localEntities
+        } catch (_: GoogleDriveNotConfiguredException) {
+            return SyncResult.Failure(
+                message = SyncErrorFormatter.format(SyncErrorCode.CLOUD_NOT_CONFIGURED),
+                reason = SyncFailureReason.UNKNOWN,
                 retryable = false
             ) to localEntities
         } catch (_: GoogleDriveUnauthorizedException) {
             return SyncResult.Failure(
-                message = "Cloud authorization expired; please sign in again",
+                message = SyncErrorFormatter.format(SyncErrorCode.TOKEN_EXPIRED),
                 requiresReauth = true,
                 reason = SyncFailureReason.REAUTH_REQUIRED,
                 retryable = false
             ) to localEntities
         } catch (_: YandexDiskAuthException) {
             return SyncResult.Failure(
-                message = "Cloud authorization expired; please sign in again",
+                message = SyncErrorFormatter.format(SyncErrorCode.TOKEN_EXPIRED),
                 requiresReauth = true,
                 reason = SyncFailureReason.REAUTH_REQUIRED,
                 retryable = false
             ) to localEntities
         } catch (_: SyncConsentRequiredException) {
             return SyncResult.Failure(
-                message = "Sync consent is disabled",
+                message = SyncErrorFormatter.format(SyncErrorCode.SYNC_DISABLED),
                 reason = SyncFailureReason.UNKNOWN,
                 retryable = false
             ) to localEntities
         } catch (_: HostNotAllowedException) {
             return SyncResult.Failure(
-                message = "Sync host is blocked by policy",
+                message = SyncErrorFormatter.format(SyncErrorCode.HOST_BLOCKED),
                 reason = SyncFailureReason.UNKNOWN,
                 retryable = false
             ) to localEntities
+        } catch (_: SecurityException) {
+            return SyncResult.Failure(
+                message = SyncErrorFormatter.format(SyncErrorCode.PERMISSION_REVOKED),
+                reason = SyncFailureReason.STORAGE_ERROR,
+                retryable = false
+            ) to localEntities
+        } catch (apiError: GoogleDriveApiException) {
+            return SyncResult.Failure(
+                message = SyncErrorFormatter.format(
+                    SyncErrorFormatter.fromHttpStatus(apiError.statusCode)
+                ),
+                reason = SyncFailureReason.NETWORK_ERROR
+            ) to localEntities
         } catch (_: IOException) {
             return SyncResult.Failure(
-                message = "Sync network operation failed",
+                message = SyncErrorFormatter.format(SyncErrorCode.OFFLINE_OR_NETWORK),
                 reason = SyncFailureReason.NETWORK_ERROR
             ) to localEntities
         } catch (_: Exception) {
             return SyncResult.Failure(
-                message = "Sync operation failed",
+                message = SyncErrorFormatter.format(SyncErrorCode.UNKNOWN),
                 reason = SyncFailureReason.UNKNOWN
             ) to localEntities
         } finally {

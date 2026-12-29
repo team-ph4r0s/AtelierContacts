@@ -24,6 +24,8 @@ import team.pharos.calendar.core.CalendarEvent
 import team.pharos.calendar.core.CalendarSource
 import team.pharos.calendar.core.ExpandedOccurrence
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.ui.SyncSetupUiState
 import team.pharos.sync.update.GitHubReleaseInfo
 import team.pharos.sync.update.UpdateCheckOutcome
@@ -219,84 +221,21 @@ internal fun resolveCalendarUpdateOutcome(
 internal fun cloudSignInUnavailableMessage(
     isOfflineFlavor: Boolean,
     locale: Locale = Locale.getDefault()
-): String = if (isOfflineFlavor) {
-    calendarNavLocalized(
-        ru = "Облачная синхронизация отключена в офлайн-версии. Выберите локальную папку или сохраните резервную копию .phvault.",
-        en = "Cloud sync is turned off in the Offline edition. Choose a local folder or save a .phvault backup.",
-        locale = locale
-    )
-} else {
-    calendarNavLocalized(
-        ru = "Вход в этот облачный сервис пока недоступен. Выберите локальную папку или сохраните резервную копию .phvault.",
-        en = "Sign-in for this cloud service is not available yet. Choose a local folder or save a .phvault backup.",
-        locale = locale
-    )
-}
-
-private val LEGACY_VAULT_SAVED_RU = Regex("""Резервная копия сохранена \(объектов: (\d+)\)""")
-private val LEGACY_VAULT_SAVED_EN = Regex("""Encrypted backup saved \((\d+) items\)""")
-private val LEGACY_VAULT_RESTORED_RU = Regex("""Восстановлено объектов: (\d+)""")
-private val LEGACY_VAULT_RESTORED_EN = Regex("""Restored (\d+) items""")
-private val LEGACY_SYNC_CONFLICTS_RU = Regex("""Синхронизация завершена \(объектов: (\d+), конфликтов: (\d+)\)""")
-private val LEGACY_SYNC_CONFLICTS_EN = Regex("""Sync completed \((\d+) items, (\d+) conflicts\)""")
-private val LEGACY_SYNC_OK_RU = Regex("""Синхронизация завершена \(объектов: (\d+)\)""")
-private val LEGACY_SYNC_OK_EN = Regex("""Sync completed \((\d+) items\)""")
-private val LEGACY_JARGON_TERM_REGEX = Regex(
-    """\b(SAF|OAuth|E2EE|PBKDF2|AES-256-GCM|WebDAV)\b""",
-    RegexOption.IGNORE_CASE
+): String = SyncErrorFormatter.format(
+    code = SyncErrorCode.CLOUD_NOT_CONFIGURED,
+    locale = locale,
+    isOfflineFlavor = isOfflineFlavor
 )
 
 internal fun humanizeCalendarMessage(
     raw: String,
     isOfflineFlavor: Boolean,
     locale: Locale = Locale.getDefault()
-): String {
-    if (raw.contains("в этой сборке", ignoreCase = true) ||
-        raw.contains("in this build", ignoreCase = true) ||
-        raw.contains("WebDAV transport is not configured", ignoreCase = true)
-    ) {
-        return cloudSignInUnavailableMessage(isOfflineFlavor, locale)
-    }
-    LEGACY_VAULT_SAVED_RU.matchEntire(raw)?.let { m ->
-        return "Зашифрованная копия сохранена (записей: ${m.groupValues[1]})"
-    }
-    LEGACY_VAULT_SAVED_EN.matchEntire(raw)?.let { m ->
-        return "Encrypted backup saved (${m.groupValues[1]} entries)"
-    }
-    LEGACY_VAULT_RESTORED_RU.matchEntire(raw)?.let { m ->
-        return "Восстановлено записей: ${m.groupValues[1]}"
-    }
-    LEGACY_VAULT_RESTORED_EN.matchEntire(raw)?.let { m ->
-        return "Restored ${m.groupValues[1]} entries"
-    }
-    LEGACY_SYNC_CONFLICTS_RU.matchEntire(raw)?.let { m ->
-        return "Синхронизация завершена (записей: ${m.groupValues[1]}, конфликтов: ${m.groupValues[2]})"
-    }
-    LEGACY_SYNC_CONFLICTS_EN.matchEntire(raw)?.let { m ->
-        return "Sync completed (${m.groupValues[1]} entries, ${m.groupValues[2]} conflicts)"
-    }
-    LEGACY_SYNC_OK_RU.matchEntire(raw)?.let { m ->
-        return "Синхронизация завершена (записей: ${m.groupValues[1]})"
-    }
-    LEGACY_SYNC_OK_EN.matchEntire(raw)?.let { m ->
-        return "Sync completed (${m.groupValues[1]} entries)"
-    }
-    return raw
-        .replace("снимка синхронизации", "копии синхронизации", ignoreCase = true)
-        .replace("снимок синхронизации", "копию синхронизации", ignoreCase = true)
-        .replace("снимок", "копия", ignoreCase = true)
-        .replace("sync snapshot", "sync copy", ignoreCase = true)
-        .replace(LEGACY_JARGON_TERM_REGEX) { match ->
-            when (match.value.uppercase(Locale.ROOT)) {
-                "SAF" -> calendarNavLocalized("локальная папка", "local folder", locale)
-                "OAUTH" -> calendarNavLocalized("вход в облако", "cloud sign-in", locale)
-                "WEBDAV" -> calendarNavLocalized("сервер синхронизации", "sync server", locale)
-                "E2EE", "AES-256-GCM" -> calendarNavLocalized("шифрование", "encryption", locale)
-                "PBKDF2" -> calendarNavLocalized("пароль", "passphrase", locale)
-                else -> match.value
-            }
-        }
-}
+): String = SyncErrorFormatter.formatSyncMessage(
+    raw = raw,
+    isOfflineFlavor = isOfflineFlavor,
+    locale = locale
+)
 
 internal fun safeEpochDayToLocalDate(epochDay: Long): LocalDate? =
     runCatching { LocalDate.ofEpochDay(epochDay) }

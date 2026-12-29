@@ -1,6 +1,7 @@
 package team.pharos.sync.ui
 
 import androidx.compose.runtime.Immutable
+import java.io.Closeable
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -9,6 +10,9 @@ import team.pharos.sync.SyncProviderType
 import team.pharos.sync.SyncState
 import team.pharos.sync.SyncStatus
 import team.pharos.sync.hlc.HlcTimestamp
+import team.pharos.sync.network.redactSensitiveUrlAndText
+import team.pharos.sync.providers.WebDavConfig
+import team.pharos.sync.providers.WebDavPreset
 
 @Immutable
 data class SyncProviderOption(
@@ -49,31 +53,81 @@ data class SyncSetupUiState(
 }
 
 @Immutable
-data class WebDavPreset(
-    val id: String,
-    val label: String,
-    val defaultUrl: String,
-    val defaultFolder: String = "/Pharos"
-)
-
-@Immutable
 data class WebDavConfigDraft(
     val presetId: String = WEBDAV_PRESET_CUSTOM,
     val serverUrl: String = "",
-    val folderPath: String = "/Pharos",
+    val folderPath: String = WebDavPreset.CUSTOM.defaultFolder,
     val username: String = "",
     val password: String = "",
     val allowInsecureLocalLan: Boolean = false
 ) {
+    val preset: WebDavPreset
+        get() = WebDavPreset.fromId(presetId)
+
+    fun withoutPassword(): WebDavConfigDraft =
+        if (password.isEmpty()) this else copy(password = "")
+
+    fun toWebDavConfig(passwordChars: CharArray = password.toCharArray()): WebDavConfig =
+        WebDavConfig(
+            baseUrl = serverUrl.trim(),
+            folderPath = folderPath.trim().trim('/').ifEmpty { WebDavPreset.DEFAULT_SUGGESTED_FOLDER },
+            username = username.trim(),
+            password = passwordChars,
+            allowInsecureLocalLan = allowInsecureLocalLan
+        )
+
     override fun toString(): String =
         "WebDavConfigDraft(" +
             "presetId=$presetId, " +
-            "serverUrl=${team.pharos.sync.network.redactSensitiveUrlAndText(serverUrl)}, " +
+            "serverUrl=${redactSensitiveUrlAndText(serverUrl)}, " +
             "folderPath=$folderPath, " +
             "username=${if (username.isBlank()) "" else "<redacted>"}, " +
             "password=${if (password.isBlank()) "" else "<redacted>"}, " +
             "allowInsecureLocalLan=$allowInsecureLocalLan" +
             ")"
+}
+
+/**
+ * Wipeable character buffer for WebDAV password entry in the setup dialog.
+ *
+ * Overwrites previous backing arrays on update and zeroes active characters
+ * when [clear] or [close] is called.
+ */
+internal class WebDavPasswordBuffer(initial: String = "") : Closeable {
+    private var chars: CharArray = initial.toCharArray()
+    private var version: Int = 0
+
+    val length: Int
+        get() = chars.size
+
+    val isEmpty: Boolean
+        get() = chars.isEmpty()
+
+    fun update(next: String): Int {
+        chars.fill('\u0000')
+        chars = next.toCharArray()
+        version++
+        return version
+    }
+
+    fun copyChars(): CharArray = chars.copyOf()
+
+    fun snapshotForField(): String = if (chars.isEmpty()) "" else String(chars)
+
+    fun clear(): Int {
+        chars.fill('\u0000')
+        chars = CharArray(0)
+        version++
+        return version
+    }
+
+    internal fun isCleared(): Boolean = chars.isEmpty() || chars.all { it == '\u0000' }
+
+    override fun close() {
+        clear()
+    }
+
+    override fun toString(): String = "WebDavPasswordBuffer(length=${chars.size})"
 }
 
 @Immutable
@@ -200,44 +254,16 @@ data class SyncStrings(
         }
     }
 
-    fun webDavPresets(): List<WebDavPreset> = listOf(
-        WebDavPreset(
-            id = "yandex",
-            label = "Yandex WebDAV",
-            defaultUrl = "https://webdav.yandex.ru",
-            defaultFolder = "/Pharos"
-        ),
-        WebDavPreset(
-            id = "nextcloud",
-            label = "Nextcloud",
-            defaultUrl = "https://cloud.example.com/remote.php/dav/files/user",
-            defaultFolder = "/Pharos"
-        ),
-        WebDavPreset(
-            id = "owncloud",
-            label = "OwnCloud",
-            defaultUrl = "https://cloud.example.com/remote.php/webdav",
-            defaultFolder = "/Pharos"
-        ),
-        WebDavPreset(
-            id = "koofr",
-            label = "Koofr",
-            defaultUrl = "https://app.koofr.net/dav/Koofr",
-            defaultFolder = "/Pharos"
-        ),
-        WebDavPreset(
-            id = "hetzner",
-            label = "Hetzner",
-            defaultUrl = "https://u000000.your-storagebox.de",
-            defaultFolder = "/Pharos"
-        ),
-        WebDavPreset(
-            id = WEBDAV_PRESET_CUSTOM,
-            label = webDavCustomPreset,
-            defaultUrl = "",
-            defaultFolder = "/Pharos"
-        )
-    )
+    fun webDavPresets(): List<WebDavPreset> = WebDavPreset.entries
+
+    fun webDavPresetLabel(preset: WebDavPreset): String = when (preset) {
+        WebDavPreset.NEXTCLOUD -> "Nextcloud"
+        WebDavPreset.OWNCLOUD -> "ownCloud"
+        WebDavPreset.YANDEX_WEBDAV -> if (isRussian) "Яндекс Диск" else "Yandex Disk"
+        WebDavPreset.KOOFR -> "Koofr"
+        WebDavPreset.HETZNER -> "Hetzner"
+        WebDavPreset.CUSTOM -> webDavCustomPreset
+    }
 
     fun fieldDisplayName(rawFieldName: String): String {
         val key = rawFieldName.trim().lowercase(Locale.ROOT)
@@ -283,15 +309,7 @@ data class SyncStrings(
     }
 
     companion object {
-        fun defaultFor(locale: Locale = Locale.getDefault()): SyncStrings {
-            return if (locale.language.equals("ru", ignoreCase = true)) {
-                russian()
-            } else {
-                english()
-            }
-        }
-
-        fun russian(): SyncStrings = SyncStrings(
+        private val RussianStrings: SyncStrings = SyncStrings(
             isRussian = true,
             screenTitle = "Синхронизация",
             backContentDescription = "Назад",
@@ -299,7 +317,7 @@ data class SyncStrings(
             statusSectionTitle = "Статус",
             statusDisabled = "Отключена",
             statusIdle = "Готово к синхронизации",
-            statusSyncing = "Синхронизация...",
+            statusSyncing = "Синхронизация",
             statusSynced = "Синхронизировано",
             statusOffline = "Нет сети",
             statusError = "Ошибка синхронизации",
@@ -339,18 +357,18 @@ data class SyncStrings(
             webDavPresetsLabel = "Быстрый выбор",
             webDavCustomPreset = "Свой",
             webDavUrlLabel = "Адрес сервера",
-            webDavUrlPlaceholder = "https://cloud.example.com/remote.php/webdav",
+            webDavUrlPlaceholder = WebDavPreset.OWNCLOUD.baseUrl,
             webDavFolderLabel = "Папка",
-            webDavFolderPlaceholder = "/Pharos",
+            webDavFolderPlaceholder = WebDavPreset.CUSTOM.defaultFolder,
             webDavUsernameLabel = "Имя пользователя",
             webDavPasswordLabel = "Пароль или пароль приложения",
             webDavShowPassword = "Показать пароль",
             webDavHidePassword = "Скрыть пароль",
             webDavAllowLanHttp = "Разрешить HTTP в локальной сети",
             webDavAllowLanHttpSubtitle = "Только для частных адресов: 192.168.x.x, 10.x.x.x, 172.16–31.x.x и localhost",
-            webDavInvalidUrlError = "Укажите корректный адрес сервера (https://...)",
+            webDavInvalidUrlError = "Укажите корректный адрес сервера, начиная с https://",
             webDavInsecureHttpError = "HTTP разрешён только для локальной сети при включённом переключателе",
-            webDavTestingLabel = "Проверка соединения...",
+            webDavTestingLabel = "Проверка соединения",
             webDavTestSuccessDefault = "Сервер доступен",
             webDavTestButton = "Проверить",
             webDavSaveButton = "Сохранить",
@@ -373,13 +391,13 @@ data class SyncStrings(
             auditClearConfirmBody = "Записи о прошлых сетевых запросах будут удалены с устройства.",
             auditEmptyTitle = "Сетевых запросов не было",
             auditEmptyDescription = "Здесь будут отображаться все исходящие обращения синхронизации.",
-            auditBlockedBadge = "ЗАБЛОКИРОВАНО",
+            auditBlockedBadge = "Заблокировано",
             auditDurationSuffix = "мс",
             auditRequestPrefix = "↑",
             auditResponsePrefix = "↓"
         )
 
-        fun english(): SyncStrings = SyncStrings(
+        private val EnglishStrings: SyncStrings = SyncStrings(
             isRussian = false,
             screenTitle = "Sync",
             backContentDescription = "Back",
@@ -387,7 +405,7 @@ data class SyncStrings(
             statusSectionTitle = "Status",
             statusDisabled = "Disabled",
             statusIdle = "Ready to sync",
-            statusSyncing = "Syncing...",
+            statusSyncing = "Syncing",
             statusSynced = "Synced",
             statusOffline = "Offline",
             statusError = "Sync failed",
@@ -427,18 +445,18 @@ data class SyncStrings(
             webDavPresetsLabel = "Quick presets",
             webDavCustomPreset = "Custom",
             webDavUrlLabel = "Server URL",
-            webDavUrlPlaceholder = "https://cloud.example.com/remote.php/webdav",
+            webDavUrlPlaceholder = WebDavPreset.OWNCLOUD.baseUrl,
             webDavFolderLabel = "Folder",
-            webDavFolderPlaceholder = "/Pharos",
+            webDavFolderPlaceholder = WebDavPreset.CUSTOM.defaultFolder,
             webDavUsernameLabel = "Username",
             webDavPasswordLabel = "Password or app password",
             webDavShowPassword = "Show password",
             webDavHidePassword = "Hide password",
             webDavAllowLanHttp = "Allow HTTP on local network",
             webDavAllowLanHttpSubtitle = "Private addresses only: 192.168.x.x, 10.x.x.x, 172.16–31.x.x, and localhost",
-            webDavInvalidUrlError = "Enter a valid server URL (https://...)",
+            webDavInvalidUrlError = "Enter a valid server URL starting with https://",
             webDavInsecureHttpError = "HTTP is only allowed for local network addresses when enabled",
-            webDavTestingLabel = "Testing connection...",
+            webDavTestingLabel = "Testing connection",
             webDavTestSuccessDefault = "Server reachable",
             webDavTestButton = "Test",
             webDavSaveButton = "Save",
@@ -461,11 +479,23 @@ data class SyncStrings(
             auditClearConfirmBody = "Previous outbound request entries will be removed from this device.",
             auditEmptyTitle = "No network requests recorded",
             auditEmptyDescription = "Every outbound sync request will appear here.",
-            auditBlockedBadge = "BLOCKED",
+            auditBlockedBadge = "Blocked",
             auditDurationSuffix = "ms",
             auditRequestPrefix = "↑",
             auditResponsePrefix = "↓"
         )
+
+        fun defaultFor(locale: Locale = Locale.getDefault()): SyncStrings {
+            return if (locale.language.equals("ru", ignoreCase = true)) {
+                RussianStrings
+            } else {
+                EnglishStrings
+            }
+        }
+
+        fun russian(): SyncStrings = RussianStrings
+
+        fun english(): SyncStrings = EnglishStrings
     }
 }
 

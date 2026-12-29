@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import team.pharos.sync.engine.SyncRemoteStorage
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -47,7 +49,7 @@ class ProtonDriveSafBridge(
         val resolver = context.contentResolver
         val existing = findChildByName(resolver, safeFileName) ?: return@withContext null
         if (existing.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-            throw IOException("Expected encrypted vault file but found a directory")
+            throw IOException(SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE))
         }
 
         try {
@@ -62,7 +64,7 @@ class ProtonDriveSafBridge(
             val safeFileName = mapRemoteKeyToSafFileName(remoteKey)
             requirePersistedPermission()
             if (encryptedBytes.size.toLong() > MAX_SNAPSHOT_BYTES) {
-                throw IOException("Encrypted snapshot exceeds maximum allowed size")
+                throw IOException(SyncErrorFormatter.format(SyncErrorCode.OVERSIZED_SNAPSHOT))
             }
 
             val resolver = context.contentResolver
@@ -121,7 +123,7 @@ class ProtonDriveSafBridge(
 
     private fun requirePersistedPermission() {
         if (!hasPersistedPermission(context, treeUri)) {
-            throw SecurityException("Persisted SAF folder permission is missing")
+            throw SecurityException(SyncErrorFormatter.format(SyncErrorCode.PERMISSION_REVOKED))
         }
     }
 
@@ -198,8 +200,7 @@ class ProtonDriveSafBridge(
         } catch (e: IllegalArgumentException) {
             if (isOverwrite) {
                 throw IOException(
-                    "SAF provider does not support truncating write mode ('wt'); " +
-                        "refusing non-truncating overwrite",
+                    SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE),
                     e
                 )
             }
@@ -207,8 +208,7 @@ class ProtonDriveSafBridge(
         } catch (e: UnsupportedOperationException) {
             if (isOverwrite) {
                 throw IOException(
-                    "SAF provider does not support truncating write mode ('wt'); " +
-                        "refusing non-truncating overwrite",
+                    SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE),
                     e
                 )
             }
@@ -231,7 +231,7 @@ class ProtonDriveSafBridge(
             if (read < 0) break
             total += read
             if (total > MAX_SNAPSHOT_BYTES) {
-                throw IOException("Remote SAF snapshot exceeded maximum allowed size")
+                throw IOException(SyncErrorFormatter.format(SyncErrorCode.OVERSIZED_SNAPSHOT))
             }
             output.write(buffer, 0, read)
         }
@@ -250,12 +250,12 @@ class ProtonDriveSafBridge(
             val segments = WebDavSyncProvider.validateNestedRemoteKey(remoteKey)
             for (segment in segments) {
                 require(SAF_SEGMENT_SEPARATOR !in segment) {
-                    "Remote key segment must not contain '$SAF_SEGMENT_SEPARATOR'"
+                    SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
                 }
             }
             val mapped = segments.joinToString(separator = SAF_SEGMENT_SEPARATOR)
             require(mapped.length <= MAX_SAF_FILENAME_LENGTH) {
-                "Mapped SAF filename must be at most $MAX_SAF_FILENAME_LENGTH characters"
+                SyncErrorFormatter.format(SyncErrorCode.FOLDER_UNAVAILABLE)
             }
             return mapped
         }
