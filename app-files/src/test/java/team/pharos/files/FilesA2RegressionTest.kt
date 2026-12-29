@@ -92,7 +92,10 @@ class FilesA2RegressionTest {
                         throw IllegalArgumentException("Simulated volume outside FileProvider external-path")
                     }
                     stagedSeen = target
-                    "content://team.pharos.files.fileprovider/shared_files/ext_handoff/${target.parentFile.name}/${target.name}"
+                    val slotDirName = requireNotNull(target.parentFile) {
+                        "Staged target must have a parent slot directory"
+                    }.name
+                    "content://team.pharos.files.fileprovider/shared_files/ext_handoff/$slotDirName/${target.name}"
                 },
                 nowMillis = now,
                 usableSpaceProvider = { payload.size.toLong() + FilesRepository.EXT_HANDOFF_SPACE_HEADROOM_BYTES }
@@ -280,7 +283,7 @@ class FilesA2RegressionTest {
                 for (pattern in forbiddenPatterns) {
                     val match = pattern.find(value)
                     if (match != null) {
-                        offenders.add("${file.parentFile.name}/${file.name} [$key]: '${match.value}'")
+                        offenders.add("${file.parentFile?.name.orEmpty()}/${file.name} [$key]: '${match.value}'")
                     }
                 }
             }

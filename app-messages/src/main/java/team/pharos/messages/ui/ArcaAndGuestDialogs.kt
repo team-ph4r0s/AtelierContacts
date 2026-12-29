@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -184,6 +187,7 @@ internal fun formatAttachmentBytes(context: Context, sizeBytes: Long): String {
     return runCatching { Formatter.formatShortFileSize(context, sizeBytes) }.getOrDefault("")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArcaRequiredDialog(
     untrustedSignature: Boolean,
@@ -309,17 +313,20 @@ fun ArcaRequiredDialog(
                                     R.string.arca_install_via_suite
                                 }
                             ),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (onOpenSettings != null) {
                             Arrangement.SpaceBetween
                         } else {
                             Arrangement.End
                         },
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
                     ) {
                         if (onOpenSettings != null) {
                             TextButton(
@@ -328,7 +335,9 @@ fun ArcaRequiredDialog(
                             ) {
                                 Text(
                                     text = stringResource(R.string.arca_open_settings),
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -339,7 +348,9 @@ fun ArcaRequiredDialog(
                             Text(
                                 text = stringResource(R.string.action_close),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -349,6 +360,7 @@ fun ArcaRequiredDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DisableArcaWarningDialog(
     onConfirmAllowGuest: () -> Unit,
@@ -409,10 +421,10 @@ fun DisableArcaWarningDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
                     TextButton(
                         onClick = onConfirmAllowGuest,
@@ -421,7 +433,10 @@ fun DisableArcaWarningDialog(
                     ) {
                         Text(
                             text = stringResource(R.string.arca_disable_confirm),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Button(
@@ -431,7 +446,10 @@ fun DisableArcaWarningDialog(
                     ) {
                         Text(
                             text = stringResource(R.string.arca_disable_keep_on),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -440,6 +458,7 @@ fun DisableArcaWarningDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GuestAttachmentViewerDialog(
     report: GuestInspectionReport,
@@ -590,13 +609,14 @@ fun GuestAttachmentViewerDialog(
                             Row(
                                 modifier = Modifier
                                     .weight(0.58f)
+                                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                                     .clickable(role = Role.Button) {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(ClipData.newPlainText("SHA-256", report.sha256Hex))
                                         onNotify(hashCopiedMessage)
                                     }
-                                    .padding(vertical = 2.dp),
+                                    .padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xs),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.End
                             ) {
@@ -608,7 +628,8 @@ fun GuestAttachmentViewerDialog(
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
@@ -762,10 +783,10 @@ fun GuestAttachmentViewerDialog(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
                     TextButton(
                         onClick = onDismiss,
@@ -774,7 +795,9 @@ fun GuestAttachmentViewerDialog(
                         Text(
                             text = stringResource(R.string.action_close),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (isOfficialArcaInstalled && onOpenInArca != null) {
@@ -791,7 +814,10 @@ fun GuestAttachmentViewerDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = stringResource(R.string.arca_open_in_arca),
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else {
@@ -812,7 +838,10 @@ fun GuestAttachmentViewerDialog(
                                         R.string.arca_install_short
                                     }
                                 ),
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

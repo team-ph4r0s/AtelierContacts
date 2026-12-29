@@ -128,7 +128,7 @@ class RemoteConnectionStore internal constructor(
         keyManager: KeystoreKeyManager = KeystoreKeyManager(keyAlias = REMOTE_SECRET_KEY_ALIAS)
     ) : this(
         storage = SharedPrefsKeyValueStore(
-            context.applicationContext.getSharedPreferences(
+            (context.applicationContext ?: context).getSharedPreferences(
                 REMOTE_PROFILES_PREFS_NAME,
                 Context.MODE_PRIVATE
             )

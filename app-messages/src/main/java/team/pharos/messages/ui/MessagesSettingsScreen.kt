@@ -563,7 +563,8 @@ private fun SafeAttachmentsSection(
                         text = statusMeta,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = metaColor,
-                        maxLines = 1,
+                        textAlign = TextAlign.End,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

@@ -50,6 +50,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
     )
 
     private val registryLock = Any()
+    private val createMutationLock = Any()
 
     @Volatile
     private var cachedRegistry: DirectoryVaultRegistry? = null
@@ -83,7 +84,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         for (vault in exposedVaults) {
             val rootDocId = runCatching { VaultDocumentIdCodec.encodeRoot(vault.vaultId) }.getOrNull()
                 ?: continue
-            val isUnlocked = VaultSessionManager.getActiveHandle(vault.vaultId) != null
+            val isUnlocked = VaultSessionManager.isUnlocked(vault.vaultId)
             val exposeUnlocked = shouldExposeChildren(vault.exposeInDocumentsProvider, isUnlocked)
             val flags = if (exposeUnlocked) {
                 Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE
@@ -111,7 +112,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         when (ref) {
             is VaultDocumentRef.Root -> {
                 val info = findExposedVault(ctx, ref.vaultId)
-                val isUnlocked = VaultSessionManager.getActiveHandle(info.vaultId) != null
+                val isUnlocked = VaultSessionManager.isUnlocked(info.vaultId)
                 addRootDocumentRow(cursor, info, shouldExposeChildren(info.exposeInDocumentsProvider, isUnlocked))
             }
             is VaultDocumentRef.Directory -> {
@@ -133,7 +134,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
     ): Cursor {
         val ctx = requireProviderContext()
         val ref = decodeDocumentId(parentDocumentId)
-        val validParentDocId = parentDocumentId!!
+        val validParentDocId = requireNotNull(parentDocumentId)
         val cursor = MatrixCursor(resolveDocumentProjection(projection))
 
         val (access, targetDirId) = when (ref) {
@@ -187,7 +188,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         return if (isRead) {
             openFileForRead(access, fileRef, signal)
         } else {
-            openFileForWrite(ctx, access, fileRef, documentId!!, signal)
+            openFileForWrite(ctx, access, fileRef, requireNotNull(documentId), signal)
         }
     }
 
@@ -198,7 +199,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
     ): String {
         val ctx = requireProviderContext()
         val parentRef = decodeDocumentId(parentDocumentId)
-        val validParentDocId = parentDocumentId!!
+        val validParentDocId = requireNotNull(parentDocumentId)
         val (vaultId, parentDirId) = when (parentRef) {
             is VaultDocumentRef.Root -> parentRef.vaultId to DirectoryVaultEngine.ROOT_DIR_ID
             is VaultDocumentRef.Directory -> parentRef.vaultId to parentRef.dirId
@@ -210,26 +211,30 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
             findDirectoryEntryOrThrow(access, parentRef)
         }
         val baseName = sanitizeRequestedName(displayName)
-        val existingNames = listDirectoryOrThrow(access, parentDirId).mapTo(HashSet()) { it.name }
-        val uniqueName = resolveUniqueName(baseName, existingNames)
+        val isDirectory = mimeType == Document.MIME_TYPE_DIR
 
-        val newDocId = try {
-            if (mimeType == Document.MIME_TYPE_DIR) {
-                val created = DirectoryVaultEngine.createSubdirectory(
-                    access.vaultDir, access.handle, parentDirId, uniqueName
-                )
-                val childDirId = created.childDirId ?: throw FileNotFoundException("Failed to create directory")
-                VaultDocumentIdCodec.encodeDirectory(vaultId, childDirId, parentDirId, created.name)
-            } else {
-                val created = DirectoryVaultEngine.writeFileStream(
-                    access.vaultDir, access.handle, parentDirId, uniqueName, ByteArrayInputStream(ByteArray(0))
-                )
-                VaultDocumentIdCodec.encodeFile(vaultId, parentDirId, created.name)
+        val newDocId = synchronized(createMutationLock) {
+            val existingNames = listDirectoryOrThrow(access, parentDirId).mapTo(HashSet()) { it.name }
+            val uniqueName = resolveUniqueName(baseName, existingNames, isDirectory = isDirectory)
+
+            try {
+                if (isDirectory) {
+                    val created = DirectoryVaultEngine.createSubdirectory(
+                        access.vaultDir, access.handle, parentDirId, uniqueName
+                    )
+                    val childDirId = created.childDirId ?: throw FileNotFoundException("Failed to create directory")
+                    VaultDocumentIdCodec.encodeDirectory(vaultId, childDirId, parentDirId, created.name)
+                } else {
+                    val created = DirectoryVaultEngine.writeFileStream(
+                        access.vaultDir, access.handle, parentDirId, uniqueName, ByteArrayInputStream(ByteArray(0))
+                    )
+                    VaultDocumentIdCodec.encodeFile(vaultId, parentDirId, created.name)
+                }
+            } catch (error: FileNotFoundException) {
+                throw error
+            } catch (_: Exception) {
+                throw FileNotFoundException("Could not create document")
             }
-        } catch (error: FileNotFoundException) {
-            throw error
-        } catch (_: Exception) {
-            throw FileNotFoundException("Could not create document")
         }
 
         notifyChildrenChangedSafely(ctx, validParentDocId)
@@ -239,7 +244,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
     override fun renameDocument(documentId: String?, displayName: String?): String {
         val ctx = requireProviderContext()
         val ref = decodeDocumentId(documentId)
-        val validDocId = documentId!!
+        val validDocId = requireNotNull(documentId)
         val access = requireUnlockedVault(ctx, ref.vaultId)
 
         val (parentDirId, newDocId) = when (ref) {
@@ -263,7 +268,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
             }
         }
 
-        notifyParentChildrenChanged(ctx, access, parentDirId, validDocId)
+        notifyParentChildrenChanged(ctx, access, parentDirId, validDocId, additionalDocumentId = newDocId)
         return newDocId
     }
 
@@ -286,7 +291,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
             return if (parentRef is VaultDocumentRef.Root) {
                 info.exposeInDocumentsProvider
             } else {
-                tryGetUnlockedVault(ctx, info.vaultId) != null
+                info.exposeInDocumentsProvider && VaultSessionManager.isUnlocked(info.vaultId)
             }
         }
         val access = tryGetUnlockedVault(ctx, parentRef.vaultId) ?: return false
@@ -307,7 +312,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
     private fun deleteDocumentInternal(documentId: String?, explicitParentDocumentId: String?) {
         val ctx = requireProviderContext()
         val ref = decodeDocumentId(documentId)
-        val validDocId = documentId!!
+        val validDocId = requireNotNull(documentId)
         val access = requireUnlockedVault(ctx, ref.vaultId)
 
         val (parentDirId, targetName) = when (ref) {
@@ -389,10 +394,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         documentId: String,
         signal: CancellationSignal?
     ): ParcelFileDescriptor {
-        val entries = listDirectoryOrThrow(access, fileRef.parentDirId)
-        if (entries.any { it.isDirectory && it.name == fileRef.name }) {
-            throw FileNotFoundException("Cannot open a directory for writing")
-        }
+        findFileEntryOrThrow(access, fileRef)
         val pipe = createPipeOrThrow()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
@@ -630,15 +632,25 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         return trimmed
     }
 
-    private fun resolveUniqueName(baseName: String, existingNames: Set<String>): String {
+    private fun resolveUniqueName(
+        baseName: String,
+        existingNames: Set<String>,
+        isDirectory: Boolean
+    ): String {
         if (baseName !in existingNames) return baseName
-        val dotIndex = baseName.lastIndexOf('.')
+        val dotIndex = if (isDirectory) -1 else baseName.lastIndexOf('.')
         val hasExtension = dotIndex > 0 && dotIndex < baseName.length - 1
         val stem = if (hasExtension) baseName.substring(0, dotIndex) else baseName
         val ext = if (hasExtension) baseName.substring(dotIndex) else ""
 
         for (index in 1..MAX_UNIQUE_NAME_ATTEMPTS) {
-            val candidate = fitUtf8Name(stem, " ($index)$ext")
+            val numberedSuffix = " ($index)"
+            val suffixWithExt = "$numberedSuffix$ext"
+            val candidate = if (suffixWithExt.toByteArray(StandardCharsets.UTF_8).size < MAX_NAME_UTF8_BYTES - 1) {
+                fitUtf8Name(stem, suffixWithExt)
+            } else {
+                fitUtf8Name(baseName, numberedSuffix)
+            }
             if (candidate !in existingNames && runCatching { VaultDocumentIdCodec.validateName(candidate) }.isSuccess) {
                 return candidate
             }
@@ -704,13 +716,6 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    private fun notifyRootsChangedSafely(ctx: Context) {
-        val appCtx = ctx.applicationContext ?: ctx
-        runCatching {
-            appCtx.contentResolver?.notifyChange(DocumentsContract.buildRootsUri(authority(appCtx)), null)
-        }
-    }
-
     private fun notifyChildrenChangedSafely(ctx: Context, parentDocumentId: String) {
         val appCtx = ctx.applicationContext ?: ctx
         runCatching {
@@ -725,7 +730,8 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         ctx: Context,
         access: UnlockedVaultAccess,
         parentDirId: String,
-        documentId: String
+        documentId: String,
+        additionalDocumentId: String? = null
     ) {
         val appCtx = ctx.applicationContext ?: ctx
         runCatching {
@@ -733,6 +739,14 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
                 DocumentsContract.buildDocumentUri(authority(appCtx), documentId),
                 null
             )
+        }
+        if (!additionalDocumentId.isNullOrBlank() && additionalDocumentId != documentId) {
+            runCatching {
+                appCtx.contentResolver?.notifyChange(
+                    DocumentsContract.buildDocumentUri(authority(appCtx), additionalDocumentId),
+                    null
+                )
+            }
         }
         val parentDocId = runCatching { resolveParentDocumentId(access, parentDirId) }.getOrNull()
         if (parentDocId != null) {
@@ -831,7 +845,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         private const val AUTHORITY_SUFFIX = ".vault.documents"
         private const val STREAM_POOL_SIZE = 4
         private const val MAX_UNIQUE_NAME_ATTEMPTS = 100
-        private const val MAX_DIR_LOOKUP_NODES = 64
+        private const val MAX_DIR_LOOKUP_NODES = 512
         private const val MAX_NAME_UTF8_BYTES = 255
         private const val MODE_READ = "r"
         private const val MODE_WRITE = "w"
@@ -864,6 +878,13 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
         )
 
         fun authority(context: Context): String = "${context.packageName}$AUTHORITY_SUFFIX"
+
+        private fun notifyRootsChangedSafely(ctx: Context) {
+            val appCtx = ctx.applicationContext ?: ctx
+            runCatching {
+                appCtx.contentResolver?.notifyChange(DocumentsContract.buildRootsUri(authority(appCtx)), null)
+            }
+        }
 
         internal fun shouldExposeChildren(
             exposeInDocumentsProvider: Boolean,

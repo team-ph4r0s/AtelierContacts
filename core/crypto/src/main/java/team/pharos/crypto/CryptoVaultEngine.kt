@@ -20,7 +20,14 @@ data class VaultEnvelope(
     fun encode(): ByteArray {
         require(salt.size == CryptoVaultEngine.SALT_BYTES && iv.size == CryptoVaultEngine.IV_BYTES)
         val header = CryptoVaultEngine.header(iterations, salt, iv)
-        return header + ciphertext
+        return try {
+            val output = ByteArray(header.size + ciphertext.size)
+            System.arraycopy(header, 0, output, 0, header.size)
+            System.arraycopy(ciphertext, 0, output, header.size, ciphertext.size)
+            output
+        } finally {
+            header.fill(0)
+        }
     }
 
     companion object {
@@ -61,33 +68,48 @@ object CryptoVaultEngine {
     fun isPhar03(bytes: ByteArray): Boolean = hasPrefix(bytes, PharosVaultStream.PHAR03_MAGIC)
 
     fun encrypt(plaintext: ByteArray, password: CharArray): ByteArray {
-        val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
-        val iv = ByteArray(IV_BYTES).also(random::nextBytes)
-        val header = header(DEFAULT_ITERATIONS, salt, iv)
+        val salt = ByteArray(SALT_BYTES)
+        val iv = ByteArray(IV_BYTES)
+        var header = ByteArray(0)
         var keyBytes = ByteArray(0)
+        var ciphertext = ByteArray(0)
         try {
+            random.nextBytes(salt)
+            random.nextBytes(iv)
+            header = header(DEFAULT_ITERATIONS, salt, iv)
             keyBytes = deriveKeyPbkdf2(password, salt, DEFAULT_ITERATIONS)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(TAG_BITS, iv))
             cipher.updateAAD(header)
-            return header + cipher.doFinal(plaintext)
+            ciphertext = cipher.doFinal(plaintext)
+            val output = ByteArray(header.size + ciphertext.size)
+            System.arraycopy(header, 0, output, 0, header.size)
+            System.arraycopy(ciphertext, 0, output, header.size, ciphertext.size)
+            return output
         } finally {
             password.fill('\u0000')
             keyBytes.fill(0)
+            ciphertext.fill(0)
+            header.fill(0)
+            iv.fill(0)
+            salt.fill(0)
         }
     }
 
     fun decrypt(envelopeBytes: ByteArray, password: CharArray): ByteArray {
+        var envelope: VaultEnvelope? = null
+        var header = ByteArray(0)
         var keyBytes = ByteArray(0)
         try {
-            val envelope = VaultEnvelope.decode(envelopeBytes)
-            val header = header(envelope.iterations, envelope.salt, envelope.iv)
-            keyBytes = deriveKeyPbkdf2(password, envelope.salt, envelope.iterations)
+            val decoded = VaultEnvelope.decode(envelopeBytes)
+            envelope = decoded
+            header = header(decoded.iterations, decoded.salt, decoded.iv)
+            keyBytes = deriveKeyPbkdf2(password, decoded.salt, decoded.iterations)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(TAG_BITS, envelope.iv))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(TAG_BITS, decoded.iv))
             cipher.updateAAD(header)
             return try {
-                cipher.doFinal(envelope.ciphertext)
+                cipher.doFinal(decoded.ciphertext)
             } catch (error: AEADBadTagException) {
                 throw DecryptionAuthException("Vault authentication failed", error)
             }
@@ -98,6 +120,10 @@ object CryptoVaultEngine {
         } finally {
             password.fill('\u0000')
             keyBytes.fill(0)
+            header.fill(0)
+            envelope?.salt?.fill(0)
+            envelope?.iv?.fill(0)
+            envelope?.ciphertext?.fill(0)
         }
     }
 

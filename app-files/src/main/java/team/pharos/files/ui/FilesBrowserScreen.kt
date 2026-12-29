@@ -149,6 +149,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
@@ -330,7 +331,7 @@ fun FilesBrowserScreen(
     val locale = remember(configuration) {
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
     }
-    val isRu = locale.language == "ru"
+    val isRu = locale.language.equals("ru", ignoreCase = true)
     val is24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val dateFormatters = remember(locale, is24Hour) { buildDateFormatters(locale, is24Hour) }
 
@@ -1117,11 +1118,16 @@ fun FilesBrowserScreen(
     }
 
     if (showNewFolderDialog) {
+        val existingNames = remember(uiState.currentEntries) {
+            uiState.currentEntries.mapTo(HashSet(uiState.currentEntries.size)) { it.name }
+        }
         NameEntryDialog(
             title = stringResource(R.string.files_dialog_new_folder_title),
             fieldLabel = stringResource(R.string.files_dialog_folder_name_label),
             confirmLabel = stringResource(R.string.files_dialog_create),
             initialValue = "",
+            existingNames = existingNames,
+            isRu = isRu,
             disallowUnchanged = false,
             isBusy = uiState.isBusy,
             onDismiss = { showNewFolderDialog = false },
@@ -1134,11 +1140,18 @@ fun FilesBrowserScreen(
     }
 
     renameTarget?.let { target ->
+        val siblingNames = remember(uiState.currentEntries, target.path) {
+            uiState.currentEntries.asSequence()
+                .filter { it.path != target.path }
+                .mapTo(HashSet()) { it.name }
+        }
         NameEntryDialog(
             title = stringResource(R.string.files_dialog_rename_title),
             fieldLabel = stringResource(R.string.files_dialog_name_label),
             confirmLabel = stringResource(R.string.files_dialog_save),
             initialValue = target.name,
+            existingNames = siblingNames,
+            isRu = isRu,
             disallowUnchanged = true,
             isBusy = uiState.isBusy,
             onDismiss = { renameTarget = null },
@@ -1292,7 +1305,8 @@ private fun RootModeSegment(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = contentColor,
-            maxLines = 1,
+            maxLines = 2,
+            textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1453,30 +1467,37 @@ private fun InlineTabsAndBreadcrumbBar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.animateItem()
                 ) {
-                    Text(
-                        text = segment.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (isLast) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        softWrap = false,
+                    Box(
                         modifier = Modifier
-                            .heightIn(min = PharosSpacing.minTouchTarget)
+                            .defaultMinSize(minWidth = 44.dp, minHeight = PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                            .clickable(enabled = !isLast || isClickableRootOnly) {
+                            .clickable(
+                                enabled = !isLast || isClickableRootOnly,
+                                role = Role.Button
+                            ) {
                                 if (isClickableRootOnly) {
                                     onOpenDrawer()
                                 } else {
                                     onNavigateTo(segment.path)
                                 }
                             }
-                            .padding(horizontal = 6.dp, vertical = 12.dp)
-                    )
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = segment.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (isLast) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     if (!isLast) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
@@ -1519,7 +1540,10 @@ private fun BrowserToolbar(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onToggleGridView) {
+            IconButton(
+                onClick = onToggleGridView,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = if (useGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
                     contentDescription = stringResource(
@@ -1774,7 +1798,7 @@ private fun PendingTransferBar(
             text = label,
             style = PharosTextStyles.tabularNumberBody.copy(fontWeight = FontWeight.Medium),
             color = PharosTheme.colors.accentInk,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -1796,7 +1820,7 @@ private fun PendingTransferBar(
             Text(
                 text = pasteLabel,
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1867,7 +1891,7 @@ private fun SelectionModeTopStrip(
             text = statusLabel,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = PharosTheme.colors.accentInk,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -1885,7 +1909,7 @@ private fun SelectionModeTopStrip(
             Text(
                 text = toggleLabel,
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1927,7 +1951,10 @@ private fun MultiSelectionPropertiesDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
+            ) {
                 Text(
                     text = breakdownText,
                     style = PharosTextStyles.tabularNumberBody,
@@ -1962,7 +1989,7 @@ private fun MultiSelectionPropertiesDialog(
             ) {
                 Text(
                     text = if (isRu) "Закрыть" else "Close",
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2062,7 +2089,10 @@ private fun FileListRow(
                 )
             }
         } else {
-            IconButton(onClick = onMoreClick) {
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = moreCd,
@@ -2569,7 +2599,10 @@ private fun ChecksumDigestRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        IconButton(onClick = onCopy) {
+        IconButton(
+            onClick = onCopy,
+            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+        ) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
                 contentDescription = stringResource(R.string.files_checksum_copy_cd, label),
@@ -2613,6 +2646,8 @@ private fun NameEntryDialog(
     disallowUnchanged: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    existingNames: Set<String> = emptySet(),
+    isRu: Boolean = false,
     isBusy: Boolean = false
 ) {
     var value by remember(initialValue) { mutableStateOf(initialValue) }
@@ -2620,9 +2655,22 @@ private fun NameEntryDialog(
     val trimmed = value.trim()
     val hasInvalidChars = value.contains('/') || value.contains('\\') || value.length > MAX_FILE_NAME_LENGTH
     val isReservedDot = trimmed == "." || trimmed == ".."
-    val showError = value.isNotEmpty() && (trimmed.isEmpty() || hasInvalidChars || isReservedDot)
+    val isDuplicate = trimmed.isNotEmpty() && trimmed in existingNames
+    val invalidError = stringResource(R.string.files_dialog_name_invalid)
+    val duplicateError = if (isRu) {
+        "Элемент с таким именем уже существует"
+    } else {
+        "An item with this name already exists"
+    }
+    val errorText = when {
+        value.isEmpty() -> null
+        trimmed.isEmpty() || hasInvalidChars || isReservedDot -> invalidError
+        isDuplicate -> duplicateError
+        else -> null
+    }
+    val showError = errorText != null
     val canConfirm = !isBusy && !submitted && trimmed.isNotEmpty() && !hasInvalidChars && !isReservedDot &&
-        (!disallowUnchanged || trimmed != initialValue)
+        !isDuplicate && (!disallowUnchanged || trimmed != initialValue)
 
     AlertDialog(
         onDismissRequest = { if (!isBusy && !submitted) onDismiss() },
@@ -2648,10 +2696,14 @@ private fun NameEntryDialog(
                     },
                     singleLine = true,
                     isError = showError,
-                    supportingText = if (showError) {
-                        { Text(text = stringResource(R.string.files_dialog_name_invalid)) }
-                    } else {
-                        null
+                    supportingText = errorText?.let { msg ->
+                        {
+                            Text(
+                                text = msg,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )

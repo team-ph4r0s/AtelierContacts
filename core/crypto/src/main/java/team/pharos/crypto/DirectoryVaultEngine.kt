@@ -1,12 +1,12 @@
 package team.pharos.crypto
 
 import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -196,11 +196,16 @@ object DirectoryVaultEngine {
         }
         ensureDirectChild(vaultReal, configPath)
         val rawBytes = readBoundedFile(configPath, DirectoryVaultConfigCodec.MAX_CONFIG_BYTES)
-        val json = decodeStrictUtf8(rawBytes, "Vault config contains invalid UTF-8")
-        val config = DirectoryVaultConfigCodec.decode(json)
-        val decoded = decodeConfigCrypto(config)
-        decoded.wipe()
-        return config
+        var decoded: DecodedConfigCrypto? = null
+        return try {
+            val json = decodeStrictUtf8(rawBytes, "Vault config contains invalid UTF-8")
+            val config = DirectoryVaultConfigCodec.decode(json)
+            decoded = decodeConfigCrypto(config)
+            config
+        } finally {
+            rawBytes.fill(0)
+            decoded?.wipe()
+        }
     }
 
     fun unlockVault(vaultDir: File, passphrase: CharArray): DirectoryVaultKeyHandle {
@@ -320,9 +325,12 @@ object DirectoryVaultEngine {
             throw NoSuchFileException("Vault directory not found")
         }
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val childPaths = Files.newDirectoryStream(shardDir).use { stream ->
                 val list = ArrayList<Path>()
                 for (path in stream) {
@@ -419,9 +427,12 @@ object DirectoryVaultEngine {
         val (vaultReal, _) = verifyVaultMatchesHandle(vaultDir, handle)
         val parentShardDir = requireOrCreateParentShardDir(vaultReal, parentDirId)
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val encName = encryptNodeName(nameKey, parentDirId, name)
             val phdPath = parentShardDir.resolve(encName + DIR_EXTENSION)
             val phfPath = parentShardDir.resolve(encName + FILE_EXTENSION)
@@ -483,10 +494,13 @@ object DirectoryVaultEngine {
         val (vaultReal, _) = verifyVaultMatchesHandle(vaultDir, handle)
         val parentShardDir = requireOrCreateParentShardDir(vaultReal, parentDirId)
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         var tempPath: Path? = null
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val encName = encryptNodeName(nameKey, parentDirId, name)
             val phfPath = parentShardDir.resolve(encName + FILE_EXTENSION)
             val phdPath = parentShardDir.resolve(encName + DIR_EXTENSION)
@@ -560,9 +574,12 @@ object DirectoryVaultEngine {
         val parentShardDir = resolveExistingShardDir(vaultReal, parentDirId)
             ?: throw NoSuchFileException("Parent directory not found")
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val encName = encryptNodeName(nameKey, parentDirId, name)
             val phfPath = parentShardDir.resolve(encName + FILE_EXTENSION)
             ensureNotSymlink(phfPath)
@@ -628,9 +645,12 @@ object DirectoryVaultEngine {
             ?: throw NoSuchFileException("Source directory not found")
         val toShardDir = requireOrCreateParentShardDir(vaultReal, toDirId)
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val oldEncName = encryptNodeName(nameKey, fromDirId, name)
             val oldPhf = fromShardDir.resolve(oldEncName + FILE_EXTENSION)
             val oldPhd = fromShardDir.resolve(oldEncName + DIR_EXTENSION)
@@ -767,9 +787,12 @@ object DirectoryVaultEngine {
         val parentShardDir = resolveExistingShardDir(vaultReal, parentDirId)
             ?: return false
 
-        val nameKey = handle.nameKeyCopy()
-        val contentKey = handle.contentKeyCopy()
+        var nameKey = ByteArray(0)
+        var contentKey = ByteArray(0)
         try {
+            val (copiedContentKey, copiedNameKey) = handle.copySubkeys()
+            contentKey = copiedContentKey
+            nameKey = copiedNameKey
             val encName = encryptNodeName(nameKey, parentDirId, name)
             val phfPath = parentShardDir.resolve(encName + FILE_EXTENSION)
             val phdPath = parentShardDir.resolve(encName + DIR_EXTENSION)
@@ -1030,10 +1053,13 @@ object DirectoryVaultEngine {
 
     private fun decodeConfigCrypto(config: DirectoryVaultConfig): DecodedConfigCrypto {
         val decoder = Base64.getDecoder()
-        val salt = decoder.decode(config.saltBase64)
-        val nonce = decoder.decode(config.masterKeyNonceBase64)
-        val wrapped = decoder.decode(config.wrappedMasterKeyBase64)
+        var salt = ByteArray(0)
+        var nonce = ByteArray(0)
+        var wrapped = ByteArray(0)
         try {
+            salt = decoder.decode(config.saltBase64)
+            nonce = decoder.decode(config.masterKeyNonceBase64)
+            wrapped = decoder.decode(config.wrappedMasterKeyBase64)
             require(salt.size == CryptoVaultEngine.SALT_BYTES) { "Invalid vault salt length" }
             require(nonce.size == CryptoVaultEngine.IV_BYTES) { "Invalid vault nonce length" }
             require(wrapped.size == WRAPPED_MASTER_KEY_BYTES) {
@@ -1105,11 +1131,7 @@ object DirectoryVaultEngine {
         if (encName.isEmpty() || !isCanonicalUrlSafeBase64Chars(encName)) {
             throw DecryptionAuthException("Invalid encrypted filename encoding")
         }
-        val raw = try {
-            Base64.getUrlDecoder().decode(encName)
-        } catch (error: IllegalArgumentException) {
-            throw DecryptionAuthException("Invalid encrypted filename encoding", error)
-        }
+        var raw = ByteArray(0)
         var iv = ByteArray(0)
         var ciphertext = ByteArray(0)
         var plainBytes = ByteArray(0)
@@ -1118,6 +1140,11 @@ object DirectoryVaultEngine {
         var expectedMac = ByteArray(0)
         var expectedIv = ByteArray(0)
         try {
+            raw = try {
+                Base64.getUrlDecoder().decode(encName)
+            } catch (error: IllegalArgumentException) {
+                throw DecryptionAuthException("Invalid encrypted filename encoding", error)
+            }
             if (Base64.getUrlEncoder().withoutPadding().encodeToString(raw) != encName) {
                 throw DecryptionAuthException("Non-canonical encrypted filename encoding")
             }
@@ -1238,16 +1265,17 @@ object DirectoryVaultEngine {
         parentDirId: String,
         encName: String
     ): String {
-        val raw = try {
-            readBoundedFile(phdPath, MAX_DIR_NODE_FILE_BYTES)
-        } catch (error: IllegalArgumentException) {
-            throw DecryptionAuthException("Directory metadata size out of bounds", error)
-        }
+        var raw = ByteArray(0)
         var iv = ByteArray(0)
         var ciphertext = ByteArray(0)
         var aad = ByteArray(0)
         var plainBytes = ByteArray(0)
         try {
+            raw = try {
+                readBoundedFile(phdPath, MAX_DIR_NODE_FILE_BYTES)
+            } catch (error: IllegalArgumentException) {
+                throw DecryptionAuthException("Directory metadata size out of bounds", error)
+            }
             if (raw.size < MIN_DIR_NODE_FILE_BYTES) {
                 throw DecryptionAuthException("Directory metadata is truncated")
             }
@@ -1385,10 +1413,16 @@ object DirectoryVaultEngine {
     }
 
     private fun shardSegments(dirId: String): Pair<String, String> {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(dirId.toByteArray(StandardCharsets.UTF_8))
-        val hex = toLowerHex(digest)
-        return hex.substring(0, 2) to hex.substring(2)
+        val dirIdBytes = dirId.toByteArray(StandardCharsets.UTF_8)
+        var digest = ByteArray(0)
+        return try {
+            digest = MessageDigest.getInstance("SHA-256").digest(dirIdBytes)
+            val hex = toLowerHex(digest)
+            hex.substring(0, 2) to hex.substring(2)
+        } finally {
+            dirIdBytes.fill(0)
+            digest.fill(0)
+        }
     }
 
     private fun ensureShardDirExists(vaultReal: Path, dirId: String): Path {
@@ -1549,7 +1583,7 @@ object DirectoryVaultEngine {
         if (attrs.size() > maxBytes.toLong()) {
             throw IllegalArgumentException("File exceeds maximum allowed size")
         }
-        val output = ByteArrayOutputStream(attrs.size().toInt().coerceIn(0, maxBytes))
+        val output = WipableByteArrayOutputStream(attrs.size().toInt().coerceIn(0, maxBytes))
         val buffer = ByteArray(minOf(4096, maxBytes))
         try {
             Files.newInputStream(path).use { input ->
@@ -1567,6 +1601,7 @@ object DirectoryVaultEngine {
             return output.toByteArray()
         } finally {
             buffer.fill(0)
+            output.wipe()
         }
     }
 
@@ -1600,7 +1635,9 @@ object DirectoryVaultEngine {
                 "Node name contains forbidden character"
             }
         }
-        val utf8Size = name.toByteArray(StandardCharsets.UTF_8).size
+        val utf8Bytes = name.toByteArray(StandardCharsets.UTF_8)
+        val utf8Size = utf8Bytes.size
+        utf8Bytes.fill(0)
         require(utf8Size <= MAX_NAME_UTF8_BYTES) {
             "Node name exceeds maximum length of $MAX_NAME_UTF8_BYTES UTF-8 bytes"
         }
@@ -1639,26 +1676,45 @@ object DirectoryVaultEngine {
         val decoder = StandardCharsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
+        var charBuffer: CharBuffer? = null
         return try {
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            val decoded = decoder.decode(ByteBuffer.wrap(bytes))
+            charBuffer = decoded
+            decoded.toString()
         } catch (error: CharacterCodingException) {
             throw DecryptionAuthException(errorMessage, error)
+        } finally {
+            charBuffer?.let { cb ->
+                if (cb.hasArray()) {
+                    cb.array().fill('\u0000')
+                }
+            }
         }
     }
 
     private fun buildFileNodeId(dirId: String, encName: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("file|$dirId|$encName".toByteArray(StandardCharsets.UTF_8))
-        return toLowerHex(digest)
+        val inputBytes = "file|$dirId|$encName".toByteArray(StandardCharsets.UTF_8)
+        var digest = ByteArray(0)
+        return try {
+            digest = MessageDigest.getInstance("SHA-256").digest(inputBytes)
+            toLowerHex(digest)
+        } finally {
+            inputBytes.fill(0)
+            digest.fill(0)
+        }
     }
 
     private fun toLowerHex(bytes: ByteArray): String {
         val chars = CharArray(bytes.size * 2)
-        for (i in bytes.indices) {
-            val value = bytes[i].toInt() and 0xFF
-            chars[i * 2] = HEX_CHARS[value ushr 4]
-            chars[i * 2 + 1] = HEX_CHARS[value and 0x0F]
+        return try {
+            for (i in bytes.indices) {
+                val value = bytes[i].toInt() and 0xFF
+                chars[i * 2] = HEX_CHARS[value ushr 4]
+                chars[i * 2 + 1] = HEX_CHARS[value and 0x0F]
+            }
+            String(chars)
+        } finally {
+            chars.fill('\u0000')
         }
-        return String(chars)
     }
 }

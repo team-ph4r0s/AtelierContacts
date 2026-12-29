@@ -19,7 +19,6 @@ import com.hierynomus.smbj.common.SMBRuntimeException
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
-import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -29,6 +28,7 @@ import java.net.UnknownHostException
 import java.util.Arrays
 import java.util.EnumSet
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -245,7 +245,7 @@ class SmbClient(
         operation: String,
         block: () -> AuditedOutcome<T>
     ): RemoteOpResult<T> {
-        val startedAtMillis = System.currentTimeMillis()
+        val startedAtNanos = System.nanoTime()
         var bytesTransferred = 0L
         var statusCode = HTTP_OK
         var errorNote: String? = null
@@ -258,6 +258,21 @@ class SmbClient(
                 bytesTransferred = outcome.bytesTransferred
                 outcome.result
             }
+        } catch (error: CancellationException) {
+            val durationMs = TimeUnit.NANOSECONDS.toMillis(
+                (System.nanoTime() - startedAtNanos).coerceAtLeast(0L)
+            )
+            auditAdapter.record(
+                host = profile.host,
+                protocol = RemoteProtocol.SMB,
+                operation = operation,
+                bytesTransferred = bytesTransferred,
+                statusCode = 0,
+                durationMs = durationMs,
+                blocked = false,
+                errorNote = "CANCELLED"
+            )
+            throw error
         } catch (error: Throwable) {
             mapException(error)
         }
@@ -267,7 +282,9 @@ class SmbClient(
             errorNote = result.code.name
         }
 
-        val durationMs = (System.currentTimeMillis() - startedAtMillis).coerceAtLeast(0L)
+        val durationMs = TimeUnit.NANOSECONDS.toMillis(
+            (System.nanoTime() - startedAtNanos).coerceAtLeast(0L)
+        )
         auditAdapter.record(
             host = profile.host,
             protocol = RemoteProtocol.SMB,
@@ -328,11 +345,21 @@ class SmbClient(
 
             val conn = smbClient.connect(validHost, validPort)
             connection = conn
-            synchronized(lock) { activeConnection = conn }
+            synchronized(lock) {
+                if (closed) {
+                    throw SmbClientClosedException()
+                }
+                activeConnection = conn
+            }
 
             val sess = conn.authenticate(authContext)
             session = sess
-            synchronized(lock) { activeSession = sess }
+            synchronized(lock) {
+                if (closed) {
+                    throw SmbClientClosedException()
+                }
+                activeSession = sess
+            }
 
             val connectedShare = sess.connectShare(validShare)
             if (connectedShare !is DiskShare) {
@@ -340,7 +367,12 @@ class SmbClient(
                 throw SmbUnsupportedShareException()
             }
             share = connectedShare
-            synchronized(lock) { activeShare = connectedShare }
+            synchronized(lock) {
+                if (closed) {
+                    throw SmbClientClosedException()
+                }
+                activeShare = connectedShare
+            }
 
             return action(connectedShare)
         } finally {

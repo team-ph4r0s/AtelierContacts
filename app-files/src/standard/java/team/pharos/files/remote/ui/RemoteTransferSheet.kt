@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -59,6 +60,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.SafFileHelper
@@ -160,17 +162,24 @@ fun RemoteTransferSheet(
         uploadJob = null
         val clientToClose = activeClientRef.getAndSet(null)
         jobToCancel?.cancel()
-        if (clientToClose != null) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { clientToClose.close() }
-            }
-        }
+        closeClientAsync(clientToClose)
         uploading = false
         cancelling = false
         bytesUploaded = 0L
         errorMessage = null
         haptics.tick()
         onStatusMessage(if (isRu) "Загрузка отменена" else "Upload cancelled")
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            uploadGeneration.incrementAndGet()
+            val jobToCancel = uploadJob
+            uploadJob = null
+            val clientToClose = activeClientRef.getAndSet(null)
+            jobToCancel?.cancel()
+            closeClientAsync(clientToClose)
+        }
     }
 
     fun startUpload(profile: RemoteProfile, directory: String) {
@@ -198,6 +207,7 @@ fun RemoteTransferSheet(
         errorMessage = null
 
         uploadJob = scope.launch {
+            val jobContext = coroutineContext
             try {
                 val result = executeWithRemoteClient(
                     profile = profile,
@@ -225,6 +235,7 @@ fun RemoteTransferSheet(
                                 input = input,
                                 sizeBytes = fileSize,
                                 onProgress = { transferred ->
+                                    jobContext.ensureActive()
                                     if (gen == uploadGeneration.get() &&
                                         throttler.shouldReport(transferred, fileSize)
                                     ) {
@@ -272,6 +283,7 @@ fun RemoteTransferSheet(
                 }
             } finally {
                 if (gen == uploadGeneration.get()) {
+                    uploading = false
                     uploadJob = null
                 }
             }
@@ -592,17 +604,20 @@ fun RemoteTransferSheet(
                 pinningHostKey = true
                 hostChallenge = null
                 scope.launch {
-                    val pinned = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.pin(
-                                host = unknown.host,
-                                port = unknown.port,
-                                algorithm = unknown.algorithm,
-                                fingerprintSha256 = unknown.fingerprintSha256
-                            )
+                    val pinned = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.pin(
+                                    host = unknown.host,
+                                    port = unknown.port,
+                                    algorithm = unknown.algorithm,
+                                    fingerprintSha256 = unknown.fingerprintSha256
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     pinned.onSuccess {
                         selectedProfile?.let { startUpload(it, targetDir) }
                     }.onFailure {
@@ -619,17 +634,20 @@ fun RemoteTransferSheet(
                 pinningHostKey = true
                 hostChallenge = null
                 scope.launch {
-                    val replaced = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.replacePin(
-                                host = mismatch.host,
-                                port = mismatch.port,
-                                algorithm = mismatch.algorithm,
-                                newFingerprintSha256 = mismatch.actualFingerprint
-                            )
+                    val replaced = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.replacePin(
+                                    host = mismatch.host,
+                                    port = mismatch.port,
+                                    algorithm = mismatch.algorithm,
+                                    newFingerprintSha256 = mismatch.actualFingerprint
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     replaced.onSuccess {
                         selectedProfile?.let { startUpload(it, targetDir) }
                     }.onFailure {

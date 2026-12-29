@@ -11,7 +11,6 @@ import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URISyntaxException
-import java.net.URL
 import java.net.URLDecoder
 import java.net.UnknownHostException
 import java.nio.CharBuffer
@@ -22,6 +21,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import javax.xml.XMLConstants
@@ -55,6 +56,22 @@ class WebDavRemoteClient(
     private val secret: RemoteSecret?,
     private val auditAdapter: RemoteAuditAdapter
 ) : RemoteStorageClient {
+
+    private val closed = AtomicBoolean(false)
+    private val connectionLock = Any()
+    private val activeConnections = LinkedHashSet<HttpURLConnection>()
+
+    override fun close() {
+        val toDisconnect: List<HttpURLConnection>
+        synchronized(connectionLock) {
+            closed.set(true)
+            toDisconnect = activeConnections.toList()
+            activeConnections.clear()
+        }
+        for (connection in toDisconnect) {
+            disconnectQuietly(connection)
+        }
+    }
 
     override fun testConnection(): RemoteOpResult<Unit> {
         return runAuditedOperation(operation = OP_PROPFIND) { ctx ->
@@ -349,6 +366,13 @@ class WebDavRemoteClient(
                     "Cleartext WebDAV is blocked"
                 )
             }
+            if (closed.get()) {
+                errorNote = "DISCONNECTED"
+                return RemoteOpResult.Failure(
+                    RemoteErrorCode.CONNECTION_FAILED,
+                    "WebDAV client is closed"
+                )
+            }
             val host = validateHost(profile.host)
             val port = validatePort(profile.port)
             val basePath = normalizeBasePath(profile.basePath)
@@ -361,7 +385,28 @@ class WebDavRemoteClient(
                         "SSH_KEY auth mode is not supported for WebDAV"
                     )
                 }
-                else -> buildAuthorizationHeader(profile.authMode, profile.username, secret)
+                RemoteAuthMode.PASSWORD -> {
+                    if (secret?.password == null) {
+                        errorNote = "AUTH_FAILED"
+                        return RemoteOpResult.Failure(
+                            RemoteErrorCode.AUTH_FAILED,
+                            "WebDAV password credential is missing"
+                        )
+                    }
+                    buildAuthorizationHeader(profile.authMode, profile.username, secret)
+                }
+                RemoteAuthMode.BEARER_TOKEN -> {
+                    val token = secret?.token
+                    if (token == null || token.isEmpty()) {
+                        errorNote = "AUTH_FAILED"
+                        return RemoteOpResult.Failure(
+                            RemoteErrorCode.AUTH_FAILED,
+                            "WebDAV access token is missing"
+                        )
+                    }
+                    buildAuthorizationHeader(profile.authMode, profile.username, secret)
+                }
+                RemoteAuthMode.GUEST -> null
             }
 
             val ctx = OperationContext(
@@ -378,41 +423,57 @@ class WebDavRemoteClient(
                 blocked = ctx.blocked
                 errorNote = ctx.errorNote
             }
+        } catch (e: CancellationException) {
+            errorNote = "CANCELLED"
+            throw e
+        } catch (_: WebDavClientClosedException) {
+            errorNote = "CANCELLED"
+            return RemoteOpResult.Failure(
+                RemoteErrorCode.CONNECTION_FAILED,
+                "WebDAV client is closed"
+            )
         } catch (e: RedirectBlockedException) {
             blocked = true
             errorNote = e.auditCode
             return RemoteOpResult.Failure(e.errorCode, e.safeMessage)
-        } catch (e: RemoteSizeLimitExceededException) {
+        } catch (_: RemoteSizeLimitExceededException) {
             blocked = true
             errorNote = "QUOTA_EXCEEDED"
             return RemoteOpResult.Failure(
                 RemoteErrorCode.SIZE_LIMIT_EXCEEDED,
                 "File exceeds maximum transfer size"
             )
-        } catch (e: ProtocolException) {
+        } catch (_: ProtocolException) {
             errorNote = "PROTOCOL_ERROR"
             return RemoteOpResult.Failure(
                 RemoteErrorCode.UNSUPPORTED,
                 "HTTP method not supported by runtime"
             )
-        } catch (e: SocketTimeoutException) {
+        } catch (_: SocketTimeoutException) {
             errorNote = "TIMEOUT"
             return RemoteOpResult.Failure(RemoteErrorCode.TIMEOUT, "WebDAV request timed out")
-        } catch (e: SSLException) {
+        } catch (_: SSLException) {
             errorNote = "TLS_ERROR"
             return RemoteOpResult.Failure(RemoteErrorCode.TLS_ERROR, "TLS handshake or certificate error")
-        } catch (e: ConnectException) {
+        } catch (_: ConnectException) {
             errorNote = "CONNECTION_REFUSED"
             return RemoteOpResult.Failure(RemoteErrorCode.CONNECTION_FAILED, "Connection refused")
-        } catch (e: UnknownHostException) {
+        } catch (_: UnknownHostException) {
             errorNote = "UNKNOWN_HOST"
             return RemoteOpResult.Failure(RemoteErrorCode.CONNECTION_FAILED, "Host could not be resolved")
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             errorNote = "INVALID_PATH"
             return RemoteOpResult.Failure(RemoteErrorCode.INVALID_PATH, "Invalid WebDAV path or parameter")
         } catch (e: IOException) {
-            errorNote = errorNote ?: RemoteAuditAdapter.sanitizeErrorNote(e) ?: "IO_ERROR"
-            return RemoteOpResult.Failure(RemoteErrorCode.IO_ERROR, "WebDAV I/O error")
+            errorNote = if (closed.get()) {
+                "CANCELLED"
+            } else {
+                errorNote ?: RemoteAuditAdapter.sanitizeErrorNote(e) ?: "IO_ERROR"
+            }
+            return RemoteOpResult.Failure(
+                if (closed.get()) RemoteErrorCode.CONNECTION_FAILED else RemoteErrorCode.IO_ERROR,
+                if (closed.get()) "WebDAV client is closed" else "WebDAV I/O error"
+            )
         } finally {
             val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
             auditAdapter.record(
@@ -445,6 +506,9 @@ class WebDavRemoteClient(
         var hops = 0
 
         while (true) {
+            if (closed.get()) {
+                throw WebDavClientClosedException()
+            }
             val currentUri = parseStrictHttpsUri(currentUrl)
             val connection = openSecureConnection(currentUri)
             try {
@@ -473,7 +537,7 @@ class WebDavRemoteClient(
                     return OpenHttpResponse(connection, statusCode, stream)
                 }
 
-                connection.disconnect()
+                releaseConnection(connection)
                 if (hops >= MAX_REDIRECTS) {
                     throw RedirectBlockedException(
                         errorCode = RemoteErrorCode.CONNECTION_FAILED,
@@ -512,7 +576,7 @@ class WebDavRemoteClient(
                     }
                 }
             } catch (e: Throwable) {
-                connection.disconnect()
+                releaseConnection(connection)
                 throw e
             }
         }
@@ -552,25 +616,59 @@ class WebDavRemoteClient(
             }
             return OpenHttpResponse(connection, statusCode, stream)
         } catch (e: Throwable) {
-            connection.disconnect()
+            releaseConnection(connection)
             throw e
         }
     }
 
     private fun openSecureConnection(uri: URI): HttpURLConnection {
-        val url = URL(uri.toString())
+        if (closed.get()) {
+            throw WebDavClientClosedException()
+        }
+        val url = uri.toURL()
         val raw = url.openConnection()
         val connection = (raw as? HttpURLConnection)
             ?: throw IOException("Unsupported URL connection type")
         if (connection !is HttpsURLConnection) {
-            connection.disconnect()
+            disconnectQuietly(connection)
             throw SSLException("HTTPS connection did not negotiate TLS")
         }
         connection.instanceFollowRedirects = false
         connection.connectTimeout = RemotePathSanitizer.DEFAULT_CONNECT_TIMEOUT_MS
         connection.readTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
         connection.useCaches = false
+        registerConnection(connection)
         return connection
+    }
+
+    private fun registerConnection(connection: HttpURLConnection) {
+        val alreadyClosed = synchronized(connectionLock) {
+            if (closed.get()) {
+                true
+            } else {
+                activeConnections.add(connection)
+                false
+            }
+        }
+        if (alreadyClosed) {
+            disconnectQuietly(connection)
+            throw WebDavClientClosedException()
+        }
+    }
+
+    private fun releaseConnection(connection: HttpURLConnection) {
+        synchronized(connectionLock) {
+            activeConnections.remove(connection)
+        }
+        disconnectQuietly(connection)
+    }
+
+    private fun disconnectQuietly(connection: HttpURLConnection) {
+        try {
+            connection.disconnect()
+        } catch (_: Throwable) {
+            // Best-effort disconnect on cleanup or cancellation.
+        }
     }
 
     private fun applyHeaders(
@@ -660,7 +758,7 @@ class WebDavRemoteClient(
         }
     }
 
-    private class OpenHttpResponse(
+    private inner class OpenHttpResponse(
         private val connection: HttpURLConnection,
         val statusCode: Int,
         val stream: InputStream?
@@ -681,13 +779,15 @@ class WebDavRemoteClient(
         override fun close() {
             try {
                 stream?.close()
-            } catch (_: IOException) {
+            } catch (_: Throwable) {
                 // Closing best-effort stream on disconnect.
             } finally {
-                connection.disconnect()
+                releaseConnection(connection)
             }
         }
     }
+
+    private class WebDavClientClosedException : IOException("WebDAV client is closed")
 
     private class RedirectBlockedException(
         val errorCode: RemoteErrorCode,
@@ -712,6 +812,7 @@ class WebDavRemoteClient(
     companion object {
         const val MAX_PROPFIND_BYTES: Long = 4L * 1024L * 1024L
         const val MAX_REDIRECTS: Int = 3
+        private const val MAX_LISTING_ENTRIES = 10_000
 
         private const val OP_PROPFIND = "PROPFIND"
         private const val OP_GET = "GET"
@@ -999,22 +1100,27 @@ class WebDavRemoteClient(
 
             val userChars = username.toCharArray()
             val combined = CharArray(userChars.size + 1 + password.size)
-            userChars.copyInto(combined, destinationOffset = 0)
-            combined[userChars.size] = ':'
-            password.copyInto(combined, destinationOffset = userChars.size + 1)
-
-            val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(combined))
-            val credentialBytes = ByteArray(byteBuffer.remaining())
-            byteBuffer.get(credentialBytes)
-
+            var byteBuffer: java.nio.ByteBuffer? = null
+            var credentialBytes: ByteArray? = null
             return try {
-                "Basic " + Base64.getEncoder().encodeToString(credentialBytes)
+                userChars.copyInto(combined, destinationOffset = 0)
+                combined[userChars.size] = ':'
+                password.copyInto(combined, destinationOffset = userChars.size + 1)
+
+                val encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(combined))
+                byteBuffer = encoded
+                val creds = ByteArray(encoded.remaining())
+                credentialBytes = creds
+                encoded.get(creds)
+                "Basic " + Base64.getEncoder().encodeToString(creds)
             } finally {
                 combined.fill('\u0000')
                 userChars.fill('\u0000')
-                credentialBytes.fill(0)
-                if (byteBuffer.hasArray()) {
-                    byteBuffer.array().fill(0)
+                credentialBytes?.fill(0)
+                byteBuffer?.let { buf ->
+                    if (buf.hasArray()) {
+                        buf.array().fill(0)
+                    }
                 }
             }
         }
@@ -1066,6 +1172,9 @@ class WebDavRemoteClient(
             val entries = ArrayList<RemoteEntry>(responses.size)
 
             for (responseEl in responses) {
+                if (entries.size >= MAX_LISTING_ENTRIES) {
+                    throw RemoteSizeLimitExceededException("WebDAV directory listing exceeded entry limit")
+                }
                 val hrefRaw = findFirstChildText(responseEl, "href")?.trim().orEmpty()
                 if (hrefRaw.isEmpty()) continue
 

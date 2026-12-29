@@ -67,6 +67,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -179,11 +180,7 @@ fun RemoteConnectionEditorSheet(
         val clientToClose = activeTestClientRef.getAndSet(null)
         testing = false
         jobToCancel?.cancel()
-        if (clientToClose != null) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { clientToClose.close() }
-            }
-        }
+        closeClientAsync(clientToClose)
     }
 
     fun clearSecrets() {
@@ -196,8 +193,29 @@ fun RemoteConnectionEditorSheet(
         secretVisible = false
     }
 
+    fun clearUnusedSecrets(activeMode: RemoteAuthMode) {
+        if (activeMode != RemoteAuthMode.PASSWORD && passwordState.value.isNotEmpty()) {
+            Arrays.fill(passwordState.value, '\u0000')
+            passwordState.value = CharArray(0)
+        }
+        if (activeMode != RemoteAuthMode.BEARER_TOKEN && tokenState.value.isNotEmpty()) {
+            Arrays.fill(tokenState.value, '\u0000')
+            tokenState.value = CharArray(0)
+        }
+        if (activeMode != RemoteAuthMode.SSH_KEY && passphraseState.value.isNotEmpty()) {
+            Arrays.fill(passphraseState.value, '\u0000')
+            passphraseState.value = CharArray(0)
+        }
+    }
+
     DisposableEffect(passwordState, tokenState, passphraseState) {
         onDispose {
+            testGeneration.incrementAndGet()
+            val jobToCancel = testJob
+            testJob = null
+            val clientToClose = activeTestClientRef.getAndSet(null)
+            jobToCancel?.cancel()
+            closeClientAsync(clientToClose)
             Arrays.fill(passwordState.value, '\u0000')
             Arrays.fill(tokenState.value, '\u0000')
             Arrays.fill(passphraseState.value, '\u0000')
@@ -294,6 +312,7 @@ fun RemoteConnectionEditorSheet(
                     var secretToUse = enteredSecret
                     var loadedFromStore = false
                     var client: RemoteStorageClient? = null
+                    var cancelHandle: DisposableHandle? = null
                     try {
                         if (secretToUse == null &&
                             existingProfile != null &&
@@ -309,26 +328,33 @@ fun RemoteConnectionEditorSheet(
                             }
                         }
                         currentCoroutineContext().ensureActive()
-                        client = RemoteClientFactory.create(
+                        val created = RemoteClientFactory.create(
                             profile = profileToTest,
                             secret = secretToUse,
                             sshKeyManager = sshKeyManager,
                             tofuStore = tofuStore,
                             auditAdapter = auditAdapter
                         )
+                        client = created
                         if (gen == testGeneration.get()) {
-                            activeTestClientRef.set(client)
+                            activeTestClientRef.set(created)
                         } else {
-                            runCatching { client.close() }
+                            runCatching { created.close() }
+                        }
+                        cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                            if (cause != null) {
+                                closeClientAsync(created)
+                            }
                         }
                         currentCoroutineContext().ensureActive()
-                        client.testConnection()
+                        created.testConnection()
                     } finally {
+                        cancelHandle?.dispose()
                         if (client != null) {
                             activeTestClientRef.compareAndSet(client, null)
                             try {
                                 client.close()
-                            } catch (_: Exception) {
+                            } catch (_: Throwable) {
                                 // Best-effort close.
                             }
                         }
@@ -362,6 +388,7 @@ fun RemoteConnectionEditorSheet(
                 }
             } finally {
                 if (gen == testGeneration.get()) {
+                    testing = false
                     testJob = null
                 }
             }
@@ -471,6 +498,7 @@ fun RemoteConnectionEditorSheet(
                             if (entry == RemoteProtocol.SFTP && authMode == RemoteAuthMode.GUEST) {
                                 authMode = RemoteAuthMode.PASSWORD
                             }
+                            clearUnusedSecrets(authMode)
                             secretVisible = false
                             testBanner = null
                             validationError = null
@@ -483,7 +511,10 @@ fun RemoteConnectionEditorSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     )
                 }
             }
@@ -532,7 +563,7 @@ fun RemoteConnectionEditorSheet(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it.take(MAX_HOST_LENGTH) },
-                    label = { Text(if (isRu) "Адрес сервера (хост)" else "Server address (host)") },
+                    label = { Text(if (isRu) "Адрес сервера" else "Server address") },
                     placeholder = { Text("files.example.org") },
                     singleLine = true,
                     enabled = !isBusy,
@@ -642,6 +673,7 @@ fun RemoteConnectionEditorSheet(
                         onClick = {
                             haptics.tick()
                             authMode = mode
+                            clearUnusedSecrets(mode)
                             secretVisible = false
                             validationError = null
                         },
@@ -653,7 +685,10 @@ fun RemoteConnectionEditorSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     )
                 }
             }
@@ -799,11 +834,11 @@ fun RemoteConnectionEditorSheet(
                             Arrays.fill(passphraseBuf, '\u0000')
                             passphraseBuf = next
                         },
-                        label = if (isRu) "Парольная фраза ключа (необязательно)" else "Key passphrase (optional)",
+                        label = if (isRu) "Парольная фраза ключа" else "Key passphrase",
                         placeholder = if (editingSshKey) {
                             if (isRu) "Без изменений" else "Unchanged"
                         } else {
-                            null
+                            if (isRu) "Необязательно" else "Optional"
                         },
                         helperText = if (editingSshKey) {
                             if (isRu) {
@@ -930,7 +965,10 @@ fun RemoteConnectionEditorSheet(
                     enabled = !isBusy && !ftpNeedsConsent,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                 ) {
                     if (testing) {
                         CircularProgressIndicator(
@@ -959,18 +997,21 @@ fun RemoteConnectionEditorSheet(
                                     (!credentialsContextMatches(existingProfile, candidate) ||
                                         candidate.authMode == RemoteAuthMode.GUEST)
                                 scope.launch {
-                                    val saveResult = withContext(Dispatchers.IO) {
-                                        try {
-                                            connectionStore.saveProfile(
-                                                profile = candidate,
-                                                secret = secretCopy,
-                                                clearStoredSecret = shouldClearStoredSecret
-                                            )
-                                        } finally {
-                                            secretCopy?.wipe()
+                                    val saveResult = try {
+                                        withContext(Dispatchers.IO) {
+                                            try {
+                                                connectionStore.saveProfile(
+                                                    profile = candidate,
+                                                    secret = secretCopy,
+                                                    clearStoredSecret = shouldClearStoredSecret
+                                                )
+                                            } finally {
+                                                secretCopy?.wipe()
+                                            }
                                         }
+                                    } finally {
+                                        saving = false
                                     }
-                                    saving = false
                                     when (saveResult) {
                                         is RemoteSaveResult.Success -> {
                                             clearSecrets()
@@ -1014,7 +1055,10 @@ fun RemoteConnectionEditorSheet(
                     enabled = !isBusy && !ftpNeedsConsent,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        .defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                 ) {
                     if (saving) {
                         CircularProgressIndicator(
@@ -1057,7 +1101,9 @@ fun RemoteConnectionEditorSheet(
                         if (isRu) "Отменить проверку" else "Cancel test"
                     } else {
                         if (isRu) "Отмена" else "Cancel"
-                    }
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1072,17 +1118,20 @@ fun RemoteConnectionEditorSheet(
                 pinningHostKey = true
                 activeHostChallenge = null
                 scope.launch {
-                    val pinResult = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.pin(
-                                host = unknown.host,
-                                port = unknown.port,
-                                algorithm = unknown.algorithm,
-                                fingerprintSha256 = unknown.fingerprintSha256
-                            )
+                    val pinResult = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.pin(
+                                    host = unknown.host,
+                                    port = unknown.port,
+                                    algorithm = unknown.algorithm,
+                                    fingerprintSha256 = unknown.fingerprintSha256
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     pinResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {
@@ -1097,17 +1146,20 @@ fun RemoteConnectionEditorSheet(
                 pinningHostKey = true
                 activeHostChallenge = null
                 scope.launch {
-                    val replaceResult = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.replacePin(
-                                host = mismatch.host,
-                                port = mismatch.port,
-                                algorithm = mismatch.algorithm,
-                                newFingerprintSha256 = mismatch.actualFingerprint
-                            )
+                    val replaceResult = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.replacePin(
+                                    host = mismatch.host,
+                                    port = mismatch.port,
+                                    algorithm = mismatch.algorithm,
+                                    newFingerprintSha256 = mismatch.actualFingerprint
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     replaceResult.onSuccess {
                         buildCandidateProfile().onSuccess { runConnectionTest(it) }
                     }.onFailure {
@@ -1170,6 +1222,7 @@ private fun SecretTextField(
         trailingIcon = {
             IconButton(
                 onClick = onToggleVisible,
+                enabled = enabled,
                 modifier = Modifier.defaultMinSize(
                     minWidth = PharosSpacing.minTouchTarget,
                     minHeight = PharosSpacing.minTouchTarget

@@ -472,7 +472,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         )
         val targetAddress = matchedSummary?.address?.takeIf { it.isNotBlank() }
             ?: if (cleanAddress.isNotEmpty()) {
-                repository.formatDisplayAddress(cleanAddress).ifBlank { cleanAddress }
+                repository.formatDisplayAddress(cleanAddress)
             } else {
                 ""
             }
@@ -552,10 +552,11 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateComposerText(text: String) {
-        val segmentInfo = SmsSegmentCalculator.calculate(text)
+        val bounded = text.take(SmsRepository.MAX_MESSAGE_BODY_LENGTH)
+        val segmentInfo = SmsSegmentCalculator.calculate(bounded)
         _uiState.update {
             it.copy(
-                activeComposerText = text,
+                activeComposerText = bounded,
                 activeSegmentInfo = segmentInfo,
             )
         }
@@ -569,13 +570,19 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         val snapshot = _uiState.value
         val recipient = snapshot.activeThreadAddress.trim()
         val body = snapshot.activeComposerText
-        if (recipient.isEmpty()) {
+        if (SmsRepository.parseSendRecipients(recipient).isEmpty()) {
             _uiState.update {
                 it.copy(errorMessage = localized("Укажите получателя", "Enter a recipient"))
             }
             return
         }
         if (body.isBlank()) return
+        if (!SmsRepository.isValidSendBody(body)) {
+            _uiState.update {
+                it.copy(errorMessage = localized("Сообщение слишком длинное", "Message is too long"))
+            }
+            return
+        }
 
         viewModelScope.launch {
             sendGuard.runOrSkip {
@@ -621,7 +628,11 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
     fun retryMessage(message: SmsMessageItem) {
         val recipient = message.address.trim().ifEmpty { _uiState.value.activeThreadAddress.trim() }
         val body = message.body
-        if (recipient.isEmpty() || body.isBlank()) return
+        if (SmsRepository.parseSendRecipients(recipient).isEmpty() ||
+            !SmsRepository.isValidSendBody(body)
+        ) {
+            return
+        }
 
         viewModelScope.launch {
             sendGuard.runOrSkip {
@@ -665,7 +676,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         onSuccess: (Long?, String) -> Unit,
     ) {
         val cleanRecipient = recipient.trim()
-        if (cleanRecipient.isEmpty()) {
+        if (SmsRepository.parseSendRecipients(cleanRecipient).isEmpty()) {
             _uiState.update {
                 it.copy(errorMessage = localized("Укажите получателя", "Enter a recipient"))
             }
@@ -674,6 +685,12 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         if (body.isBlank()) {
             _uiState.update {
                 it.copy(errorMessage = localized("Введите текст сообщения", "Enter a message"))
+            }
+            return
+        }
+        if (!SmsRepository.isValidSendBody(body)) {
+            _uiState.update {
+                it.copy(errorMessage = localized("Сообщение слишком длинное", "Message is too long"))
             }
             return
         }
@@ -1808,7 +1825,6 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 val key = raw.addressKey.ifBlank { SmsRepository.canonicalAddressKey(raw.address) }
                 val meta = metadataMap[key]
                 val formattedAddress = repository.formatDisplayAddress(raw.address)
-                    .ifBlank { raw.address.trim() }
                 val displayName = if (!canReadContacts) {
                     null
                 } else if (SmsRepository.isMultiRecipientAddress(raw.address)) {

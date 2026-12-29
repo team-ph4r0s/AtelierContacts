@@ -76,7 +76,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -212,7 +211,6 @@ private val HubChipVisualHeight = 36.dp
 private val HubCategoryMinHeight = 56.dp
 private val HubRecentRowMinHeight = 60.dp
 
-private const val HUB_LARGE_FONT_THRESHOLD = 1.3f
 private const val HUB_SOFT_TINT_ALPHA = 0.12f
 private const val HUB_STORAGE_WARNING_THRESHOLD = 0.80f
 private const val HUB_STORAGE_DANGER_THRESHOLD = 0.92f
@@ -438,7 +436,6 @@ fun FilesRecentsHub(
     val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
     val listState = rememberLazyListState()
-    val isLargeFont = LocalDensity.current.fontScale >= HUB_LARGE_FONT_THRESHOLD
 
     val locale = remember(configuration, isRu) {
         val configLocale = ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
@@ -545,7 +542,6 @@ fun FilesRecentsHub(
         ) { rowIndex, rowItems ->
             QuickCategoryRow(
                 items = rowItems,
-                isLargeFont = isLargeFont,
                 border = cardBorder,
                 modifier = Modifier.padding(
                     start = PharosSpacing.screenHorizontal,
@@ -636,7 +632,6 @@ fun FilesRecentsHub(
                         formatters = formatters,
                         zoneId = zoneId,
                         currentYear = currentYear,
-                        isLargeFont = isLargeFont,
                         shape = groupedRowShape(isFirst = entryIndex == 0, isLast = isLast),
                         showDivider = !isLast,
                         onClick = { haptics.tick(); onEntryClick(entry) },
@@ -724,7 +719,9 @@ private fun AllFilesAccessOnboardingCard(
                 ) {
                     Text(
                         text = hubText(isRu, "Разрешить доступ", "Allow access"),
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 TextButton(
@@ -734,7 +731,9 @@ private fun AllFilesAccessOnboardingCard(
                     Text(
                         text = hubText(isRu, "Позже", "Not now"),
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -742,6 +741,7 @@ private fun AllFilesAccessOnboardingCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageCapacitySection(
     displayedRoot: StorageRoot,
@@ -822,7 +822,7 @@ private fun StorageCapacitySection(
                             text = displayedRoot.label,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
@@ -865,23 +865,23 @@ private fun StorageCapacitySection(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = hubText(isRu, "Занято $usedText", "$usedText used"),
                             style = PharosTextStyles.tabularNumberCaption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = hubText(isRu, "Всего $totalText", "$totalText total"),
                             style = PharosTextStyles.tabularNumberCaption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -894,7 +894,11 @@ private fun StorageCapacitySection(
                 contentPadding = PaddingValues(horizontal = PharosSpacing.screenHorizontal),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
             ) {
-                items(items = storageRoots, key = { root -> "root_chip_${root.id}" }) { root ->
+                items(
+                    items = storageRoots,
+                    key = { root -> "root_chip_${root.id}" },
+                    contentType = { "root_chip" }
+                ) { root ->
                     val chipFreeText = remember(root.freeBytes, root.totalBytes, locale) {
                         if (root.totalBytes > 0L) SafFileHelper.formatFileSize(root.freeBytes, locale) else null
                     }
@@ -925,7 +929,10 @@ private fun HubSelectablePillChip(
 
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .defaultMinSize(
+                minWidth = PharosSpacing.minTouchTarget,
+                minHeight = PharosSpacing.minTouchTarget
+            )
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected },
         contentAlignment = Alignment.Center
@@ -967,7 +974,6 @@ private fun HubSelectablePillChip(
 @Composable
 private fun QuickCategoryRow(
     items: List<HubCategoryItem>,
-    isLargeFont: Boolean,
     border: BorderStroke?,
     modifier: Modifier = Modifier
 ) {
@@ -1011,7 +1017,7 @@ private fun QuickCategoryRow(
                         text = item.label,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (isLargeFont) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -1032,7 +1038,11 @@ private fun RecentFilterChipStrip(
         contentPadding = PaddingValues(horizontal = PharosSpacing.screenHorizontal),
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
-        items(items = RecentMediaFilter.entries, key = { "recent_filter_${it.name}" }) { filter ->
+        items(
+            items = RecentMediaFilter.entries,
+            key = { "recent_filter_${it.name}" },
+            contentType = { "recent_filter_chip" }
+        ) { filter ->
             HubSelectablePillChip(
                 label = recentFilterLabel(filter, isRu),
                 selected = filter == selectedFilter,
@@ -1121,7 +1131,6 @@ private fun RecentFileRowItem(
     formatters: HubDateFormatters,
     zoneId: ZoneId,
     currentYear: Int,
-    isLargeFont: Boolean,
     shape: RoundedCornerShape,
     showDivider: Boolean,
     onClick: () -> Unit,
@@ -1162,14 +1171,14 @@ private fun RecentFileRowItem(
                         text = entry.name,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (isLargeFont) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = subtitle,
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (isLargeFont) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

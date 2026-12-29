@@ -376,7 +376,7 @@ internal object WorkspaceFileOps {
 
         val collected = ArrayList<Pair<File, Long>>(topFiles.size)
         while (topFiles.isNotEmpty()) {
-            collected.add(topFiles.poll())
+            topFiles.poll()?.let { collected.add(it) }
         }
         collected.sortWith(
             compareByDescending<Pair<File, Long>> { it.second }

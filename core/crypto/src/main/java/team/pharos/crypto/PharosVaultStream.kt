@@ -101,7 +101,7 @@ internal object HkdfSha256 {
                 counter += 1
             }
             return output
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             output.fill(0)
             throw error
         } finally {
@@ -216,7 +216,7 @@ object PharosVaultStream {
     private const val LEGACY_IO_BUFFER_BYTES = 8 * 1024
     private val random = SecureRandom()
 
-    private data class ParsedHeader(
+    private class ParsedHeader(
         val rawHeader: ByteArray,
         val iterations: Int,
         val chunkSize: Int,
@@ -224,7 +224,7 @@ object PharosVaultStream {
         val baseNonce: ByteArray
     )
 
-    private data class ParsedPhar03Header(
+    private class ParsedPhar03Header(
         val rawHeader: ByteArray,
         val suite: VaultCipherSuite,
         val iterations: Int,
@@ -233,14 +233,14 @@ object PharosVaultStream {
         val baseNonce: ByteArray
     )
 
-    private data class ParsedPhrk01Header(
+    private class ParsedPhrk01Header(
         val rawHeader: ByteArray,
         val chunkSize: Int,
         val salt: ByteArray,
         val baseNonce: ByteArray
     )
 
-    private data class ParsedPhrk02Header(
+    private class ParsedPhrk02Header(
         val rawHeader: ByteArray,
         val suite: VaultCipherSuite,
         val chunkSize: Int,
@@ -264,43 +264,47 @@ object PharosVaultStream {
      */
     fun inspectCipherSuite(input: InputStream): VaultCipherSuite? {
         val header = ByteArray(PHAR03_HEADER_BYTES)
-        val read = readUpTo(input, header, 0, header.size)
-        if (read < MAGIC.size) return null
-        return when {
-            hasPrefix(header, read, PHAR03_MAGIC) -> {
-                if (read < PHAR03_HEADER_BYTES) return null
-                if (header[6] != PHAR03_VERSION) return null
-                if (header[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
-                val iterations = ByteBuffer.wrap(header, 9, 4).int
-                if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
-                    return null
+        return try {
+            val read = readUpTo(input, header, 0, header.size)
+            if (read < MAGIC.size) return null
+            when {
+                hasPrefix(header, read, PHAR03_MAGIC) -> {
+                    if (read < PHAR03_HEADER_BYTES) return null
+                    if (header[6] != PHAR03_VERSION) return null
+                    if (header[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
+                    val iterations = ByteBuffer.wrap(header, 9, 4).int
+                    if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
+                        return null
+                    }
+                    val chunkSize = ByteBuffer.wrap(header, 13, 4).int
+                    if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) return null
+                    VaultCipherSuite.fromId(header[8])
                 }
-                val chunkSize = ByteBuffer.wrap(header, 13, 4).int
-                if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) return null
-                VaultCipherSuite.fromId(header[8])
-            }
-            hasPrefix(header, read, MAGIC) -> {
-                if (read < HEADER_BYTES) return null
-                if (header[6] != VERSION) return null
-                if (header[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
-                val iterations = ByteBuffer.wrap(header, 8, 4).int
-                if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
-                    return null
+                hasPrefix(header, read, MAGIC) -> {
+                    if (read < HEADER_BYTES) return null
+                    if (header[6] != VERSION) return null
+                    if (header[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
+                    val iterations = ByteBuffer.wrap(header, 8, 4).int
+                    if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
+                        return null
+                    }
+                    val chunkSize = ByteBuffer.wrap(header, 12, 4).int
+                    if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) return null
+                    VaultCipherSuite.AES_256_GCM
                 }
-                val chunkSize = ByteBuffer.wrap(header, 12, 4).int
-                if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) return null
-                VaultCipherSuite.AES_256_GCM
-            }
-            hasPrefix(header, read, CryptoVaultEngine.MAGIC) -> {
-                if (read < CryptoVaultEngine.HEADER_BYTES) return null
-                if (header[6] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
-                val iterations = ByteBuffer.wrap(header, 7, 4).int
-                if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
-                    return null
+                hasPrefix(header, read, CryptoVaultEngine.MAGIC) -> {
+                    if (read < CryptoVaultEngine.HEADER_BYTES) return null
+                    if (header[6] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) return null
+                    val iterations = ByteBuffer.wrap(header, 7, 4).int
+                    if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
+                        return null
+                    }
+                    VaultCipherSuite.AES_256_GCM
                 }
-                VaultCipherSuite.AES_256_GCM
+                else -> null
             }
-            else -> null
+        } finally {
+            header.fill(0)
         }
     }
 
@@ -468,6 +472,7 @@ object PharosVaultStream {
                 VaultCipherSuite.AES_256_GCM -> {
                     prk = HkdfSha256.extract(salt, keyCopy)
                     derivedAesKey = HkdfSha256.expand(prk, PHRK02_AES_GCM_INFO, KEY_BYTES)
+                    prk.fill(0)
                     val keySpec = SecretKeySpec(derivedAesKey, "AES")
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     writeEncryptedChunks(input, output, cipher, keySpec, headerBytes, baseNonce, plainBuf, chunkSize)
@@ -624,11 +629,11 @@ object PharosVaultStream {
         password: CharArray,
         maxPlaintextBytes: Long = Long.MAX_VALUE
     ) {
+        val magic = ByteArray(MAGIC.size)
         try {
             if (maxPlaintextBytes < 0L) {
                 throw DecryptionAuthException("Invalid plaintext size limit")
             }
-            val magic = ByteArray(MAGIC.size)
             if (!readExact(input, magic, 0, magic.size)) {
                 throw DecryptionAuthException("Vault is truncated")
             }
@@ -650,6 +655,7 @@ object PharosVaultStream {
             throw DecryptionAuthException("Vault cannot be opened", error)
         } finally {
             password.fill('\u0000')
+            magic.fill(0)
         }
     }
 
@@ -660,37 +666,43 @@ object PharosVaultStream {
         iterations: Int = DEFAULT_ITERATIONS,
         cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM
     ): ByteArray {
-        val headerEstimate = if (cipherSuite == VaultCipherSuite.AES_256_GCM) {
-            HEADER_BYTES
-        } else {
-            PHAR03_HEADER_BYTES
-        }
-        val initialCapacity = (plaintext.size.toLong() + headerEstimate + 96L)
-            .coerceAtMost(Int.MAX_VALUE.toLong())
-            .toInt()
-        val output = WipableByteArrayOutputStream(initialCapacity)
+        var output: WipableByteArrayOutputStream? = null
         return try {
+            val headerEstimate = if (cipherSuite == VaultCipherSuite.AES_256_GCM) {
+                HEADER_BYTES
+            } else {
+                PHAR03_HEADER_BYTES
+            }
+            val initialCapacity = (plaintext.size.toLong() + headerEstimate + 96L)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+            val sink = WipableByteArrayOutputStream(initialCapacity)
+            output = sink
             encryptStream(
                 input = ByteArrayInputStream(plaintext),
-                output = output,
+                output = sink,
                 password = password,
                 chunkSize = chunkSize,
                 iterations = iterations,
                 cipherSuite = cipherSuite
             )
-            output.toByteArray()
+            sink.toByteArray()
         } finally {
-            output.wipe()
+            password.fill('\u0000')
+            output?.wipe()
         }
     }
 
     fun decryptBytes(envelopeBytes: ByteArray, password: CharArray): ByteArray {
-        val output = WipableByteArrayOutputStream()
+        var output: WipableByteArrayOutputStream? = null
         return try {
-            decryptStream(ByteArrayInputStream(envelopeBytes), output, password)
-            output.toByteArray()
+            val sink = WipableByteArrayOutputStream()
+            output = sink
+            decryptStream(ByteArrayInputStream(envelopeBytes), sink, password)
+            sink.toByteArray()
         } finally {
-            output.wipe()
+            password.fill('\u0000')
+            output?.wipe()
         }
     }
 
@@ -700,6 +712,8 @@ object PharosVaultStream {
         salt: ByteArray,
         baseNonce: ByteArray
     ): ByteArray {
+        require(salt.size == CryptoVaultEngine.SALT_BYTES) { "Invalid salt length" }
+        require(baseNonce.size == CryptoVaultEngine.IV_BYTES) { "Invalid base nonce length" }
         val buffer = ByteBuffer.allocate(HEADER_BYTES)
         buffer.put(MAGIC)
         buffer.put(VERSION)
@@ -718,6 +732,8 @@ object PharosVaultStream {
         salt: ByteArray,
         baseNonce: ByteArray
     ): ByteArray {
+        require(salt.size == CryptoVaultEngine.SALT_BYTES) { "Invalid salt length" }
+        require(baseNonce.size == CryptoVaultEngine.IV_BYTES) { "Invalid base nonce length" }
         val buffer = ByteBuffer.allocate(PHAR03_HEADER_BYTES)
         buffer.put(PHAR03_MAGIC)
         buffer.put(PHAR03_VERSION)
@@ -735,6 +751,8 @@ object PharosVaultStream {
         salt: ByteArray,
         baseNonce: ByteArray
     ): ByteArray {
+        require(salt.size == CryptoVaultEngine.SALT_BYTES) { "Invalid salt length" }
+        require(baseNonce.size == CryptoVaultEngine.IV_BYTES) { "Invalid base nonce length" }
         val buffer = ByteBuffer.allocate(PHRK01_HEADER_BYTES)
         buffer.put(PHRK01_MAGIC)
         buffer.put(PHRK01_VERSION)
@@ -788,6 +806,7 @@ object PharosVaultStream {
     }
 
     internal fun deriveChunkNonce(baseNonce: ByteArray, chunkIndex: Long): ByteArray {
+        require(baseNonce.size == CryptoVaultEngine.IV_BYTES) { "Invalid base nonce length" }
         val nonce = baseNonce.copyOf()
         for (i in 0 until Long.SIZE_BYTES) {
             val shift = (Long.SIZE_BYTES - 1 - i) * 8
@@ -890,7 +909,11 @@ object PharosVaultStream {
                     }
                 }
 
-                block(filled, isFinal, chunkIndex)
+                try {
+                    block(filled, isFinal, chunkIndex)
+                } finally {
+                    plainBuf.fill(0, 0, filled)
+                }
 
                 if (isFinal) break
                 if (chunkIndex == Long.MAX_VALUE) {
@@ -900,6 +923,7 @@ object PharosVaultStream {
             }
         } finally {
             pendingByte = 0
+            plainBuf.fill(0)
         }
     }
 
@@ -958,8 +982,10 @@ object PharosVaultStream {
             prk = HkdfSha256.extract(salt, keyMaterial)
             kKuz = HkdfSha256.expand(prk, kdfInfo.encInfo, KEY_BYTES)
             kMac = HkdfSha256.expand(prk, kdfInfo.macInfo, KEY_BYTES)
+            prk.fill(0)
             val engine = KuznyechikEngine(kKuz)
             kuzEngine = engine
+            kKuz.fill(0)
             val mac = Mac.getInstance(HMAC_ALGORITHM)
             mac.init(SecretKeySpec(kMac, HMAC_ALGORITHM))
 
@@ -1023,8 +1049,10 @@ object PharosVaultStream {
             kInnerMac = HkdfSha256.expand(prk, kdfInfo.kuzMacInfo, KEY_BYTES)
             kOuterAes = HkdfSha256.expand(prk, kdfInfo.aesGcmInfo, KEY_BYTES)
             innerBaseNonce = HkdfSha256.expand(prk, kdfInfo.innerNonceInfo, CryptoVaultEngine.IV_BYTES)
+            prk.fill(0)
             val engine = KuznyechikEngine(kInnerKuz)
             kuzEngine = engine
+            kInnerKuz.fill(0)
             val innerMac = Mac.getInstance(HMAC_ALGORITHM)
             innerMac.init(SecretKeySpec(kInnerMac, HMAC_ALGORITHM))
             val outerCipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -1131,6 +1159,7 @@ object PharosVaultStream {
                 VaultCipherSuite.AES_256_GCM -> {
                     prk = HkdfSha256.extract(header.salt, keyCopy)
                     derivedAesKey = HkdfSha256.expand(prk, PHRK02_AES_GCM_INFO, KEY_BYTES)
+                    prk.fill(0)
                     val keySpec = SecretKeySpec(derivedAesKey, "AES")
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                     readAndDecryptChunks(
@@ -1299,7 +1328,9 @@ object PharosVaultStream {
             prk = HkdfSha256.extract(salt, keyMaterial)
             kKuz = HkdfSha256.expand(prk, kdfInfo.encInfo, KEY_BYTES)
             kMac = HkdfSha256.expand(prk, kdfInfo.macInfo, KEY_BYTES)
+            prk.fill(0)
             kuzEngine = KuznyechikEngine(kKuz)
+            kKuz.fill(0)
             val mac = Mac.getInstance(HMAC_ALGORITHM)
             mac.init(SecretKeySpec(kMac, HMAC_ALGORITHM))
 
@@ -1409,7 +1440,9 @@ object PharosVaultStream {
             kInnerMac = HkdfSha256.expand(prk, kdfInfo.kuzMacInfo, KEY_BYTES)
             kOuterAes = HkdfSha256.expand(prk, kdfInfo.aesGcmInfo, KEY_BYTES)
             innerBaseNonce = HkdfSha256.expand(prk, kdfInfo.innerNonceInfo, CryptoVaultEngine.IV_BYTES)
+            prk.fill(0)
             kuzEngine = KuznyechikEngine(kInnerKuz)
+            kInnerKuz.fill(0)
             val innerMac = Mac.getInstance(HMAC_ALGORITHM)
             innerMac.init(SecretKeySpec(kInnerMac, HMAC_ALGORITHM))
             val outerCipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -1521,101 +1554,128 @@ object PharosVaultStream {
 
     private fun readAndValidatePhrk01Header(input: InputStream, magic: ByteArray): ParsedPhrk01Header {
         val headerBytes = ByteArray(PHRK01_HEADER_BYTES)
-        System.arraycopy(magic, 0, headerBytes, 0, magic.size)
-        if (!readExact(input, headerBytes, magic.size, PHRK01_HEADER_BYTES - magic.size)) {
+        var salt = ByteArray(0)
+        var baseNonce = ByteArray(0)
+        try {
+            System.arraycopy(magic, 0, headerBytes, 0, magic.size)
+            if (!readExact(input, headerBytes, magic.size, PHRK01_HEADER_BYTES - magic.size)) {
+                throw DecryptionAuthException("Vault header is truncated")
+            }
+            if (headerBytes[6] != PHRK01_VERSION) {
+                throw DecryptionAuthException("Unsupported vault version")
+            }
+            val chunkSize = ByteBuffer.wrap(headerBytes, 7, 4).int
+            if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
+                throw DecryptionAuthException("Invalid chunk size")
+            }
+            salt = headerBytes.copyOfRange(11, 43)
+            baseNonce = headerBytes.copyOfRange(43, 55)
+            return ParsedPhrk01Header(headerBytes, chunkSize, salt, baseNonce)
+        } catch (error: Throwable) {
             headerBytes.fill(0)
-            throw DecryptionAuthException("Vault header is truncated")
+            salt.fill(0)
+            baseNonce.fill(0)
+            throw error
         }
-        if (headerBytes[6] != PHRK01_VERSION) {
-            headerBytes.fill(0)
-            throw DecryptionAuthException("Unsupported vault version")
-        }
-        val chunkSize = ByteBuffer.wrap(headerBytes, 7, 4).int
-        if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
-            headerBytes.fill(0)
-            throw DecryptionAuthException("Invalid chunk size")
-        }
-        val salt = headerBytes.copyOfRange(11, 43)
-        val baseNonce = headerBytes.copyOfRange(43, 55)
-        return ParsedPhrk01Header(headerBytes, chunkSize, salt, baseNonce)
     }
 
     private fun readAndValidatePhrk02Header(input: InputStream, magic: ByteArray): ParsedPhrk02Header {
         val headerBytes = ByteArray(PHRK02_HEADER_BYTES)
-        System.arraycopy(magic, 0, headerBytes, 0, magic.size)
-        if (!readExact(input, headerBytes, magic.size, PHRK02_HEADER_BYTES - magic.size)) {
+        var salt = ByteArray(0)
+        var baseNonce = ByteArray(0)
+        try {
+            System.arraycopy(magic, 0, headerBytes, 0, magic.size)
+            if (!readExact(input, headerBytes, magic.size, PHRK02_HEADER_BYTES - magic.size)) {
+                throw DecryptionAuthException("Vault header is truncated")
+            }
+            if (headerBytes[6] != PHRK02_VERSION) {
+                throw DecryptionAuthException("Unsupported vault version")
+            }
+            val suite = VaultCipherSuite.fromId(headerBytes[7])
+                ?: throw DecryptionAuthException("Unsupported cipher suite")
+            val chunkSize = ByteBuffer.wrap(headerBytes, 8, 4).int
+            if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
+                throw DecryptionAuthException("Invalid chunk size")
+            }
+            salt = headerBytes.copyOfRange(12, 44)
+            baseNonce = headerBytes.copyOfRange(44, 56)
+            return ParsedPhrk02Header(headerBytes, suite, chunkSize, salt, baseNonce)
+        } catch (error: Throwable) {
             headerBytes.fill(0)
-            throw DecryptionAuthException("Vault header is truncated")
+            salt.fill(0)
+            baseNonce.fill(0)
+            throw error
         }
-        if (headerBytes[6] != PHRK02_VERSION) {
-            headerBytes.fill(0)
-            throw DecryptionAuthException("Unsupported vault version")
-        }
-        val suite = VaultCipherSuite.fromId(headerBytes[7])
-        if (suite == null) {
-            headerBytes.fill(0)
-            throw DecryptionAuthException("Unsupported cipher suite")
-        }
-        val chunkSize = ByteBuffer.wrap(headerBytes, 8, 4).int
-        if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
-            headerBytes.fill(0)
-            throw DecryptionAuthException("Invalid chunk size")
-        }
-        val salt = headerBytes.copyOfRange(12, 44)
-        val baseNonce = headerBytes.copyOfRange(44, 56)
-        return ParsedPhrk02Header(headerBytes, suite, chunkSize, salt, baseNonce)
     }
 
     private fun readAndValidateHeader(input: InputStream, magic: ByteArray): ParsedHeader {
         val headerBytes = ByteArray(HEADER_BYTES)
-        System.arraycopy(magic, 0, headerBytes, 0, magic.size)
-        if (!readExact(input, headerBytes, magic.size, HEADER_BYTES - magic.size)) {
-            throw DecryptionAuthException("Vault header is truncated")
+        var salt = ByteArray(0)
+        var baseNonce = ByteArray(0)
+        try {
+            System.arraycopy(magic, 0, headerBytes, 0, magic.size)
+            if (!readExact(input, headerBytes, magic.size, HEADER_BYTES - magic.size)) {
+                throw DecryptionAuthException("Vault header is truncated")
+            }
+            if (headerBytes[6] != VERSION) {
+                throw DecryptionAuthException("Unsupported vault version")
+            }
+            if (headerBytes[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) {
+                throw DecryptionAuthException("Unsupported KDF")
+            }
+            val iterations = ByteBuffer.wrap(headerBytes, 8, 4).int
+            if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
+                throw DecryptionAuthException("Invalid KDF cost")
+            }
+            val chunkSize = ByteBuffer.wrap(headerBytes, 12, 4).int
+            if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
+                throw DecryptionAuthException("Invalid chunk size")
+            }
+            salt = headerBytes.copyOfRange(16, 48)
+            baseNonce = headerBytes.copyOfRange(48, 60)
+            return ParsedHeader(headerBytes, iterations, chunkSize, salt, baseNonce)
+        } catch (error: Throwable) {
+            headerBytes.fill(0)
+            salt.fill(0)
+            baseNonce.fill(0)
+            throw error
         }
-        if (headerBytes[6] != VERSION) {
-            throw DecryptionAuthException("Unsupported vault version")
-        }
-        if (headerBytes[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) {
-            throw DecryptionAuthException("Unsupported KDF")
-        }
-        val iterations = ByteBuffer.wrap(headerBytes, 8, 4).int
-        if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
-            throw DecryptionAuthException("Invalid KDF cost")
-        }
-        val chunkSize = ByteBuffer.wrap(headerBytes, 12, 4).int
-        if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
-            throw DecryptionAuthException("Invalid chunk size")
-        }
-        val salt = headerBytes.copyOfRange(16, 48)
-        val baseNonce = headerBytes.copyOfRange(48, 60)
-        return ParsedHeader(headerBytes, iterations, chunkSize, salt, baseNonce)
     }
 
     private fun readAndValidatePhar03Header(input: InputStream, magic: ByteArray): ParsedPhar03Header {
         val headerBytes = ByteArray(PHAR03_HEADER_BYTES)
-        System.arraycopy(magic, 0, headerBytes, 0, magic.size)
-        if (!readExact(input, headerBytes, magic.size, PHAR03_HEADER_BYTES - magic.size)) {
-            throw DecryptionAuthException("Vault header is truncated")
+        var salt = ByteArray(0)
+        var baseNonce = ByteArray(0)
+        try {
+            System.arraycopy(magic, 0, headerBytes, 0, magic.size)
+            if (!readExact(input, headerBytes, magic.size, PHAR03_HEADER_BYTES - magic.size)) {
+                throw DecryptionAuthException("Vault header is truncated")
+            }
+            if (headerBytes[6] != PHAR03_VERSION) {
+                throw DecryptionAuthException("Unsupported vault version")
+            }
+            if (headerBytes[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) {
+                throw DecryptionAuthException("Unsupported KDF")
+            }
+            val suite = VaultCipherSuite.fromId(headerBytes[8])
+                ?: throw DecryptionAuthException("Unsupported cipher suite")
+            val iterations = ByteBuffer.wrap(headerBytes, 9, 4).int
+            if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
+                throw DecryptionAuthException("Invalid KDF cost")
+            }
+            val chunkSize = ByteBuffer.wrap(headerBytes, 13, 4).int
+            if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
+                throw DecryptionAuthException("Invalid chunk size")
+            }
+            salt = headerBytes.copyOfRange(17, 49)
+            baseNonce = headerBytes.copyOfRange(49, 61)
+            return ParsedPhar03Header(headerBytes, suite, iterations, chunkSize, salt, baseNonce)
+        } catch (error: Throwable) {
+            headerBytes.fill(0)
+            salt.fill(0)
+            baseNonce.fill(0)
+            throw error
         }
-        if (headerBytes[6] != PHAR03_VERSION) {
-            throw DecryptionAuthException("Unsupported vault version")
-        }
-        if (headerBytes[7] != CryptoVaultEngine.KDF_ID_PBKDF2_SHA256) {
-            throw DecryptionAuthException("Unsupported KDF")
-        }
-        val suite = VaultCipherSuite.fromId(headerBytes[8])
-            ?: throw DecryptionAuthException("Unsupported cipher suite")
-        val iterations = ByteBuffer.wrap(headerBytes, 9, 4).int
-        if (iterations !in CryptoVaultEngine.MIN_ITERATIONS..CryptoVaultEngine.MAX_ITERATIONS) {
-            throw DecryptionAuthException("Invalid KDF cost")
-        }
-        val chunkSize = ByteBuffer.wrap(headerBytes, 13, 4).int
-        if (chunkSize !in MIN_CHUNK_SIZE..MAX_CHUNK_SIZE) {
-            throw DecryptionAuthException("Invalid chunk size")
-        }
-        val salt = headerBytes.copyOfRange(17, 49)
-        val baseNonce = headerBytes.copyOfRange(49, 61)
-        return ParsedPhar03Header(headerBytes, suite, iterations, chunkSize, salt, baseNonce)
     }
 
     private fun readAndDecryptChunks(

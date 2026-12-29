@@ -44,6 +44,8 @@ class KeystoreKeyManager(
      * Output format: `version(1B) || ivLen(1B) || iv || ciphertext+tag`.
      */
     fun encrypt(plaintext: ByteArray, associatedData: ByteArray? = null): ByteArray {
+        var iv = ByteArray(0)
+        var ciphertext = ByteArray(0)
         return try {
             val cipher = synchronized(keyLock) {
                 val key = getOrCreateKeyLocked()
@@ -54,9 +56,9 @@ class KeystoreKeyManager(
             if (associatedData != null && associatedData.isNotEmpty()) {
                 cipher.updateAAD(associatedData)
             }
-            val iv = cipher.iv ?: throw KeystoreCryptoException("Cipher returned null IV")
+            iv = cipher.iv ?: throw KeystoreCryptoException("Cipher returned null IV")
             validateGcmIv(iv)
-            val ciphertext = cipher.doFinal(plaintext)
+            ciphertext = cipher.doFinal(plaintext)
 
             val output = ByteArray(HEADER_BYTES + iv.size + ciphertext.size)
             output[0] = FORMAT_VERSION
@@ -76,6 +78,9 @@ class KeystoreKeyManager(
             throw KeystoreKeyInvalidatedException("Keystore alias entry is unreadable or corrupted", error)
         } catch (error: Exception) {
             throw KeystoreCryptoException("Failed to encrypt payload", error)
+        } finally {
+            iv.fill(0)
+            ciphertext.fill(0)
         }
     }
 
@@ -87,6 +92,8 @@ class KeystoreKeyManager(
      * Throws [DecryptionAuthException] on any format error, tampering, or authentication failure.
      */
     fun decrypt(blob: ByteArray, associatedData: ByteArray? = null): ByteArray {
+        var iv = ByteArray(0)
+        var ciphertext = ByteArray(0)
         try {
             if (blob.size <= HEADER_BYTES) {
                 throw DecryptionAuthException("Encrypted payload is truncated")
@@ -100,9 +107,9 @@ class KeystoreKeyManager(
                 throw DecryptionAuthException("Encrypted payload is malformed")
             }
 
-            val iv = blob.copyOfRange(HEADER_BYTES, HEADER_BYTES + ivLength)
+            iv = blob.copyOfRange(HEADER_BYTES, HEADER_BYTES + ivLength)
             validateGcmIv(iv)
-            val ciphertext = blob.copyOfRange(HEADER_BYTES + ivLength, blob.size)
+            ciphertext = blob.copyOfRange(HEADER_BYTES + ivLength, blob.size)
             val cipher = synchronized(keyLock) {
                 val key = getExistingKeyLocked()
                     ?: throw DecryptionAuthException("Keystore key not found")
@@ -130,35 +137,45 @@ class KeystoreKeyManager(
             throw KeystoreKeyInvalidatedException("Keystore alias entry is unreadable or corrupted", error)
         } catch (error: Exception) {
             throw DecryptionAuthException("Encrypted payload cannot be opened", error)
+        } finally {
+            iv.fill(0)
+            ciphertext.fill(0)
         }
     }
 
     fun encryptStringToBase64(value: String, associatedData: String? = null): String {
-        val plaintextBytes = value.toByteArray(Charsets.UTF_8)
-        val aadBytes = associatedData?.toByteArray(Charsets.UTF_8)
+        var plaintextBytes = ByteArray(0)
+        var aadBytes: ByteArray? = null
+        var encrypted = ByteArray(0)
         return try {
-            val encrypted = encrypt(plaintextBytes, aadBytes)
+            plaintextBytes = value.toByteArray(Charsets.UTF_8)
+            aadBytes = associatedData?.toByteArray(Charsets.UTF_8)
+            encrypted = encrypt(plaintextBytes, aadBytes)
             Base64.encodeToString(encrypted, Base64.NO_WRAP)
         } finally {
             plaintextBytes.fill(0)
             aadBytes?.fill(0)
+            encrypted.fill(0)
         }
     }
 
     fun decryptStringFromBase64(encoded: String, associatedData: String? = null): String {
-        val blob = try {
-            Base64.decode(encoded, Base64.NO_WRAP)
-        } catch (error: IllegalArgumentException) {
-            throw DecryptionAuthException("Invalid Base64 keystore payload", error)
-        }
-        val aadBytes = associatedData?.toByteArray(Charsets.UTF_8)
+        var blob = ByteArray(0)
+        var aadBytes: ByteArray? = null
         var plaintextBytes = ByteArray(0)
         return try {
+            blob = try {
+                Base64.decode(encoded, Base64.NO_WRAP)
+            } catch (error: IllegalArgumentException) {
+                throw DecryptionAuthException("Invalid Base64 keystore payload", error)
+            }
+            aadBytes = associatedData?.toByteArray(Charsets.UTF_8)
             plaintextBytes = decrypt(blob, aadBytes)
             String(plaintextBytes, Charsets.UTF_8)
         } finally {
-            plaintextBytes.fill(0)
+            blob.fill(0)
             aadBytes?.fill(0)
+            plaintextBytes.fill(0)
         }
     }
 

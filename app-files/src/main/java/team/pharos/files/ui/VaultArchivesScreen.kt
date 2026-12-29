@@ -245,8 +245,10 @@ fun VaultArchivesScreen(
         ConfigurationCompat.getLocales(configuration).get(0) ?: Locale.getDefault()
     }
     val isRu = locale.language.equals("ru", ignoreCase = true)
-    val activeVault = remember(activeVaultId, registeredVaults) {
-        activeVaultId?.let { id -> registeredVaults.firstOrNull { it.vaultId == id } }
+    val activeVault = remember(activeVaultId, unlockedVaultIds, registeredVaults) {
+        activeVaultId
+            ?.takeIf { it in unlockedVaultIds }
+            ?.let { id -> registeredVaults.firstOrNull { it.vaultId == id } }
     }
 
     AnimatedContent(
@@ -464,7 +466,7 @@ private fun VaultListContent(
                                 text = stringResource(R.string.files_dirvault_action_lock_all),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = PharosTheme.colors.accentInk,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -951,7 +953,7 @@ private fun DirectoryVaultRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onRowClick)
+            .clickable(role = Role.Button, onClick = onRowClick)
             .padding(
                 start = PharosSpacing.screenHorizontal,
                 end = PharosSpacing.xs,
@@ -989,15 +991,15 @@ private fun DirectoryVaultRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = cipherLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -1015,7 +1017,7 @@ private fun DirectoryVaultRow(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

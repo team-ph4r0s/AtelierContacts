@@ -4,6 +4,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.net.ConnectException
 import java.net.InetAddress
@@ -19,6 +20,7 @@ import java.util.Arrays
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 import javax.net.ssl.SSLException
@@ -43,6 +45,8 @@ class FtpClient(
 ) : RemoteStorageClient {
 
     private val closed = AtomicBoolean(false)
+    private val socketLock = Any()
+    private val activeSockets = LinkedHashSet<Socket>()
 
     override fun testConnection(): RemoteOpResult<Unit> {
         return executeOperation(OP_CONNECT) {
@@ -123,7 +127,7 @@ class FtpClient(
                         )
                     }
                 } finally {
-                    closeQuietly(dataSocket)
+                    unregisterAndCloseSocket(dataSocket)
                 }
                 val doneReply = session.readReply()
                 if (!doneReply.isPositiveCompletion()) {
@@ -166,7 +170,7 @@ class FtpClient(
                         )
                     }
                 } finally {
-                    closeQuietly(dataSocket)
+                    unregisterAndCloseSocket(dataSocket)
                 }
                 val doneReply = session.readReply()
                 if (!doneReply.isPositiveCompletion()) {
@@ -226,7 +230,55 @@ class FtpClient(
     }
 
     override fun close() {
-        closed.set(true)
+        val socketsToClose: List<Socket>
+        synchronized(socketLock) {
+            closed.set(true)
+            socketsToClose = activeSockets.toList()
+            activeSockets.clear()
+        }
+        for (socket in socketsToClose) {
+            closeQuietly(socket)
+        }
+    }
+
+    private fun registerSocket(socket: Socket) {
+        val alreadyClosed = synchronized(socketLock) {
+            if (closed.get()) {
+                true
+            } else {
+                activeSockets.add(socket)
+                false
+            }
+        }
+        if (alreadyClosed) {
+            closeQuietly(socket)
+            throw FtpClientClosedException()
+        }
+    }
+
+    private fun replaceSocket(oldSocket: Socket, newSocket: Socket) {
+        val alreadyClosed = synchronized(socketLock) {
+            activeSockets.remove(oldSocket)
+            if (closed.get()) {
+                true
+            } else {
+                activeSockets.add(newSocket)
+                false
+            }
+        }
+        if (alreadyClosed) {
+            closeQuietly(newSocket)
+            closeQuietly(oldSocket)
+            throw FtpClientClosedException()
+        }
+    }
+
+    private fun unregisterAndCloseSocket(socket: Socket?) {
+        if (socket == null) return
+        synchronized(socketLock) {
+            activeSockets.remove(socket)
+        }
+        closeQuietly(socket)
     }
 
     private fun <T> executeOperation(
@@ -289,6 +341,33 @@ class FtpClient(
                 errorNote = null
             )
             RemoteOpResult.Success(outcome.value)
+        } catch (ex: CancellationException) {
+            auditAdapter.record(
+                host = profile.host,
+                protocol = profile.protocol,
+                operation = operation,
+                bytesTransferred = 0L,
+                statusCode = 0,
+                durationMs = elapsedMillis(startedAt),
+                blocked = false,
+                errorNote = "CANCELLED"
+            )
+            throw ex
+        } catch (_: FtpClientClosedException) {
+            auditAdapter.record(
+                host = profile.host,
+                protocol = profile.protocol,
+                operation = operation,
+                bytesTransferred = 0L,
+                statusCode = 0,
+                durationMs = elapsedMillis(startedAt),
+                blocked = false,
+                errorNote = "CANCELLED"
+            )
+            RemoteOpResult.Failure(
+                RemoteErrorCode.CONNECTION_FAILED,
+                "FTP client is closed"
+            )
         } catch (ex: FtpProtocolException) {
             auditAdapter.record(
                 host = profile.host,
@@ -301,7 +380,7 @@ class FtpClient(
                 errorNote = toAuditErrorCode(ex.errorCode)
             )
             RemoteOpResult.Failure(ex.errorCode, ex.safeMessage)
-        } catch (ex: RemoteSizeLimitExceededException) {
+        } catch (_: RemoteSizeLimitExceededException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -316,7 +395,7 @@ class FtpClient(
                 RemoteErrorCode.SIZE_LIMIT_EXCEEDED,
                 "File exceeds maximum transfer size"
             )
-        } catch (ex: SecurityException) {
+        } catch (_: SecurityException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -331,7 +410,7 @@ class FtpClient(
                 RemoteErrorCode.CONNECTION_FAILED,
                 "Security check rejected FTP connection"
             )
-        } catch (ex: SSLException) {
+        } catch (_: SSLException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -346,7 +425,7 @@ class FtpClient(
                 RemoteErrorCode.TLS_ERROR,
                 "TLS negotiation or verification failed"
             )
-        } catch (ex: SocketTimeoutException) {
+        } catch (_: SocketTimeoutException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -361,7 +440,7 @@ class FtpClient(
                 RemoteErrorCode.TIMEOUT,
                 "FTP operation timed out"
             )
-        } catch (ex: UnknownHostException) {
+        } catch (_: UnknownHostException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -376,7 +455,7 @@ class FtpClient(
                 RemoteErrorCode.CONNECTION_FAILED,
                 "Unable to resolve FTP host"
             )
-        } catch (ex: ConnectException) {
+        } catch (_: ConnectException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -391,7 +470,7 @@ class FtpClient(
                 RemoteErrorCode.CONNECTION_FAILED,
                 "Unable to connect to FTP server"
             )
-        } catch (ex: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -406,7 +485,7 @@ class FtpClient(
                 RemoteErrorCode.INVALID_PATH,
                 "Invalid FTP path or argument"
             )
-        } catch (ex: IOException) {
+        } catch (_: IOException) {
             auditAdapter.record(
                 host = profile.host,
                 protocol = profile.protocol,
@@ -415,11 +494,11 @@ class FtpClient(
                 statusCode = 0,
                 durationMs = elapsedMillis(startedAt),
                 blocked = false,
-                errorNote = "IO_ERROR"
+                errorNote = if (closed.get()) "CANCELLED" else "IO_ERROR"
             )
             RemoteOpResult.Failure(
-                RemoteErrorCode.IO_ERROR,
-                "FTP I/O error"
+                if (closed.get()) RemoteErrorCode.CONNECTION_FAILED else RemoteErrorCode.IO_ERROR,
+                if (closed.get()) "FTP client is closed" else "FTP I/O error"
             )
         }
     }
@@ -431,10 +510,13 @@ class FtpClient(
         val useTls = profile.protocol != RemoteProtocol.FTP
 
         val session = openSession(connectHost, validPort, useTls)
+        var normalCompletion = false
         return try {
-            block(session)
+            val result = block(session)
+            normalCompletion = true
+            result
         } finally {
-            session.close()
+            session.close(sendQuit = normalCompletion && !closed.get())
         }
     }
 
@@ -442,6 +524,7 @@ class FtpClient(
         val plainSocket = Socket()
         var activeSocket: Socket = plainSocket
         try {
+            registerSocket(plainSocket)
             plainSocket.connect(
                 InetSocketAddress(connectHost, port),
                 RemotePathSanitizer.DEFAULT_CONNECT_TIMEOUT_MS
@@ -449,7 +532,9 @@ class FtpClient(
             plainSocket.soTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
 
             if (profile.protocol == RemoteProtocol.FTPS_IMPLICIT) {
-                activeSocket = upgradeToTls(plainSocket, connectHost, port)
+                val upgraded = upgradeToTls(plainSocket, connectHost, port)
+                activeSocket = upgraded
+                replaceSocket(plainSocket, upgraded)
             }
 
             var session = FtpSession(activeSocket, connectHost, useTls)
@@ -467,7 +552,9 @@ class FtpClient(
                         safeMessage = "Server rejected AUTH TLS"
                     )
                 }
-                activeSocket = upgradeToTls(plainSocket, connectHost, port)
+                val upgraded = upgradeToTls(plainSocket, connectHost, port)
+                activeSocket = upgraded
+                replaceSocket(plainSocket, upgraded)
                 session = FtpSession(activeSocket, connectHost, useTls = true)
             }
 
@@ -493,10 +580,10 @@ class FtpClient(
             authenticate(session)
 
             return session
-        } catch (ex: Exception) {
-            closeQuietly(activeSocket)
+        } catch (ex: Throwable) {
+            unregisterAndCloseSocket(activeSocket)
             if (activeSocket !== plainSocket) {
-                closeQuietly(plainSocket)
+                unregisterAndCloseSocket(plainSocket)
             }
             throw ex
         }
@@ -601,19 +688,22 @@ class FtpClient(
             val plainData = Socket()
             var dataSocket: Socket = plainData
             return try {
+                registerSocket(plainData)
                 plainData.connect(
                     InetSocketAddress(endpoint.address, endpoint.port),
                     RemotePathSanitizer.DEFAULT_CONNECT_TIMEOUT_MS
                 )
                 plainData.soTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
                 if (useTls) {
-                    dataSocket = upgradeToTls(plainData, tlsHost, endpoint.port)
+                    val upgraded = upgradeToTls(plainData, tlsHost, endpoint.port)
+                    dataSocket = upgraded
+                    replaceSocket(plainData, upgraded)
                 }
                 dataSocket
-            } catch (ex: Exception) {
-                closeQuietly(dataSocket)
+            } catch (ex: Throwable) {
+                unregisterAndCloseSocket(dataSocket)
                 if (dataSocket !== plainData) {
-                    closeQuietly(plainData)
+                    unregisterAndCloseSocket(plainData)
                 }
                 throw ex
             }
@@ -635,7 +725,6 @@ class FtpClient(
         private fun tryList(normalizedPath: String, useMlsd: Boolean): List<RemoteEntry>? {
             val dataSocket = openPassiveDataSocket()
             val lines: List<String>
-            var closeBeforeRead = false
             try {
                 val verb = if (useMlsd) "MLSD" else "LIST"
                 val startReply = sendCommand(verb, normalizedPath)
@@ -648,12 +737,8 @@ class FtpClient(
                 dataSocket.getInputStream().use { dataIn ->
                     lines = readBoundedListingLines(BufferedInputStream(dataIn))
                 }
-                closeBeforeRead = true
             } finally {
-                closeQuietly(dataSocket)
-            }
-            if (!closeBeforeRead) {
-                return emptyList()
+                unregisterAndCloseSocket(dataSocket)
             }
             val doneReply = readReply()
             if (!doneReply.isPositiveCompletion()) {
@@ -669,8 +754,12 @@ class FtpClient(
         }
 
         override fun close() {
+            close(sendQuit = !closed.get())
+        }
+
+        fun close(sendQuit: Boolean) {
             try {
-                if (!controlSocket.isClosed) {
+                if (sendQuit && !controlSocket.isClosed && !Thread.currentThread().isInterrupted) {
                     controlSocket.soTimeout = QUIT_TIMEOUT_MS
                     output.write("QUIT\r\n".toByteArray(StandardCharsets.US_ASCII))
                     output.flush()
@@ -678,7 +767,7 @@ class FtpClient(
             } catch (_: IOException) {
                 // Best-effort QUIT before closing control channel.
             } finally {
-                closeQuietly(controlSocket)
+                unregisterAndCloseSocket(controlSocket)
             }
         }
     }
@@ -708,6 +797,8 @@ class FtpClient(
         val errorCode: RemoteErrorCode,
         val safeMessage: String
     ) : IOException(safeMessage)
+
+    private class FtpClientClosedException : IOException("FTP client is closed")
 
     data class PasvEndpoint(
         val address: InetAddress,
@@ -944,6 +1035,9 @@ class FtpClient(
             val out = ByteArrayOutputStream(minOf(maxChars, 128))
             var sawAnyByte = false
             while (true) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("FTP read interrupted")
+                }
                 val b = input.read()
                 if (b < 0) {
                     return if (sawAnyByte) out.toString(StandardCharsets.UTF_8.name()) else null
@@ -980,7 +1074,7 @@ class FtpClient(
                 sslSocket.soTimeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
                 sslSocket.startHandshake()
                 sslSocket
-            } catch (ex: Exception) {
+            } catch (ex: Throwable) {
                 closeQuietly(sslSocket)
                 throw ex
             }
@@ -1035,12 +1129,15 @@ class FtpClient(
 
         private fun encodeCharArrayUtf8(chars: CharArray): ByteArray {
             val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(chars))
-            val result = ByteArray(byteBuffer.remaining())
-            byteBuffer.get(result)
-            if (byteBuffer.hasArray()) {
-                Arrays.fill(byteBuffer.array(), 0.toByte())
+            return try {
+                val result = ByteArray(byteBuffer.remaining())
+                byteBuffer.get(result)
+                result
+            } finally {
+                if (byteBuffer.hasArray()) {
+                    Arrays.fill(byteBuffer.array(), 0.toByte())
+                }
             }
-            return result
         }
 
         private fun stripIpv6Brackets(host: String): String {

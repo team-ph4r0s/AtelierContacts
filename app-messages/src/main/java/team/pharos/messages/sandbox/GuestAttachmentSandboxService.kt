@@ -191,7 +191,6 @@ class GuestAttachmentSandboxService : Service() {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
                 inMutable = false
-                inDither = false
             }
 
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null

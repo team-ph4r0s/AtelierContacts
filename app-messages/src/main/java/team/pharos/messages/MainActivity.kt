@@ -36,7 +36,7 @@ private val SMS_INTENT_ACTIONS = setOf(
 private const val EXTRA_SMS_BODY = "sms_body"
 private const val QUERY_PARAM_BODY = "body"
 private const val MAX_PHONE_LENGTH = 128
-private const val MAX_BODY_LENGTH = 10_000
+private const val MAX_BODY_LENGTH = 4_000
 
 class MainActivity : ComponentActivity() {
     private var pendingDeepLink by mutableStateOf<DeepLinkEvent<PharosDeepLink>?>(null)

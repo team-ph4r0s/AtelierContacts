@@ -7,6 +7,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.file.AccessDeniedException
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLException
 import team.pharos.sync.network.NetworkAuditEntry
@@ -196,6 +197,7 @@ class RemoteAuditAdapter(
             if (rawError == null) return null
 
             return when (rawError) {
+                is CancellationException -> "CANCELLED"
                 is SocketTimeoutException, is TimeoutException -> "TIMEOUT"
                 is SSLException -> "TLS_ERROR"
                 is ConnectException -> "CONNECTION_REFUSED"
@@ -270,7 +272,9 @@ class RemoteAuditAdapter(
                 return UNKNOWN_ERROR_CODE
             }
             val lower = simpleName.lowercase(Locale.ROOT)
-            if (FORBIDDEN_ERROR_SUBSTRINGS.any { it in lower }) {
+            if (FORBIDDEN_ERROR_SUBSTRINGS.any { it in lower } ||
+                FORBIDDEN_CUSTOM_ERROR_SUBSTRINGS.any { it in lower }
+            ) {
                 return UNKNOWN_ERROR_CODE
             }
             return simpleName

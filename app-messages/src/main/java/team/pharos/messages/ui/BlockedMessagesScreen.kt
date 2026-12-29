@@ -145,7 +145,9 @@ fun BlockedMessagesScreen(
 ) {
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
-    val locale = remember(configuration) { Locale.getDefault() }
+    val locale = remember(configuration) {
+        if (configuration.locales.isEmpty) Locale.getDefault() else configuration.locales[0]
+    }
     val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val quarantineFormatter = remember(locale) { cachedQuarantineFormatter(locale) }
     val zone = remember(configuration) { ZoneId.systemDefault() }
@@ -510,17 +512,27 @@ fun BlockedMessagesScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
-                    )
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(blockedText(isRu, en = "Delete", ru = "Удалить"))
+                    Text(
+                        text = blockedText(isRu, en = "Delete", ru = "Удалить"),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
                 TextButton(
                     enabled = !deleteSubmitted,
-                    onClick = { pendingDeleteRule = null }
+                    onClick = { pendingDeleteRule = null },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+                    Text(
+                        text = blockedText(isRu, en = "Cancel", ru = "Отмена"),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -561,17 +573,27 @@ fun BlockedMessagesScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = PharosTheme.colors.danger
-                    )
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(blockedText(isRu, en = "Clear all", ru = "Очистить"))
+                    Text(
+                        text = blockedText(isRu, en = "Clear all", ru = "Очистить"),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
                 TextButton(
                     enabled = !clearSubmitted,
-                    onClick = { showClearQuarantineConfirm = false }
+                    onClick = { showClearQuarantineConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
-                    Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+                    Text(
+                        text = blockedText(isRu, en = "Cancel", ru = "Отмена"),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -641,7 +663,7 @@ private fun SegmentedTabItem(
 
     Surface(
         modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             .clip(SegmentedPillShape)
             .selectable(
                 selected = selected,
@@ -882,12 +904,14 @@ private fun QuarantinedMessageCard(
         formatQuarantineTimestamp(message.receivedAtMillis, formatter, zone)
     }
     val formattedSender = remember(message.sender) {
-        SmsRepository.formatDisplayAddress(message.sender)
-            .trim()
-            .ifEmpty { message.sender.trim() }
+        SmsRepository.formatDisplayAddress(message.sender).trim()
     }
     val distinctSenderName = remember(resolvedSenderName, formattedSender, message.sender) {
-        val cleanName = resolvedSenderName?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
+        val cleanName = resolvedSenderName
+            ?.let(SmsRepository::sanitizeMmsDisplayText)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return@remember null
         val duplicatesAddress = cleanName.equals(formattedSender, ignoreCase = true) ||
             cleanName.equals(message.sender.trim(), ignoreCase = true)
         if (duplicatesAddress) null else cleanName
@@ -995,7 +1019,7 @@ private fun QuarantinedMessageCard(
                 TextButton(
                     enabled = !isActionPending,
                     onClick = onRestore,
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Restore,
@@ -1163,11 +1187,13 @@ private fun SpamRuleEditorDialog(
                     },
                     label = {
                         Text(
-                            when (matchType) {
+                            text = when (matchType) {
                                 SpamRuleEntity.MATCH_TYPE_KEYWORD -> blockedText(isRu, en = "Word or phrase in text", ru = "Слово или фраза в тексте")
                                 SpamRuleEntity.MATCH_TYPE_PREFIX -> blockedText(isRu, en = "Start of number or sender", ru = "Начало номера или отправителя")
                                 else -> blockedText(isRu, en = "Number or sender", ru = "Номер или отправитель")
-                            }
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     isError = showPatternError,
@@ -1194,7 +1220,11 @@ private fun SpamRuleEditorDialog(
                     value = label,
                     onValueChange = { label = it.take(MAX_RULE_LABEL_LENGTH) },
                     label = {
-                        Text(blockedText(isRu, en = "Note (optional)", ru = "Заметка (необязательно)"))
+                        Text(
+                            text = blockedText(isRu, en = "Note (optional)", ru = "Заметка (необязательно)"),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     },
                     singleLine = true,
                     shape = ControlShape,
@@ -1214,17 +1244,27 @@ private fun SpamRuleEditorDialog(
                         onSave(trimmedPattern, matchType, action, label.trim())
                     }
                 },
-                shape = ControlShape
+                shape = ControlShape,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(blockedText(isRu, en = "Save", ru = "Сохранить"))
+                Text(
+                    text = blockedText(isRu, en = "Save", ru = "Сохранить"),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
             TextButton(
                 enabled = !saveSubmitted,
-                onClick = onDismiss
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(blockedText(isRu, en = "Cancel", ru = "Отмена"))
+                Text(
+                    text = blockedText(isRu, en = "Cancel", ru = "Отмена"),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -1256,7 +1296,7 @@ private fun OptionChipRow(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     .clip(ChipShape)
                     .selectable(
                         selected = selected,

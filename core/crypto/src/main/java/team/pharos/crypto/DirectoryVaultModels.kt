@@ -51,6 +51,18 @@ class DirectoryVaultKeyHandle(
         masterKey.copyOf()
     }
 
+    internal fun copySubkeys(): Pair<ByteArray, ByteArray> = synchronized(lock) {
+        check(!isWiped) { "Vault key handle has been wiped" }
+        val contentKey = masterKey.copyOfRange(0, SUBKEY_BYTES)
+        try {
+            val nameKey = masterKey.copyOfRange(SUBKEY_BYTES, MASTER_KEY_BYTES)
+            contentKey to nameKey
+        } catch (error: Throwable) {
+            contentKey.fill(0)
+            throw error
+        }
+    }
+
     fun wipe() {
         synchronized(lock) {
             if (!isWiped) {
@@ -121,7 +133,9 @@ object DirectoryVaultConfigCodec {
         require(json.length <= MAX_CONFIG_BYTES) {
             "Vault config JSON exceeds maximum size of $MAX_CONFIG_BYTES bytes"
         }
-        val utf8Size = json.toByteArray(StandardCharsets.UTF_8).size
+        val utf8Bytes = json.toByteArray(StandardCharsets.UTF_8)
+        val utf8Size = utf8Bytes.size
+        utf8Bytes.fill(0)
         require(utf8Size <= MAX_CONFIG_BYTES) {
             "Vault config JSON exceeds maximum size of $MAX_CONFIG_BYTES bytes"
         }
@@ -213,11 +227,15 @@ object DirectoryVaultConfigCodec {
         } catch (error: IllegalArgumentException) {
             throw IllegalArgumentException("Invalid Base64 in field '$fieldName'", error)
         }
-        if (decoded.isEmpty()) {
-            throw IllegalArgumentException("Empty Base64 payload in field '$fieldName'")
-        }
-        if (Base64.getEncoder().encodeToString(decoded) != value) {
-            throw IllegalArgumentException("Non-canonical Base64 in field '$fieldName'")
+        try {
+            if (decoded.isEmpty()) {
+                throw IllegalArgumentException("Empty Base64 payload in field '$fieldName'")
+            }
+            if (Base64.getEncoder().encodeToString(decoded) != value) {
+                throw IllegalArgumentException("Non-canonical Base64 in field '$fieldName'")
+            }
+        } finally {
+            decoded.fill(0)
         }
     }
 

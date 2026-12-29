@@ -2,6 +2,7 @@ package team.pharos.files.remote
 
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.util.Locale
 
@@ -153,23 +154,33 @@ object RemotePathSanitizer {
         }
         val buffer = ByteArray(IO_BUFFER_BYTES)
         var total = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) {
-                break
+        try {
+            while (true) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("Transfer cancelled")
+                }
+                val read = input.read(buffer)
+                if (read < 0) {
+                    break
+                }
+                if (read == 0) {
+                    continue
+                }
+                if (read.toLong() > maxBytes - total) {
+                    throw RemoteSizeLimitExceededException("File exceeds maximum transfer size")
+                }
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedIOException("Transfer cancelled")
+                }
+                output.write(buffer, 0, read)
+                total += read.toLong()
+                onProgress(total)
             }
-            if (read == 0) {
-                continue
-            }
-            if (read.toLong() > maxBytes - total) {
-                throw RemoteSizeLimitExceededException("File exceeds maximum transfer size")
-            }
-            output.write(buffer, 0, read)
-            total += read.toLong()
-            onProgress(total)
+            output.flush()
+            return total
+        } finally {
+            buffer.fill(0)
         }
-        output.flush()
-        return total
     }
 
     private fun requireNoControlChars(value: String, label: String) {

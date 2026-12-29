@@ -174,11 +174,11 @@ class SmsRepository(
         body: String,
         subscriptionId: Int = DEFAULT_SIM_SUBSCRIPTION_ID
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val cleanRecipient = recipient.trim()
-        if (cleanRecipient.isEmpty() || cleanRecipient.length > MAX_ADDRESS_LENGTH) {
+        val recipients = parseSendRecipients(recipient)
+        if (recipients.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Invalid recipient address"))
         }
-        if (body.isBlank() || body.length > MAX_MESSAGE_BODY_LENGTH) {
+        if (!isValidSendBody(body)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid message body"))
         }
         if (!hasSendSmsPermission()) {
@@ -188,13 +188,17 @@ class SmsRepository(
         runCatchingCancellable {
             val smsManager = resolveSmsManager(subscriptionId)
             val parts = smsManager.divideMessage(body)
-            if (!parts.isNullOrEmpty() && parts.size > 1) {
-                smsManager.sendMultipartTextMessage(cleanRecipient, null, parts, null, null)
-            } else {
-                smsManager.sendTextMessage(cleanRecipient, null, body, null, null)
-            }
-            if (isDefaultSmsApp()) {
-                recordSentMessageSafely(cleanRecipient, body, subscriptionId)
+            val isDefault = isDefaultSmsApp()
+            for (target in recipients) {
+                val dialTarget = PhoneNormalizer.canonicalDialString(target).ifEmpty { target }
+                if (!parts.isNullOrEmpty() && parts.size > 1) {
+                    smsManager.sendMultipartTextMessage(dialTarget, null, parts, null, null)
+                } else {
+                    smsManager.sendTextMessage(dialTarget, null, body, null, null)
+                }
+                if (isDefault) {
+                    recordSentMessageSafely(dialTarget, body, subscriptionId)
+                }
             }
         }
     }
@@ -1659,8 +1663,9 @@ class SmsRepository(
         const val DEFAULT_HANDOFF_MAX_AGE_MS = 300_000L
 
         private const val MAX_THREAD_SCAN_ROWS = 4_000
-        private const val MAX_ADDRESS_LENGTH = 128
-        private const val MAX_MESSAGE_BODY_LENGTH = 4_000
+        internal const val MAX_ADDRESS_LENGTH = 128
+        internal const val MAX_MESSAGE_BODY_LENGTH = 4_000
+        internal const val MAX_MULTI_RECIPIENTS = 10
         private const val MAX_RULE_PATTERN_LENGTH = 128
         private const val MAX_RULE_LABEL_LENGTH = 80
 
@@ -1816,10 +1821,28 @@ class SmsRepository(
                 ?: trimmed.lowercase(Locale.ROOT)
         }
 
+        internal fun isValidSendBody(body: String): Boolean =
+            body.isNotBlank() && body.length <= MAX_MESSAGE_BODY_LENGTH
+
+        internal fun parseSendRecipients(rawRecipient: String): List<String> {
+            val cleaned = sanitizeMmsDisplayText(rawRecipient).trim()
+            if (cleaned.isEmpty()) return emptyList()
+            val candidates = if (isMultiRecipientAddress(cleaned)) {
+                splitGroupAddresses(cleaned)
+            } else {
+                listOf(cleaned)
+            }
+            return candidates
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it.length <= MAX_ADDRESS_LENGTH && it.any(Char::isLetterOrDigit) }
+                .take(MAX_MULTI_RECIPIENTS)
+                .toList()
+        }
+
         fun formatDisplayAddress(address: String): String {
-            val rawTrimmed = address.trim()
-            if (rawTrimmed.isEmpty()) return ""
-            val cleaned = sanitizeMmsDisplayText(rawTrimmed).trim().ifEmpty { rawTrimmed }
+            val cleaned = sanitizeMmsDisplayText(address).trim()
+            if (cleaned.isEmpty()) return ""
             if (isMultiRecipientAddress(cleaned)) {
                 val participants = splitGroupAddresses(cleaned)
                 return if (participants.isEmpty()) "" else participants.joinToString(", ") { formatSingleDisplayAddress(it) }

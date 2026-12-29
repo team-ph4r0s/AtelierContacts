@@ -2,7 +2,6 @@ package team.pharos.crypto
 
 import android.content.ContentResolver
 import android.net.Uri
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -24,8 +23,9 @@ class VaultFileManager(
      * trailing ciphertext bytes. Wipes [password] in `finally`.
      */
     fun writeEncrypted(uri: Uri, payload: ByteArray, password: CharArray): Boolean {
+        var encrypted = ByteArray(0)
         return try {
-            val encrypted = CryptoVaultEngine.encrypt(payload, password)
+            encrypted = CryptoVaultEngine.encrypt(payload, password)
             openTruncatedOutputStream(uri).use { output ->
                 output.write(encrypted)
                 output.flush()
@@ -35,17 +35,20 @@ class VaultFileManager(
             false
         } finally {
             password.fill('\u0000')
+            encrypted.fill(0)
         }
     }
 
     fun readEncrypted(uri: Uri, password: CharArray): ByteArray {
+        var bytes = ByteArray(0)
         return try {
-            val bytes = resolver.openInputStream(uri)?.use { input ->
+            bytes = resolver.openInputStream(uri)?.use { input ->
                 readBoundedBytes(input, maxMemoryVaultBytes)
             } ?: error("Cannot open vault source")
             CryptoVaultEngine.decryptAny(bytes, password)
         } finally {
             password.fill('\u0000')
+            bytes.fill(0)
         }
     }
 
@@ -145,23 +148,28 @@ class VaultFileManager(
     }
 
     private fun readBoundedBytes(input: InputStream, limitBytes: Int): ByteArray {
-        val output = ByteArrayOutputStream()
+        val output = WipableByteArrayOutputStream()
         val buffer = ByteArray(READ_BUFFER_BYTES)
-        var totalBytes = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read == -1) {
-                break
+        try {
+            var totalBytes = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) {
+                    break
+                }
+                totalBytes += read
+                if (totalBytes > limitBytes) {
+                    throw IllegalStateException(
+                        "Vault exceeds in-memory limit ($limitBytes bytes); use readEncryptedStream"
+                    )
+                }
+                output.write(buffer, 0, read)
             }
-            totalBytes += read
-            if (totalBytes > limitBytes) {
-                throw IllegalStateException(
-                    "Vault exceeds in-memory limit ($limitBytes bytes); use readEncryptedStream"
-                )
-            }
-            output.write(buffer, 0, read)
+            return output.toByteArray()
+        } finally {
+            buffer.fill(0)
+            output.wipe()
         }
-        return output.toByteArray()
     }
 
     companion object {

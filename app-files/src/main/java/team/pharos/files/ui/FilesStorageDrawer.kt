@@ -370,7 +370,7 @@ private fun DrawerHeader(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -477,7 +477,7 @@ private fun DrawerDestinationRow(
                         MaterialTheme.typography.bodySmall
                     },
                     color = subtitleColor,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }

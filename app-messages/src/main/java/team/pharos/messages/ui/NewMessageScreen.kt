@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -79,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -97,8 +100,8 @@ import team.pharos.messages.core.SmsSegmentCalculator
 import team.pharos.messages.core.SmsSegmentInfo
 import team.pharos.messages.data.SmsRepository
 
-private const val MAX_RECIPIENT_LENGTH = 128
-private const val MAX_MESSAGE_BODY_LENGTH = 4_000
+private const val MAX_RECIPIENT_LENGTH = SmsRepository.MAX_ADDRESS_LENGTH
+private const val MAX_MESSAGE_BODY_LENGTH = SmsRepository.MAX_MESSAGE_BODY_LENGTH
 private const val DRAFT_LOAD_DEBOUNCE_MS = 280L
 private const val DRAFT_SAVE_DEBOUNCE_MS = 320L
 private const val ACTION_COOLDOWN_MS = 600L
@@ -114,6 +117,7 @@ private val ComposerShape = RoundedCornerShape(PharosCornerRadius.sheet)
 private val SuggestionAvatarSize = 38.dp
 private val SuggestionsMaxHeight = 280.dp
 private val SimIconSize = 16.dp
+private val SimChipMinHeight = 44.dp
 private val NoticeIconSize = 18.dp
 private val SendSpinnerSize = 20.dp
 private val SendButtonSize = 48.dp
@@ -141,10 +145,21 @@ fun NewMessageScreen(
     val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val isRu = remember(configuration) { isRussianLocale() }
+    val isRu = remember(configuration) {
+        val locale = if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0]
+        }
+        locale.language.equals("ru", ignoreCase = true)
+    }
 
-    var recipient by rememberSaveable(initialPhone) { mutableStateOf(initialPhone) }
-    var body by rememberSaveable(initialBody) { mutableStateOf(initialBody) }
+    var recipient by rememberSaveable(initialPhone) {
+        mutableStateOf(initialPhone.take(MAX_RECIPIENT_LENGTH))
+    }
+    var body by rememberSaveable(initialBody) {
+        mutableStateOf(initialBody.take(MAX_MESSAGE_BODY_LENGTH))
+    }
     var hasPreservedInitialBody by rememberSaveable(initialBody) {
         mutableStateOf(initialBody.isNotBlank())
     }
@@ -159,9 +174,12 @@ fun NewMessageScreen(
 
     val segmentInfo = remember(body) { SmsSegmentCalculator.calculate(body) }
     val trimmedRecipient = remember(recipient) { recipient.trim() }
+    val hasValidRecipient = remember(trimmedRecipient) {
+        SmsRepository.parseSendRecipients(trimmedRecipient).isNotEmpty()
+    }
     val isBusyOrSending = uiState.isBusy || sendPending
-    val canSend = trimmedRecipient.isNotEmpty() &&
-        body.isNotBlank() &&
+    val canSend = hasValidRecipient &&
+        SmsRepository.isValidSendBody(body) &&
         uiState.hasSendSmsPermission &&
         !isBusyOrSending
 
@@ -595,12 +613,10 @@ private fun ContactSuggestionsCard(
                 contentType = { _, _ -> "contact_suggestion" }
             ) { index, (_, suggestion) ->
                 val formattedNumber = remember(suggestion.phoneNumber) {
-                    SmsRepository.formatDisplayAddress(suggestion.phoneNumber)
-                        .trim()
-                        .ifEmpty { suggestion.phoneNumber.trim() }
+                    SmsRepository.formatDisplayAddress(suggestion.phoneNumber).trim()
                 }
                 val cleanName = remember(suggestion.displayName) {
-                    suggestion.displayName.trim()
+                    SmsRepository.sanitizeMmsDisplayText(suggestion.displayName).trim()
                 }
                 val distinctName = remember(cleanName, suggestion.phoneNumber, formattedNumber) {
                     if (cleanName.isEmpty()) {
@@ -681,6 +697,7 @@ private fun SimSelectorRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .selectableGroup()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -707,16 +724,20 @@ private fun SimSelectorRow(
 
             Surface(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = SimChipMinHeight)
                     .clip(ChipShape)
-                    .clickable(role = Role.RadioButton) { onSelectSim(slot.subscriptionId) },
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelectSim(slot.subscriptionId) }
+                    ),
                 shape = ChipShape,
                 color = containerColor,
                 contentColor = contentColor,
                 border = border
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -731,7 +752,7 @@ private fun SimSelectorRow(
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         ),
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -777,7 +798,7 @@ private fun SmsSegmentIndicator(
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
     ) {
         Box(
             modifier = Modifier
@@ -804,8 +825,10 @@ private fun SmsSegmentIndicator(
             text = summaryText,
             style = PharosTextStyles.tabularNumberCaption,
             color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -856,9 +879,6 @@ private fun buildSimChipLabel(slot: SimSlotInfo): String {
 
 private fun isLikelyValidRecipient(value: String): Boolean =
     value.length >= 2 && value.any(Char::isLetterOrDigit)
-
-private fun isRussianLocale(): Boolean =
-    Locale.getDefault().language.equals("ru", ignoreCase = true)
 
 private fun newMsgText(isRu: Boolean, en: String, ru: String): String =
     if (isRu) ru else en

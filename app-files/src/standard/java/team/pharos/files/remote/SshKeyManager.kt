@@ -4,15 +4,17 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
-import java.io.StringWriter
+import java.io.OutputStreamWriter
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Arrays
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.EncryptedPrivateKeyInfo
@@ -103,7 +105,7 @@ class SshKeyManager internal constructor(
         context: Context,
         keyManager: KeystoreKeyManager = KeystoreKeyManager(keyAlias = KEYSTORE_ALIAS)
     ) : this(
-        storage = SharedPrefsSshKeyStorage(context.applicationContext),
+        storage = SharedPrefsSshKeyStorage(context.applicationContext ?: context),
         encryptor = KeystoreSshKeyEncryptor(keyManager)
     )
 
@@ -216,9 +218,11 @@ class SshKeyManager internal constructor(
         label: String,
         generated: GeneratedSshKeyPair
     ): SshKeyMetadata {
-        val keyId = generateKeyId()
-        val aad = aadForKey(keyId).toByteArray(StandardCharsets.UTF_8)
+        var aad: ByteArray? = null
         return try {
+            val keyId = generateKeyId()
+            val keyAad = aadForKey(keyId).toByteArray(StandardCharsets.UTF_8)
+            aad = keyAad
             val safeLabel = sanitizeLabel(label).ifEmpty { DEFAULT_KEY_LABEL }
             val metadata = SshKeyMetadata(
                 id = keyId,
@@ -228,7 +232,7 @@ class SshKeyManager internal constructor(
                 publicKeyOpenSsh = generated.publicKeyLine,
                 createdAtMillis = clockMillis().coerceAtLeast(0L)
             )
-            val encrypted = encryptor.encrypt(generated.privateKeyOpenSsh, aad)
+            val encrypted = encryptor.encrypt(generated.privateKeyOpenSsh, keyAad)
             synchronized(lock) {
                 val current = readMetadataLocked()
                 if (current.size >= RemoteJsonCodec.MAX_KEYS) {
@@ -245,7 +249,7 @@ class SshKeyManager internal constructor(
             metadata
         } finally {
             generated.clear()
-            aad.fill(0)
+            aad?.fill(0)
         }
     }
 
@@ -400,14 +404,32 @@ class SshKeyManager internal constructor(
          */
         fun formatPrivateKeyOpenSsh(privateKeyParams: AsymmetricKeyParameter): ByteArray {
             val rawBlob = OpenSSHPrivateKeyUtil.encodePrivateKey(privateKeyParams)
+            val bufferOut = ZeroingByteArrayOutputStream(rawBlob.size * 2)
             return try {
-                val writer = StringWriter(rawBlob.size * 2)
-                PemWriter(writer).use { pemWriter ->
-                    pemWriter.writeObject(PemObject(OPENSSH_PRIVATE_KEY_TYPE, rawBlob))
+                OutputStreamWriter(bufferOut, StandardCharsets.US_ASCII).use { writer ->
+                    PemWriter(writer).use { pemWriter ->
+                        pemWriter.writeObject(PemObject(OPENSSH_PRIVATE_KEY_TYPE, rawBlob))
+                    }
                 }
-                writer.toString().toByteArray(StandardCharsets.US_ASCII)
+                bufferOut.toByteArrayAndZero()
             } finally {
+                bufferOut.zero()
                 rawBlob.fill(0)
+            }
+        }
+
+        private class ZeroingByteArrayOutputStream(initialCapacity: Int) :
+            ByteArrayOutputStream(initialCapacity) {
+            fun toByteArrayAndZero(): ByteArray {
+                val copy = Arrays.copyOf(buf, count)
+                Arrays.fill(buf, 0.toByte())
+                count = 0
+                return copy
+            }
+
+            fun zero() {
+                Arrays.fill(buf, 0.toByte())
+                count = 0
             }
         }
 

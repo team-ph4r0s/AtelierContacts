@@ -1,6 +1,7 @@
 package team.pharos.files.remote
 
 import java.util.Arrays
+import java.util.Locale
 
 const val MAX_HOST_LENGTH = 253
 const val MAX_PATH_LENGTH = 1024
@@ -211,7 +212,7 @@ fun validateBasePath(basePath: String): String {
 
     require(basePath.startsWith('/')) { "Base path must start with '/'" }
 
-    val lower = basePath.lowercase()
+    val lower = basePath.lowercase(Locale.ROOT)
     require(!containsEncodedDotDot(lower)) { "Base path must not contain encoded traversal segments" }
 
     val segments = basePath.split('/')

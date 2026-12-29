@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -109,6 +110,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.common.SafFileHelper
@@ -137,7 +139,6 @@ import team.pharos.files.BuildConfig
 import team.pharos.files.R
 import team.pharos.crypto.BiometricAvailability
 import team.pharos.crypto.BiometricVaultHelper
-import team.pharos.crypto.VaultCipherSuite
 import team.pharos.crypto.VaultNodeEntry
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.FileEntry
@@ -182,6 +183,7 @@ private val BrowseTopBarMinHeight = 64.dp
 private val BrowseTopBarHairlineWidth = 0.5.dp
 private const val BROWSE_LARGE_FONT_SCALE = 1.3f
 private const val ARCA_ICON_PLATE_ALPHA = 0.12f
+private const val VAULT_AUTO_LOCK_POLL_INTERVAL_MS = 15_000L
 
 private data class ArcaBlockDialogState(
     val fileName: String,
@@ -294,6 +296,21 @@ private fun PharosFilesAppImpl(
         onDispose {
             activeBiometricSignal[0]?.cancel()
             activeBiometricSignal[0] = null
+        }
+    }
+
+    LaunchedEffect(uiState.unlockedVaultIds) {
+        if (uiState.unlockedVaultIds.isEmpty()) return@LaunchedEffect
+        while (true) {
+            delay(VAULT_AUTO_LOCK_POLL_INTERVAL_MS)
+            viewModel.sweepExpiredVaultSessions()
+        }
+    }
+
+    LaunchedEffect(uiState.activeVaultId, uiState.unlockedVaultIds) {
+        val activeId = uiState.activeVaultId
+        if (activeId == null || activeId !in uiState.unlockedVaultIds) {
+            pendingVaultExportEntry = null
         }
     }
 
@@ -1516,7 +1533,9 @@ private fun PharosFilesAppImpl(
         }
 
         val activeVaultPreview = uiState.vaultPreviewText
-        if (activeVaultPreview != null) {
+        val isActiveVaultUnlocked = uiState.activeVaultId != null &&
+            uiState.activeVaultId in uiState.unlockedVaultIds
+        if (activeVaultPreview != null && isActiveVaultUnlocked) {
             VaultTextPreviewDialog(
                 title = activeVaultPreview.first,
                 content = activeVaultPreview.second,
@@ -1831,7 +1850,7 @@ private fun VaultTextPreviewDialog(
                 Text(
                     text = stringResource(R.string.files_vault_close),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1908,9 +1927,12 @@ private fun FilesSearchTabContent(
 
         when {
             query.isBlank() -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     PharosEmptyState(
                         icon = Icons.Rounded.Search,
@@ -1921,9 +1943,12 @@ private fun FilesSearchTabContent(
             }
 
             results.isEmpty() -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     PharosEmptyState(
                         icon = Icons.Rounded.Search,
@@ -1938,7 +1963,7 @@ private fun FilesSearchTabContent(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = PharosSpacing.xxl)
                 ) {
-                    item(key = "search_count") {
+                    item(key = "search_count", contentType = "search_count") {
                         Box(
                             modifier = Modifier.padding(vertical = PharosSpacing.xs)
                         ) {
@@ -1948,7 +1973,11 @@ private fun FilesSearchTabContent(
                         }
                     }
 
-                    items(items = results, key = { it.path }) { entry ->
+                    items(
+                        items = results,
+                        key = { it.path },
+                        contentType = { if (it.isDirectory) "search_dir_row" else "search_file_row" }
+                    ) { entry ->
                         val parentLabel = remember(entry.path, storageRoots, workspaceRootPath, rootLabel) {
                             formatRelativeParentLabel(entry.path, storageRoots, workspaceRootPath, rootLabel)
                         }
@@ -1999,7 +2028,8 @@ private fun SearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .defaultMinSize(minHeight = PharosSpacing.listRowMinHeight)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(
                 start = PharosSpacing.screenHorizontal,
                 end = PharosSpacing.xs,
@@ -2050,7 +2080,10 @@ private fun SearchResultRow(
         }
 
         if (onShare != null) {
-            IconButton(onClick = onShare) {
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Share,
                     contentDescription = stringResource(R.string.files_action_share),

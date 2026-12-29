@@ -91,7 +91,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -184,9 +186,24 @@ internal class TransferProgressThrottler(
     }
 }
 
+internal fun closeClientAsync(client: RemoteStorageClient?) {
+    if (client == null) return
+    Dispatchers.IO.dispatch(
+        EmptyCoroutineContext,
+        Runnable {
+            try {
+                client.close()
+            } catch (_: Throwable) {
+                // Best-effort close on cancellation or dispose.
+            }
+        }
+    )
+}
+
 /**
  * Executes [operation] against a freshly created [RemoteStorageClient] on [Dispatchers.IO].
- * Guarantees both `client.close()` and `secret.wipe()` execute in `finally`.
+ * Guarantees both `client.close()` and `secret.wipe()` execute in `finally`, and closes
+ * any in-flight client off the cancelling thread if the coroutine is cancelled.
  */
 internal suspend fun <T> executeWithRemoteClient(
     profile: RemoteProfile,
@@ -199,43 +216,51 @@ internal suspend fun <T> executeWithRemoteClient(
     operation: (RemoteStorageClient) -> RemoteOpResult<T>
 ): RemoteOpResult<T> = withContext(Dispatchers.IO) {
     var secret: RemoteSecret? = null
-    if (profile.authMode != RemoteAuthMode.GUEST) {
-        when (val secretResult = connectionStore.getSecret(profile.id)) {
-            is RemoteSecretResult.Success -> secret = secretResult.secret
-            is RemoteSecretResult.NotFound -> secret = null
-            is RemoteSecretResult.KeyInvalidated -> {
-                return@withContext RemoteOpResult.Failure(
-                    RemoteErrorCode.AUTH_FAILED,
-                    secretResult.message
-                )
-            }
-            is RemoteSecretResult.CorruptedOrTampered -> {
-                return@withContext RemoteOpResult.Failure(
-                    RemoteErrorCode.AUTH_FAILED,
-                    secretResult.message
-                )
+    var client: RemoteStorageClient? = null
+    var cancelHandle: DisposableHandle? = null
+    try {
+        if (profile.authMode != RemoteAuthMode.GUEST) {
+            when (val secretResult = connectionStore.getSecret(profile.id)) {
+                is RemoteSecretResult.Success -> secret = secretResult.secret
+                is RemoteSecretResult.NotFound -> secret = null
+                is RemoteSecretResult.KeyInvalidated -> {
+                    return@withContext RemoteOpResult.Failure(
+                        RemoteErrorCode.AUTH_FAILED,
+                        secretResult.message
+                    )
+                }
+                is RemoteSecretResult.CorruptedOrTampered -> {
+                    return@withContext RemoteOpResult.Failure(
+                        RemoteErrorCode.AUTH_FAILED,
+                        secretResult.message
+                    )
+                }
             }
         }
-    }
 
-    var client: RemoteStorageClient? = null
-    try {
         currentCoroutineContext().ensureActive()
-        client = RemoteClientFactory.create(
+        val created = RemoteClientFactory.create(
             profile = profile,
             secret = secret,
             sshKeyManager = sshKeyManager,
             tofuStore = tofuStore,
             auditAdapter = auditAdapter
         )
-        onClientCreated?.invoke(client)
+        client = created
+        onClientCreated?.invoke(created)
+        cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                closeClientAsync(created)
+            }
+        }
         currentCoroutineContext().ensureActive()
-        operation(client)
+        operation(created)
     } finally {
+        cancelHandle?.dispose()
         onClientCleared?.invoke(client)
         try {
             client?.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Best-effort close.
         }
         secret?.wipe()
@@ -309,10 +334,17 @@ fun RemoteFilesScreen(
         transferBytes = 0L
         transferTotalBytes = -1L
         jobToCancel?.cancel()
-        if (clientToClose != null) {
-            scope.launch(Dispatchers.IO) {
-                runCatching { clientToClose.close() }
-            }
+        closeClientAsync(clientToClose)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            operationGeneration.incrementAndGet()
+            val jobToCancel = activeJob
+            activeJob = null
+            val clientToClose = activeClientRef.getAndSet(null)
+            jobToCancel?.cancel()
+            closeClientAsync(clientToClose)
         }
     }
 
@@ -408,10 +440,12 @@ fun RemoteFilesScreen(
                     is RemoteOpResult.Success -> {
                         activeProfile = profile
                         currentPath = safePath
-                        entries = result.value.sortedWith(
-                            compareByDescending<RemoteEntry> { it.isDirectory }
-                                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                        )
+                        entries = result.value
+                            .distinctBy { it.path }
+                            .sortedWith(
+                                compareByDescending<RemoteEntry> { it.isDirectory }
+                                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                            )
                     }
 
                     is RemoteOpResult.HostKeyChallenge -> {
@@ -428,6 +462,10 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
+                    isRefreshing = false
+                    connectingProfile = null
+                    transferStatus = null
                     activeJob = null
                 }
             }
@@ -445,9 +483,10 @@ fun RemoteFilesScreen(
         transferTotalBytes = -1L
         transferStatus = if (isRu) "Загрузка файла…" else "Uploading file…"
         activeJob = scope.launch {
+            val jobContext = coroutineContext
             try {
                 val (displayName, resolvedSize) = withContext(Dispatchers.IO) {
-                    resolveUploadMetadata(context, uri)
+                    resolveUploadMetadata(appContext, uri)
                 }
                 if (gen != operationGeneration.get()) return@launch
                 transferTotalBytes = resolvedSize
@@ -473,7 +512,7 @@ fun RemoteFilesScreen(
                     onClientCleared = onCleared
                 ) { client ->
                     try {
-                        val stream = context.contentResolver.openInputStream(uri)
+                        val stream = appContext.contentResolver.openInputStream(uri)
                             ?: return@executeWithRemoteClient RemoteOpResult.Failure(
                                 RemoteErrorCode.IO_ERROR,
                                 if (isRu) "Не удалось открыть выбранный файл." else "Unable to open selected file."
@@ -484,6 +523,7 @@ fun RemoteFilesScreen(
                                 input = input,
                                 sizeBytes = resolvedSize,
                                 onProgress = { transferred ->
+                                    jobContext.ensureActive()
                                     if (gen == operationGeneration.get() &&
                                         throttler.shouldReport(transferred, resolvedSize)
                                     ) {
@@ -535,6 +575,10 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
+                    transferStatus = null
+                    transferBytes = 0L
+                    transferTotalBytes = -1L
                     activeJob = null
                 }
             }
@@ -553,6 +597,7 @@ fun RemoteFilesScreen(
         transferTotalBytes = expectedSize
         transferStatus = if (isRu) "Скачивание «${entry.name}»…" else "Downloading '${entry.name}'…"
         activeJob = scope.launch {
+            val jobContext = coroutineContext
             try {
                 val result = executeWithRemoteClient(
                     profile = profile,
@@ -564,11 +609,12 @@ fun RemoteFilesScreen(
                     onClientCleared = onCleared
                 ) { client ->
                     try {
-                        SafFileHelper.openTruncatedOutputStream(context.contentResolver, uri).use { out ->
+                        SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, uri).use { out ->
                             client.download(
                                 remotePath = entry.path,
                                 output = out,
                                 onProgress = { transferred ->
+                                    jobContext.ensureActive()
                                     if (gen == operationGeneration.get() &&
                                         throttler.shouldReport(transferred, expectedSize)
                                     ) {
@@ -619,6 +665,10 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
+                    transferStatus = null
+                    transferBytes = 0L
+                    transferTotalBytes = -1L
                     activeJob = null
                 }
             }
@@ -674,6 +724,7 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
                     activeJob = null
                 }
             }
@@ -730,6 +781,7 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
                     activeJob = null
                 }
             }
@@ -779,6 +831,7 @@ fun RemoteFilesScreen(
                 }
             } finally {
                 if (gen == operationGeneration.get()) {
+                    isLoading = false
                     activeJob = null
                 }
             }
@@ -991,13 +1044,15 @@ fun RemoteFilesScreen(
                 )
             },
             text = {
-                Text(
-                    text = if (isRu) {
-                        "Подключение «${deleteProfileTarget.label}» и сохранённые данные для входа будут удалены. Файлы на сервере не затронуты."
-                    } else {
-                        "Connection '${deleteProfileTarget.label}' and its saved login details will be removed. Files on the server are not affected."
-                    }
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = if (isRu) {
+                            "Подключение «${deleteProfileTarget.label}» и сохранённые данные для входа будут удалены. Файлы на сервере не затронуты."
+                        } else {
+                            "Connection '${deleteProfileTarget.label}' and its saved login details will be removed. Files on the server are not affected."
+                        }
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1034,7 +1089,11 @@ fun RemoteFilesScreen(
                         minHeight = PharosSpacing.minTouchTarget
                     )
                 ) {
-                    Text(text = if (isRu) "Удалить" else "Delete")
+                    Text(
+                        text = if (isRu) "Удалить" else "Delete",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
@@ -1045,7 +1104,11 @@ fun RemoteFilesScreen(
                         minHeight = PharosSpacing.minTouchTarget
                     )
                 ) {
-                    Text(text = if (isRu) "Отмена" else "Cancel")
+                    Text(
+                        text = if (isRu) "Отмена" else "Cancel",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -1098,21 +1161,23 @@ fun RemoteFilesScreen(
                 )
             },
             text = {
-                Text(
-                    text = if (deleteEntryTarget.isDirectory) {
-                        if (isRu) {
-                            "Папка «${deleteEntryTarget.name}» будет безвозвратно удалена с сервера «${connectedProfile.label}»."
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = if (deleteEntryTarget.isDirectory) {
+                            if (isRu) {
+                                "Папка «${deleteEntryTarget.name}» будет безвозвратно удалена с сервера «${connectedProfile.label}»."
+                            } else {
+                                "Folder '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
+                            }
                         } else {
-                            "Folder '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
+                            if (isRu) {
+                                "Файл «${deleteEntryTarget.name}» будет безвозвратно удалён с сервера «${connectedProfile.label}»."
+                            } else {
+                                "File '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
+                            }
                         }
-                    } else {
-                        if (isRu) {
-                            "Файл «${deleteEntryTarget.name}» будет безвозвратно удалён с сервера «${connectedProfile.label}»."
-                        } else {
-                            "File '${deleteEntryTarget.name}' will be permanently deleted from '${connectedProfile.label}'."
-                        }
-                    }
-                )
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1128,7 +1193,11 @@ fun RemoteFilesScreen(
                         minHeight = PharosSpacing.minTouchTarget
                     )
                 ) {
-                    Text(text = if (isRu) "Удалить" else "Delete")
+                    Text(
+                        text = if (isRu) "Удалить" else "Delete",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             dismissButton = {
@@ -1139,7 +1208,11 @@ fun RemoteFilesScreen(
                         minHeight = PharosSpacing.minTouchTarget
                     )
                 ) {
-                    Text(text = if (isRu) "Отмена" else "Cancel")
+                    Text(
+                        text = if (isRu) "Отмена" else "Cancel",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         )
@@ -1156,24 +1229,31 @@ fun RemoteFilesScreen(
                 pendingChallenge = null
                 pendingRetryAction = null
                 scope.launch {
-                    val pinned = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.pin(
-                                host = unknown.host,
-                                port = unknown.port,
-                                algorithm = unknown.algorithm,
-                                fingerprintSha256 = unknown.fingerprintSha256
-                            )
+                    val pinned = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.pin(
+                                    host = unknown.host,
+                                    port = unknown.port,
+                                    algorithm = unknown.algorithm,
+                                    fingerprintSha256 = unknown.fingerprintSha256
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     pinned.onSuccess {
                         retry?.invoke()
                     }.onFailure {
-                        errorMessage = if (isRu) {
+                        val msg = if (isRu) {
                             "Не удалось сохранить ключ сервера."
                         } else {
                             "Could not save server key."
+                        }
+                        errorMessage = msg
+                        if (activeProfile == null) {
+                            onStatusMessage(msg)
                         }
                     }
                 }
@@ -1185,24 +1265,31 @@ fun RemoteFilesScreen(
                 pendingChallenge = null
                 pendingRetryAction = null
                 scope.launch {
-                    val replaced = withContext(Dispatchers.IO) {
-                        runCatching {
-                            tofuStore.replacePin(
-                                host = mismatch.host,
-                                port = mismatch.port,
-                                algorithm = mismatch.algorithm,
-                                newFingerprintSha256 = mismatch.actualFingerprint
-                            )
+                    val replaced = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                tofuStore.replacePin(
+                                    host = mismatch.host,
+                                    port = mismatch.port,
+                                    algorithm = mismatch.algorithm,
+                                    newFingerprintSha256 = mismatch.actualFingerprint
+                                )
+                            }
                         }
+                    } finally {
+                        pinningHostKey = false
                     }
-                    pinningHostKey = false
                     replaced.onSuccess {
                         retry?.invoke()
                     }.onFailure {
-                        errorMessage = if (isRu) {
+                        val msg = if (isRu) {
                             "Не удалось обновить ключ сервера."
                         } else {
                             "Could not update server key."
+                        }
+                        errorMessage = msg
+                        if (activeProfile == null) {
+                            onStatusMessage(msg)
                         }
                     }
                 }
@@ -1249,7 +1336,10 @@ private fun RemoteProfilesListView(
                     Button(
                         onClick = onAddConnection,
                         enabled = !isBusy,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
@@ -1266,7 +1356,10 @@ private fun RemoteProfilesListView(
 
                     OutlinedButton(
                         onClick = onOpenSshKeys,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Key,
@@ -1322,7 +1415,11 @@ private fun RemoteProfilesListView(
                                     minHeight = PharosSpacing.minTouchTarget
                                 )
                             ) {
-                                Text(text = if (isRu) "Отмена" else "Cancel")
+                                Text(
+                                    text = if (isRu) "Отмена" else "Cancel",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1351,7 +1448,10 @@ private fun RemoteProfilesListView(
                     )
                     OutlinedButton(
                         onClick = onOpenSshKeys,
-                        modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = PharosSpacing.minTouchTarget,
+                            minHeight = PharosSpacing.minTouchTarget
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Key,
@@ -1688,7 +1788,10 @@ private fun RemoteBrowserView(
             OutlinedButton(
                 onClick = onNewFolder,
                 enabled = !isBusy,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Icon(
                     imageVector = Icons.Outlined.CreateNewFolder,
@@ -1706,7 +1809,10 @@ private fun RemoteBrowserView(
             Button(
                 onClick = onUploadFile,
                 enabled = !isBusy,
-                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                modifier = Modifier.defaultMinSize(
+                    minWidth = PharosSpacing.minTouchTarget,
+                    minHeight = PharosSpacing.minTouchTarget
+                )
             ) {
                 Icon(
                     imageVector = Icons.Outlined.UploadFile,
@@ -1762,7 +1868,11 @@ private fun RemoteBrowserView(
                             minHeight = PharosSpacing.minTouchTarget
                         )
                     ) {
-                        Text(text = if (isRu) "Отмена" else "Cancel")
+                        Text(
+                            text = if (isRu) "Отмена" else "Cancel",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1803,7 +1913,11 @@ private fun RemoteBrowserView(
                             minHeight = PharosSpacing.minTouchTarget
                         )
                     ) {
-                        Text(text = if (isRu) "Повтор" else "Retry")
+                        Text(
+                            text = if (isRu) "Повтор" else "Retry",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1978,7 +2092,13 @@ private fun RemoteEntryRow(
             ) {
                 if (!entry.isDirectory) {
                     DropdownMenuItem(
-                        text = { Text(if (isRu) "Скачать на устройство" else "Download to device") },
+                        text = {
+                            Text(
+                                text = if (isRu) "Скачать на устройство" else "Download to device",
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
                         enabled = enabled,
                         onClick = {
@@ -1988,7 +2108,13 @@ private fun RemoteEntryRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text(if (isRu) "Переименовать" else "Rename") },
+                    text = {
+                        Text(
+                            text = if (isRu) "Переименовать" else "Rename",
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                     enabled = enabled,
                     onClick = {
@@ -2000,7 +2126,9 @@ private fun RemoteEntryRow(
                     text = {
                         Text(
                             text = if (isRu) "Удалить" else "Delete",
-                            color = PharosTheme.colors.danger
+                            color = PharosTheme.colors.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
@@ -2096,7 +2224,11 @@ private fun RemoteNameInputDialog(
                     minHeight = PharosSpacing.minTouchTarget
                 )
             ) {
-                Text(text = confirmLabel)
+                Text(
+                    text = confirmLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         dismissButton = {
@@ -2110,7 +2242,11 @@ private fun RemoteNameInputDialog(
                     minHeight = PharosSpacing.minTouchTarget
                 )
             ) {
-                Text(text = if (isRu) "Отмена" else "Cancel")
+                Text(
+                    text = if (isRu) "Отмена" else "Cancel",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
@@ -2134,7 +2270,7 @@ private fun resolveUploadMetadata(context: Context, uri: Uri): Pair<String, Long
                 }
                 val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                 if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    sizeBytes = cursor.getLong(sizeIdx).takeIf { it > 0L } ?: -1L
+                    sizeBytes = cursor.getLong(sizeIdx).takeIf { it >= 0L } ?: -1L
                 }
             }
         }

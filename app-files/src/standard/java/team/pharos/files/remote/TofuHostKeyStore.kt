@@ -27,7 +27,7 @@ class SharedPrefsBackend(
     prefsName: String = TofuHostKeyStore.DEFAULT_PREFS_NAME
 ) : StringKeyValueBackend {
     private val preferences: SharedPreferences =
-        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        (context.applicationContext ?: context).getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     override fun getString(key: String): String? = preferences.getString(key, null)
 

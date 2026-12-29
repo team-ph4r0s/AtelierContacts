@@ -5,6 +5,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -614,19 +616,26 @@ class FilesTrashAndQueueTest {
     }
 
     @Test
-    fun transferQueueHandlesRealDispatcherCancellationSafely() = runTest {
+    fun transferQueueHandlesRealDispatcherCancellationSafely() = runBlocking {
         val realScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val queue = FileTransferQueue(realScope)
             val started = CompletableDeferred<Unit>()
             val hold = CompletableDeferred<Unit>()
+            val workerCancelled = CompletableDeferred<Unit>()
             val id = queue.enqueue(TransferKind.COPY, "Background copy", totalItems = 1) {
                 started.complete(Unit)
-                hold.await()
+                try {
+                    hold.await()
+                } catch (e: CancellationException) {
+                    workerCancelled.complete(Unit)
+                    throw e
+                }
             }
-            withTimeout(5_000L) { started.await() }
+            withTimeout(15_000L) { started.await() }
             queue.cancel(id)
-            val finalState = withTimeout(5_000L) {
+            withTimeout(15_000L) { workerCancelled.await() }
+            val finalState = withTimeout(15_000L) {
                 queue.tasks.first { list -> list.firstOrNull { it.id == id }?.status == TransferStatus.CANCELLED }
             }
             assertEquals(TransferStatus.CANCELLED, finalState.single { it.id == id }.status)
@@ -817,7 +826,7 @@ class FilesTrashAndQueueTest {
             block()
         } catch (t: Throwable) {
             if (expected.isInstance(t)) {
-                return expected.cast(t)
+                return requireNotNull(expected.cast(t))
             }
             fail("Expected ${expected.simpleName} but caught ${t::class.java.simpleName}: ${t.message}")
         }

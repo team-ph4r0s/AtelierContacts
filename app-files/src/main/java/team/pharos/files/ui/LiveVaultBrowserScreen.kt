@@ -269,6 +269,21 @@ fun LiveVaultBrowserScreen(
     var deleteTarget by remember { mutableStateOf<VaultNodeEntry?>(null) }
     var exportTarget by remember { mutableStateOf<VaultNodeEntry?>(null) }
 
+    val dismissAllLocalOverlays: () -> Unit = {
+        expandedMenuNodeId = null
+        showCreateSheet = false
+        showSettingsSheet = false
+        showNewFolderDialog = false
+        showChangePasswordDialog = false
+        renameTarget = null
+        deleteTarget = null
+        exportTarget = null
+    }
+
+    LaunchedEffect(vault.vaultId) {
+        dismissAllLocalOverlays()
+    }
+
     LaunchedEffect(currentDirId) {
         expandedMenuNodeId = null
         listState.scrollToItem(0)
@@ -307,6 +322,7 @@ fun LiveVaultBrowserScreen(
                 },
                 onLock = {
                     runActionGuarded {
+                        dismissAllLocalOverlays()
                         haptics.confirm()
                         onLockVault()
                     }
@@ -566,11 +582,15 @@ fun LiveVaultBrowserScreen(
     }
 
     if (showNewFolderDialog) {
+        val existingNames = remember(entries) {
+            entries.mapTo(HashSet(entries.size)) { it.name }
+        }
         VaultNodeNameDialog(
             title = stringResource(R.string.files_dirvault_action_new_folder),
             fieldLabel = vaultText(isRu, "Название папки", "Folder name"),
             confirmLabel = vaultText(isRu, "Создать", "Create"),
             initialValue = "",
+            existingNames = existingNames,
             disallowUnchanged = false,
             isBusy = isBusy,
             isRu = isRu,
@@ -584,11 +604,17 @@ fun LiveVaultBrowserScreen(
     }
 
     renameTarget?.let { target ->
+        val siblingNames = remember(entries, target.nodeId) {
+            entries.asSequence()
+                .filter { it.nodeId != target.nodeId }
+                .mapTo(HashSet()) { it.name }
+        }
         VaultNodeNameDialog(
             title = stringResource(R.string.files_dirvault_action_rename),
             fieldLabel = vaultText(isRu, "Новое имя", "New name"),
             confirmLabel = vaultText(isRu, "Сохранить", "Save"),
             initialValue = target.name,
+            existingNames = siblingNames,
             disallowUnchanged = true,
             isBusy = isBusy,
             isRu = isRu,
@@ -654,6 +680,10 @@ private fun VaultBrowserHeaderRow(
     onOpenSettings: () -> Unit
 ) {
     val isLargeFont = LocalDensity.current.fontScale >= VAULT_LARGE_FONT_SCALE
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val useCompactLockButton = isLargeFont ||
+        screenWidthDp < 360 ||
+        (isRu && screenWidthDp < 390)
     val lockLabel = stringResource(R.string.files_dirvault_action_lock)
     val settingsCd = stringResource(R.string.files_dirvault_settings_cd)
     val backCd = vaultText(isRu, "Назад", "Back")
@@ -685,7 +715,7 @@ private fun VaultBrowserHeaderRow(
             text = vaultName,
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
@@ -693,7 +723,7 @@ private fun VaultBrowserHeaderRow(
                 .semantics { heading() }
         )
 
-        if (isLargeFont) {
+        if (useCompactLockButton) {
             IconButton(
                 onClick = onLock,
                 modifier = Modifier.size(PharosSpacing.minTouchTarget)
@@ -791,7 +821,7 @@ private fun VaultBreadcrumbRow(
             ) {
                 Box(
                     modifier = Modifier
-                        .heightIn(min = PharosSpacing.minTouchTarget)
+                        .defaultMinSize(minWidth = 44.dp, minHeight = PharosSpacing.minTouchTarget)
                         .clip(RoundedCornerShape(PharosCornerRadius.chip))
                         .clickable(
                             enabled = enabled && !isLast,
@@ -1136,7 +1166,10 @@ private fun VaultSettingsSheetContent(
                         tonalElevation = 0.dp,
                         shadowElevation = 0.dp,
                         modifier = Modifier
-                            .heightIn(min = PharosSpacing.minTouchTarget)
+                            .defaultMinSize(
+                                minWidth = PharosSpacing.minTouchTarget,
+                                minHeight = PharosSpacing.minTouchTarget
+                            )
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
                             .selectable(
                                 selected = isSelected,
@@ -1155,7 +1188,8 @@ private fun VaultSettingsSheetContent(
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                 ),
                                 color = contentColor,
-                                maxLines = 1
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1240,6 +1274,7 @@ private fun VaultSettingsSheetContent(
                 "Обновить пароль доступа к сейфу без перешифрования файлов",
                 "Update the vault password without re-encrypting files"
             ),
+            subtitleMaxLines = 4,
             leading = {
                 Icon(
                     imageVector = Icons.Rounded.EnhancedEncryption,
@@ -1267,6 +1302,7 @@ private fun VaultNodeNameDialog(
     fieldLabel: String,
     confirmLabel: String,
     initialValue: String,
+    existingNames: Set<String>,
     disallowUnchanged: Boolean,
     isBusy: Boolean,
     isRu: Boolean,
@@ -1277,10 +1313,11 @@ private fun VaultNodeNameDialog(
     var submitted by remember(initialValue) { mutableStateOf(false) }
 
     val trimmed = value.trim()
-    val errorMessage = remember(value, trimmed, isRu) {
-        validateVaultNodeNameInput(value, trimmed, isRu)
+    val errorMessage = remember(value, trimmed, existingNames, isRu) {
+        validateVaultNodeNameInput(value, trimmed, existingNames, isRu)
     }
-    val showError = value.isNotEmpty() && errorMessage != null
+    val displayedError = if (value.isNotEmpty()) errorMessage else null
+    val showError = displayedError != null
     val canConfirm = !isBusy && !submitted && trimmed.isNotEmpty() && errorMessage == null &&
         (!disallowUnchanged || trimmed != initialValue)
 
@@ -1317,16 +1354,14 @@ private fun VaultNodeNameDialog(
                     },
                     singleLine = true,
                     isError = showError,
-                    supportingText = if (showError && errorMessage != null) {
+                    supportingText = displayedError?.let { msg ->
                         {
                             Text(
-                                text = errorMessage,
+                                text = msg,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else {
-                        null
                     },
                     keyboardOptions = KeyboardOptions(
                         autoCorrectEnabled = false,
@@ -1852,7 +1887,12 @@ private fun formatVaultNodeMeta(
     return if (dateLabel != null) "$primary · $dateLabel" else primary
 }
 
-private fun validateVaultNodeNameInput(raw: String, trimmed: String, isRu: Boolean): String? {
+private fun validateVaultNodeNameInput(
+    raw: String,
+    trimmed: String,
+    existingNames: Set<String>,
+    isRu: Boolean
+): String? {
     if (trimmed.isEmpty()) {
         return vaultText(isRu, "Введите название", "Enter a name")
     }
@@ -1867,6 +1907,13 @@ private fun validateVaultNodeNameInput(raw: String, trimmed: String, isRu: Boole
     }
     if (trimmed.toByteArray(StandardCharsets.UTF_8).size > VAULT_MAX_NODE_NAME_UTF8_BYTES) {
         return vaultText(isRu, "Слишком длинное название", "Name is too long")
+    }
+    if (trimmed in existingNames) {
+        return vaultText(
+            isRu,
+            "Элемент с таким именем уже существует",
+            "An item with this name already exists"
+        )
     }
     return null
 }

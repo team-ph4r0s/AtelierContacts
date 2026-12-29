@@ -173,7 +173,7 @@ fun FilesTrashScreen(
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(bottom = TrashListBottomPadding)
             ) {
-                item(key = "trash_retention_note") {
+                item(key = "trash_retention_note", contentType = "retention_note") {
                     Text(
                         text = stringResource(R.string.files_trash_retention_note),
                         style = MaterialTheme.typography.bodySmall,
@@ -188,7 +188,11 @@ fun FilesTrashScreen(
                     HorizontalDivider(thickness = TrashHairlineWidth, color = colors.hairline)
                 }
 
-                items(items = entries, key = { it.id }) { entry ->
+                items(
+                    items = entries,
+                    key = { it.id },
+                    contentType = { if (it.isDirectory) "trash_dir_row" else "trash_file_row" }
+                ) { entry ->
                     TrashEntryRow(
                         entry = entry,
                         nowMillis = nowMillis,
@@ -269,7 +273,7 @@ private fun TrashTopBar(
                 text = stringResource(R.string.files_trash_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() }
             )
@@ -293,7 +297,7 @@ private fun TrashTopBar(
                 Text(
                     text = stringResource(R.string.files_trash_action_empty),
                     style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -313,14 +317,18 @@ private fun TrashEmptyConfirmDialog(
         title = {
             Text(
                 text = stringResource(R.string.files_trash_empty_confirm_title),
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
-            Text(
-                text = stringResource(R.string.files_trash_empty_confirm_count_body, entryCount),
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.files_trash_empty_confirm_count_body, entryCount),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         },
         confirmButton = {
             TextButton(
@@ -330,7 +338,9 @@ private fun TrashEmptyConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_trash_empty_confirm_action),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
@@ -341,7 +351,9 @@ private fun TrashEmptyConfirmDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -360,14 +372,18 @@ private fun TrashDeleteForeverDialog(
         title = {
             Text(
                 text = stringResource(R.string.files_trash_delete_forever_confirm_title),
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
-            Text(
-                text = stringResource(R.string.files_trash_delete_forever_confirm_body, entryName),
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.files_trash_delete_forever_confirm_body, entryName),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         },
         confirmButton = {
             TextButton(
@@ -377,7 +393,9 @@ private fun TrashDeleteForeverDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_trash_action_delete_forever),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
@@ -388,7 +406,9 @@ private fun TrashDeleteForeverDialog(
             ) {
                 Text(
                     text = stringResource(R.string.files_dialog_cancel),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -505,7 +525,9 @@ private fun TrashEntryRow(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.files_trash_action_restore),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -523,7 +545,9 @@ private fun TrashEntryRow(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.files_trash_action_delete_forever),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

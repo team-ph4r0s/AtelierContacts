@@ -66,7 +66,7 @@ private const val MAX_UI_ERROR_LENGTH = 200
 private val STACK_TRACE_FRAME_REGEX = Regex("^at\\s+[\\w.$]+\\(")
 private val RAW_EXCEPTION_PREFIX_REGEX = Regex("^[a-z][a-z0-9_]*(\\.[A-Za-z0-9_]+)+(Exception|Error)\\b")
 private val SENSITIVE_KEY_MATERIAL_REGEX = Regex(
-    "(?:-----BEGIN|PRIVATE\\s+KEY|Caused\\s+by:|ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-)",
+    "(?:-----BEGIN|PRIVATE\\s+KEY|private[_-]?key|password\\s*=|passphrase\\s*=|Caused\\s+by:|ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-)",
     RegexOption.IGNORE_CASE
 )
 

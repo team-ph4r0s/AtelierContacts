@@ -1,6 +1,7 @@
 package team.pharos.messages.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -97,6 +98,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected as semanticsSelected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -138,7 +140,8 @@ private val UnreadBadgeHorizontalPadding = 6.dp
 private val HairlineWidth = 0.5.dp
 private val FabDockClearance = 88.dp
 private val ListBottomClearance = 164.dp
-private val OtpChipHeight = 32.dp
+private val OtpChipHeight = 44.dp
+private val FilterChipMinHeight = 44.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val BannerShape = RoundedCornerShape(PharosCornerRadius.surface)
 private val ActionShape = RoundedCornerShape(PharosCornerRadius.control)
@@ -194,7 +197,9 @@ fun ConversationsScreen(
     val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val locale = remember(configuration) { Locale.getDefault() }
+    val locale = remember(configuration) {
+        if (configuration.locales.isEmpty) Locale.getDefault() else configuration.locales[0]
+    }
     val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val dateFormatters = remember(locale) { cachedThreadDateFormatters(locale) }
     val zone = remember(configuration) { ZoneId.systemDefault() }
@@ -229,6 +234,11 @@ fun ConversationsScreen(
     val allArchived = selectionFlags.third
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var arcaBannerDismissed by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = isSelectionMode) {
+        haptics.tick()
+        onClearSelection()
+    }
 
     LaunchedEffect(isSelectionMode) {
         if (!isSelectionMode) {
@@ -324,6 +334,8 @@ fun ConversationsScreen(
                         IconButton(
                             onClick = {
                                 runNavGuarded {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
                                     haptics.tick()
                                     onHelpClick()
                                 }
@@ -454,6 +466,8 @@ fun ConversationsScreen(
                         isRu = isRu,
                         onClick = {
                             runNavGuarded {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                                 haptics.tick()
                                 onOpenBlocked()
                             }
@@ -485,6 +499,8 @@ fun ConversationsScreen(
                             onShowAll = { onCategorySelect(SmsCategory.ALL) },
                             onNewMessage = {
                                 runNavGuarded {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
                                     haptics.confirm()
                                     onNewMessageClick()
                                 }
@@ -497,6 +513,19 @@ fun ConversationsScreen(
 
                     else -> {
                         val threads = uiState.filteredThreads
+                        val keyedThreads = remember(threads) {
+                            val seenKeys = HashMap<Long, Int>(threads.size)
+                            threads.map { thread ->
+                                val seen = seenKeys[thread.threadId] ?: 0
+                                seenKeys[thread.threadId] = seen + 1
+                                val stableKey = if (seen == 0) {
+                                    "thread_${thread.threadId}"
+                                } else {
+                                    "thread_${thread.threadId}_$seen"
+                                }
+                                stableKey to thread
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
@@ -505,12 +534,12 @@ fun ConversationsScreen(
                             contentPadding = PaddingValues(bottom = ListBottomClearance)
                         ) {
                             itemsIndexed(
-                                items = threads,
-                                key = { _, thread -> thread.threadId },
-                                contentType = { _, thread ->
-                                    if (thread.lastOtpCode.isNullOrBlank()) "thread_row" else "thread_row_otp"
+                                items = keyedThreads,
+                                key = { _, pair -> pair.first },
+                                contentType = { _, pair ->
+                                    if (pair.second.lastOtpCode.isNullOrBlank()) "thread_row" else "thread_row_otp"
                                 }
-                            ) { index, thread ->
+                            ) { index, (_, thread) ->
                                 val isSelected = thread.threadId in uiState.selectedThreadIds
                                 ConversationThreadRow(
                                     thread = thread,
@@ -545,7 +574,7 @@ fun ConversationsScreen(
                                         }
                                     }
                                 )
-                                if (index < threads.lastIndex) {
+                                if (index < keyedThreads.lastIndex) {
                                     PharosInsetDivider()
                                 }
                             }
@@ -562,6 +591,8 @@ fun ConversationsScreen(
             FloatingActionButton(
                 onClick = {
                     runNavGuarded {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         haptics.confirm()
                         onNewMessageClick()
                     }
@@ -995,7 +1026,7 @@ private fun QuarantineShortcutBanner(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1047,7 +1078,7 @@ private fun CategoryFilterRow(
                     Text(
                         text = categoryLabel(category, isRu),
                         style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
@@ -1064,7 +1095,8 @@ private fun CategoryFilterRow(
                     borderColor = PharosTheme.colors.hairline,
                     selectedBorderColor = Color.Transparent,
                     borderWidth = HairlineWidth
-                )
+                ),
+                modifier = Modifier.heightIn(min = FilterChipMinHeight)
             )
         }
     }
@@ -1191,12 +1223,13 @@ private fun ConversationThreadRow(
     )
     val isUnread = thread.unreadCount > 0
     val cleanDisplayName = remember(thread.displayName) {
-        thread.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        thread.displayName
+            ?.let(SmsRepository::sanitizeMmsDisplayText)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
     val formattedAddress = remember(thread.address) {
-        SmsRepository.formatDisplayAddress(thread.address)
-            .trim()
-            .ifEmpty { thread.address.trim() }
+        SmsRepository.formatDisplayAddress(thread.address).trim()
     }
     val secondaryAddress = remember(cleanDisplayName, formattedAddress, thread.address) {
         if (cleanDisplayName == null || formattedAddress.isEmpty()) {
@@ -1230,6 +1263,11 @@ private fun ConversationThreadRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBackground)
+            .semantics {
+                if (isSelectionMode) {
+                    semanticsSelected = isSelected
+                }
+            }
             .combinedClickable(
                 role = Role.Button,
                 onClick = onClick,
@@ -1310,7 +1348,7 @@ private fun ConversationThreadRow(
                     text = secondaryAddress,
                     style = PharosTextStyles.tabularNumberCaption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1512,23 +1550,29 @@ private fun DeleteConversationsDialog(
                 },
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = PharosTheme.colors.danger
-                )
+                ),
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = if (isRu) "Удалить" else "Delete",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
         dismissButton = {
             TextButton(
                 enabled = !confirmSubmitted,
-                onClick = onDismiss
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = if (isRu) "Отмена" else "Cancel",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

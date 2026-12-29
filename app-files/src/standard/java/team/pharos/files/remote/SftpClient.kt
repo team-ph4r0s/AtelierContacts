@@ -17,6 +17,7 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -225,8 +226,17 @@ class SftpClient(
     }
 
     override fun close() {
-        closed.set(true)
-        disconnectActive()
+        val channel: ChannelSftp?
+        val session: Session?
+        synchronized(sessionLock) {
+            closed.set(true)
+            channel = activeChannel
+            session = activeSession
+            activeChannel = null
+            activeSession = null
+        }
+        runQuietly { channel?.disconnect() }
+        runQuietly { session?.disconnect() }
     }
 
     private fun <T> executeSftpOp(
@@ -256,15 +266,14 @@ class SftpClient(
         var channel: ChannelSftp? = null
 
         return try {
-            val connectedSession = connectSession(jsch, hostKeyRepo)
-            session = connectedSession
-            if (closed.get()) {
-                return RemoteOpResult.Failure(RemoteErrorCode.CONNECTION_FAILED, MSG_CLOSED)
-            }
+            val configuredSession = createConfiguredSession(jsch)
+            session = configuredSession
+            registerActiveSession(configuredSession)
+            connectSession(jsch, configuredSession)
 
-            val sftpChannel = connectedSession.openChannel(SFTP_CHANNEL_TYPE) as ChannelSftp
+            val sftpChannel = configuredSession.openChannel(SFTP_CHANNEL_TYPE) as ChannelSftp
             channel = sftpChannel
-            registerActive(connectedSession, sftpChannel)
+            registerActiveChannel(sftpChannel)
             sftpChannel.connect(RemotePathSanitizer.DEFAULT_CONNECT_TIMEOUT_MS)
 
             val (bytes, value) = block(sftpChannel)
@@ -277,6 +286,16 @@ class SftpClient(
                 errorNote = null
             )
             RemoteOpResult.Success(value)
+        } catch (error: CancellationException) {
+            recordAudit(
+                operation = operation,
+                bytesTransferred = 0L,
+                statusCode = 0,
+                durationMs = elapsedMillis(startNanos),
+                blocked = false,
+                errorNote = ERROR_CANCELLED
+            )
+            throw error
         } catch (error: Throwable) {
             val result = mapFailureOrChallenge(
                 error = error,
@@ -341,7 +360,7 @@ class SftpClient(
         }
     }
 
-    private fun connectSession(jsch: JSch, hostKeyRepo: TofuHostKeyRepository): Session {
+    private fun createConfiguredSession(jsch: JSch): Session {
         val config = buildHardenedSessionConfig(profile.authMode)
         val connectHost = if (profile.host.startsWith('[') && profile.host.endsWith(']')) {
             profile.host.substring(1, profile.host.length - 1)
@@ -353,14 +372,16 @@ class SftpClient(
             session.setConfig(key, value)
         }
         session.timeout = RemotePathSanitizer.DEFAULT_READ_TIMEOUT_MS
+        return session
+    }
 
+    private fun connectSession(jsch: JSch, session: Session) {
         when (profile.authMode) {
             RemoteAuthMode.PASSWORD -> connectWithPassword(session)
             RemoteAuthMode.SSH_KEY -> connectWithSshKey(jsch, session)
             RemoteAuthMode.BEARER_TOKEN,
             RemoteAuthMode.GUEST -> throw UnsupportedOperationException(MSG_UNSUPPORTED_AUTH_MODE)
         }
-        return session
     }
 
     private fun connectWithPassword(session: Session) {
@@ -397,9 +418,20 @@ class SftpClient(
         }
     }
 
-    private fun registerActive(session: Session, channel: ChannelSftp) {
+    private fun registerActiveSession(session: Session) {
         synchronized(sessionLock) {
+            if (closed.get()) {
+                throw SftpClientClosedException()
+            }
             activeSession = session
+        }
+    }
+
+    private fun registerActiveChannel(channel: ChannelSftp) {
+        synchronized(sessionLock) {
+            if (closed.get()) {
+                throw SftpClientClosedException()
+            }
             activeChannel = channel
         }
     }
@@ -408,19 +440,6 @@ class SftpClient(
         synchronized(sessionLock) {
             if (activeChannel === channel) activeChannel = null
             if (activeSession === session) activeSession = null
-        }
-        runQuietly { channel?.disconnect() }
-        runQuietly { session?.disconnect() }
-    }
-
-    private fun disconnectActive() {
-        val channel: ChannelSftp?
-        val session: Session?
-        synchronized(sessionLock) {
-            channel = activeChannel
-            session = activeSession
-            activeChannel = null
-            activeSession = null
         }
         runQuietly { channel?.disconnect() }
         runQuietly { session?.disconnect() }
@@ -482,6 +501,8 @@ class SftpClient(
         }
     }
 
+    private class SftpClientClosedException : Exception()
+
     companion object {
         const val STRICT_HOST_KEY_CHECKING = "StrictHostKeyChecking"
         const val HOST_KEY_REPOSITORY_ID = "pharos-tofu-host-key-store"
@@ -519,6 +540,7 @@ class SftpClient(
         private const val ERROR_UNKNOWN_HOST = "UNKNOWN_HOST"
         private const val ERROR_IO = "IO_ERROR"
         private const val ERROR_PROTOCOL = "PROTOCOL_ERROR"
+        private const val ERROR_CANCELLED = "CANCELLED"
         private const val MAX_LISTING_ENTRIES = 10_000
 
         private const val MSG_CLOSED = "SFTP client is closed."
@@ -641,6 +663,8 @@ class SftpClient(
                 )
             }
             return when (error) {
+                is SftpClientClosedException ->
+                    RemoteOpResult.Failure(RemoteErrorCode.CONNECTION_FAILED, MSG_CLOSED)
                 is RemoteSizeLimitExceededException ->
                     RemoteOpResult.Failure(RemoteErrorCode.SIZE_LIMIT_EXCEEDED, MSG_SIZE_LIMIT)
                 is NoSuchElementException ->
@@ -773,6 +797,7 @@ class SftpClient(
                 is RemoteOpResult.Failure -> {
                     val cause = error.cause
                     val errorNote = when {
+                        error is SftpClientClosedException -> ERROR_CANCELLED
                         error is UnknownHostException || cause is UnknownHostException -> ERROR_UNKNOWN_HOST
                         error is ConnectException || cause is ConnectException -> ERROR_CONNECTION_REFUSED
                         else -> auditCodeForError(result.code)

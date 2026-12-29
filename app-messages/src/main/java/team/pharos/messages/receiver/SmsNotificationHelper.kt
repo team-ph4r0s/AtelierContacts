@@ -1,10 +1,12 @@
 package team.pharos.messages.receiver
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.ContentValues
@@ -76,7 +78,6 @@ object SmsNotificationHelper {
     private val YEAR_REGEX = Regex("""^(?:19|20)\d{2}$""")
 
     fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val appContext = context.applicationContext ?: context
         val ru = isRussian(appContext)
         val channelName = if (ru) "Входящие сообщения" else "Incoming messages"
@@ -291,18 +292,19 @@ object SmsNotificationHelper {
         candidate.length in MIN_OTP_LENGTH..MAX_OTP_LENGTH && candidate.all(Char::isDigit)
 
     internal fun isRussian(context: Context): Boolean {
-        val locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            context.resources.configuration.locales[0]
-        } else {
-            @Suppress("DEPRECATION")
-            context.resources.configuration.locale
-        }
+        val locales = context.resources.configuration.locales
+        val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
         return locale?.language?.lowercase(Locale.ROOT) == "ru"
     }
 
     internal fun isDefaultSmsApp(context: Context): Boolean =
         runCatching {
-            Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = context.getSystemService(RoleManager::class.java)
+                roleManager?.isRoleHeld(RoleManager.ROLE_SMS) == true
+            } else {
+                Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
+            }
         }.getOrDefault(false)
 
     internal fun resolveNotificationTitle(
@@ -663,7 +665,9 @@ object SmsNotificationHelper {
         return NOTIFICATION_ID_SMS_BASE + ((rawHash and 0x7FFF_FFFF) % NOTIFICATION_ID_RANGE)
     }
 
+    @SuppressLint("MissingPermission")
     private fun postSafely(context: Context, notificationId: Int, notification: Notification) {
+        if (!canPostNotifications(context)) return
         try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         } catch (_: SecurityException) {

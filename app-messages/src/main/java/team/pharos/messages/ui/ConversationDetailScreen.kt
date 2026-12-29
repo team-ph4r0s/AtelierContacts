@@ -28,15 +28,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.PushPin
@@ -159,6 +160,7 @@ private val OutgoingBubbleShape = RoundedCornerShape(
 private val LinkChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val HairlineWidth = 0.75.dp
 private val BubbleMaxWidth = 308.dp
+private val CompactChipMinHeight = 44.dp
 private const val MULTIPART_WARNING_THRESHOLD = 3
 private const val ACTION_COOLDOWN_MS = 600L
 private const val RETRY_COOLDOWN_MS = 800L
@@ -217,7 +219,9 @@ fun ConversationDetailScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptics = rememberPharosHaptics()
-    val locale = remember(configuration) { Locale.getDefault() }
+    val locale = remember(configuration) {
+        if (configuration.locales.isEmpty) Locale.getDefault() else configuration.locales[0]
+    }
     val strings = rememberConversationStrings(locale)
     val activeThread = remember(uiState.threads, uiState.activeThreadId, uiState.activeThreadAddress) {
         val activeId = uiState.activeThreadId
@@ -236,12 +240,21 @@ fun ConversationDetailScreen(
         if (threadAddress.isEmpty()) {
             ""
         } else {
-            SmsRepository.formatDisplayAddress(threadAddress).trim().ifEmpty { threadAddress }
+            SmsRepository.formatDisplayAddress(threadAddress).trim()
         }
     }
+    val hasSingleDialableAddress = remember(threadAddress, formattedAddress) {
+        formattedAddress.isNotEmpty() && !SmsRepository.isMultiRecipientAddress(threadAddress)
+    }
     val displayName = remember(uiState.activeThreadDisplayName, activeThread?.displayName) {
-        uiState.activeThreadDisplayName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: activeThread?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        uiState.activeThreadDisplayName
+            ?.let(SmsRepository::sanitizeMmsDisplayText)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: activeThread?.displayName
+                ?.let(SmsRepository::sanitizeMmsDisplayText)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
     }
     val distinctContactName = remember(displayName, threadAddress, formattedAddress) {
         if (displayName == null) {
@@ -304,12 +317,15 @@ fun ConversationDetailScreen(
             val ts = message.timestampMillis
             val dateTime = if (ts > 0L) Instant.ofEpochMilli(ts).atZone(zone) else null
             val currentDate = dateTime?.toLocalDate()
-            val showDateHeader = currentDate != null && currentDate != previousDate
-            if (currentDate != null) {
-                previousDate = currentDate
-            }
-            val dateLabel = if (showDateHeader && currentDate != null) {
-                formatDayLabel(currentDate, today, formatters.dateFormatter, strings)
+            var showDateHeader = false
+            val dateLabel = if (currentDate != null) {
+                if (currentDate != previousDate) {
+                    showDateHeader = true
+                    previousDate = currentDate
+                    formatDayLabel(currentDate, today, formatters.dateFormatter, strings)
+                } else {
+                    ""
+                }
             } else {
                 ""
             }
@@ -319,7 +335,8 @@ fun ConversationDetailScreen(
                 ""
             }
             val baseKey = if (message.id > 0L) {
-                "msg_${message.direction.name}_${message.id}"
+                val kind = if (message.isMms) "mms" else "sms"
+                "msg_${kind}_${message.direction.name}_${message.id}"
             } else {
                 "tmp_${message.direction.name}_${message.timestampMillis}_${message.body.hashCode()}"
             }
@@ -423,6 +440,12 @@ fun ConversationDetailScreen(
         }
     }
 
+    val handleBack: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onBack()
+    }
+
     val selectedSim = remember(uiState.simSlots, uiState.selectedSubscriptionId) {
         uiState.simSlots.firstOrNull { it.subscriptionId == uiState.selectedSubscriptionId }
             ?: uiState.simSlots.firstOrNull { it.isDefault }
@@ -437,7 +460,7 @@ fun ConversationDetailScreen(
         PharosTopBar(
             title = threadTitle,
             subtitle = threadSubtitle,
-            onBack = onBack,
+            onBack = handleBack,
             backContentDescription = strings.back,
             showBottomHairline = true,
             titleContent = {
@@ -472,20 +495,20 @@ fun ConversationDetailScreen(
             actions = {
                 IconButton(
                     onClick = {
-                        if (threadAddress.isNotBlank()) {
+                        if (hasSingleDialableAddress) {
                             runActionGuarded {
                                 haptics.tick()
                                 openDialer(context, threadAddress)
                             }
                         }
                     },
-                    enabled = threadAddress.isNotBlank(),
+                    enabled = hasSingleDialableAddress,
                     modifier = Modifier.size(PharosSpacing.minTouchTarget)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = strings.call,
-                        tint = if (threadAddress.isNotBlank()) {
+                        tint = if (hasSingleDialableAddress) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
@@ -493,7 +516,7 @@ fun ConversationDetailScreen(
                     )
                 }
 
-                if (distinctContactName != null && threadAddress.isNotBlank()) {
+                if (distinctContactName != null && hasSingleDialableAddress) {
                     IconButton(
                         onClick = {
                             runActionGuarded {
@@ -702,7 +725,7 @@ fun ConversationDetailScreen(
                                     message = prepared.message,
                                     formattedTime = prepared.formattedTime,
                                     canRetry = !uiState.isBusy,
-                                    hasSenderAddress = threadAddress.isNotBlank(),
+                                    hasSenderAddress = hasSingleDialableAddress,
                                     strings = strings,
                                     createCalendarEventLabel = createCalendarEventLabel,
                                     saveAsNoteLabel = saveAsNoteLabel,
@@ -792,16 +815,25 @@ fun ConversationDetailScreen(
             simSlots = uiState.simSlots,
             selectedSim = selectedSim,
             isBusy = uiState.isBusy || sendPending,
+            hasRecipient = formattedAddress.isNotEmpty(),
             hasSendPermission = uiState.hasSendSmsPermission,
             strings = strings,
-            onComposerChange = onComposerChange,
+            onComposerChange = { raw ->
+                onComposerChange(raw.take(SmsRepository.MAX_MESSAGE_BODY_LENGTH))
+            },
             onSelectSim = { subId ->
                 haptics.tick()
                 onSelectSim(subId)
             },
             onSend = {
                 val now = SystemClock.elapsedRealtime()
-                if (!uiState.isBusy && !sendPending && now - lastSendClickAt >= ACTION_COOLDOWN_MS) {
+                if (uiState.activeComposerText.isNotBlank() &&
+                    formattedAddress.isNotEmpty() &&
+                    uiState.hasSendSmsPermission &&
+                    !uiState.isBusy &&
+                    !sendPending &&
+                    now - lastSendClickAt >= ACTION_COOLDOWN_MS
+                ) {
                     lastSendClickAt = now
                     sendPending = true
                     haptics.confirm()
@@ -1016,7 +1048,8 @@ private fun OtpPinnedBanner(
                         letterSpacing = 1.6.sp
                     ),
                     color = PharosTheme.colors.accentInk,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1024,7 +1057,7 @@ private fun OtpPinnedBanner(
                 shape = RoundedCornerShape(PharosCornerRadius.chip),
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(role = Role.Button, onClick = onCopy)
             ) {
@@ -1258,9 +1291,10 @@ private fun MessageBubbleItem(
             Row(
                 modifier = Modifier
                     .padding(top = PharosSpacing.xxs)
+                    .defaultMinSize(minHeight = CompactChipMinHeight)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .clickable(enabled = canRetry, role = Role.Button, onClick = onRetry)
-                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
+                    .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
             ) {
@@ -1341,6 +1375,7 @@ private fun GuestInspectingStrip() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuarantinedAttachmentCard(
     attachment: MmsAttachmentItem,
@@ -1438,26 +1473,24 @@ private fun QuarantinedAttachmentCard(
                         text = metaLine,
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = stringResource(R.string.attachment_quarantine_label),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.width(PharosSpacing.xs))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1472,7 +1505,7 @@ private fun QuarantinedAttachmentCard(
                         text = actionLabel,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = actionColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1550,11 +1583,12 @@ private fun LinkSafetyChip(
         color = containerColor,
         border = BorderStroke(HairlineWidth, borderColor),
         modifier = Modifier
+            .defaultMinSize(minHeight = CompactChipMinHeight)
             .clip(LinkChipShape)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -1582,6 +1616,7 @@ private fun MessageComposerBar(
     simSlots: List<SimSlotInfo>,
     selectedSim: SimSlotInfo?,
     isBusy: Boolean,
+    hasRecipient: Boolean,
     hasSendPermission: Boolean,
     strings: ConversationStrings,
     onComposerChange: (String) -> Unit,
@@ -1591,7 +1626,7 @@ private fun MessageComposerBar(
     val segmentInfo = remember(composerText) {
         if (composerText.isNotEmpty()) SmsSegmentCalculator.calculate(composerText) else null
     }
-    val canSend = composerText.isNotBlank() && !isBusy && hasSendPermission
+    val canSend = composerText.isNotBlank() && hasRecipient && !isBusy && hasSendPermission
     val showDualSimSelector = simSlots.size >= 2
     val showMetadataRow = showDualSimSelector || segmentInfo != null
 
@@ -1636,7 +1671,7 @@ private fun MessageComposerBar(
                             top = PharosSpacing.xs
                         ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
                 ) {
                     if (showDualSimSelector) {
                         SimSelectorChip(
@@ -1644,12 +1679,14 @@ private fun MessageComposerBar(
                             selectedSim = selectedSim,
                             onSelectSim = onSelectSim
                         )
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
                     }
 
                     if (segmentInfo != null) {
-                        SegmentIndicator(segmentInfo = segmentInfo, strings = strings)
+                        SegmentIndicator(
+                            segmentInfo = segmentInfo,
+                            strings = strings,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1738,6 +1775,7 @@ private fun SimSelectorChip(
     var expanded by remember { mutableStateOf(false) }
     val activeSlot = selectedSim ?: simSlots.first()
     val chipLabel = remember(activeSlot) { buildSimChipLabel(activeSlot) }
+    val simSelectorCd = stringResource(R.string.detail_sim_selector_cd, chipLabel)
 
     Box {
         Surface(
@@ -1745,11 +1783,15 @@ private fun SimSelectorChip(
             color = PharosTheme.colors.surfaceSubtle,
             border = BorderStroke(HairlineWidth, PharosTheme.colors.hairline),
             modifier = Modifier
+                .defaultMinSize(minHeight = CompactChipMinHeight)
                 .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                .clickable { expanded = true }
+                .clickable(role = Role.Button) { expanded = true }
+                .semantics(mergeDescendants = true) {
+                    contentDescription = simSelectorCd
+                }
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
+                modifier = Modifier.padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1829,7 +1871,8 @@ private fun SimSelectorChip(
 @Composable
 private fun SegmentIndicator(
     segmentInfo: SmsSegmentInfo,
-    strings: ConversationStrings
+    strings: ConversationStrings,
+    modifier: Modifier = Modifier
 ) {
     val label = remember(segmentInfo, strings) {
         val encodingLabel = when (segmentInfo.encoding) {
@@ -1851,8 +1894,10 @@ private fun SegmentIndicator(
         text = label,
         style = PharosTextStyles.tabularNumberCaption,
         color = textColor,
+        textAlign = TextAlign.End,
         maxLines = 2,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
     )
 }
 
@@ -1886,7 +1931,10 @@ private fun LinkCheckDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = strings.linkHostLabel,
@@ -1950,15 +1998,27 @@ private fun LinkCheckDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) {
-                Text(text = strings.cancel)
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = strings.cancel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = onOpenInBrowser) {
+            TextButton(
+                onClick = onOpenInBrowser,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
                 Text(
                     text = strings.openInBrowser,
-                    color = if (isSuspicious) PharosTheme.colors.warning else MaterialTheme.colorScheme.primary
+                    color = if (isSuspicious) PharosTheme.colors.warning else MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1994,9 +2054,14 @@ private fun ConfirmActionDialog(
         dismissButton = {
             TextButton(
                 enabled = !confirmSubmitted,
-                onClick = onDismiss
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = cancelLabel)
+                Text(
+                    text = cancelLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         },
         confirmButton = {
@@ -2007,11 +2072,14 @@ private fun ConfirmActionDialog(
                         confirmSubmitted = true
                         onConfirm()
                     }
-                }
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = confirmLabel,
-                    color = if (isDestructive) PharosTheme.colors.danger else MaterialTheme.colorScheme.primary
+                    color = if (isDestructive) PharosTheme.colors.danger else MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -2080,12 +2148,6 @@ private class ConversationStrings(private val isRu: Boolean) {
     val unmute: String = if (isRu) "Включить звук" else "Unmute"
     val archive: String = if (isRu) "В архив" else "Archive"
     val unarchive: String = if (isRu) "Из архива" else "Unarchive"
-    val saveAsNote: String = if (isRu) "Сохранить как заметку" else "Save as note"
-    val notesNotInstalled: String = if (isRu) {
-        "Установите Pharos Notes, чтобы сохранять заметки"
-    } else {
-        "Install Pharos Notes to save notes"
-    }
     val blockSender: String = if (isRu) "Заблокировать" else "Block sender"
     val deleteConversation: String = if (isRu) "Удалить диалог" else "Delete conversation"
     val blockConfirmTitle: String = if (isRu) "Заблокировать отправителя?" else "Block sender?"

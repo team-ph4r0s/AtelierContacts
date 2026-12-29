@@ -3,6 +3,7 @@ package team.pharos.files.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.edit
@@ -15,6 +16,7 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -24,6 +26,7 @@ import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1125,6 +1128,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             fallbackError = msg("Не удалось переименовать", "Could not rename entry"),
             action = {
                 val renamed = repository.renameEntry(entry.path, newName)
+                _uiState.update { state ->
+                    if (state.previewEntry?.path == entry.path) {
+                        state.copy(previewEntry = null)
+                    } else {
+                        state
+                    }
+                }
                 msg("Переименовано в «${renamed.name}»", "Renamed to \"${renamed.name}\"")
             }
         )
@@ -1220,8 +1230,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _uiState.update { state ->
+                    val movedSet = uniquePaths.toHashSet()
+                    val nextPreview = state.previewEntry?.takeUnless { it.path in movedSet }
                     state.copy(
                         selectedPaths = emptySet(),
+                        previewEntry = nextPreview,
                         pendingSnackbarMessage = msg(
                             "Перемещено: $movedCount ${countItemsRu(movedCount)}",
                             "Moved $movedCount ${countItemsEn(movedCount)}"
@@ -1247,6 +1260,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSelected() {
         val paths = _uiState.value.selectedPaths.toList()
         if (paths.isEmpty()) return
+        val pathSet = paths.toHashSet()
         val key = "delete:${paths.sorted().joinToString("\u0000")}"
         runBusyAction(
             actionKey = key,
@@ -1254,6 +1268,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             clearSelectionOnSuccess = true,
             action = {
                 val count = repository.deleteEntries(paths)
+                _uiState.update { state ->
+                    if (state.previewEntry?.path in pathSet) {
+                        state.copy(previewEntry = null)
+                    } else {
+                        state
+                    }
+                }
                 msg(
                     "Удалено: $count ${countItemsRu(count)}",
                     "Deleted $count ${countItemsEn(count)}"
@@ -1269,6 +1290,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             action = {
                 val count = repository.deleteEntries(listOf(entry.path))
                 if (count > 0) {
+                    _uiState.update { state ->
+                        if (state.previewEntry?.path == entry.path) {
+                            state.copy(previewEntry = null)
+                        } else {
+                            state
+                        }
+                    }
                     msg("Удалено: «${entry.name}»", "Deleted \"${entry.name}\"")
                 } else {
                     msg("Элемент не найден", "Item not found")
@@ -1328,6 +1356,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             totalItems = 0,
             isCancellable = true
         ) { reporter ->
+            var pendingCreatedPath: String? = null
             try {
                 val created = withContext(Dispatchers.IO) {
                     coroutineContext.ensureActive()
@@ -1340,7 +1369,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         cipherSuite = cipherSuite
                     )
                 }
+                pendingCreatedPath = created.path
                 reporter.reportProgress(completedItems = 1, totalItems = 1)
+                pendingCreatedPath = null
                 _uiState.update { state ->
                     state.copy(
                         selectedPaths = emptySet(),
@@ -1356,6 +1387,17 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     refreshVaultFiles()
                 }
             } catch (error: CancellationException) {
+                val orphanPath = pendingCreatedPath
+                if (orphanPath != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { repository.deleteEntries(listOf(orphanPath)) }
+                    }
+                }
+                refreshCurrent()
+                refreshRecentFiles()
+                if (format == ArchiveFormat.PHVAULT) {
+                    refreshVaultFiles()
+                }
                 throw error
             } catch (error: Exception) {
                 showMessage(
@@ -1401,6 +1443,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 refreshCurrent()
                 refreshRecentFiles()
             } catch (error: CancellationException) {
+                refreshCurrent()
+                refreshRecentFiles()
                 throw error
             } catch (error: Exception) {
                 showMessage(
@@ -1546,6 +1590,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sweepExpiredVaultSessions() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    VaultSessionManager.sweepExpiredSessions(appContext)
+                }
+            }
+        }
+    }
+
     fun refreshRegisteredVaults() {
         registeredVaultsJob?.cancel()
         registeredVaultsJob = viewModelScope.launch {
@@ -1557,6 +1611,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     vaults to unlocked
                 }
             }.onSuccess { (vaults, unlocked) ->
+                var clearedActiveVault = false
                 _uiState.update { state ->
                     val activeStillExists = state.activeVaultId != null &&
                         state.activeVaultId in unlocked &&
@@ -1567,6 +1622,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                             unlockedVaultIds = unlocked
                         )
                     } else {
+                        clearedActiveVault = true
                         state.copy(
                             registeredVaults = vaults,
                             unlockedVaultIds = unlocked,
@@ -1574,9 +1630,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                             activeVaultDirId = "",
                             activeVaultBreadcrumbs = emptyList(),
                             activeVaultEntries = emptyList(),
-                            vaultPreviewText = null
+                            vaultPreviewText = null,
+                            previewEntry = null
                         )
                     }
+                }
+                if (clearedActiveVault) {
+                    _pendingVaultArcaEvent.value = null
                 }
             }
         }
@@ -1867,6 +1927,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val unlocked = VaultSessionManager.unlockedVaultIds.value
+            if (_uiState.value.activeVaultId == vaultId) {
+                _pendingVaultArcaEvent.value = null
+            }
             _uiState.update { state ->
                 if (state.activeVaultId == vaultId) {
                     state.copy(
@@ -1876,6 +1939,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         activeVaultBreadcrumbs = emptyList(),
                         activeVaultEntries = emptyList(),
                         vaultPreviewText = null,
+                        previewEntry = null,
                         pendingSnackbarMessage = msg("Сейф заблокирован", "Vault locked")
                     )
                 } else {
@@ -1897,6 +1961,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     VaultSessionManager.sweepStaleHandoffCache(appContext)
                 }
             }
+            _pendingVaultArcaEvent.value = null
             _uiState.update { state ->
                 state.copy(
                     unlockedVaultIds = emptySet(),
@@ -1905,6 +1970,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     activeVaultBreadcrumbs = emptyList(),
                     activeVaultEntries = emptyList(),
                     vaultPreviewText = null,
+                    previewEntry = null,
                     pendingSnackbarMessage = msg("Все сейфы заблокированы", "All vaults locked")
                 )
             }
@@ -1961,6 +2027,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeActiveVault() {
         vaultFolderJob?.cancel()
+        _pendingVaultArcaEvent.value = null
         _uiState.update { state ->
             if (state.activeVaultId == null && state.vaultPreviewText == null) {
                 state
@@ -2138,7 +2205,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     openVaultFileInArca(entry)
                 } else {
                     _uiState.update { state ->
-                        if (state.activeVaultId == vaultId) {
+                        if (state.activeVaultId == vaultId && VaultSessionManager.isUnlocked(vaultId)) {
                             state.copy(vaultPreviewText = entry.name to previewText)
                         } else {
                             state
@@ -2202,7 +2269,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             } ?: return@launch
 
             result.onSuccess { event ->
-                _pendingVaultArcaEvent.value = event
+                val isStillOpen = _uiState.value.activeVaultId == vaultId &&
+                    VaultSessionManager.isUnlocked(vaultId)
+                if (event is VaultArcaHandoffEvent.Ready && !isStillOpen) {
+                    sweepVaultHandoffCache()
+                } else {
+                    _pendingVaultArcaEvent.value = event
+                }
             }.onFailure { error ->
                 handleVaultOperationFailure(
                     vaultId = vaultId,
@@ -2215,23 +2288,42 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportVaultFileDecrypted(entry: VaultNodeEntry, targetUri: Uri) {
         if (entry.isDirectory) return
-        val vaultId = _uiState.value.activeVaultId ?: return
+        val vaultId = _uiState.value.activeVaultId
+        if (vaultId == null || !VaultSessionManager.isUnlocked(vaultId)) {
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    deleteExportDocumentQuietly(targetUri)
+                }
+            }
+            showMessage(
+                msg(
+                    "Сейф заблокирован. Откройте его снова.",
+                    "Vault is locked. Unlock it again."
+                )
+            )
+            return
+        }
 
         viewModelScope.launch {
             val result = runGuardedBusy("dirvault_export:${entry.nodeId}", exclusive = true) {
-                val (vault, handle) = requireActiveVault(vaultId)
-                val out = appContext.contentResolver.openOutputStream(targetUri, "wt")
-                    ?: appContext.contentResolver.openOutputStream(targetUri)
-                    ?: throw IOException("Unable to write to selected destination")
-                out.use { stream ->
-                    DirectoryVaultEngine.readFileStream(
-                        vaultDir = File(vault.path),
-                        handle = handle,
-                        parentDirId = entry.parentDirId,
-                        name = entry.name,
-                        output = stream
-                    )
-                    stream.flush()
+                try {
+                    val (vault, handle) = requireActiveVault(vaultId)
+                    val out = appContext.contentResolver.openOutputStream(targetUri, "wt")
+                        ?: appContext.contentResolver.openOutputStream(targetUri)
+                        ?: throw IOException("Unable to write to selected destination")
+                    out.use { stream ->
+                        DirectoryVaultEngine.readFileStream(
+                            vaultDir = File(vault.path),
+                            handle = handle,
+                            parentDirId = entry.parentDirId,
+                            name = entry.name,
+                            output = stream
+                        )
+                        stream.flush()
+                    }
+                } catch (error: Throwable) {
+                    deleteExportDocumentQuietly(targetUri)
+                    throw error
                 }
             } ?: return@launch
 
@@ -2278,6 +2370,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
                         state.copy(
                             activeVaultEntries = entries,
+                            vaultPreviewText = if (state.vaultPreviewText?.first == entry.name) {
+                                null
+                            } else {
+                                state.vaultPreviewText
+                            },
                             pendingSnackbarMessage = msg(
                                 "Переименовано в «${renamed.name}»",
                                 "Renamed to \"${renamed.name}\""
@@ -2322,13 +2419,22 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     msg("Элемент не найден", "Item not found")
                 }
                 _uiState.update { state ->
+                    val nextPreview = if (state.vaultPreviewText?.first == entry.name) {
+                        null
+                    } else {
+                        state.vaultPreviewText
+                    }
                     if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
                         state.copy(
                             activeVaultEntries = entries,
+                            vaultPreviewText = nextPreview,
                             pendingSnackbarMessage = message
                         )
                     } else {
-                        state.copy(pendingSnackbarMessage = message)
+                        state.copy(
+                            vaultPreviewText = nextPreview,
+                            pendingSnackbarMessage = message
+                        )
                     }
                 }
             }.onFailure { error ->
@@ -2439,6 +2545,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
             result.onSuccess { (removed, vaults) ->
                 val unlocked = VaultSessionManager.unlockedVaultIds.value
+                if (_uiState.value.activeVaultId == vaultId) {
+                    _pendingVaultArcaEvent.value = null
+                }
                 _uiState.update { state ->
                     val clearedActive = state.activeVaultId == vaultId
                     state.copy(
@@ -2449,6 +2558,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         activeVaultBreadcrumbs = if (clearedActive) emptyList() else state.activeVaultBreadcrumbs,
                         activeVaultEntries = if (clearedActive) emptyList() else state.activeVaultEntries,
                         vaultPreviewText = if (clearedActive) null else state.vaultPreviewText,
+                        previewEntry = if (clearedActive) null else state.previewEntry,
                         pendingSnackbarMessage = if (removed) {
                             msg("Сейф удалён", "Vault deleted")
                         } else {
@@ -2905,22 +3015,28 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeVaultSessions() {
         viewModelScope.launch {
             VaultSessionManager.unlockedVaultIds.collect { unlocked ->
+                var clearedActiveVault = false
                 _uiState.update { state ->
                     val activeLost = state.activeVaultId != null && state.activeVaultId !in unlocked
                     if (!activeLost && state.unlockedVaultIds == unlocked) {
                         state
                     } else if (activeLost) {
+                        clearedActiveVault = true
                         state.copy(
                             unlockedVaultIds = unlocked,
                             activeVaultId = null,
                             activeVaultDirId = "",
                             activeVaultBreadcrumbs = emptyList(),
                             activeVaultEntries = emptyList(),
-                            vaultPreviewText = null
+                            vaultPreviewText = null,
+                            previewEntry = null
                         )
                     } else {
                         state.copy(unlockedVaultIds = unlocked)
                     }
+                }
+                if (clearedActiveVault) {
+                    _pendingVaultArcaEvent.value = null
                 }
             }
         }
@@ -2999,6 +3115,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (error is CancellationException) throw error
         if (error is VaultLockedException || !VaultSessionManager.isUnlocked(vaultId)) {
+            if (_uiState.value.activeVaultId == vaultId) {
+                _pendingVaultArcaEvent.value = null
+            }
             _uiState.update { state ->
                 val unlocked = VaultSessionManager.unlockedVaultIds.value
                 if (state.activeVaultId == vaultId) {
@@ -3009,6 +3128,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                         activeVaultBreadcrumbs = emptyList(),
                         activeVaultEntries = emptyList(),
                         vaultPreviewText = null,
+                        previewEntry = null,
                         pendingSnackbarMessage = msg(
                             "Сейф заблокирован. Откройте его снова.",
                             "Vault is locked. Unlock it again."
@@ -3126,6 +3246,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    private fun deleteExportDocumentQuietly(uri: Uri) {
+        runCatching {
+            DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+        }
+    }
+
     private fun deleteDirectoryQuietly(dir: File) {
         runCatching {
             if (dir.exists()) {
@@ -3238,6 +3364,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun userErrorMessage(error: Throwable, fallback: String): String {
         if (error is CancellationException) throw error
+        if (error is FileAlreadyExistsException ||
+            error is kotlin.io.FileAlreadyExistsException ||
+            error.message == "Folder already exists" ||
+            error.message == "Destination already exists"
+        ) {
+            return msg(
+                "Элемент с таким именем уже существует",
+                "An item with this name already exists"
+            )
+        }
         return fallback
     }
 

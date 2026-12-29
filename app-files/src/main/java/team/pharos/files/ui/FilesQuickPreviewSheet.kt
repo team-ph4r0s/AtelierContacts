@@ -508,7 +508,9 @@ fun FilesQuickPreviewSheet(
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
                         text = stringResource(R.string.files_action_open_in_arca),
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -531,7 +533,9 @@ fun FilesQuickPreviewSheet(
                     Spacer(modifier = Modifier.width(PharosSpacing.xs))
                     Text(
                         text = stringResource(R.string.files_action_share),
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -637,7 +641,7 @@ private fun QuickPreviewHeader(
                 text = subtitle,
                 style = PharosTextStyles.tabularNumberCaption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -712,7 +716,10 @@ private fun TextPreviewBody(
                         Text(
                             text = previewText(isRu, "Текст", "Text"),
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         TextButton(
                             onClick = { onCopyText(state.text) },
@@ -730,7 +737,9 @@ private fun TextPreviewBody(
                                 } else {
                                     previewText(isRu, "Копировать текст", "Copy text")
                                 },
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -880,7 +889,7 @@ private fun PreviewMetadataRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(0.35f)
         )
@@ -1223,7 +1232,7 @@ private fun TransferTaskRowCard(
                         text = titleText,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -1248,7 +1257,9 @@ private fun TransferTaskRowCard(
                     ) {
                         Text(
                             text = previewText(isRu, "Отмена", "Cancel"),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 } else if (!isRunning) {
