@@ -46,31 +46,31 @@
     <string name="suite_catalog_last_checked_never">Ещё не проверялось</string>
     <string name="suite_catalog_last_checked_just_now">Проверено только что</string>
     <string name="suite_catalog_last_checked_at">Проверено: %1$s</string>
-    <string name="suite_catalog_checking">Проверка обновлений…</string>
+    <string name="suite_catalog_checking">Проверка обновлений</string>
     <string name="suite_catalog_filter_all">Все</string>
     <string name="suite_catalog_filter_installed">Установлены</string>
     <string name="suite_catalog_filter_available">Не установлены</string>
     <string name="suite_catalog_filter_updates">Обновления</string>
     <string name="suite_catalog_empty_filter_title">Нет приложений по фильтру</string>
-    <string name="suite_catalog_empty_filter_body">Переключите фильтр, чтобы увидеть весь каталог.</string>
+    <string name="suite_catalog_empty_filter_body">Выберите другой фильтр, чтобы увидеть остальные приложения.</string>
     <string name="suite_catalog_load_error_title">Не удалось загрузить каталог</string>
     <string name="suite_catalog_load_error_body">Показаны установленные приложения и последние сохранённые сведения. Повторите попытку при подключении к сети.</string>
     <string name="suite_offline_callout_title">Офлайн-приложения тоже обновляются</string>
-    <string name="suite_offline_callout_body">У офлайн-версий нет разрешения на доступ в интернет. PharosSuite загружает файл, проверяет SHA-256 и ключ подписи, затем передаёт установку Android.</string>
+    <string name="suite_offline_callout_body">У офлайн-версий нет доступа в интернет. PharosSuite загружает обновление, проверяет целостность и подпись файла, а затем передаёт установку Android.</string>
 
     <!-- Status labels -->
     <string name="suite_status_up_to_date">Актуально</string>
     <string name="suite_status_update_available">Есть обновление</string>
     <string name="suite_status_not_installed">Не установлено</string>
     <string name="suite_status_installed">Установлено</string>
-    <string name="suite_status_edition_mismatch">Другая версия</string>
+    <string name="suite_status_edition_mismatch">Другая редакция</string>
     <string name="suite_status_new">Новое</string>
 
     <!-- Apps catalog metadata -->
     <string name="suite_app_contacts_title">PharosContacts</string>
     <string name="suite_app_contacts_summary">Локальная адресная книга с группами, импортом vCard и объединением дубликатов.</string>
     <string name="suite_app_dialer_title">PharosDialer</string>
-    <string name="suite_app_dialer_summary">Спокойная звонилка с журналом вызовов, быстрым набором и блокировкой спама.</string>
+    <string name="suite_app_dialer_summary">Приложение для звонков с журналом вызовов, быстрым набором и защитой от спама.</string>
     <string name="suite_app_messages_title">PharosMessages</string>
     <string name="suite_app_messages_summary">Приватные SMS и MMS с локальным поиском и списком блокировки.</string>
     <string name="suite_app_calendar_title">PharosCalendar</string>
@@ -80,22 +80,22 @@
     <string name="suite_app_clock_title">PharosClock</string>
     <string name="suite_app_clock_summary">Будильники, таймеры, секундомер и мировое время с плавной громкостью.</string>
     <string name="suite_app_files_title">PharosFiles</string>
-    <string name="suite_app_files_summary">Файловый менеджер с предпросмотром, архивами и проверкой контрольных сумм.</string>
+    <string name="suite_app_files_summary">Файловый менеджер с предпросмотром, архивами и проверкой целостности файлов.</string>
     <string name="suite_app_arca_title">Arca</string>
-    <string name="suite_app_arca_summary">Изолированный офлайн-просмотрщик вложений и документов.</string>
+    <string name="suite_app_arca_summary">Изолированный офлайн-просмотрщик вложений и документов без разрешений.</string>
     <string name="suite_app_suite_title">PharosSuite</string>
     <string name="suite_app_suite_summary">Каталог и проверенный установщик для семейства приложений Pharos.</string>
 
     <!-- App Detail -->
     <string name="suite_detail_edition_title">Редакция</string>
-    <string name="suite_detail_edition_offline_title">Офлайн-версия</string>
-    <string name="suite_detail_edition_offline_body">Без разрешения на интернет. Все данные хранятся на устройстве, пока вы сами не сделаете экспорт.</string>
-    <string name="suite_detail_edition_standard_title">Стандартная версия</string>
-    <string name="suite_detail_edition_standard_body">Добавляет необязательный доступ в интернет для зашифрованной облачной синхронизации и копий.</string>
+    <string name="suite_detail_edition_offline_title">Офлайн-редакция</string>
+    <string name="suite_detail_edition_offline_body">Без доступа в интернет. Все данные остаются на устройстве, пока вы сами не экспортируете их.</string>
+    <string name="suite_detail_edition_standard_title">Стандартная редакция</string>
+    <string name="suite_detail_edition_standard_body">Добавляет необязательный доступ в интернет для зашифрованной облачной синхронизации и резервных копий.</string>
     <string name="suite_detail_edition_offline_update_note">Офлайн-сборки получают проверенные обновления через PharosSuite, оставаясь без доступа в сеть.</string>
-    <string name="suite_detail_offline_only_note">Только офлайн-версия (0 разрешений)</string>
-    <string name="suite_detail_offline_only_body">Это приложение выпускается только в офлайн-сборке без разрешений и без доступа в сеть.</string>
-    <string name="suite_detail_pinned_cert_label">Закреплённый сертификат подписи (SHA-256)</string>
+    <string name="suite_detail_offline_only_note">Только офлайн-версия (без разрешений)</string>
+    <string name="suite_detail_offline_only_body">Это приложение доступно только в офлайн-сборке без разрешений и без доступа в сеть.</string>
+    <string name="suite_detail_pinned_cert_label">Закреплённый сертификат подписи</string>
     <string name="suite_detail_edition_switch_note">Смена редакции сохраняет локальные данные, если обе сборки подписаны одним ключом.</string>
     <string name="suite_detail_installed_version">Установлено</string>
     <string name="suite_detail_latest_version">Доступно</string>
@@ -103,32 +103,32 @@
     <string name="suite_detail_version_code">Версия %1$s (%2$d)</string>
     <string name="suite_detail_size">Размер загрузки</string>
     <string name="suite_detail_package">Имя пакета</string>
-    <string name="suite_detail_sha256">SHA-256 файла APK</string>
+    <string name="suite_detail_sha256">Контрольная сумма файла</string>
     <string name="suite_detail_signer">Сертификат подписи</string>
     <string name="suite_detail_permissions">Доступ в сеть</string>
-    <string name="suite_detail_permissions_offline">Нет (без разрешения на интернет)</string>
+    <string name="suite_detail_permissions_offline">Нет (без доступа в интернет)</string>
     <string name="suite_detail_permissions_standard">Интернет для необязательной синхронизации</string>
     <string name="suite_detail_verification_title">Проверки перед установкой</string>
-    <string name="suite_detail_verification_sha256">Сверка контрольной суммы SHA-256 до установки</string>
-    <string name="suite_detail_verification_signature">Сертификат подписи закреплён за ключом Pharos</string>
-    <string name="suite_detail_verification_host">Загрузка только по HTTPS с разрешённых узлов</string>
+    <string name="suite_detail_verification_sha256">Целостность файла проверяется перед установкой</string>
+    <string name="suite_detail_verification_signature">Подпись файла сверяется с официальным ключом Pharos</string>
+    <string name="suite_detail_verification_host">Загрузка только по защищённому соединению с разрешённых адресов</string>
     <string name="suite_detail_release_notes">Что нового</string>
     <string name="suite_detail_no_release_notes">Для этой версии описание изменений не опубликовано.</string>
-    <string name="suite_detail_copy_sha256">Скопировать SHA-256</string>
+    <string name="suite_detail_copy_sha256">Скопировать контрольную сумму</string>
     <string name="suite_detail_copy_package">Скопировать имя пакета</string>
     <string name="suite_detail_app_info">Сведения о приложении</string>
 
     <!-- Install pipeline stages -->
     <string name="suite_stage_idle">Готово</string>
     <string name="suite_stage_queued">В очереди</string>
-    <string name="suite_stage_downloading">Загрузка…</string>
+    <string name="suite_stage_downloading">Загрузка</string>
     <string name="suite_stage_downloading_percent">Загрузка (%1$d%%)</string>
     <string name="suite_stage_downloading_bytes">Загружено %1$s из %2$s</string>
-    <string name="suite_stage_verifying_sha256">Проверка SHA-256…</string>
-    <string name="suite_stage_verifying_signature">Проверка подписи…</string>
-    <string name="suite_stage_preparing">Подготовка установки…</string>
+    <string name="suite_stage_verifying_sha256">Проверка целостности файла</string>
+    <string name="suite_stage_verifying_signature">Проверка подписи файла</string>
+    <string name="suite_stage_preparing">Подготовка установки</string>
     <string name="suite_stage_awaiting_confirmation">Подтвердите установку в окне Android</string>
-    <string name="suite_stage_installing">Установка…</string>
+    <string name="suite_stage_installing">Установка</string>
     <string name="suite_stage_installed">Установлено</string>
     <string name="suite_stage_cancelled">Установка отменена</string>
 
@@ -136,17 +136,17 @@
     <string name="suite_error_offline_title">Нет подключения к интернету</string>
     <string name="suite_error_offline_body">Подключитесь к сети и повторите попытку. Установленные приложения работают офлайн.</string>
     <string name="suite_error_host_blocked_title">Источник загрузки заблокирован</string>
-    <string name="suite_error_host_blocked_body">Адрес не входит в список разрешённых узлов и был отклонён.</string>
+    <string name="suite_error_host_blocked_body">Адрес не входит в список разрешённых и был отклонён.</string>
     <string name="suite_error_network_title">Загрузка прервана</string>
     <string name="suite_error_network_body">Соединение оборвалось до завершения загрузки. Попробуйте ещё раз.</string>
     <string name="suite_error_manifest_title">Некорректный каталог релизов</string>
     <string name="suite_error_manifest_body">Не удалось безопасно прочитать сведения о релизе. Изменения не внесены.</string>
-    <string name="suite_error_sha256_title">Ошибка проверки SHA-256</string>
-    <string name="suite_error_sha256_body">Загруженный файл не совпал с опубликованной суммой и был удалён.</string>
+    <string name="suite_error_sha256_title">Ошибка проверки целостности файла</string>
+    <string name="suite_error_sha256_body">Загруженный файл не прошёл проверку целостности и был удалён.</string>
     <string name="suite_error_signature_title">Подпись не совпадает</string>
-    <string name="suite_error_signature_body">Сертификат подписи не совпал с закреплённым ключом Pharos. Файл удалён и не установлен.</string>
+    <string name="suite_error_signature_body">Подпись файла не совпала с официальным ключом Pharos. Файл удалён и не установлен.</string>
     <string name="suite_error_package_mismatch_title">Несоответствие пакета</string>
-    <string name="suite_error_package_mismatch_body">Имя пакета или версия APK не совпали с выбранным приложением. Установка отклонена.</string>
+    <string name="suite_error_package_mismatch_body">Имя пакета или версия файла не совпали с выбранным приложением. Установка отклонена.</string>
     <string name="suite_error_storage_title">Недостаточно памяти</string>
     <string name="suite_error_storage_body">Освободите место на устройстве или очистите кэш загрузок, затем повторите попытку.</string>
     <string name="suite_error_permission_title">Нужно разрешение на установку</string>
@@ -163,13 +163,13 @@
     <string name="suite_updates_up_to_date_section">Актуальные</string>
     <string name="suite_updates_changelog_section">История изменений</string>
     <string name="suite_updates_self_title">Доступно обновление PharosSuite</string>
-    <string name="suite_updates_self_body">Сначала установите версию %1$s для свежих проверок и обновлений каталога.</string>
+    <string name="suite_updates_self_body">Сначала установите версию %1$s, чтобы получить актуальные проверки и обновления каталога.</string>
     <string name="suite_updates_empty_title">Всё обновлено</string>
     <string name="suite_updates_empty_body">Установленные приложения Pharos соответствуют последним опубликованным версиям.</string>
     <string name="suite_updates_release_label">Релиз %1$s</string>
     <string name="suite_updates_published_at">Опубликовано: %1$s</string>
     <string name="suite_updates_whats_changed">Что изменилось</string>
-    <string name="suite_updates_no_changelog">Записей пока нет. Проверьте обновления, чтобы загрузить историю релизов.</string>
+    <string name="suite_updates_no_changelog">Записей об изменениях пока нет. Проверьте обновления, чтобы загрузить историю релизов.</string>
     <string name="suite_updates_filter_installed_only">Только установленные</string>
 
     <!-- Settings -->
@@ -195,12 +195,12 @@
 
     <string name="suite_settings_section_security">Проверка и сеть</string>
     <string name="suite_settings_privacy_shield_title">Защита приватности</string>
-    <string name="suite_settings_privacy_shield_body">Без аналитики, телеметрии и отправки отчётов о сбоях. Запросы ограничены HTTPS к разрешённым узлам релизов.</string>
-    <string name="suite_settings_pinned_cert">Закреплённый SHA-256 сертификата</string>
+    <string name="suite_settings_privacy_shield_body">Без аналитики, телеметрии и отправки отчётов о сбоях. Запросы выполняются только к разрешённым адресам релизов.</string>
+    <string name="suite_settings_pinned_cert">Закреплённый ключ подписи</string>
     <string name="suite_settings_pinned_cert_pharos">Ключ подписи приложений Pharos</string>
     <string name="suite_settings_pinned_cert_arca">Ключ подписи Arca</string>
-    <string name="suite_settings_pinned_cert_hint">Подпись каждого APK должна совпасть с этим отпечатком до передачи Android.</string>
-    <string name="suite_settings_allowed_hosts">Разрешённые узлы</string>
+    <string name="suite_settings_pinned_cert_hint">Подпись каждого файла должна совпасть с этим отпечатком перед передачей Android.</string>
+    <string name="suite_settings_allowed_hosts">Разрешённые адреса</string>
     <string name="suite_settings_allowed_hosts_hint">Перенаправления на любые другие домены блокируются автоматически.</string>
     <string name="suite_settings_audit_log">Журнал сетевых запросов</string>
     <string name="suite_settings_audit_log_empty">Сетевые запросы пока не выполнялись.</string>
@@ -226,25 +226,25 @@
     <string name="suite_help_title">Справка и руководство</string>
     <string name="suite_help_intro">Короткие ответы о редакциях, проверке подлинности и обновлении офлайн-приложений.</string>
     <string name="suite_help_q_editions">Зачем нужны Офлайн и Стандартная редакции?</string>
-    <string name="suite_help_a_editions">В офлайн-сборках полностью отсутствует разрешение на интернет, поэтому данные остаются только на устройстве. Стандартные сборки добавляют необязательный доступ к сети для зашифрованной облачной синхронизации при том же локальном интерфейсе.</string>
+    <string name="suite_help_a_editions">В офлайн-сборках полностью отсутствует доступ в интернет, поэтому данные остаются только на устройстве. Стандартные сборки добавляют необязательный доступ к сети для зашифрованной облачной синхронизации при том же локальном интерфейсе.</string>
     <string name="suite_help_q_offline_updates">Как обновляются офлайн-приложения?</string>
-    <string name="suite_help_a_offline_updates">К ленте релизов обращается только PharosSuite. Он загружает APK, проверяет SHA-256 и ключ подписи, затем передаёт обновление системе Android, не выдавая доступ в сеть самому приложению.</string>
+    <string name="suite_help_a_offline_updates">К ленте релизов обращается только PharosSuite. Он загружает обновление, проверяет целостность и подпись файла, а затем передаёт установку Android — само приложение остаётся без доступа в сеть.</string>
     <string name="suite_help_q_verification">Как проверяются загрузки?</string>
-    <string name="suite_help_a_verification">Каждый релиз загружается только по HTTPS с разрешённого узла. PharosSuite сверяет контрольную сумму SHA-256 и сертификат подписи APK с закреплённым ключом Pharos до начала установки.</string>
+    <string name="suite_help_a_verification">Каждый релиз загружается только с разрешённых официальных адресов. Перед началом установки PharosSuite проверяет целостность и подпись файла по официальному ключу Pharos.</string>
     <string name="suite_help_q_unknown_apps">Почему Android просит разрешить неизвестные приложения?</string>
     <string name="suite_help_a_unknown_apps">Для установки приложений вне магазина Android требует отдельное разрешение. Выдавая его PharosSuite, вы разрешаете только те установки, которые сами просмотрели и подтвердили.</string>
     <string name="suite_help_q_data_safety">Удалит ли обновление мои локальные данные?</string>
     <string name="suite_help_a_data_safety">Нет. Обновления, подписанные тем же ключом Pharos, заменяют только код приложения и сохраняют локальные базы и настройки.</string>
     <string name="suite_help_q_network">Какие сетевые запросы выполняет PharosSuite?</string>
-    <string name="suite_help_a_network">Только запросы за описанием релизов и APK-файлами с разрешённых узлов из раздела «Настройки». Каждый запрос можно посмотреть в локальном журнале сети.</string>
+    <string name="suite_help_a_network">Только запросы за сведениями о релизах и файлами обновлений с разрешённых адресов из раздела «Настройки». Каждый запрос можно посмотреть в локальном журнале сети.</string>
     <string name="suite_help_q_troubleshoot">Что делать при ошибке несовпадения подписи?</string>
     <string name="suite_help_a_troubleshoot">Обычно это означает, что установленная копия подписана другим ключом, например отладочной сборкой. Сначала экспортируйте данные, прежде чем заменять приложение с другой подписью.</string>
 
     <!-- Install permission sheet -->
     <string name="suite_perm_sheet_title">Разрешите установку приложений</string>
-    <string name="suite_perm_sheet_body">Android требует разрешение, чтобы PharosSuite мог передавать проверенные APK системному установщику.</string>
+    <string name="suite_perm_sheet_body">Android требуется разрешение, чтобы PharosSuite мог передавать проверенные файлы приложений системному установщику.</string>
     <string name="suite_perm_sheet_point_choice">Устанавливает только приложения, которые вы выбрали сами</string>
-    <string name="suite_perm_sheet_point_verify">Сначала проверяет SHA-256 и ключ подписи</string>
+    <string name="suite_perm_sheet_point_verify">Сначала проверяет целостность и подпись файла</string>
     <string name="suite_perm_sheet_point_revoke">Разрешение можно отключить в любое время в настройках Android</string>
 
     <!-- Notifications -->

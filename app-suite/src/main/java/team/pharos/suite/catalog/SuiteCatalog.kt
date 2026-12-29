@@ -103,17 +103,17 @@ object SuiteCatalog {
         accentHex = 0xFF0F4C81,
         iconResId = R.mipmap.ic_launcher,
         supportsOfflineEdition = false,
-        summaryEn = "Companion hub for installing, inspecting, and updating Pharos Suite apps from verified GitHub releases.",
-        summaryRu = "Утилита для установки, проверки и обновления приложений Pharos Suite из проверенных релизов GitHub.",
+        summaryEn = "Companion hub for installing, inspecting, and updating Pharos apps from verified releases.",
+        summaryRu = "Каталог для установки, проверки и обновления приложений Pharos из проверенных релизов.",
         highlightsEn = listOf(
             "Detects installed editions and verifies release signatures",
             "Checks public GitHub releases without accounts or telemetry",
-            "Downloads and hands off APKs after SHA-256 verification",
+            "Verifies file integrity and release signature before handing off to Android",
         ),
         highlightsRu = listOf(
             "Определяет установленные редакции и проверяет подписи релизов",
-            "Проверяет публичные релизы GitHub без аккаунтов и телеметрии",
-            "Загружает и передаёт APK только после проверки SHA-256",
+            "Проверяет публичные релизы на GitHub без аккаунтов и телеметрии",
+            "Проверяет целостность и подпись файла перед передачей установщику Android",
         ),
     )
 
@@ -130,16 +130,16 @@ object SuiteCatalog {
         pinnedCertSha256 = ARCA_OFFICIAL_CERT_SHA256,
         pinnedCertSha256Formatted = ARCA_OFFICIAL_CERT_SHA256_FORMATTED,
         summaryEn = "Isolated offline viewer for attachments and documents with zero permissions.",
-        summaryRu = "Изолированный офлайн-просмотрщик вложений и документов.",
+        summaryRu = "Изолированный офлайн-просмотрщик вложений и документов без разрешений.",
         highlightsEn = listOf(
-            "Safe Rust parsers and an ephemeral zero-import Wasm sandbox",
-            "Runs in an isolatedProcess with zero permissions and no network access",
-            "Default safe viewer for MMS and files from PharosMessages, PharosFiles, and PharosNotes",
+            "Opens documents, images, and attachments inside an isolated sandbox",
+            "Runs in a separate isolated process with zero permissions and no network access",
+            "Default safe viewer for attachments from Pharos Messages, Pharos Files, and Pharos Notes",
         ),
         highlightsRu = listOf(
-            "Безопасные парсеры на Rust и эфемерная Wasm-песочница без импортов",
-            "Работает в isolatedProcess без разрешений и доступа в сеть",
-            "Безопасный просмотрщик для MMS и файлов из PharosMessages, PharosFiles и PharosNotes",
+            "Открывает документы, изображения и вложения в изолированной песочнице",
+            "Работает в отдельном изолированном процессе без разрешений и доступа в сеть",
+            "Безопасный просмотрщик для вложений из Pharos Messages, Pharos Files и Pharos Notes",
         ),
     )
 
@@ -153,17 +153,17 @@ object SuiteCatalog {
             accentHex = 0xFF1D5BD6,
             iconResId = R.drawable.ic_app_contacts,
             supportsOfflineEdition = true,
-            summaryEn = "Address book with transliteration, vCard, QR & opt-in sync.",
-            summaryRu = "Адресная книга с транслитерацией, vCard, QR и E2EE-синком.",
+            summaryEn = "Address book with live device sync, T9 search, and unified transfer.",
+            summaryRu = "Адресная книга с живой синхронизацией, поиском T9 и единым переносом.",
             highlightsEn = listOf(
-                "RU/EN search, duplicate clustering, and cleanup queue",
-                "UTF-8 vCard import/export, QR sharing, and SIM import",
-                "Birthday sync, home widgets, and PHAR02 encrypted vault",
+                "Live contact updates, RU/EN transliteration, T9 lookup, and duplicate merge",
+                "Unified transfer for UTF-8 vCard files, QR cards, and SIM import",
+                "Birthday reminders, home widgets, and encrypted local backup vault",
             ),
             highlightsRu = listOf(
-                "Поиск RU/EN, группировка дубликатов и очередь очистки",
-                "Импорт/экспорт UTF-8 vCard, QR-обмен и импорт с SIM",
-                "Синхронизация дней рождения, виджеты и хранилище PHAR02",
+                "Живое обновление контактов, транслитерация RU/EN, поиск T9 и объединение дубликатов",
+                "Единый перенос через UTF-8 vCard, QR-визитки и импорт с SIM",
+                "Напоминания о днях рождения, виджеты и зашифрованное локальное хранилище",
             ),
         ),
         SuiteAppEntry(
@@ -175,17 +175,17 @@ object SuiteCatalog {
             accentHex = 0xFF0B7550,
             iconResId = R.drawable.ic_app_dialer,
             supportsOfflineEdition = true,
-            summaryEn = "T9 dialer, call screening; recording is off by default.",
-            summaryRu = "T9-звонилка, фильтр вызовов; запись выкл. по умолчанию.",
+            summaryEn = "T9 dialer with live call log updates and call screening; recording is off by default.",
+            summaryRu = "Звонилка с поиском T9, живым журналом и фильтром вызовов; запись выключена по умолчанию.",
             highlightsEn = listOf(
-                "Cyrillic/Latin T9 keypad, speed dial, and call history",
-                "Local blocklist and incoming call screening service",
-                "Opt-in call recording with encrypted vault (off by default, subject to consent laws)",
+                "RU/EN T9 keypad, speed dial, and live call log and contact observers",
+                "Local blocklist and quiet incoming call screening",
+                "Opt-in call recording with honest device tiers and encrypted storage (off by default, subject to consent laws)",
             ),
             highlightsRu = listOf(
-                "Клавиатура T9 (RU/EN), быстрый набор и журнал вызовов",
-                "Локальный чёрный список и фильтрация входящих звонков",
-                "Добровольная запись звонков в шифрованном хранилище (выключена по умолчанию, с соблюдением законов о согласии)",
+                "Клавиатура T9 (RU/EN), быстрый набор и живое обновление журнала и контактов",
+                "Локальный чёрный список и тихая фильтрация входящих вызовов",
+                "Добровольная запись звонков с честными уровнями поддержки и шифрованием (выключена по умолчанию, с соблюдением законов о согласии)",
             ),
         ),
         SuiteAppEntry(
@@ -197,17 +197,17 @@ object SuiteCatalog {
             accentHex = 0xFF2563EB,
             iconResId = R.drawable.ic_app_messages,
             supportsOfflineEdition = true,
-            summaryEn = "SMS/MMS, Dual-SIM, OTP codes and offline link checks.",
-            summaryRu = "SMS/MMS, Dual-SIM, OTP-коды и офлайн-проверка ссылок.",
+            summaryEn = "Private SMS and MMS with live incoming updates, +7/8 deduplication, and offline link checks.",
+            summaryRu = "Приватные SMS и MMS с живым приёмом, дедупликацией +7/8 и офлайн-проверкой ссылок.",
             highlightsEn = listOf(
-                "Dual-SIM support and lock-screen notification redaction",
-                "On-device OTP extraction and offline link inspector",
-                "GSM-7/UCS-2 segment counter and local spam rules",
+                "Live incoming SMS updates, Dual-SIM threads, and +7/8 number deduplication",
+                "On-device one-time code extraction and offline link safety inspector",
+                "Lock-screen text redaction, message segment counter, and local spam rules",
             ),
             highlightsRu = listOf(
-                "Поддержка Dual-SIM и скрытие текста на экране блокировки",
-                "Локальное извлечение OTP-кодов и офлайн-инспектор ссылок",
-                "Счётчик сегментов GSM-7/UCS-2 и локальные правила спама",
+                "Живой приём входящих SMS, ветки Dual-SIM и объединение номеров +7/8",
+                "Локальное извлечение одноразовых кодов и офлайн-проверка ссылок",
+                "Скрытие текста на экране блокировки, счётчик сегментов и локальные правила спама",
             ),
         ),
         SuiteAppEntry(
@@ -219,17 +219,17 @@ object SuiteCatalog {
             accentHex = 0xFF0B7A8C,
             iconResId = R.drawable.ic_app_calendar,
             supportsOfflineEdition = true,
-            summaryEn = "Agenda, month, time grid, heatmap and .ics planner.",
-            summaryRu = "Повестка, месяц, сетка, тепловая карта и .ics.",
+            summaryEn = "Offline planner with live calendar updates, .ics transfer, reminders, and widgets.",
+            summaryRu = "Офлайн-календарь с живым обновлением, обменом .ics, напоминаниями и виджетами.",
             highlightsEn = listOf(
-                "Agenda, month, time grid, and year heatmap views",
-                "RFC 5545 (.ics) import/export and recurrence engine",
-                "Free-slot finder, RU/EN quick entry, and home widgets",
+                "Agenda, month, time grid, and year heatmap views with live event updates",
+                "Reliable .ics calendar import/export and recurring event schedules",
+                "On-time reminders, RU/EN quick entry, free-slot finder, and home widgets",
             ),
             highlightsRu = listOf(
-                "Повестка, месяц, временная сетка и годовая тепловая карта",
-                "Импорт/экспорт RFC 5545 (.ics) и повторяющиеся события",
-                "Поиск свободных окон, ввод RU/EN и виджеты на экран",
+                "Повестка, месяц, временная сетка и тепловая карта года с живым обновлением",
+                "Импорт и экспорт календарей .ics и гибкое расписание повторений",
+                "Надёжные напоминания, быстрый ввод RU/EN, поиск окон и виджеты на экран",
             ),
         ),
         SuiteAppEntry(
@@ -241,17 +241,17 @@ object SuiteCatalog {
             accentHex = 0xFF9C580C,
             iconResId = R.drawable.ic_app_notes,
             supportsOfflineEdition = true,
-            summaryEn = "Markdown, FTS4 search, link graph and voice memos.",
-            summaryRu = "Markdown, FTS4, граф с цветными связями и диктофон.",
+            summaryEn = "Markdown notes with reminders, widgets, paper styles, drag-and-drop, and offline OCR.",
+            summaryRu = "Заметки в Markdown с напоминаниями, виджетами, стилями бумаги, перетаскиванием и офлайн-OCR.",
             highlightsEn = listOf(
-                "Room FTS4 search, Markdown blocks, and revision history",
-                "Wikilinks, backlinks, and configurable link graph",
-                "Locked notes, sketches, voice memos, and Markdown/HTML/PDF export",
+                "Instant full-text search, drag-and-drop checklists, paper styles, and link graph",
+                "Scheduled reminders, home widgets, voice memos, and offline text recognition (OCR)",
+                "Locked notes, sketches, revision history, and Markdown, HTML, or PDF export",
             ),
             highlightsRu = listOf(
-                "Поиск Room FTS4, Markdown-блоки и история ревизий",
-                "Вики-ссылки, обратные ссылки и настраиваемый граф связей",
-                "Закрытые заметки, наброски, аудиозаметки и экспорт Markdown/HTML/PDF",
+                "Мгновенный полнотекстовый поиск, списки с перетаскиванием, стили бумаги и граф связей",
+                "Напоминания, виджеты на экран, диктофон и офлайн-распознавание текста (OCR)",
+                "Закрытые заметки, наброски, история версий и экспорт в Markdown, HTML и PDF",
             ),
         ),
         SuiteAppEntry(
@@ -263,17 +263,17 @@ object SuiteCatalog {
             accentHex = 0xFF3B4FD8,
             iconResId = R.drawable.ic_app_clock,
             supportsOfflineEdition = true,
-            summaryEn = "Alarms, world clock, multiple timers and stopwatch.",
-            summaryRu = "Будильники, мировое время, таймеры и секундомер.",
+            summaryEn = "Alarms, world clock with time scrubber, multiple timers, and stopwatch.",
+            summaryRu = "Будильники, мировое время с ползунком времени, несколько таймеров и секундомер.",
             highlightsEn = listOf(
-                "Weekday alarms, crescendo volume, and dismiss tasks",
-                "Automatic alarm rescheduling after device reboot",
-                "World clock, multiple timers, and stopwatch",
+                "Weekday alarms, gradual volume ramp, and dismiss challenges",
+                "World clock with interactive time scrubber and automatic reboot recovery",
+                "Multiple parallel timers and lap-tracking stopwatch",
             ),
             highlightsRu = listOf(
-                "Будильники по дням, нарастание громкости и задачи выключения",
-                "Автовосстановление будильников после перезагрузки",
-                "Мировое время, параллельные таймеры и секундомер",
+                "Будильники по дням недели, плавное нарастание громкости и задачи выключения",
+                "Мировое время с ползунком времени и восстановлением после перезагрузки",
+                "Несколько параллельных таймеров и секундомер с кругами",
             ),
         ),
         SuiteAppEntry(
@@ -285,17 +285,17 @@ object SuiteCatalog {
             accentHex = 0xFF334155,
             iconResId = R.drawable.ic_app_files,
             supportsOfflineEdition = true,
-            summaryEn = "Files, .phvault archives & SFTP/FTPS/SMB (Standard).",
-            summaryRu = "Файлы, архивы .phvault, SFTP/FTPS/SMB (в Standard).",
+            summaryEn = "File manager with live encrypted vaults, SD and USB OTG storage, and Trash.",
+            summaryRu = "Файловый менеджер с живыми шифрованными хранилищами, поддержкой SD и USB OTG и корзиной.",
             highlightsEn = listOf(
-                "Multi-tab browsing, search, and path-safe ZIP/TAR archives",
-                "Encrypted .phvault inspection and SHA-256/SHA-512 checksums",
-                "Standard edition adds SFTP, FTPS, FTP, WebDAV, and SMB",
+                "Multi-tab browsing, SD card and USB OTG support, Trash recovery, and safe ZIP/TAR archives",
+                "Live encrypted .phvault vaults and file checksum verification",
+                "Standard edition adds SFTP, FTPS, FTP, WebDAV, and SMB network access",
             ),
             highlightsRu = listOf(
-                "Вкладки, поиск и безопасные архивы ZIP/TAR",
-                "Просмотр контейнеров .phvault и суммы SHA-256/SHA-512",
-                "В standard доступны SFTP, FTPS, FTP, WebDAV и SMB",
+                "Вкладки, поддержка SD-карт и USB OTG, восстановление из корзины и безопасные архивы ZIP/TAR",
+                "Живые шифрованные хранилища .phvault и проверка контрольных сумм файлов",
+                "В редакции Standard доступны сетевые протоколы SFTP, FTPS, FTP, WebDAV и SMB",
             ),
         ),
         ARCA,
@@ -313,3 +313,9 @@ object SuiteCatalog {
 
     fun byPackageId(packageId: String): SuiteAppEntry? = byPackageIdMap[packageId]
 }
+
+internal fun SuiteAppEntry.localizedSummary(isRu: Boolean): String =
+    if (isRu) summaryRu else summaryEn
+
+internal fun SuiteAppEntry.localizedHighlights(isRu: Boolean): List<String> =
+    if (isRu) highlightsRu else highlightsEn

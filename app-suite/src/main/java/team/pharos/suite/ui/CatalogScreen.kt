@@ -1,24 +1,18 @@
 package team.pharos.suite.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,68 +21,82 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.suite.R
-import team.pharos.suite.catalog.AppEdition
 import team.pharos.sync.update.UpdateFailureReason
 
-private val AppIconSize = 48.dp
-private val AppIconCornerRadius = 12.dp
-private val AppAccentBarWidth = 3.dp
-private val AppAccentBarHeight = 44.dp
-private val AppAccentBarShape = RoundedCornerShape(2.dp)
-private val BannerAccentBarWidth = 3.dp
 private val HairlineThickness = 0.5.dp
 private val RefreshSpinnerSize = 18.dp
 private val RefreshSpinnerStroke = 2.dp
 private val NoticeIconSize = 20.dp
-private val ProgressHeight = 4.dp
-private val ActionButtonMinHeight = 38.dp
-private val ActionButtonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-private val CatalogBottomPadding = 104.dp
-private const val TABULAR_NUMBERS = "tnum"
-private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
+private val CatalogContentPadding = PaddingValues(bottom = 104.dp)
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
+private val FilterChipShape = RoundedCornerShape(PharosCornerRadius.chip)
+private val SpacingXs = Arrangement.spacedBy(PharosSpacing.xs)
+private val SpacingXxs = Arrangement.spacedBy(PharosSpacing.xxs)
+private val SpacingTwoDp = Arrangement.spacedBy(2.dp)
+private val CatalogSectionModifier = Modifier
+    .fillMaxWidth()
+    .padding(
+        start = PharosSpacing.screenHorizontal,
+        end = PharosSpacing.screenHorizontal,
+        bottom = PharosSpacing.sm
+    )
+private val CatalogFilterModifier = Modifier
+    .fillMaxWidth()
+    .padding(
+        start = PharosSpacing.screenHorizontal,
+        end = PharosSpacing.screenHorizontal,
+        bottom = PharosSpacing.xs
+    )
+private val CatalogDividerModifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
+
+private enum class CatalogListItemType {
+    SUMMARY,
+    SEARCH,
+    SELF_UPDATE,
+    VERIFICATION_NOTICE,
+    FILTERS,
+    EMPTY,
+    APP_ROW
+}
 
 @Composable
 fun CatalogScreen(
@@ -102,12 +110,19 @@ fun CatalogScreen(
     onOpenHelp: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val filteredApps = remember(uiState.apps, uiState.catalogFilter) {
-        when (uiState.catalogFilter) {
-            CatalogFilter.ALL -> uiState.apps
-            CatalogFilter.INSTALLED -> uiState.apps.filter { it.installed.isInstalled }
-            CatalogFilter.UPDATES -> uiState.apps.filter { it.hasUpdate }
-        }
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
+    }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    val filteredApps = remember(uiState.apps, uiState.catalogFilter, searchQuery, locale) {
+        filterCatalogApps(
+            apps = uiState.apps,
+            filter = uiState.catalogFilter,
+            query = searchQuery,
+            locale = locale
+        )
     }
     val hubState = uiState.hubState
     val showSelfUpdateBanner = hubState != null && (hubState.hasUpdate || hubState.installStage.isActive())
@@ -158,79 +173,85 @@ fun CatalogScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = CatalogBottomPadding)
+            contentPadding = CatalogContentPadding
         ) {
-            item(key = "catalog_summary") {
+            item(key = "catalog_summary", contentType = CatalogListItemType.SUMMARY) {
                 CatalogSummaryLine(
                     installedCount = uiState.installedCount,
                     totalCount = uiState.apps.size,
                     updateCount = uiState.updateCount,
+                    isQueueRunning = uiState.isQueueRunning,
+                    updateQueueCompleted = uiState.updateQueueCompleted,
+                    updateQueueTotal = uiState.updateQueueTotal,
                     releaseCheckIssue = releaseCheckIssue,
                     isRu = isRu,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = PharosSpacing.screenHorizontal,
-                            end = PharosSpacing.screenHorizontal,
-                            bottom = PharosSpacing.sm
-                        )
+                    locale = locale,
+                    modifier = CatalogSectionModifier
+                )
+            }
+
+            item(key = "catalog_search", contentType = CatalogListItemType.SEARCH) {
+                PharosSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    placeholder = if (isRu) "Поиск приложений" else "Search apps",
+                    clearContentDescription = stringResource(R.string.suite_action_clear),
+                    modifier = CatalogSectionModifier
                 )
             }
 
             if (showSelfUpdateBanner && hubState != null) {
-                item(key = "hub_self_update") {
+                item(key = "hub_self_update", contentType = CatalogListItemType.SELF_UPDATE) {
+                    val onBannerClickStable = remember(hubState.entry.id, onAppClick) {
+                        { onAppClick(hubState.entry.id) }
+                    }
+                    val onUpdateClickStable = remember(hubState, onPrimaryAction) {
+                        { onPrimaryAction(hubState) }
+                    }
+                    val onCancelClickStable = remember(hubState.entry.id, onCancelInstall) {
+                        { onCancelInstall(hubState.entry.id) }
+                    }
                     SelfUpdateBanner(
                         hubState = hubState,
                         isRu = isRu,
-                        onBannerClick = { onAppClick(hubState.entry.id) },
-                        onUpdateClick = { onPrimaryAction(hubState) },
-                        onCancelClick = { onCancelInstall(hubState.entry.id) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                start = PharosSpacing.screenHorizontal,
-                                end = PharosSpacing.screenHorizontal,
-                                bottom = PharosSpacing.sm
-                            )
+                        onBannerClick = onBannerClickStable,
+                        onUpdateClick = onUpdateClickStable,
+                        onCancelClick = onCancelClickStable,
+                        modifier = CatalogSectionModifier
                     )
                 }
             }
 
-            item(key = "offline_update_notice") {
-                OfflineUpdateNoticeStrip(
+            item(key = "offline_update_notice", contentType = CatalogListItemType.VERIFICATION_NOTICE) {
+                OfflineVerificationStrip(
+                    isRu = isRu,
                     onClick = onOpenHelp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = PharosSpacing.screenHorizontal,
-                            end = PharosSpacing.screenHorizontal,
-                            bottom = PharosSpacing.sm
-                        )
+                    modifier = CatalogSectionModifier
                 )
             }
 
-            item(key = "catalog_filters") {
+            item(key = "catalog_filters", contentType = CatalogListItemType.FILTERS) {
                 CatalogFilterRow(
                     selectedFilter = uiState.catalogFilter,
                     updateCount = uiState.updateCount,
+                    locale = locale,
                     onFilterChange = onFilterChange,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = PharosSpacing.screenHorizontal,
-                            end = PharosSpacing.screenHorizontal,
-                            bottom = PharosSpacing.xs
-                        )
+                    modifier = CatalogFilterModifier
                 )
             }
 
             if (filteredApps.isEmpty()) {
-                item(key = "catalog_empty") {
+                item(key = "catalog_empty", contentType = CatalogListItemType.EMPTY) {
                     CatalogFilteredEmptyState(
                         filter = uiState.catalogFilter,
+                        hasSearchQuery = searchQuery.isNotBlank(),
                         releaseCheckIssue = releaseCheckIssue,
                         isRu = isRu,
-                        onShowAll = { onFilterChange(CatalogFilter.ALL) },
+                        onClearSearch = { searchQuery = "" },
+                        onShowAll = {
+                            searchQuery = ""
+                            onFilterChange(CatalogFilter.ALL)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = PharosSpacing.md)
@@ -239,20 +260,30 @@ fun CatalogScreen(
             } else {
                 itemsIndexed(
                     items = filteredApps,
-                    key = { _, item -> item.entry.id }
+                    key = { _, item -> item.entry.id },
+                    contentType = { _, _ -> CatalogListItemType.APP_ROW }
                 ) { index, item ->
+                    val onRowClickStable = remember(item.entry.id, onAppClick) {
+                        { onAppClick(item.entry.id) }
+                    }
+                    val onPrimaryActionStable = remember(item, onPrimaryAction) {
+                        { onPrimaryAction(item) }
+                    }
+                    val onCancelStable = remember(item.entry.id, onCancelInstall) {
+                        { onCancelInstall(item.entry.id) }
+                    }
                     CatalogAppRow(
                         item = item,
                         isRu = isRu,
-                        onRowClick = { onAppClick(item.entry.id) },
-                        onPrimaryAction = { onPrimaryAction(item) },
-                        onCancelInstall = { onCancelInstall(item.entry.id) }
+                        onRowClick = onRowClickStable,
+                        onPrimaryAction = onPrimaryActionStable,
+                        onCancelInstall = onCancelStable
                     )
                     if (index < filteredApps.lastIndex) {
                         HorizontalDivider(
                             thickness = HairlineThickness,
                             color = PharosTheme.colors.hairline,
-                            modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal)
+                            modifier = CatalogDividerModifier
                         )
                     }
                 }
@@ -266,24 +297,53 @@ private fun CatalogSummaryLine(
     installedCount: Int,
     totalCount: Int,
     updateCount: Int,
+    isQueueRunning: Boolean,
+    updateQueueCompleted: Int,
+    updateQueueTotal: Int,
     releaseCheckIssue: UpdateFailureReason?,
     isRu: Boolean,
+    locale: Locale,
     modifier: Modifier = Modifier
 ) {
-    val summary = remember(installedCount, totalCount, updateCount, releaseCheckIssue, isRu) {
-        buildCatalogSummaryText(
+    val summary = remember(
+        installedCount,
+        totalCount,
+        updateCount,
+        isQueueRunning,
+        updateQueueCompleted,
+        updateQueueTotal,
+        releaseCheckIssue,
+        isRu,
+        locale
+    ) {
+        val base = buildCatalogSummaryText(
             installedCount = installedCount,
             totalCount = totalCount,
             updateCount = updateCount,
             releaseCheckIssue = releaseCheckIssue,
-            isRu = isRu
+            isRu = isRu,
+            locale = locale
         )
+        if (isQueueRunning && updateQueueTotal > 0) {
+            val queuePart = buildUpdateQueueSummaryText(
+                completed = updateQueueCompleted,
+                total = updateQueueTotal,
+                isRu = isRu,
+                locale = locale
+            )
+            "$base · $queuePart"
+        } else {
+            base
+        }
     }
+    val baseBodyMedium = MaterialTheme.typography.bodyMedium
+    val summaryStyle = remember(baseBodyMedium) {
+        baseBodyMedium.copy(fontFeatureSettings = CATALOG_TABULAR_NUMBERS)
+    }
+
     Text(
         text = summary,
-        style = MaterialTheme.typography.bodyMedium.copy(
-            fontFeatureSettings = TABULAR_NUMBERS
-        ),
+        style = summaryStyle,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
@@ -292,142 +352,25 @@ private fun CatalogSummaryLine(
 }
 
 @Composable
-private fun SelfUpdateBanner(
-    hubState: SuiteAppItemState,
+private fun OfflineVerificationStrip(
     isRu: Boolean,
-    onBannerClick: () -> Unit,
-    onUpdateClick: () -> Unit,
-    onCancelClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val version = hubState.latestRelease?.versionName.orEmpty()
-    val title = when {
-        version.isNotBlank() && isRu -> "Обновить Pharos Suite до v$version"
-        version.isNotBlank() -> "Update Pharos Suite to v$version"
-        else -> stringResource(R.string.suite_updates_self_title)
-    }
-    val body = if (version.isNotBlank()) {
-        stringResource(R.string.suite_updates_self_body, version)
-    } else {
-        stringResource(R.string.suite_app_suite_summary)
-    }
-    val isActive = hubState.installStage.isActive()
-    val errorStage = (hubState.installStage as? InstallStage.Error)
-        ?.takeIf { it.messageKey != InstallErrorKind.CANCELLED }
-
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
-            .clickable(role = Role.Button, onClick = onBannerClick),
-        shape = RoundedCornerShape(PharosCornerRadius.control),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        border = BorderStroke(HairlineThickness, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(BannerAccentBarWidth)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SystemUpdate,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(NoticeIconSize)
-                    )
-                    Spacer(modifier = Modifier.width(PharosSpacing.sm))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFeatureSettings = TABULAR_NUMBERS
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = body,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (errorStage != null) {
-                            Text(
-                                text = stringResource(installErrorTitleRes(errorStage.messageKey)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PharosTheme.colors.danger,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (!isActive) {
-                        Spacer(modifier = Modifier.width(PharosSpacing.xs))
-                        Button(
-                            onClick = onUpdateClick,
-                            shape = RoundedCornerShape(PharosCornerRadius.chip),
-                            contentPadding = ActionButtonContentPadding,
-                            modifier = Modifier.defaultMinSize(minHeight = ActionButtonMinHeight)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.suite_action_update),
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-                if (isActive) {
-                    InlineInstallProgress(
-                        stage = hubState.installStage,
-                        onCancel = onCancelClick,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OfflineUpdateNoticeStrip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
+    val isLargeFontScale = LocalDensity.current.fontScale >= CATALOG_LARGE_FONT_SCALE_THRESHOLD
+    val noticeBody = remember(isRu) { buildOfflineVerificationNoticeText(isRu) }
+    val hairlineColor = PharosTheme.colors.hairline
+    val stripBorder = remember(hairlineColor) { BorderStroke(HairlineThickness, hairlineColor) }
+
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(PharosCornerRadius.control))
+            .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            .clip(ControlShape)
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(PharosCornerRadius.control),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = ControlShape,
+        color = PharosTheme.colors.surfaceSubtle,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = stripBorder,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
@@ -435,44 +378,40 @@ private fun OfflineUpdateNoticeStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.sm),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Rounded.VerifiedUser,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(NoticeIconSize)
+                tint = PharosTheme.colors.accentInk,
+                modifier = Modifier.size(NoticeIconSize)
             )
             Spacer(modifier = Modifier.width(PharosSpacing.sm))
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = SpacingTwoDp
             ) {
                 Text(
                     text = stringResource(R.string.suite_offline_callout_title),
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = stringResource(R.string.suite_offline_callout_body),
+                    text = noticeBody,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
-                    maxLines = if (isLargeFontScale) 8 else 4,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (isLargeFontScale) 4 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.width(PharosSpacing.xxs))
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(NoticeIconSize)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(NoticeIconSize)
             )
         }
     }
@@ -483,22 +422,25 @@ private fun OfflineUpdateNoticeStrip(
 private fun CatalogFilterRow(
     selectedFilter: CatalogFilter,
     updateCount: Int,
+    locale: Locale,
     onFilterChange: (CatalogFilter) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val allLabel = stringResource(R.string.suite_catalog_filter_all)
     val installedLabel = stringResource(R.string.suite_catalog_filter_installed)
     val updatesBaseLabel = stringResource(R.string.suite_catalog_filter_updates)
-    val updatesLabel = if (updateCount > 0) {
-        "$updatesBaseLabel ($updateCount)"
-    } else {
-        updatesBaseLabel
+    val updatesLabel = remember(updatesBaseLabel, updateCount, locale) {
+        formatFilterUpdatesLabel(
+            baseLabel = updatesBaseLabel,
+            updateCount = updateCount,
+            locale = locale
+        )
     }
 
     FlowRow(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        horizontalArrangement = SpacingXs,
+        verticalArrangement = SpacingXxs
     ) {
         CatalogFilterChip(
             label = allLabel,
@@ -524,10 +466,15 @@ private fun CatalogFilterChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val baseLabelLarge = MaterialTheme.typography.labelLarge
+    val chipTextStyle = remember(baseLabelLarge) {
+        baseLabelLarge.copy(fontFeatureSettings = CATALOG_TABULAR_NUMBERS)
+    }
+
     FilterChip(
         selected = selected,
         onClick = onClick,
-        shape = RoundedCornerShape(PharosCornerRadius.chip),
+        shape = FilterChipShape,
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -535,11 +482,9 @@ private fun CatalogFilterChip(
         label = {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontFeatureSettings = TABULAR_NUMBERS
-                ),
-                maxLines = 1,
-                softWrap = false
+                style = chipTextStyle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     )
@@ -548,12 +493,27 @@ private fun CatalogFilterChip(
 @Composable
 private fun CatalogFilteredEmptyState(
     filter: CatalogFilter,
+    hasSearchQuery: Boolean,
     releaseCheckIssue: UpdateFailureReason?,
     isRu: Boolean,
+    onClearSearch: () -> Unit,
     onShowAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (filter == CatalogFilter.UPDATES) {
+    if (hasSearchQuery) {
+        PharosEmptyState(
+            icon = Icons.Rounded.FilterListOff,
+            title = if (isRu) "Ничего не найдено" else "No matching apps",
+            description = if (isRu) {
+                "Попробуйте другой запрос или сбросьте поиск, чтобы увидеть весь каталог."
+            } else {
+                "Try another search term or clear search to view the full catalog."
+            },
+            actionLabel = stringResource(R.string.suite_action_clear),
+            onAction = onClearSearch,
+            modifier = modifier
+        )
+    } else if (filter == CatalogFilter.UPDATES) {
         when (releaseCheckIssue) {
             UpdateFailureReason.NETWORK_ERROR -> PharosEmptyState(
                 icon = Icons.Rounded.CloudOff,
@@ -594,319 +554,6 @@ private fun CatalogFilteredEmptyState(
     }
 }
 
-@Composable
-private fun CatalogAppRow(
-    item: SuiteAppItemState,
-    isRu: Boolean,
-    onRowClick: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onCancelInstall: () -> Unit
-) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-    val appAccent = remember(item.entry.accentHex) { Color(item.entry.accentHex) }
-    val summary = if (isRu) item.entry.summaryRu else item.entry.summaryEn
-    val isInstalling = item.installStage.isActive()
-    val hasWarningSignature = item.installed.isInstalled && !item.installed.isOfficialSignature
-    val statusText = remember(item, isRu) {
-        buildAppStatusText(item = item, isRu = isRu)
-    }
-    val statusColor = when {
-        hasWarningSignature -> PharosTheme.colors.warning
-        item.hasUpdate -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val errorStage = item.installStage as? InstallStage.Error
-    val visibleError = errorStage?.takeIf { it.messageKey != InstallErrorKind.CANCELLED }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onRowClick)
-            .padding(
-                horizontal = PharosSpacing.screenHorizontal,
-                vertical = PharosSpacing.md
-            ),
-        verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top
-        ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .width(AppAccentBarWidth)
-                    .height(AppAccentBarHeight)
-                    .clip(AppAccentBarShape)
-                    .background(appAccent)
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.xs))
-            Image(
-                painter = painterResource(item.entry.iconResId),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(AppIconSize)
-                    .clip(RoundedCornerShape(AppIconCornerRadius))
-                    .border(
-                        width = HairlineThickness,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        shape = RoundedCornerShape(AppIconCornerRadius)
-                    )
-            )
-            Spacer(modifier = Modifier.width(PharosSpacing.sm))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = item.entry.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (isLargeFontScale) 3 else 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 4 else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (item.entry.isOfflineOnly) {
-                    Text(
-                        text = stringResource(R.string.suite_detail_offline_only_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PharosTheme.colors.accentInk,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFeatureSettings = TABULAR_NUMBERS,
-                        fontWeight = if (item.hasUpdate || hasWarningSignature) {
-                            FontWeight.Medium
-                        } else {
-                            FontWeight.Normal
-                        }
-                    ),
-                    color = statusColor,
-                    maxLines = if (isLargeFontScale) 3 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp)
-                )
-                if (visibleError != null) {
-                    Text(
-                        text = stringResource(installErrorTitleRes(visibleError.messageKey)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PharosTheme.colors.danger,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            if (!isInstalling && !isLargeFontScale) {
-                Spacer(modifier = Modifier.width(PharosSpacing.sm))
-                CatalogActionButton(
-                    item = item,
-                    onClick = onPrimaryAction,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
-        }
-
-        if (isInstalling) {
-            InlineInstallProgress(
-                stage = item.installStage,
-                onCancel = onCancelInstall,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = AppAccentBarWidth + PharosSpacing.xs)
-            )
-        } else if (isLargeFontScale) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = AppAccentBarWidth + PharosSpacing.xs),
-                horizontalArrangement = Arrangement.End
-            ) {
-                CatalogActionButton(
-                    item = item,
-                    onClick = onPrimaryAction
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CatalogActionButton(
-    item: SuiteAppItemState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(PharosCornerRadius.chip)
-    val buttonModifier = modifier.defaultMinSize(minHeight = ActionButtonMinHeight)
-
-    when {
-        item.hasUpdate -> Button(
-            onClick = onClick,
-            shape = shape,
-            contentPadding = ActionButtonContentPadding,
-            modifier = buttonModifier
-        ) {
-            Text(
-                text = stringResource(R.string.suite_action_update),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-        !item.installed.isInstalled -> FilledTonalButton(
-            onClick = onClick,
-            shape = shape,
-            contentPadding = ActionButtonContentPadding,
-            modifier = buttonModifier
-        ) {
-            Text(
-                text = stringResource(R.string.suite_action_install),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-        else -> OutlinedButton(
-            onClick = onClick,
-            shape = shape,
-            border = BorderStroke(1.dp, PharosTheme.colors.hairline),
-            contentPadding = ActionButtonContentPadding,
-            modifier = buttonModifier
-        ) {
-            Text(
-                text = stringResource(R.string.suite_action_open),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-}
-
-@Composable
-private fun InlineInstallProgress(
-    stage: InstallStage,
-    onCancel: () -> Unit,
-    contentColor: Color,
-    trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    modifier: Modifier = Modifier
-) {
-    val stageLabel = installStageLabel(stage)
-    val progressFraction = when (stage) {
-        is InstallStage.Downloading -> if (stage.totalBytes > 0L) {
-            (stage.bytesRead.toFloat() / stage.totalBytes.toFloat()).coerceIn(0f, 1f)
-        } else {
-            null
-        }
-        else -> null
-    }
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
-        ) {
-            Text(
-                text = stageLabel,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFeatureSettings = TABULAR_NUMBERS
-                ),
-                color = contentColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (progressFraction != null) {
-                LinearProgressIndicator(
-                    progress = { progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(ProgressHeight)
-                        .clip(RoundedCornerShape(PharosCornerRadius.pill)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = trackColor,
-                    strokeCap = StrokeCap.Round
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(ProgressHeight)
-                        .clip(RoundedCornerShape(PharosCornerRadius.pill)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = trackColor,
-                    strokeCap = StrokeCap.Round
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(PharosSpacing.xxs))
-        IconButton(
-            onClick = onCancel,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.suite_action_cancel),
-                tint = contentColor
-            )
-        }
-    }
-}
-
-@Composable
-private fun installStageLabel(stage: InstallStage): String = when (stage) {
-    is InstallStage.Downloading -> if (stage.totalBytes > 0L) {
-        val percent = ((stage.bytesRead * 100L) / stage.totalBytes).toInt().coerceIn(0, 100)
-        stringResource(R.string.suite_stage_downloading_percent, percent)
-    } else {
-        stringResource(R.string.suite_stage_downloading)
-    }
-    InstallStage.VerifyingSha256 -> stringResource(R.string.suite_stage_verifying_sha256)
-    InstallStage.VerifyingSignature -> stringResource(R.string.suite_stage_verifying_signature)
-    InstallStage.Installing -> stringResource(R.string.suite_stage_installing)
-    InstallStage.Installed -> stringResource(R.string.suite_stage_installed)
-    InstallStage.Idle -> stringResource(R.string.suite_stage_idle)
-    is InstallStage.Error -> stringResource(installErrorTitleRes(stage.messageKey))
-}
-
-private fun installErrorTitleRes(kind: InstallErrorKind): Int = when (kind) {
-    InstallErrorKind.PERMISSION_REQUIRED -> R.string.suite_error_permission_title
-    InstallErrorKind.MISSING_ASSET -> R.string.suite_error_manifest_title
-    InstallErrorKind.MISSING_CHECKSUMS -> R.string.suite_error_manifest_title
-    InstallErrorKind.HASH_MISMATCH -> R.string.suite_error_sha256_title
-    InstallErrorKind.SIGNATURE_MISMATCH -> R.string.suite_error_signature_title
-    InstallErrorKind.DOWNGRADE_REJECTED -> R.string.suite_error_package_mismatch_title
-    InstallErrorKind.OFFLINE_HAS_INTERNET -> R.string.suite_error_package_mismatch_title
-    InstallErrorKind.NETWORK_ERROR -> R.string.suite_error_network_title
-    InstallErrorKind.BLOCKED_URL -> R.string.suite_error_host_blocked_title
-    InstallErrorKind.INSTALL_FAILED -> R.string.suite_error_unknown
-    InstallErrorKind.CANCELLED -> R.string.suite_stage_cancelled
-}
-
-private fun InstallStage.isActive(): Boolean = when (this) {
-    is InstallStage.Downloading,
-    InstallStage.VerifyingSha256,
-    InstallStage.VerifyingSignature,
-    InstallStage.Installing -> true
-    InstallStage.Idle,
-    InstallStage.Installed,
-    is InstallStage.Error -> false
-}
-
 internal fun resolveReleaseCheckIssue(uiState: SuiteUiState): UpdateFailureReason? {
     val allItems = buildList {
         uiState.hubState?.let(::add)
@@ -924,17 +571,74 @@ internal fun resolveReleaseCheckIssue(uiState: SuiteUiState): UpdateFailureReaso
     }
 }
 
-private fun buildCatalogSummaryText(
+internal fun filterCatalogApps(
+    apps: List<SuiteAppItemState>,
+    filter: CatalogFilter,
+    query: String,
+    locale: Locale = Locale.getDefault()
+): List<SuiteAppItemState> {
+    val byFilter = when (filter) {
+        CatalogFilter.ALL -> apps
+        CatalogFilter.INSTALLED -> apps.filter { it.installed.isInstalled }
+        CatalogFilter.UPDATES -> apps.filter { it.hasUpdate }
+    }
+    val needle = query.trim().lowercase(locale)
+    if (needle.isEmpty()) return byFilter
+    return byFilter.filter { item ->
+        val entry = item.entry
+        entry.displayName.lowercase(locale).contains(needle) ||
+            entry.shortName.lowercase(locale).contains(needle) ||
+            entry.id.lowercase(locale).contains(needle) ||
+            entry.summaryEn.lowercase(locale).contains(needle) ||
+            entry.summaryRu.lowercase(locale).contains(needle) ||
+            entry.highlightsEn.any { it.lowercase(locale).contains(needle) } ||
+            entry.highlightsRu.any { it.lowercase(locale).contains(needle) }
+    }
+}
+
+internal fun buildOfflineVerificationNoticeText(isRu: Boolean): String = if (isRu) {
+    "Pharos Suite проверяет целостность и подпись файла перед передачей обновления Android."
+} else {
+    "Pharos Suite verifies file integrity and signature before Android installs an update."
+}
+
+internal fun formatFilterUpdatesLabel(
+    baseLabel: String,
+    updateCount: Int,
+    locale: Locale = Locale.getDefault()
+): String = if (updateCount > 0) {
+    String.format(locale, "%s (%d)", baseLabel, updateCount)
+} else {
+    baseLabel
+}
+
+internal fun buildUpdateQueueSummaryText(
+    completed: Int,
+    total: Int,
+    isRu: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val safeCompleted = completed.coerceIn(0, total.coerceAtLeast(0))
+    val safeTotal = total.coerceAtLeast(0)
+    return if (isRu) {
+        String.format(locale, "Обновление: %d из %d", safeCompleted, safeTotal)
+    } else {
+        String.format(locale, "Updating: %d of %d", safeCompleted, safeTotal)
+    }
+}
+
+internal fun buildCatalogSummaryText(
     installedCount: Int,
     totalCount: Int,
     updateCount: Int,
     releaseCheckIssue: UpdateFailureReason?,
-    isRu: Boolean
+    isRu: Boolean,
+    locale: Locale = Locale.getDefault()
 ): String {
     val installedPart = if (isRu) {
-        "Установлено $installedCount из $totalCount"
+        String.format(locale, "Установлено %d из %d", installedCount, totalCount)
     } else {
-        "Installed $installedCount of $totalCount"
+        String.format(locale, "Installed %d of %d", installedCount, totalCount)
     }
     if (updateCount == 0 && releaseCheckIssue != null) {
         val issuePart = when (releaseCheckIssue) {
@@ -951,17 +655,22 @@ private fun buildCatalogSummaryText(
         return installedPart
     }
     val statusPart = when {
-        updateCount > 0 && isRu -> "$updateCount ${russianUpdateNoun(updateCount)}"
-        updateCount > 0 -> "$updateCount ${if (updateCount == 1) "update" else "updates"}"
+        updateCount > 0 && isRu -> String.format(locale, "%d %s", updateCount, russianUpdateNoun(updateCount))
+        updateCount > 0 -> String.format(
+            locale,
+            "%d %s",
+            updateCount,
+            if (updateCount == 1) "update" else "updates"
+        )
         isRu -> "актуально"
         else -> "up to date"
     }
     return "$installedPart · $statusPart"
 }
 
-private fun russianUpdateNoun(count: Int): String {
-    val mod100 = count % 100
-    val mod10 = count % 10
+internal fun russianUpdateNoun(count: Int): String {
+    val mod100 = kotlin.math.abs(count) % 100
+    val mod10 = kotlin.math.abs(count) % 10
     return when {
         mod100 in 11..14 -> "обновлений"
         mod10 == 1 -> "обновление"
@@ -969,40 +678,3 @@ private fun russianUpdateNoun(count: Int): String {
         else -> "обновлений"
     }
 }
-
-private fun buildAppStatusText(
-    item: SuiteAppItemState,
-    isRu: Boolean
-): String {
-    if (!item.installed.isInstalled) {
-        val latest = item.latestRelease?.versionName?.takeIf { it.isNotBlank() }
-        val base = if (isRu) "Не установлено" else "Not installed"
-        return if (latest != null) "$base · v$latest" else base
-    }
-
-    val currentVersion = item.installed.versionName?.takeIf { it.isNotBlank() }
-    val editionLabel = when (item.installed.detectedEdition) {
-        AppEdition.OFFLINE -> "Offline"
-        AppEdition.STANDARD -> "Standard"
-        null -> null
-    }
-
-    if (!item.installed.isOfficialSignature) {
-        val warningLabel = if (isRu) "Неофициальная подпись" else "Unofficial signature"
-        return buildStatusParts(warningLabel, currentVersion?.let { "v$it" }, editionLabel)
-    }
-
-    if (item.hasUpdate) {
-        val targetVersion = item.latestRelease?.versionName?.takeIf { it.isNotBlank() }
-        if (targetVersion != null) {
-            return if (isRu) "Обновление до v$targetVersion" else "Update to v$targetVersion"
-        }
-        return if (isRu) "Доступно обновление" else "Update available"
-    }
-
-    val installedLabel = if (isRu) "Установлено" else "Installed"
-    return buildStatusParts(installedLabel, currentVersion?.let { "v$it" }, editionLabel)
-}
-
-private fun buildStatusParts(vararg parts: String?): String =
-    parts.filterNotNull().filter { it.isNotBlank() }.joinToString(separator = " · ")

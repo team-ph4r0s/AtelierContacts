@@ -46,17 +46,17 @@
     <string name="suite_catalog_last_checked_never">Not checked yet</string>
     <string name="suite_catalog_last_checked_just_now">Checked just now</string>
     <string name="suite_catalog_last_checked_at">Checked %1$s</string>
-    <string name="suite_catalog_checking">Checking for updates…</string>
+    <string name="suite_catalog_checking">Checking for updates</string>
     <string name="suite_catalog_filter_all">All</string>
     <string name="suite_catalog_filter_installed">Installed</string>
     <string name="suite_catalog_filter_available">Not installed</string>
     <string name="suite_catalog_filter_updates">Updates</string>
     <string name="suite_catalog_empty_filter_title">No apps match this filter</string>
-    <string name="suite_catalog_empty_filter_body">Try switching filters to view the full catalog.</string>
+    <string name="suite_catalog_empty_filter_body">Choose another filter to see more apps.</string>
     <string name="suite_catalog_load_error_title">Could not reach update feed</string>
     <string name="suite_catalog_load_error_body">Showing your installed apps and last saved release details. Try again when connected.</string>
     <string name="suite_offline_callout_title">Offline apps still stay updated</string>
-    <string name="suite_offline_callout_body">Offline editions have no internet permission of their own. PharosSuite downloads, checks the SHA-256 hash and signing key, and hands the update to Android.</string>
+    <string name="suite_offline_callout_body">Offline editions have no internet access of their own. PharosSuite downloads the update, verifies file integrity and signature, and hands installation to Android.</string>
 
     <!-- Status labels -->
     <string name="suite_status_up_to_date">Up to date</string>
@@ -70,7 +70,7 @@
     <string name="suite_app_contacts_title">PharosContacts</string>
     <string name="suite_app_contacts_summary">Local address book with groups, vCard import, and duplicate merge.</string>
     <string name="suite_app_dialer_title">PharosDialer</string>
-    <string name="suite_app_dialer_summary">Quiet phone dialer with call log, speed dial, and spam blocking.</string>
+    <string name="suite_app_dialer_summary">Phone dialer with call log, speed dial, and spam blocking.</string>
     <string name="suite_app_messages_title">PharosMessages</string>
     <string name="suite_app_messages_summary">Private SMS and MMS inbox with local search and blocked senders.</string>
     <string name="suite_app_calendar_title">PharosCalendar</string>
@@ -80,22 +80,22 @@
     <string name="suite_app_clock_title">PharosClock</string>
     <string name="suite_app_clock_summary">Alarms, timers, stopwatch, and world clock with gradual volume.</string>
     <string name="suite_app_files_title">PharosFiles</string>
-    <string name="suite_app_files_summary">Device file manager with safe previews, archives, and checksums.</string>
+    <string name="suite_app_files_summary">Device file manager with safe previews, archives, and file integrity checks.</string>
     <string name="suite_app_arca_title">Arca</string>
-    <string name="suite_app_arca_summary">Isolated offline viewer for attachments and documents with zero permissions.</string>
+    <string name="suite_app_arca_summary">Isolated offline viewer for attachments and documents with no permissions.</string>
     <string name="suite_app_suite_title">PharosSuite</string>
     <string name="suite_app_suite_summary">Catalog and verified installer for the Pharos app family.</string>
 
     <!-- App Detail -->
     <string name="suite_detail_edition_title">Edition</string>
     <string name="suite_detail_edition_offline_title">Offline edition</string>
-    <string name="suite_detail_edition_offline_body">Zero internet permission. All data stays on this device unless you export it.</string>
+    <string name="suite_detail_edition_offline_body">No internet access. All data stays on this device unless you export it.</string>
     <string name="suite_detail_edition_standard_title">Standard edition</string>
     <string name="suite_detail_edition_standard_body">Adds optional internet access for encrypted cloud sync and manual backup.</string>
     <string name="suite_detail_edition_offline_update_note">Offline builds receive verified updates through PharosSuite without gaining network access.</string>
-    <string name="suite_detail_offline_only_note">Offline only (0 permissions)</string>
-    <string name="suite_detail_offline_only_body">This app ships exclusively as an offline build with zero permissions and no network access.</string>
-    <string name="suite_detail_pinned_cert_label">Pinned signing certificate (SHA-256)</string>
+    <string name="suite_detail_offline_only_note">Offline only (no permissions)</string>
+    <string name="suite_detail_offline_only_body">This app is available only as an offline build with no permissions and no network access.</string>
+    <string name="suite_detail_pinned_cert_label">Pinned signing certificate</string>
     <string name="suite_detail_edition_switch_note">Switching editions keeps your local data when both builds share the same signing key.</string>
     <string name="suite_detail_installed_version">Installed</string>
     <string name="suite_detail_latest_version">Latest</string>
@@ -103,32 +103,32 @@
     <string name="suite_detail_version_code">Version %1$s (%2$d)</string>
     <string name="suite_detail_size">Download size</string>
     <string name="suite_detail_package">Package name</string>
-    <string name="suite_detail_sha256">APK SHA-256</string>
+    <string name="suite_detail_sha256">File checksum</string>
     <string name="suite_detail_signer">Signing certificate</string>
     <string name="suite_detail_permissions">Network access</string>
-    <string name="suite_detail_permissions_offline">None (no internet permission)</string>
+    <string name="suite_detail_permissions_offline">None (no internet access)</string>
     <string name="suite_detail_permissions_standard">Internet for optional sync</string>
     <string name="suite_detail_verification_title">Verification checks</string>
-    <string name="suite_detail_verification_sha256">SHA-256 digest checked before install</string>
-    <string name="suite_detail_verification_signature">Signing certificate pinned to Pharos release key</string>
-    <string name="suite_detail_verification_host">Downloaded only over HTTPS from allowed hosts</string>
+    <string name="suite_detail_verification_sha256">File integrity verified before install</string>
+    <string name="suite_detail_verification_signature">App signature verified against the official Pharos key</string>
+    <string name="suite_detail_verification_host">Downloaded only over encrypted connections from allowed hosts</string>
     <string name="suite_detail_release_notes">Release notes</string>
     <string name="suite_detail_no_release_notes">No release notes were published for this version.</string>
-    <string name="suite_detail_copy_sha256">Copy SHA-256</string>
+    <string name="suite_detail_copy_sha256">Copy checksum</string>
     <string name="suite_detail_copy_package">Copy package name</string>
     <string name="suite_detail_app_info">System app info</string>
 
     <!-- Install pipeline stages -->
     <string name="suite_stage_idle">Ready</string>
     <string name="suite_stage_queued">Queued</string>
-    <string name="suite_stage_downloading">Downloading…</string>
+    <string name="suite_stage_downloading">Downloading</string>
     <string name="suite_stage_downloading_percent">Downloading (%1$d%%)</string>
     <string name="suite_stage_downloading_bytes">Downloading %1$s of %2$s</string>
-    <string name="suite_stage_verifying_sha256">Verifying SHA-256…</string>
-    <string name="suite_stage_verifying_signature">Verifying signature…</string>
-    <string name="suite_stage_preparing">Preparing install…</string>
+    <string name="suite_stage_verifying_sha256">Verifying file integrity</string>
+    <string name="suite_stage_verifying_signature">Verifying file signature</string>
+    <string name="suite_stage_preparing">Preparing install</string>
     <string name="suite_stage_awaiting_confirmation">Confirm install in Android dialog</string>
-    <string name="suite_stage_installing">Installing…</string>
+    <string name="suite_stage_installing">Installing</string>
     <string name="suite_stage_installed">Installed</string>
     <string name="suite_stage_cancelled">Install cancelled</string>
 
@@ -136,17 +136,17 @@
     <string name="suite_error_offline_title">No internet connection</string>
     <string name="suite_error_offline_body">Connect to a network and try again. Installed apps continue working offline.</string>
     <string name="suite_error_host_blocked_title">Download host blocked</string>
-    <string name="suite_error_host_blocked_body">The URL did not match the allowed release hosts and was rejected.</string>
+    <string name="suite_error_host_blocked_body">The address did not match the allowed release hosts and was blocked.</string>
     <string name="suite_error_network_title">Download interrupted</string>
     <string name="suite_error_network_body">The connection dropped before the file finished downloading. Try again.</string>
     <string name="suite_error_manifest_title">Invalid release catalog</string>
     <string name="suite_error_manifest_body">Release details could not be read safely. Nothing was changed.</string>
-    <string name="suite_error_sha256_title">SHA-256 check failed</string>
-    <string name="suite_error_sha256_body">The downloaded file did not match the published checksum and was deleted.</string>
+    <string name="suite_error_sha256_title">File integrity check failed</string>
+    <string name="suite_error_sha256_body">The downloaded file did not pass the integrity check and was deleted.</string>
     <string name="suite_error_signature_title">Signature mismatch</string>
-    <string name="suite_error_signature_body">The signing certificate did not match the pinned Pharos key. The file was deleted and not installed.</string>
+    <string name="suite_error_signature_body">The file signature did not match the official Pharos key. The file was deleted and not installed.</string>
     <string name="suite_error_package_mismatch_title">Package mismatch</string>
-    <string name="suite_error_package_mismatch_body">The APK package name or version did not match the selected app and was rejected.</string>
+    <string name="suite_error_package_mismatch_body">The downloaded package name or version did not match the selected app and was rejected.</string>
     <string name="suite_error_storage_title">Not enough storage</string>
     <string name="suite_error_storage_body">Free up space on this device or clear the download cache, then try again.</string>
     <string name="suite_error_permission_title">Install permission required</string>
@@ -169,7 +169,7 @@
     <string name="suite_updates_release_label">Release %1$s</string>
     <string name="suite_updates_published_at">Published %1$s</string>
     <string name="suite_updates_whats_changed">What changed</string>
-    <string name="suite_updates_no_changelog">No changelog entries yet. Check for updates to refresh release history.</string>
+    <string name="suite_updates_no_changelog">No release notes saved yet. Check for updates to load release history.</string>
     <string name="suite_updates_filter_installed_only">Installed apps only</string>
 
     <!-- Settings -->
@@ -194,15 +194,15 @@
     <string name="suite_settings_notifications_hint">Notify when verified updates are ready to review.</string>
 
     <string name="suite_settings_section_security">Verification and network</string>
-    <string name="suite_settings_privacy_shield_title">Privacy shield</string>
-    <string name="suite_settings_privacy_shield_body">No analytics, telemetry, or crash uploads. Connections are limited to HTTPS requests against allowed release hosts.</string>
-    <string name="suite_settings_pinned_cert">Pinned certificate SHA-256</string>
+    <string name="suite_settings_privacy_shield_title">Privacy protection</string>
+    <string name="suite_settings_privacy_shield_body">No analytics, telemetry, or crash reports. Connections are restricted to allowed release hosts.</string>
+    <string name="suite_settings_pinned_cert">Pinned signing key</string>
     <string name="suite_settings_pinned_cert_pharos">Pharos apps signing key</string>
     <string name="suite_settings_pinned_cert_arca">Arca signing key</string>
-    <string name="suite_settings_pinned_cert_hint">Every APK signature must match this fingerprint before Android receives it.</string>
+    <string name="suite_settings_pinned_cert_hint">Every file signature must match this fingerprint before Android starts installation.</string>
     <string name="suite_settings_allowed_hosts">Allowed hosts</string>
     <string name="suite_settings_allowed_hosts_hint">Redirects to any other domain are blocked automatically.</string>
-    <string name="suite_settings_audit_log">Network audit log</string>
+    <string name="suite_settings_audit_log">Network request log</string>
     <string name="suite_settings_audit_log_empty">No network requests recorded yet.</string>
     <string name="suite_settings_audit_clear">Clear log</string>
     <string name="suite_settings_audit_status_ok">Allowed · %1$d</string>
@@ -226,25 +226,25 @@
     <string name="suite_help_title">Help and guide</string>
     <string name="suite_help_intro">Short answers about editions, verification, and updating offline apps.</string>
     <string name="suite_help_q_editions">Why are there Offline and Standard editions?</string>
-    <string name="suite_help_a_editions">Offline builds omit the internet permission completely so data stays strictly on your device. Standard builds add optional network access for encrypted cloud sync while keeping the same local interface.</string>
+    <string name="suite_help_a_editions">Offline builds omit internet access completely so data stays strictly on your device. Standard builds add optional network access for encrypted cloud sync while keeping the same local interface.</string>
     <string name="suite_help_q_offline_updates">How do Offline apps get updated?</string>
-    <string name="suite_help_a_offline_updates">Only PharosSuite connects to the release feed. It downloads the APK, checks the SHA-256 hash and signing key, and lets Android install the update while the target app stays offline.</string>
+    <string name="suite_help_a_offline_updates">Only PharosSuite connects to the release feed. It downloads the update, verifies file integrity and signature, and lets Android install it while the target app stays offline.</string>
     <string name="suite_help_q_verification">How are downloads verified?</string>
-    <string name="suite_help_a_verification">Each release must come over HTTPS from an allowed host. PharosSuite checks the published SHA-256 digest and verifies the APK signing certificate against the pinned Pharos key before starting installation.</string>
+    <string name="suite_help_a_verification">Each release is downloaded only from allowed official hosts. Before installation starts, PharosSuite checks file integrity and verifies the app signature against the official Pharos key.</string>
     <string name="suite_help_q_unknown_apps">Why does Android ask to allow unknown apps?</string>
     <string name="suite_help_a_unknown_apps">Apps installed outside a store require Android\'s per-app install permission. Granting it to PharosSuite only lets you trigger installs you review and confirm.</string>
     <string name="suite_help_q_data_safety">Will updating erase my local data?</string>
     <string name="suite_help_a_data_safety">No. Updates signed with the same Pharos key replace the app code in place and keep your local databases and settings intact.</string>
     <string name="suite_help_q_network">What network requests does PharosSuite make?</string>
-    <string name="suite_help_a_network">Only requests to fetch release metadata and APK files from the allowed hosts listed in Settings. You can inspect every request in the local network audit log.</string>
+    <string name="suite_help_a_network">Only requests to fetch release details and installation files from the allowed hosts listed in Settings. You can inspect every request in the local network log.</string>
     <string name="suite_help_q_troubleshoot">What if an update fails with a signature mismatch?</string>
     <string name="suite_help_a_troubleshoot">That usually means the existing app was signed with a different key, such as a debug build. Export your data first before replacing an app with a different signature.</string>
 
     <!-- Install permission sheet -->
     <string name="suite_perm_sheet_title">Allow app installs</string>
-    <string name="suite_perm_sheet_body">Android needs permission for PharosSuite to hand verified APKs to the system installer.</string>
+    <string name="suite_perm_sheet_body">Android needs permission for PharosSuite to hand verified installation files to the system installer.</string>
     <string name="suite_perm_sheet_point_choice">Only installs apps you choose to install or update</string>
-    <string name="suite_perm_sheet_point_verify">Checks SHA-256 digest and signing key first</string>
+    <string name="suite_perm_sheet_point_verify">Verifies file integrity and signature before installing</string>
     <string name="suite_perm_sheet_point_revoke">You can turn this off anytime in Android settings</string>
 
     <!-- Notifications -->
