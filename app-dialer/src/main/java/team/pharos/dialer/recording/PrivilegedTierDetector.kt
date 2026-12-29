@@ -19,6 +19,14 @@ enum class RootCaptureStatus {
     UNAVAILABLE
 }
 
+internal enum class RecordingTierAvailability {
+    READY,
+    BRIDGE_NOT_BUNDLED,
+    NOT_DETECTED,
+    PERMISSION_NEEDED,
+    UNAVAILABLE
+}
+
 data class TierCapabilities(
     val tier1NativeAvailable: Boolean,
     val tier2ShizukuInstalled: Boolean,
@@ -52,7 +60,7 @@ object PrivilegedTierDetector {
     )
 
     fun detect(context: Context): TierCapabilities {
-        val appContext = context.applicationContext
+        val appContext = context.applicationContext ?: context
         val tier1Native = hasPermission(appContext, Manifest.permission.RECORD_AUDIO)
         val tier2Installed = isPackageInstalled(appContext, SHIZUKU_PACKAGE_NAME)
         val tier2BridgeBundled = SHIZUKU_BRIDGE_BUNDLED
@@ -106,26 +114,178 @@ object PrivilegedTierDetector {
     internal fun resolveEffectiveTier(
         preferred: RecordingTier,
         capabilities: TierCapabilities
-    ): RecordingTier = when (preferred) {
-        RecordingTier.TIER_3_ROOT_VOICE_CALL -> {
-            if (capabilities.tier3CaptureAudioOutputGranted) {
-                RecordingTier.TIER_3_ROOT_VOICE_CALL
-            } else {
-                capabilities.bestAvailableTier
+    ): RecordingTier {
+        val verifiedFallback = resolveBestTier(
+            tier2BridgeBundled = capabilities.tier2BridgeBundled,
+            tier2ShizukuInstalled = capabilities.tier2ShizukuInstalled,
+            tier2ShizukuPermissionGranted = capabilities.tier2ShizukuPermissionGranted,
+            tier3CaptureAudioOutputGranted = capabilities.tier3CaptureAudioOutputGranted
+        )
+        return when (preferred) {
+            RecordingTier.TIER_3_ROOT_VOICE_CALL -> {
+                if (capabilities.tier3CaptureAudioOutputGranted) {
+                    RecordingTier.TIER_3_ROOT_VOICE_CALL
+                } else {
+                    verifiedFallback
+                }
             }
-        }
-        RecordingTier.TIER_2_SHIZUKU -> {
-            if (capabilities.tier2BridgeBundled &&
-                capabilities.tier2ShizukuInstalled &&
-                capabilities.tier2ShizukuPermissionGranted
-            ) {
-                RecordingTier.TIER_2_SHIZUKU
-            } else {
-                capabilities.bestAvailableTier
+            RecordingTier.TIER_2_SHIZUKU -> {
+                if (capabilities.tier2BridgeBundled &&
+                    capabilities.tier2ShizukuInstalled &&
+                    capabilities.tier2ShizukuPermissionGranted
+                ) {
+                    RecordingTier.TIER_2_SHIZUKU
+                } else {
+                    verifiedFallback
+                }
             }
+            RecordingTier.TIER_1_NATIVE -> RecordingTier.TIER_1_NATIVE
         }
-        RecordingTier.TIER_1_NATIVE -> RecordingTier.TIER_1_NATIVE
     }
+
+    internal fun resolveTierAvailability(
+        tier: RecordingTier,
+        shizukuBridgeBundled: Boolean = SHIZUKU_BRIDGE_BUNDLED,
+        hasShizuku: Boolean = false,
+        hasRoot: Boolean = false,
+        hasMicPermission: Boolean = true,
+        shizukuPermissionGranted: Boolean = false,
+        captureAudioOutputGranted: Boolean = false
+    ): RecordingTierAvailability = when (tier) {
+        RecordingTier.TIER_1_NATIVE -> {
+            if (hasMicPermission) {
+                RecordingTierAvailability.READY
+            } else {
+                RecordingTierAvailability.PERMISSION_NEEDED
+            }
+        }
+        RecordingTier.TIER_2_SHIZUKU -> when {
+            !shizukuBridgeBundled -> RecordingTierAvailability.BRIDGE_NOT_BUNDLED
+            !hasShizuku -> RecordingTierAvailability.NOT_DETECTED
+            shizukuPermissionGranted -> RecordingTierAvailability.READY
+            else -> RecordingTierAvailability.PERMISSION_NEEDED
+        }
+        RecordingTier.TIER_3_ROOT_VOICE_CALL -> when {
+            captureAudioOutputGranted -> RecordingTierAvailability.READY
+            hasRoot -> RecordingTierAvailability.PERMISSION_NEEDED
+            else -> RecordingTierAvailability.UNAVAILABLE
+        }
+    }
+
+    internal fun resolveTierAvailability(
+        tier: RecordingTier,
+        capabilities: TierCapabilities
+    ): RecordingTierAvailability = resolveTierAvailability(
+        tier = tier,
+        shizukuBridgeBundled = capabilities.tier2BridgeBundled,
+        hasShizuku = capabilities.tier2ShizukuInstalled,
+        hasRoot = capabilities.tier3RootBinaryPresent,
+        hasMicPermission = capabilities.tier1NativeAvailable,
+        shizukuPermissionGranted = capabilities.tier2ShizukuPermissionGranted,
+        captureAudioOutputGranted = capabilities.tier3CaptureAudioOutputGranted
+    )
+
+    internal fun describeTierStatusHonest(
+        tier: RecordingTier,
+        shizukuBridgeBundled: Boolean = SHIZUKU_BRIDGE_BUNDLED,
+        hasShizuku: Boolean = false,
+        hasRoot: Boolean = false,
+        isRu: Boolean = false,
+        hasMicPermission: Boolean = true,
+        shizukuPermissionGranted: Boolean = false,
+        captureAudioOutputGranted: Boolean = false
+    ): String {
+        val availability = resolveTierAvailability(
+            tier = tier,
+            shizukuBridgeBundled = shizukuBridgeBundled,
+            hasShizuku = hasShizuku,
+            hasRoot = hasRoot,
+            hasMicPermission = hasMicPermission,
+            shizukuPermissionGranted = shizukuPermissionGranted,
+            captureAudioOutputGranted = captureAudioOutputGranted
+        )
+        return when (tier) {
+            RecordingTier.TIER_1_NATIVE -> when (availability) {
+                RecordingTierAvailability.READY -> if (isRu) {
+                    "Стандартная запись через микрофон готова и работает без Root и Shizuku."
+                } else {
+                    "Standard microphone recording is ready and works without Root or Shizuku."
+                }
+                else -> if (isRu) {
+                    "Для стандартной записи требуется доступ к микрофону; Root и Shizuku не нужны."
+                } else {
+                    "Microphone permission is needed for standard recording; Root and Shizuku are not required."
+                }
+            }
+            RecordingTier.TIER_2_SHIZUKU -> when (availability) {
+                RecordingTierAvailability.BRIDGE_NOT_BUNDLED -> if (hasShizuku) {
+                    if (isRu) {
+                        "Приложение Shizuku установлено, но подключение Shizuku не встроено в эту сборку. Стандартная запись работает без Root и Shizuku."
+                    } else {
+                        "Shizuku is installed, but the Shizuku bridge is not bundled in this build. Standard recording works without Root or Shizuku."
+                    }
+                } else {
+                    if (isRu) {
+                        "Shizuku не обнаружен; подключение Shizuku не встроено в эту сборку. Стандартная запись работает без Root и Shizuku."
+                    } else {
+                        "Shizuku is not detected, and the Shizuku bridge is not bundled in this build. Standard recording works without Root or Shizuku."
+                    }
+                }
+                RecordingTierAvailability.NOT_DETECTED -> if (isRu) {
+                    "Приложение Shizuku не обнаружено на устройстве. Стандартная запись работает без Root и Shizuku."
+                } else {
+                    "Shizuku is not detected on this device. Standard recording works without Root or Shizuku."
+                }
+                RecordingTierAvailability.PERMISSION_NEEDED -> if (isRu) {
+                    "Приложение Shizuku обнаружено, но разрешение не выдано или служба не запущена. Стандартная запись работает без Root и Shizuku."
+                } else {
+                    "Shizuku is detected, but permission is not granted or the service is not running. Standard recording works without Root or Shizuku."
+                }
+                RecordingTierAvailability.READY -> if (isRu) {
+                    "Мост Shizuku готов к работе. Стандартная запись также работает без Root и Shizuku."
+                } else {
+                    "Shizuku bridge is ready. Standard recording also works without Root or Shizuku."
+                }
+                RecordingTierAvailability.UNAVAILABLE -> if (isRu) {
+                    "Режим Shizuku недоступен на этом устройстве. Стандартная запись работает без Root и Shizuku."
+                } else {
+                    "Shizuku mode is unavailable on this device. Standard recording works without Root or Shizuku."
+                }
+            }
+            RecordingTier.TIER_3_ROOT_VOICE_CALL -> when (availability) {
+                RecordingTierAvailability.READY -> if (isRu) {
+                    "Запись линии через Root готова (разрешение на захват выдано). Стандартная запись также работает без Root и Shizuku."
+                } else {
+                    "Root voice call capture is ready (capture permission granted). Standard recording also works without Root or Shizuku."
+                }
+                RecordingTierAvailability.PERMISSION_NEEDED -> if (isRu) {
+                    "Root обнаружен, но системное разрешение на захват линии не выдано. Стандартная запись работает без Root и Shizuku."
+                } else {
+                    "Root is detected, but system call-capture permission is not granted. Standard recording works without Root or Shizuku."
+                }
+                else -> if (isRu) {
+                    "Root-доступ не обнаружен на этом устройстве. Стандартная запись работает без Root и Shizuku."
+                } else {
+                    "Root access is not available on this device. Standard recording works without Root or Shizuku."
+                }
+            }
+        }
+    }
+
+    internal fun describeTierStatusHonest(
+        tier: RecordingTier,
+        capabilities: TierCapabilities,
+        isRu: Boolean
+    ): String = describeTierStatusHonest(
+        tier = tier,
+        shizukuBridgeBundled = capabilities.tier2BridgeBundled,
+        hasShizuku = capabilities.tier2ShizukuInstalled,
+        hasRoot = capabilities.tier3RootBinaryPresent,
+        isRu = isRu,
+        hasMicPermission = capabilities.tier1NativeAvailable,
+        shizukuPermissionGranted = capabilities.tier2ShizukuPermissionGranted,
+        captureAudioOutputGranted = capabilities.tier3CaptureAudioOutputGranted
+    )
 
     internal fun resolveShizukuStatus(
         tier2Installed: Boolean,
@@ -145,7 +305,7 @@ object PrivilegedTierDetector {
         else -> RootCaptureStatus.UNAVAILABLE
     }
 
-    private fun resolveBestTier(
+    internal fun resolveBestTier(
         tier2BridgeBundled: Boolean,
         tier2ShizukuInstalled: Boolean,
         tier2ShizukuPermissionGranted: Boolean,
@@ -190,15 +350,15 @@ object PrivilegedTierDetector {
     ): String {
         val parts = ArrayList<String>(3)
         parts.add(
-            if (tier1Native) "Tier 1 (native mic): ready"
-            else "Tier 1 (native mic): microphone permission required"
+            if (tier1Native) "Tier 1 (standard mic): ready (works without Root or Shizuku)"
+            else "Tier 1 (standard mic): microphone permission required (works without Root or Shizuku)"
         )
         parts.add(
             when (shizukuStatus) {
                 ShizukuBridgeStatus.INSTALLED_BRIDGE_NOT_BUNDLED ->
-                    "Tier 2 (Shizuku): installed (optional helper); bridge not bundled in standard build"
+                    "Tier 2 (Shizuku): installed (optional helper); bridge not bundled in this build"
                 ShizukuBridgeStatus.NOT_INSTALLED ->
-                    "Tier 2 (Shizuku): not installed (optional helper; bridge not bundled in standard build)"
+                    "Tier 2 (Shizuku): not detected (optional helper; bridge not bundled in this build)"
             }
         )
         parts.add(
@@ -214,3 +374,59 @@ object PrivilegedTierDetector {
         return parts.joinToString("; ")
     }
 }
+
+internal fun resolveTierAvailability(
+    tier: RecordingTier,
+    shizukuBridgeBundled: Boolean = PrivilegedTierDetector.SHIZUKU_BRIDGE_BUNDLED,
+    hasShizuku: Boolean = false,
+    hasRoot: Boolean = false,
+    hasMicPermission: Boolean = true,
+    shizukuPermissionGranted: Boolean = false,
+    captureAudioOutputGranted: Boolean = false
+): RecordingTierAvailability = PrivilegedTierDetector.resolveTierAvailability(
+    tier = tier,
+    shizukuBridgeBundled = shizukuBridgeBundled,
+    hasShizuku = hasShizuku,
+    hasRoot = hasRoot,
+    hasMicPermission = hasMicPermission,
+    shizukuPermissionGranted = shizukuPermissionGranted,
+    captureAudioOutputGranted = captureAudioOutputGranted
+)
+
+internal fun resolveTierAvailability(
+    tier: RecordingTier,
+    capabilities: TierCapabilities
+): RecordingTierAvailability = PrivilegedTierDetector.resolveTierAvailability(
+    tier = tier,
+    capabilities = capabilities
+)
+
+internal fun describeTierStatusHonest(
+    tier: RecordingTier,
+    shizukuBridgeBundled: Boolean = PrivilegedTierDetector.SHIZUKU_BRIDGE_BUNDLED,
+    hasShizuku: Boolean = false,
+    hasRoot: Boolean = false,
+    isRu: Boolean = false,
+    hasMicPermission: Boolean = true,
+    shizukuPermissionGranted: Boolean = false,
+    captureAudioOutputGranted: Boolean = false
+): String = PrivilegedTierDetector.describeTierStatusHonest(
+    tier = tier,
+    shizukuBridgeBundled = shizukuBridgeBundled,
+    hasShizuku = hasShizuku,
+    hasRoot = hasRoot,
+    isRu = isRu,
+    hasMicPermission = hasMicPermission,
+    shizukuPermissionGranted = shizukuPermissionGranted,
+    captureAudioOutputGranted = captureAudioOutputGranted
+)
+
+internal fun describeTierStatusHonest(
+    tier: RecordingTier,
+    capabilities: TierCapabilities,
+    isRu: Boolean
+): String = PrivilegedTierDetector.describeTierStatusHonest(
+    tier = tier,
+    capabilities = capabilities,
+    isRu = isRu
+)

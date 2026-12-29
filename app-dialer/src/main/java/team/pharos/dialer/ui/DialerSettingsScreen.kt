@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -40,6 +41,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -58,6 +60,7 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.dialer.R
 import team.pharos.dialer.recording.AutoRecordMode
 import team.pharos.dialer.recording.RecordingConfig
+import team.pharos.dialer.recording.RecordingFormat
 import team.pharos.dialer.telecom.SimAccountInfo
 
 private val TrailingIconSize = 20.dp
@@ -268,6 +271,7 @@ private fun PhoneAndSimSection(
             } else {
                 stringResource(R.string.settings_default_dialer_prompt)
             },
+            subtitleMaxLines = 6,
             trailing = {
                 if (isDefaultDialer) {
                     Icon(
@@ -296,6 +300,7 @@ private fun PhoneAndSimSection(
         PharosListRow(
             title = stringResource(R.string.keypad_speed_dial),
             subtitle = stringResource(R.string.settings_speed_dial_desc),
+            subtitleMaxLines = 6,
             meta = stringResource(
                 R.string.settings_speed_dial_count,
                 speedDialCount.coerceIn(0, SPEED_DIAL_SLOT_COUNT),
@@ -309,6 +314,7 @@ private fun PhoneAndSimSection(
         PharosListRow(
             title = stringResource(R.string.blocklist_title),
             subtitle = stringResource(R.string.settings_blocklist_desc),
+            subtitleMaxLines = 6,
             meta = blocklistCount.coerceAtLeast(0).toString(),
             trailing = { RowChevronIcon() },
             onClick = onOpenBlocklist
@@ -333,6 +339,7 @@ private fun DefaultSimRow(
         PharosListRow(
             title = stringResource(R.string.settings_default_sim),
             subtitle = selectedLabel,
+            subtitleMaxLines = 6,
             trailing = {
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
@@ -354,6 +361,7 @@ private fun DefaultSimRow(
                     stringResource(R.string.keypad_sim_label, (index + 1).toString())
                 }
                 DropdownMenuItem(
+                    modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget),
                     text = {
                         Text(
                             text = label,
@@ -365,7 +373,7 @@ private fun DefaultSimRow(
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
@@ -407,14 +415,21 @@ private fun CallRecordingSection(
         AutoRecordMode.EXCEPT_DENYLIST -> stringResource(R.string.recording_mode_except_denylist)
     }
 
+    val formatLabel = when (recordingConfig.preferredFormat) {
+        RecordingFormat.M4A -> stringResource(R.string.rec_diag_format_m4a)
+        RecordingFormat.OPUS -> stringResource(R.string.rec_diag_format_opus)
+        RecordingFormat.WAV -> stringResource(R.string.rec_diag_format_wav)
+    }
+
     PharosGroupedSection(title = stringResource(R.string.settings_recording_section)) {
         PharosListRow(
             title = stringResource(R.string.settings_recording_diagnostic),
             subtitle = stringResource(
                 R.string.settings_recording_summary,
                 modeLabel,
-                recordingConfig.preferredFormat.name
+                formatLabel
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenDiagnostic
         )
@@ -423,9 +438,10 @@ private fun CallRecordingSection(
             title = settingsText(isRu, "Правила записи", "Recording rules"),
             subtitle = settingsText(
                 isRu,
-                "Белый и чёрный списки автозаписи",
-                "Allowlist and denylist rules for auto-recording"
+                "Разрешённые и исключённые номера для автозаписи",
+                "Allowlist and denylist numbers for automatic recording"
             ),
+            subtitleMaxLines = 6,
             meta = if (recordingRulesCount > 0) recordingRulesCount.toString() else null,
             trailing = { RowChevronIcon() },
             onClick = onOpenRecordingRules
@@ -452,7 +468,9 @@ private fun AppearanceSection(
             Text(
                 text = stringResource(R.string.settings_theme_mode),
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             ThemeModeSegmentedSelector(
                 selected = themeMode,
@@ -464,6 +482,7 @@ private fun AppearanceSection(
             PharosInsetDivider(startIndent = PharosSpacing.md)
             PharosListRow(
                 title = stringResource(R.string.settings_dynamic_color),
+                subtitleMaxLines = 6,
                 trailing = {
                     Switch(
                         checked = dynamicColor,
@@ -477,6 +496,7 @@ private fun AppearanceSection(
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = stringResource(R.string.settings_haptics),
+            subtitleMaxLines = 6,
             trailing = {
                 Switch(
                     checked = hapticsEnabled,
@@ -502,6 +522,7 @@ private fun SyncAndPrivacySection(
         PharosListRow(
             title = stringResource(R.string.settings_cloud_sync),
             subtitle = stringResource(R.string.settings_cloud_sync_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
@@ -509,6 +530,7 @@ private fun SyncAndPrivacySection(
         PharosListRow(
             title = stringResource(R.string.settings_audit_log),
             subtitle = stringResource(R.string.settings_audit_log_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -546,9 +568,10 @@ private fun ProjectAndSupportSection(
             title = settingsText(isRu, "Справка и руководство", "Help & guide"),
             subtitle = settingsText(
                 isRu,
-                "Настройка, запись звонков, правила и приватность",
-                "Setup, call recording, rules, and privacy"
+                "Запись звонков, поиск, группировка +7/8, защита от спама и приватность",
+                "Call recording, smart search, +7/8 grouping, spam, and privacy"
             ),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -556,6 +579,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_support_link),
             subtitle = stringResource(R.string.settings_support_desc),
+            subtitleMaxLines = 6,
             meta = supportHost,
             trailing = {
                 Icon(
@@ -571,12 +595,14 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.settings_about_license),
             subtitle = stringResource(R.string.settings_about_license_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAbout
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
+            subtitleMaxLines = 6,
             meta = compactBuildMeta(
                 versionName = versionName,
                 isRu = isRu,
@@ -657,8 +683,9 @@ private fun ThemeModeSegmentedSelector(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis
                 )
             }

@@ -1,12 +1,19 @@
 package team.pharos.dialer.ui
 
+import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallMade
@@ -31,6 +39,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Event
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -39,7 +48,13 @@ import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -47,14 +62,19 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -72,20 +92,43 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import team.pharos.common.DateTimeFormatters
 import team.pharos.common.PhoneNormalizer
+import team.pharos.common.SafFileHelper
+import team.pharos.common.runCatchingCancellable
+import team.pharos.crypto.PharosVaultStream
 import team.pharos.design.chrome.PharosSearchBar
 import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
@@ -97,9 +140,18 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.dialer.R
 import team.pharos.dialer.data.CallRecordingEntity
+import team.pharos.dialer.recording.CallRecordingManager
+import team.pharos.dialer.recording.EncryptedRecordingStore
+import team.pharos.dialer.recording.RecordingFormat
 
 enum class RecordingsFilter { ALL, STARRED, WITH_NOTES, INCOMING, OUTGOING }
 enum class RecordingsSort { NEWEST, LONGEST, LARGEST }
+
+internal const val KEY_RECORDING_LEGAL_NOTICE = "recordings_legal_consent_notice"
+internal const val CONTENT_TYPE_RECORDING_LEGAL_NOTICE = "recording_legal_notice"
+internal const val CONTENT_TYPE_RECORDING_ROW = "recording_row"
+internal const val RECORDINGS_MIN_TOUCH_TARGET_DP = 48
+internal const val RECORDING_VAULT_EXPORT_MIN_PASSPHRASE_LENGTH = 8
 
 private const val DIRECTION_INCOMING = "INCOMING"
 private const val DIRECTION_OUTGOING = "OUTGOING"
@@ -113,6 +165,13 @@ private const val TABULAR_NUMBERS = "tnum"
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val RECORDINGS_ACTION_COOLDOWN_MS = 450L
 private const val RECORDINGS_STAR_COOLDOWN_MS = 350L
+private const val VAULT_EXPORT_TEMP_DIR_NAME = "vault_export_tmp"
+private const val VAULT_EXPORT_BUFFER_BYTES = 32 * 1024
+private const val VAULT_EXPORT_MIME_TYPE = "application/octet-stream"
+private const val VAULT_EXPORT_PREFIX = "pharos_recordings_vault"
+private const val VAULT_EXPORT_EXTENSION = "phvault"
+private const val CONSENT_BORDER_ALPHA = 0.45f
+private const val CONSENT_ICON_BG_ALPHA = 0.14f
 
 private val RowAvatarSize = 42.dp
 private val RowSlotSpacing = 12.dp
@@ -123,9 +182,11 @@ private val LockIconSize = 12.dp
 private val SummaryLockIconSize = 13.dp
 private val TrailingIconSize = 20.dp
 private val SortIconSize = 16.dp
+private val ActionIconSize = 18.dp
 private val DropdownArrowSize = 18.dp
 private val ChipDividerWidth = 1.dp
 private val ChipDividerHeight = 20.dp
+private val ControlShape = RoundedCornerShape(PharosCornerRadius.control)
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 private val GroupedCardBorderWidth = 0.5.dp
 private val GroupedCardShapeSingle = RoundedCornerShape(PharosCornerRadius.surface)
@@ -137,6 +198,90 @@ private val GroupedCardShapeBottom = RoundedCornerShape(
     bottomStart = PharosCornerRadius.surface,
     bottomEnd = PharosCornerRadius.surface
 )
+
+internal fun shouldShowRecordingConsentReminder(legalConsentAcknowledged: Boolean): Boolean =
+    !legalConsentAcknowledged
+
+internal fun resolveRecordingPhoneSubtitle(recording: CallRecordingEntity): String? {
+    val name = recording.contactName.trim()
+    val phone = recording.phoneNumber.trim()
+    if (name.isEmpty() || phone.isEmpty()) return null
+    val formatted = PhoneNormalizer.format(phone).trim()
+    if (formatted.isEmpty() || formatted.equals(name, ignoreCase = true)) return null
+    return formatted
+}
+
+internal fun buildRecordingVaultExportFileName(nowMillis: Long = System.currentTimeMillis()): String =
+    SafFileHelper.buildTimestampedFileName(
+        prefix = VAULT_EXPORT_PREFIX,
+        extension = VAULT_EXPORT_EXTENSION,
+        nowMillis = nowMillis
+    )
+
+internal fun buildVaultAudioEntryName(recording: CallRecordingEntity, index: Int): String {
+    val safeIndex = (index + 1).coerceAtLeast(1)
+    val format = RecordingFormat.entries.firstOrNull {
+        it.name.equals(recording.format.trim(), ignoreCase = true) ||
+            it.extension.equals(recording.format.trim(), ignoreCase = true)
+    } ?: RecordingFormat.M4A
+    val rawName = String.format(
+        Locale.ROOT,
+        "%03d_recording_%d.%s",
+        safeIndex,
+        recording.id.coerceAtLeast(0L),
+        format.extension
+    )
+    return SafFileHelper.sanitizeFileName(rawName, fallback = "recording_${safeIndex}.${format.extension}")
+}
+
+internal fun encodeRecordingVaultManifestJson(recordings: List<CallRecordingEntity>): String {
+    val sb = StringBuilder(256 + recordings.size * 160)
+    sb.append("{\"schemaVersion\":1,\"count\":")
+    sb.append(recordings.size)
+    sb.append(",\"recordings\":[")
+    recordings.forEachIndexed { index, recording ->
+        if (index > 0) sb.append(',')
+        sb.append('{')
+        sb.append("\"id\":").append(recording.id).append(',')
+        sb.append("\"entryName\":\"").append(escapeJsonString(buildVaultAudioEntryName(recording, index))).append("\",")
+        sb.append("\"phoneNumber\":\"").append(escapeJsonString(recording.phoneNumber)).append("\",")
+        sb.append("\"contactName\":\"").append(escapeJsonString(recording.contactName)).append("\",")
+        sb.append("\"direction\":\"").append(escapeJsonString(recording.direction)).append("\",")
+        sb.append("\"startedAtMillis\":").append(recording.startedAtMillis).append(',')
+        sb.append("\"durationMs\":").append(recording.durationMs.coerceAtLeast(0L)).append(',')
+        sb.append("\"format\":\"").append(escapeJsonString(recording.format)).append("\",")
+        sb.append("\"note\":\"").append(escapeJsonString(recording.note)).append("\",")
+        sb.append("\"isStarred\":").append(recording.isStarred)
+        sb.append('}')
+    }
+    sb.append("]}")
+    return sb.toString()
+}
+
+internal fun recordingExportActionLabel(isRu: Boolean): String =
+    if (isRu) "Экспорт архива" else "Export vault"
+
+internal fun recordingConsentReviewLabel(isRu: Boolean): String =
+    if (isRu) "Ознакомиться и подтвердить" else "Review & confirm"
+
+private fun escapeJsonString(raw: String): String = buildString(raw.length + 8) {
+    for (ch in raw) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            else -> if (ch.code < 0x20) {
+                append(String.format(Locale.ROOT, "\\u%04x", ch.code))
+            } else {
+                append(ch)
+            }
+        }
+    }
+}
 
 @Immutable
 private class RecordingTimeFormatters(
@@ -250,9 +395,21 @@ fun RecordingsScreen(
     onOpenContact: ((phone: String, name: String?) -> Unit)? = null,
     onCreateCalendarEvent: ((title: String) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
+    val recordingManager = remember(appContext) { CallRecordingManager.getInstance(appContext) }
+    val recordingConfig by recordingManager.config.collectAsStateWithLifecycle()
+    val showConsentReminder = shouldShowRecordingConsentReminder(recordingConfig.legalConsentAcknowledged)
+    val scope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
-    val locale = remember(configuration) { Locale.getDefault() }
+    val locale = remember(configuration) {
+        if (configuration.locales.isEmpty) {
+            Locale.getDefault()
+        } else {
+            configuration.locales[0] ?: Locale.getDefault()
+        }
+    }
     val isRu = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
     val zone = remember { ZoneId.systemDefault() }
     val today = remember(zone, recordings) { LocalDate.now(zone) }
@@ -262,6 +419,82 @@ fun RecordingsScreen(
     var selectedFilter by rememberSaveable { mutableStateOf(RecordingsFilter.ALL) }
     var selectedSort by rememberSaveable { mutableStateOf(RecordingsSort.NEWEST) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showLegalConsentDialog by rememberSaveable { mutableStateOf(false) }
+    var showVaultPassphraseDialog by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var exportPickerInFlight by remember { mutableStateOf(false) }
+    var isExportingVault by remember { mutableStateOf(false) }
+    var exportStatusMessage by remember { mutableStateOf<String?>(null) }
+    var exportStatusIsError by remember { mutableStateOf(false) }
+
+    val latestRecordings by rememberUpdatedState(recordings)
+    val latestIsRu by rememberUpdatedState(isRu)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingExportPassphrase?.fill('\u0000')
+            pendingExportPassphrase = null
+        }
+    }
+
+    val exportVaultLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(VAULT_EXPORT_MIME_TYPE)
+    ) { uri: Uri? ->
+        exportPickerInFlight = false
+        val passphrase = pendingExportPassphrase
+        pendingExportPassphrase = null
+        if (uri == null || passphrase == null || passphrase.isEmpty()) {
+            passphrase?.fill('\u0000')
+            return@rememberLauncherForActivityResult
+        }
+        val snapshot = latestRecordings
+        if (snapshot.isEmpty()) {
+            passphrase.fill('\u0000')
+            return@rememberLauncherForActivityResult
+        }
+        isExportingVault = true
+        exportStatusMessage = null
+        exportStatusIsError = false
+        scope.launch {
+            val result = exportRecordingsVaultToUri(
+                appContext = appContext,
+                recordings = snapshot,
+                destinationUri = uri,
+                passphrase = passphrase
+            )
+            isExportingVault = false
+            result.onSuccess { exportedCount ->
+                haptics.confirm()
+                exportStatusIsError = false
+                exportStatusMessage = if (latestIsRu) {
+                    "Зашифрованный архив сохранён ($exportedCount)"
+                } else {
+                    "Encrypted archive saved ($exportedCount)"
+                }
+            }.onFailure {
+                haptics.warning()
+                exportStatusIsError = true
+                exportStatusMessage = if (latestIsRu) {
+                    "Не удалось экспортировать архив записей"
+                } else {
+                    "Could not export recordings archive"
+                }
+            }
+        }
+    }
+
+    val guardedOnStartVaultExport = remember(lastActionTimeMs, haptics) {
+        {
+            if (!isExportingVault &&
+                !exportPickerInFlight &&
+                tryAcquireRecordingCooldown(lastActionTimeMs, RECORDINGS_ACTION_COOLDOWN_MS)
+            ) {
+                haptics.tick()
+                exportStatusMessage = null
+                showVaultPassphraseDialog = true
+            }
+        }
+    }
 
     val latestOnOpenRecording by rememberUpdatedState(onOpenRecording)
     val latestOnToggleStar by rememberUpdatedState(onToggleStar)
@@ -361,19 +594,51 @@ fun RecordingsScreen(
     }
 
     if (recordings.isEmpty()) {
-        Box(
+        Column(
             modifier = modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.Center
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
         ) {
-            PharosEmptyState(
-                icon = Icons.Rounded.Mic,
-                title = stringResource(R.string.recordings_empty_title),
-                description = stringResource(R.string.recordings_empty_desc),
-                actionLabel = stringResource(R.string.recordings_open_diagnostic),
-                onAction = guardedOnOpenDiagnostic
+            if (showConsentReminder) {
+                RecordingConsentReminderCard(
+                    isRu = isRu,
+                    onReviewClick = {
+                        haptics.tick()
+                        showLegalConsentDialog = true
+                    }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .padding(vertical = PharosSpacing.xl),
+                contentAlignment = Alignment.Center
+            ) {
+                PharosEmptyState(
+                    icon = Icons.Rounded.Mic,
+                    title = stringResource(R.string.recordings_empty_title),
+                    description = stringResource(R.string.recordings_empty_desc),
+                    actionLabel = stringResource(R.string.recordings_open_diagnostic),
+                    onAction = guardedOnOpenDiagnostic
+                )
+            }
+        }
+        if (showLegalConsentDialog) {
+            RecordingLegalWarningDialog(
+                requireConsent = true,
+                onConfirm = {
+                    showLegalConsentDialog = false
+                    haptics.confirm()
+                    val currentConfig = recordingManager.config.value
+                    recordingManager.updateConfig(
+                        currentConfig.copy(legalConsentAcknowledged = true)
+                    )
+                },
+                onDismiss = { showLegalConsentDialog = false }
             )
         }
         return
@@ -444,13 +709,29 @@ fun RecordingsScreen(
             count = recordings.size,
             totalSizeBytes = totalSizeBytes,
             locale = locale,
+            isRu = isRu,
+            isExportingVault = isExportingVault,
+            onExportVault = guardedOnStartVaultExport,
             onOpenDiagnostic = guardedOnOpenDiagnostic,
             modifier = Modifier.padding(
                 start = PharosSpacing.screenHorizontal,
-                end = PharosSpacing.xs,
-                top = 2.dp
+                end = PharosSpacing.screenHorizontal,
+                top = PharosSpacing.xxs
             )
         )
+
+        val currentExportStatus = exportStatusMessage
+        if (!currentExportStatus.isNullOrBlank()) {
+            VaultExportStatusBanner(
+                message = currentExportStatus,
+                isError = exportStatusIsError,
+                onDismiss = { exportStatusMessage = null },
+                modifier = Modifier.padding(
+                    horizontal = PharosSpacing.screenHorizontal,
+                    vertical = PharosSpacing.xxs
+                )
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -458,23 +739,40 @@ fun RecordingsScreen(
                 .fillMaxWidth()
         ) {
             if (filteredRecordings.isEmpty()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    contentAlignment = Alignment.Center
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = PharosSpacing.screenHorizontal, vertical = PharosSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.md)
                 ) {
-                    PharosEmptyState(
-                        icon = Icons.Rounded.SearchOff,
-                        title = stringResource(R.string.recordings_no_results_title),
-                        description = stringResource(R.string.recordings_no_results_desc),
-                        actionLabel = if (hasActiveFilter) {
-                            stringResource(R.string.recordings_reset_filters)
-                        } else {
-                            null
-                        },
-                        onAction = onResetFilters
-                    )
+                    if (showConsentReminder) {
+                        RecordingConsentReminderCard(
+                            isRu = isRu,
+                            onReviewClick = {
+                                haptics.tick()
+                                showLegalConsentDialog = true
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = PharosSpacing.xl),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PharosEmptyState(
+                            icon = Icons.Rounded.SearchOff,
+                            title = stringResource(R.string.recordings_no_results_title),
+                            description = stringResource(R.string.recordings_no_results_desc),
+                            actionLabel = if (hasActiveFilter) {
+                                stringResource(R.string.recordings_reset_filters)
+                            } else {
+                                null
+                            },
+                            onAction = onResetFilters
+                        )
+                    }
                 }
             } else {
                 val cardSurfaceColor = MaterialTheme.colorScheme.surface
@@ -489,10 +787,26 @@ fun RecordingsScreen(
                         bottom = PharosSpacing.lg
                     )
                 ) {
+                    if (showConsentReminder) {
+                        item(
+                            key = KEY_RECORDING_LEGAL_NOTICE,
+                            contentType = CONTENT_TYPE_RECORDING_LEGAL_NOTICE
+                        ) {
+                            RecordingConsentReminderCard(
+                                isRu = isRu,
+                                onReviewClick = {
+                                    haptics.tick()
+                                    showLegalConsentDialog = true
+                                },
+                                modifier = Modifier.padding(bottom = PharosSpacing.sm)
+                            )
+                        }
+                    }
+
                     itemsIndexed(
                         items = filteredRecordings,
                         key = { _, recording -> recording.id },
-                        contentType = { _, _ -> "recording_row" }
+                        contentType = { _, _ -> CONTENT_TYPE_RECORDING_ROW }
                     ) { index, recording ->
                         val isFirst = index == 0
                         val isLast = index == lastIndex
@@ -526,6 +840,48 @@ fun RecordingsScreen(
                 }
             }
         }
+    }
+
+    if (showLegalConsentDialog) {
+        RecordingLegalWarningDialog(
+            requireConsent = true,
+            onConfirm = {
+                showLegalConsentDialog = false
+                haptics.confirm()
+                val currentConfig = recordingManager.config.value
+                recordingManager.updateConfig(
+                    currentConfig.copy(legalConsentAcknowledged = true)
+                )
+            },
+            onDismiss = { showLegalConsentDialog = false }
+        )
+    }
+
+    if (showVaultPassphraseDialog) {
+        RecordingVaultPassphraseDialog(
+            recordingsCount = recordings.size,
+            isRu = isRu,
+            onDismiss = { showVaultPassphraseDialog = false },
+            onConfirm = { passphrase ->
+                showVaultPassphraseDialog = false
+                pendingExportPassphrase?.fill('\u0000')
+                pendingExportPassphrase = passphrase
+                exportPickerInFlight = true
+                val suggestedName = buildRecordingVaultExportFileName()
+                runCatching { exportVaultLauncher.launch(suggestedName) }
+                    .onFailure {
+                        exportPickerInFlight = false
+                        pendingExportPassphrase?.fill('\u0000')
+                        pendingExportPassphrase = null
+                        exportStatusIsError = true
+                        exportStatusMessage = if (isRu) {
+                            "Не удалось открыть выбор файла"
+                        } else {
+                            "Could not open file picker"
+                        }
+                    }
+            }
+        )
     }
 
     val deleteTarget = remember(pendingDeleteId, recordings) {
@@ -811,77 +1167,81 @@ private fun SortDropdownChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecordingsStorageSummaryRow(
     count: Int,
     totalSizeBytes: Long,
     locale: Locale,
+    isRu: Boolean,
+    isExportingVault: Boolean,
+    onExportVault: () -> Unit,
     onOpenDiagnostic: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val formattedSize = remember(totalSizeBytes, locale) {
         formatStorageSize(totalSizeBytes, locale)
     }
+    val exportLabel = remember(isRu, isExportingVault) {
+        if (isExportingVault) {
+            if (isRu) "Экспорт…" else "Exporting…"
+        } else {
+            recordingExportActionLabel(isRu)
+        }
+    }
 
-    if (isLargeFontScale) {
-        Column(
-            modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = stringResource(R.string.recordings_encrypted_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(SummaryLockIconSize)
-                )
-                Text(
-                    text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            TextButton(
-                onClick = onOpenDiagnostic,
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = stringResource(R.string.recordings_encrypted_cd),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(SummaryLockIconSize)
+            )
+            Text(
+                text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
+                style = PharosTextStyles.tabularNumberCaption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+        ) {
+            OutlinedButton(
+                onClick = onExportVault,
+                enabled = !isExportingVault && count > 0,
+                shape = ControlShape,
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
+                if (isExportingVault) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(ActionIconSize),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.FileUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(ActionIconSize)
+                    )
+                }
+                Spacer(modifier = Modifier.width(PharosSpacing.xs))
                 Text(
-                    text = stringResource(R.string.recordings_open_diagnostic),
+                    text = exportLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = PharosTheme.colors.accentInk,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    } else {
-        Row(
-            modifier = modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xxs),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = stringResource(R.string.recordings_encrypted_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(SummaryLockIconSize)
-                )
-                Text(
-                    text = stringResource(R.string.recordings_storage_summary, count, formattedSize),
-                    style = PharosTextStyles.tabularNumberCaption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -905,6 +1265,262 @@ private fun RecordingsStorageSummaryRow(
 }
 
 @Composable
+private fun RecordingConsentReminderCard(
+    isRu: Boolean,
+    onReviewClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, PharosTheme.colors.warning.copy(alpha = CONSENT_BORDER_ALPHA)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(PharosSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(ChipShape)
+                        .background(PharosTheme.colors.warning.copy(alpha = CONSENT_ICON_BG_ALPHA)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = PharosTheme.colors.warning,
+                        modifier = Modifier.size(TrailingIconSize)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                ) {
+                    Text(
+                        text = stringResource(R.string.rec_legal_warning_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.rec_legal_warning_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onReviewClick,
+                shape = ControlShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = recordingConsentReviewLabel(isRu),
+                    style = MaterialTheme.typography.labelLarge,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultExportStatusBanner(
+    message: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (isError) {
+        PharosTheme.colors.danger.copy(alpha = 0.12f)
+    } else {
+        PharosTheme.colors.accentSoft
+    }
+    val contentColor = if (isError) {
+        PharosTheme.colors.danger
+    } else {
+        PharosTheme.colors.accentInk
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = ControlShape,
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = PharosSpacing.sm, end = PharosSpacing.xxs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = contentColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = PharosSpacing.xs)
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(PharosSpacing.minTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.action_close),
+                    tint = contentColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingVaultPassphraseDialog(
+    recordingsCount: Int,
+    isRu: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (CharArray) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val minLength = RECORDING_VAULT_EXPORT_MIN_PASSPHRASE_LENGTH
+    val isValid = passphrase.length >= minLength
+
+    val title = if (isRu) "Экспорт зашифрованного архива" else "Export encrypted archive"
+    val body = if (isRu) {
+        "Записи ($recordingsCount) будут упакованы и зашифрованы вашей парольной фразой на устройстве (минимум $minLength символов). Пароль не сохраняется."
+    } else {
+        "Your recordings ($recordingsCount) will be packaged and encrypted with your passphrase on this device (at least $minLength characters). Your passphrase is never stored."
+    }
+    val fieldLabel = if (isRu) "Парольная фраза" else "Passphrase"
+    val showCd = if (isRu) "Показать пароль" else "Show passphrase"
+    val hideCd = if (isRu) "Скрыть пароль" else "Hide passphrase"
+    val confirmLabel = if (isRu) "Выбрать файл" else "Choose file"
+
+    AlertDialog(
+        onDismissRequest = {
+            passphrase = ""
+            onDismiss()
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
+            ) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text(fieldLabel) },
+                    singleLine = true,
+                    visualTransformation = if (visible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.size(PharosSpacing.minTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = if (visible) {
+                                    Icons.Rounded.VisibilityOff
+                                } else {
+                                    Icons.Rounded.Visibility
+                                },
+                                contentDescription = if (visible) hideCd else showCd,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    shape = ControlShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = isValid,
+                onClick = {
+                    val chars = passphrase.toCharArray()
+                    passphrase = ""
+                    onConfirm(chars)
+                },
+                shape = ControlShape,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = confirmLabel,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    passphrase = ""
+                    onDismiss()
+                },
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    )
+}
+
+@Composable
 private fun RecordingRow(
     recording: CallRecordingEntity,
     locale: Locale,
@@ -922,13 +1538,16 @@ private fun RecordingRow(
     val displayTitle = remember(recording.contactName, recording.phoneNumber, unknownLabel) {
         recordingDisplayTitle(recording, unknownLabel)
     }
+    val phoneSubtitle = remember(recording.contactName, recording.phoneNumber) {
+        resolveRecordingPhoneSubtitle(recording)
+    }
     val (directionIcon, directionTint) = recordingDirectionVisuals(recording.direction)
     val directionDescription = stringResource(recordingDirectionLabelRes(recording.direction))
     val metaText = remember(recording.startedAtMillis, recording.durationMs, locale, zone, today) {
         buildRecordingMeta(recording.startedAtMillis, recording.durationMs, locale, zone, today)
     }
     val formatLabel = remember(recording.format) {
-        recording.format.trim().uppercase(Locale.ROOT)
+        formatRecordingCodecLabel(recording.format)
     }
     val trimmedNote = remember(recording.note) { recording.note.trim() }
     val onOpen = remember(onOpenRecording, recording) { { onOpenRecording(recording) } }
@@ -967,6 +1586,16 @@ private fun RecordingRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (phoneSubtitle != null) {
+                Text(
+                    text = phoneSubtitle,
+                    style = PharosTextStyles.tabularNumberCaption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1136,7 +1765,9 @@ private fun DeleteRecordingConfirmDialog(
             Text(
                 text = stringResource(R.string.recordings_delete_dialog_title),
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
@@ -1147,18 +1778,24 @@ private fun DeleteRecordingConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = !actionCommitted,
                 onClick = {
-                    if (actionCommitted) return@TextButton
+                    if (actionCommitted) return@Button
                     actionCommitted = true
                     onConfirm()
                 },
+                shape = ControlShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
                     text = stringResource(R.string.recordings_delete_confirm),
-                    color = PharosTheme.colors.danger
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
@@ -1170,10 +1807,112 @@ private fun DeleteRecordingConfirmDialog(
                 },
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
-                Text(text = stringResource(R.string.action_cancel))
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     )
+}
+
+private suspend fun exportRecordingsVaultToUri(
+    appContext: Context,
+    recordings: List<CallRecordingEntity>,
+    destinationUri: Uri,
+    passphrase: CharArray
+): Result<Int> = runCatchingCancellable {
+    val passphraseCopy = passphrase.copyOf()
+    passphrase.fill('\u0000')
+    val store = EncryptedRecordingStore(appContext)
+    val stagingDir = File(appContext.cacheDir, VAULT_EXPORT_TEMP_DIR_NAME)
+    var stagingZip: File? = null
+    var stagingEncrypted: File? = null
+    try {
+        withContext(Dispatchers.IO) {
+            coroutineContext.ensureActive()
+            if (!stagingDir.exists() && !stagingDir.mkdirs() && !stagingDir.isDirectory) {
+                error("Unable to create export staging directory")
+            }
+            val token = UUID.randomUUID().toString()
+            val zipFile = File(stagingDir, "export_$token.zip").also { stagingZip = it }
+            val encryptedFile = File(stagingDir, "export_$token.$VAULT_EXPORT_EXTENSION").also {
+                stagingEncrypted = it
+            }
+
+            var exportedCount = 0
+            val exportedEntities = ArrayList<CallRecordingEntity>(recordings.size)
+            val copyBuffer = ByteArray(VAULT_EXPORT_BUFFER_BYTES)
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile), VAULT_EXPORT_BUFFER_BYTES)).use { zip ->
+                recordings.forEach { recording ->
+                    coroutineContext.ensureActive()
+                    val decryptedResult = store.decryptToTempFile(recording, stagingDir)
+                    val tempAudio = decryptedResult.getOrNull() ?: return@forEach
+                    try {
+                        val entryName = buildVaultAudioEntryName(recording, exportedEntities.size)
+                        zip.putNextEntry(ZipEntry(entryName))
+                        BufferedInputStream(FileInputStream(tempAudio), VAULT_EXPORT_BUFFER_BYTES).use { input ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(copyBuffer)
+                                if (read <= 0) break
+                                zip.write(copyBuffer, 0, read)
+                            }
+                        }
+                        zip.closeEntry()
+                        exportedEntities.add(recording)
+                        exportedCount += 1
+                    } finally {
+                        EncryptedRecordingStore.wipeFileBlocking(tempAudio)
+                    }
+                }
+                if (exportedCount <= 0) {
+                    error("No readable recordings available for export")
+                }
+                val manifestBytes = encodeRecordingVaultManifestJson(exportedEntities).toByteArray(Charsets.UTF_8)
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(manifestBytes)
+                zip.closeEntry()
+            }
+
+            coroutineContext.ensureActive()
+
+            BufferedInputStream(FileInputStream(zipFile), VAULT_EXPORT_BUFFER_BYTES).use { plainIn ->
+                BufferedOutputStream(FileOutputStream(encryptedFile), VAULT_EXPORT_BUFFER_BYTES).use { encOut ->
+                    PharosVaultStream.encryptStream(
+                        input = plainIn,
+                        output = encOut,
+                        password = passphraseCopy
+                    )
+                }
+            }
+            EncryptedRecordingStore.wipeFileBlocking(zipFile)
+            stagingZip = null
+
+            coroutineContext.ensureActive()
+
+            SafFileHelper.openTruncatedOutputStream(appContext.contentResolver, destinationUri).use { out ->
+                BufferedInputStream(FileInputStream(encryptedFile), VAULT_EXPORT_BUFFER_BYTES).use { encIn ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = encIn.read(copyBuffer)
+                        if (read <= 0) break
+                        out.write(copyBuffer, 0, read)
+                    }
+                }
+                out.flush()
+            }
+            exportedCount
+        }
+    } finally {
+        passphraseCopy.fill('\u0000')
+        withContext(NonCancellable + Dispatchers.IO) {
+            stagingZip?.let { EncryptedRecordingStore.wipeFileBlocking(it) }
+            stagingEncrypted?.let { EncryptedRecordingStore.wipeFileBlocking(it) }
+        }
+    }
 }
 
 @Composable

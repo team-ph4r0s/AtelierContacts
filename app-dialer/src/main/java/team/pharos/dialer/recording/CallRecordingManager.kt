@@ -116,78 +116,30 @@ class CallRecordingManager(context: Context) {
         val callLabel = contactName.trim().ifEmpty { phoneNumber.trim() }.ifEmpty { null }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
-            val stillClaimed = synchronized(sessionLock) { activeSession === session }
-            if (!stillClaimed) {
+            if (!isSessionStillOwned(session)) {
                 recorder.secureWipeAndDelete(tempFile)
-                synchronized(sessionLock) {
-                    if (startJob === currentJob) startJob = null
-                }
+                clearStartJobIfCurrent(currentJob)
                 stopFgsIfIdle()
                 return@launch
             }
 
-            val startResult = try {
-                recorder.start(
-                    outputFile = tempFile,
-                    format = format,
-                    audioSource = audioSource,
-                    speakerphoneAssist = currentConfig.speakerphoneAssist,
-                    playComplianceTone = currentConfig.playComplianceTone,
-                    onLevelUpdate = { level -> updateAudioLevel(callId, level) },
-                    onSilenceWarning = { isSilent -> updateSilenceWarning(callId, isSilent) }
-                )
-            } catch (ce: CancellationException) {
-                recorder.secureWipeAndDelete(tempFile)
-                synchronized(sessionLock) {
-                    if (activeSession === session) activeSession = null
-                    if (startJob === currentJob) startJob = null
-                }
-                stopFgsIfIdle()
-                throw ce
-            } catch (error: Exception) {
-                Result.failure(error)
-            }
+            val outcome = executeStartWithStandardFallback(
+                session = session,
+                requestedTier = effectiveTier,
+                initialAudioSource = audioSource,
+                standardAvailable = capabilities.tier1NativeAvailable,
+                config = currentConfig,
+                currentJob = currentJob
+            ) ?: return@launch
 
-            if (startResult.isFailure) {
-                val shouldReportError = synchronized(sessionLock) {
-                    val owned = activeSession === session
-                    if (owned) {
-                        activeSession = null
-                    }
-                    if (startJob === currentJob) {
-                        startJob = null
-                    }
-                    owned && !isSealing
-                }
-                recorder.secureWipeAndDelete(tempFile)
-                if (shouldReportError) {
-                    CallRecordingForegroundService.stop(appContext)
-                    val failureMessage = if (startResult.exceptionOrNull() is SecurityException) {
-                        localizedMicPermissionRequired()
-                    } else {
-                        localized(
-                            "Не удалось начать запись разговора.",
-                            "Failed to start call recording."
-                        )
-                    }
-                    _recordingState.value = RecordingState(
-                        status = RecordingStatus.ERROR,
-                        activeCallId = callId,
-                        tierUsed = effectiveTier,
-                        errorMessage = failureMessage
-                    )
-                }
-                return@launch
-            }
-
-            val metadata = startResult.getOrThrow()
+            val metadata = outcome.metadata
+            val actualTier = outcome.actualTier
             val shouldAbort = synchronized(sessionLock) {
-                if (startJob === currentJob) {
-                    startJob = null
-                }
+                if (startJob === currentJob) startJob = null
                 if (activeSession === session) {
                     activeSession = session.copy(
                         format = metadata.format,
+                        tierUsed = actualTier,
                         tempFile = metadata.outputFile
                     )
                     false
@@ -214,7 +166,7 @@ class CallRecordingManager(context: Context) {
                 startedAtMillis = startedAtMillis,
                 elapsedSeconds = 0L,
                 currentLevel = 0f,
-                tierUsed = effectiveTier,
+                tierUsed = actualTier,
                 isSilenceWarning = false,
                 warningMessage = null,
                 activeFormat = metadata.format,
@@ -356,10 +308,21 @@ class CallRecordingManager(context: Context) {
                 // Ensure any in-flight start() finishes and aborts cleanly before stopping/sealing.
                 snapshot.pendingStartJob?.join()
 
-                val completed = runCatchingCancellable { recorder.stop() }.getOrNull()
+                val stopResult = runCatchingCancellable { recorder.stop() }
+                val completed = stopResult.getOrNull()
                 completedTempFile = completed?.tempFile
                 val targetFile = completed?.tempFile ?: session.tempFile
-                if (completed != null) {
+                if (stopResult.isFailure) {
+                    failureMessage = localized(
+                        "Не удалось остановить запись и сохранить аудиофайл.",
+                        "Failed to stop recording and save audio file."
+                    )
+                } else if (completed == null && snapshot.pendingStartJob == null) {
+                    failureMessage = localized(
+                        "Запись не была получена и не сохранена.",
+                        "Recording audio was unavailable and could not be saved."
+                    )
+                } else if (completed != null) {
                     val elapsedFallbackMs = (System.currentTimeMillis() - session.startedAtMillis)
                         .coerceAtLeast(0L)
                     val durationMs = if (completed.durationMs > 0L) {
@@ -367,6 +330,10 @@ class CallRecordingManager(context: Context) {
                     } else {
                         elapsedFallbackMs
                     }
+                    val recordedTier = resolveActualTierAfterStart(
+                        requestedTier = session.tierUsed,
+                        actualAudioSource = completed.audioSource
+                    )
                     when (val validation = RecordingFileValidator.validate(targetFile, completed.format, durationMs)) {
                         is RecordingValidationResult.Invalid -> {
                             failureMessage = localizedValidationError(validation.reason)
@@ -380,7 +347,7 @@ class CallRecordingManager(context: Context) {
                                 startedAtMillis = session.startedAtMillis,
                                 durationMs = durationMs,
                                 format = completed.format,
-                                tierUsed = session.tierUsed,
+                                tierUsed = recordedTier,
                                 waveformPeaks = completed.waveformPeaks
                             )
                             if (sealResult.isFailure) {
@@ -539,6 +506,115 @@ class CallRecordingManager(context: Context) {
         if (transitioned) {
             CallRecordingForegroundService.updateSilenceWarning(appContext, isSilent)
         }
+    }
+
+    private fun isSessionStillOwned(session: ActiveSession): Boolean =
+        synchronized(sessionLock) { activeSession === session }
+
+    private fun clearStartJobIfCurrent(currentJob: Job?) {
+        synchronized(sessionLock) {
+            if (startJob === currentJob) startJob = null
+        }
+    }
+
+    private fun executeStartWithStandardFallback(
+        session: ActiveSession,
+        requestedTier: RecordingTier,
+        initialAudioSource: Int,
+        standardAvailable: Boolean,
+        config: RecordingConfig,
+        currentJob: Job?
+    ): StartAttemptOutcome? {
+        var attemptedTier = requestedTier
+        var startResult = invokeRecorderStart(
+            session = session,
+            audioSource = initialAudioSource,
+            config = config,
+            playComplianceTone = config.playComplianceTone,
+            currentJob = currentJob
+        )
+
+        if (startResult.isFailure &&
+            shouldFallbackToStandardRecording(
+                attemptedTier = attemptedTier,
+                standardAvailable = standardAvailable,
+                failure = startResult.exceptionOrNull()
+            )
+        ) {
+            recorder.secureWipeAndDelete(session.tempFile)
+            if (!isSessionStillOwned(session)) {
+                clearStartJobIfCurrent(currentJob)
+                stopFgsIfIdle()
+                return null
+            }
+            attemptedTier = RecordingTier.TIER_1_NATIVE
+            startResult = invokeRecorderStart(
+                session = session,
+                audioSource = PrivilegedTierDetector.recommendedAudioSource(RecordingTier.TIER_1_NATIVE),
+                config = config,
+                playComplianceTone = false,
+                currentJob = currentJob
+            )
+        }
+
+        if (startResult.isFailure) {
+            val shouldReportError = synchronized(sessionLock) {
+                val owned = activeSession === session
+                if (owned) activeSession = null
+                if (startJob === currentJob) startJob = null
+                owned && !isSealing
+            }
+            recorder.secureWipeAndDelete(session.tempFile)
+            if (shouldReportError) {
+                CallRecordingForegroundService.stop(appContext)
+                val failureMessage = if (startResult.exceptionOrNull() is SecurityException) {
+                    localizedMicPermissionRequired()
+                } else {
+                    localized("Не удалось начать запись разговора.", "Failed to start call recording.")
+                }
+                _recordingState.value = RecordingState(
+                    status = RecordingStatus.ERROR,
+                    activeCallId = session.callId,
+                    tierUsed = attemptedTier,
+                    errorMessage = failureMessage
+                )
+            }
+            return null
+        }
+
+        val metadata = startResult.getOrThrow()
+        return StartAttemptOutcome(
+            metadata = metadata,
+            actualTier = resolveActualTierAfterStart(attemptedTier, metadata.audioSource)
+        )
+    }
+
+    private fun invokeRecorderStart(
+        session: ActiveSession,
+        audioSource: Int,
+        config: RecordingConfig,
+        playComplianceTone: Boolean,
+        currentJob: Job?
+    ): Result<StandardCallRecorder.ActiveRecordingMetadata> = try {
+        recorder.start(
+            outputFile = session.tempFile,
+            format = session.format,
+            audioSource = audioSource,
+            speakerphoneAssist = config.speakerphoneAssist,
+            playComplianceTone = playComplianceTone,
+            onLevelUpdate = { level -> updateAudioLevel(session.callId, level) },
+            onSilenceWarning = { isSilent -> updateSilenceWarning(session.callId, isSilent) }
+        )
+    } catch (ce: CancellationException) {
+        recorder.secureWipeAndDelete(session.tempFile)
+        synchronized(sessionLock) {
+            if (activeSession === session) activeSession = null
+            if (startJob === currentJob) startJob = null
+        }
+        stopFgsIfIdle()
+        throw ce
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     private fun stopFgsIfIdle() {
@@ -704,6 +780,11 @@ class CallRecordingManager(context: Context) {
         return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
     }
 
+    private data class StartAttemptOutcome(
+        val metadata: StandardCallRecorder.ActiveRecordingMetadata,
+        val actualTier: RecordingTier
+    )
+
     private data class ActiveSession(
         val callId: String,
         val phoneNumber: String,
@@ -754,6 +835,34 @@ class CallRecordingManager(context: Context) {
             } else {
                 config
             }
+
+        internal fun resolveActualTierAfterStart(
+            requestedTier: RecordingTier,
+            actualAudioSource: Int,
+            shizukuBridgeBundled: Boolean = PrivilegedTierDetector.SHIZUKU_BRIDGE_BUNDLED
+        ): RecordingTier = when (requestedTier) {
+            RecordingTier.TIER_3_ROOT_VOICE_CALL -> {
+                if (actualAudioSource == RecordingFallbackPolicy.AUDIO_SOURCE_VOICE_CALL) {
+                    RecordingTier.TIER_3_ROOT_VOICE_CALL
+                } else {
+                    RecordingTier.TIER_1_NATIVE
+                }
+            }
+            RecordingTier.TIER_2_SHIZUKU -> {
+                if (shizukuBridgeBundled) RecordingTier.TIER_2_SHIZUKU else RecordingTier.TIER_1_NATIVE
+            }
+            RecordingTier.TIER_1_NATIVE -> RecordingTier.TIER_1_NATIVE
+        }
+
+        internal fun shouldFallbackToStandardRecording(
+            attemptedTier: RecordingTier,
+            standardAvailable: Boolean,
+            failure: Throwable?
+        ): Boolean =
+            attemptedTier != RecordingTier.TIER_1_NATIVE &&
+                standardAvailable &&
+                failure !is CancellationException &&
+                failure !is SecurityException
 
         internal fun sweepDirectoryFiles(
             dir: File,
