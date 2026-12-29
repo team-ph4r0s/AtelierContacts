@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -70,12 +72,14 @@ import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.core.StorageAccessStatus
 import team.pharos.files.core.StorageRoot
 import team.pharos.files.core.StorageRootType
+import team.pharos.files.vault.RegisteredVaultInfo
 
 private val DrawerMaxWidth = 320.dp
 private val DrawerIconSize = 22.dp
 private val DrawerTrailingIconSize = 18.dp
 private val DrawerHairlineThickness = 0.5.dp
 private val DrawerCapacityBarHeight = 3.dp
+private val DrawerStatusDotSize = 8.dp
 private const val DRAWER_CAPACITY_WARNING_THRESHOLD = 0.9f
 private const val DRAWER_BAR_INACTIVE_ALPHA = 0.55f
 private const val NETWORK_PROTOCOLS_SUBTITLE = "SFTP / FTPS / FTP / WebDAV"
@@ -106,6 +110,10 @@ fun FilesStorageDrawerContent(
     onAddSafFolder: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     modifier: Modifier = Modifier,
+    registeredVaults: List<RegisteredVaultInfo> = emptyList(),
+    unlockedVaultIds: Set<String> = emptySet(),
+    activeVaultId: String? = null,
+    onSelectRegisteredVault: (RegisteredVaultInfo) -> Unit = { onOpenVault() },
     isRecentsSelected: Boolean = false,
     isTrashSelected: Boolean = false,
     isVaultSelected: Boolean = false,
@@ -202,6 +210,69 @@ fun FilesStorageDrawerContent(
             PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
+            DrawerSectionHeader(title = stringResource(R.string.files_dirvault_drawer_section))
+
+            if (registeredVaults.isEmpty()) {
+                DrawerDestinationRow(
+                    icon = Icons.Rounded.EnhancedEncryption,
+                    title = stringResource(R.string.files_nav_vault),
+                    subtitle = drawerText(
+                        isRu,
+                        "Создать или открыть сейф",
+                        "Create or open a vault"
+                    ),
+                    selected = isVaultSelected,
+                    onClick = {
+                        haptics.tick()
+                        onOpenVault()
+                    }
+                )
+            } else {
+                registeredVaults.forEach { vault ->
+                    val isUnlocked = vault.vaultId in unlockedVaultIds
+                    val isThisVaultSelected = isVaultSelected && activeVaultId == vault.vaultId
+                    DrawerDestinationRow(
+                        icon = if (isUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        title = vault.displayName,
+                        subtitle = if (isUnlocked) {
+                            stringResource(R.string.files_dirvault_state_unlocked)
+                        } else {
+                            stringResource(R.string.files_dirvault_state_locked)
+                        },
+                        selected = isThisVaultSelected,
+                        showActiveIndicator = isUnlocked,
+                        onClick = {
+                            haptics.tick()
+                            onSelectRegisteredVault(vault)
+                        }
+                    )
+                }
+                DrawerActionRow(
+                    icon = Icons.Rounded.EnhancedEncryption,
+                    title = stringResource(R.string.files_nav_vault),
+                    iconTint = if (isVaultSelected && activeVaultId == null) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    titleColor = if (isVaultSelected && activeVaultId == null) {
+                        PharosTheme.colors.accentInk
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    emphasizeTitle = isVaultSelected && activeVaultId == null,
+                    showTrailingChevron = true,
+                    onClick = {
+                        haptics.tick()
+                        onOpenVault()
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+            PharosInsetDivider(startIndent = PharosSpacing.md, endIndent = PharosSpacing.md)
+            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+
             DrawerSectionHeader(title = stringResource(R.string.files_drawer_places_section))
 
             DrawerDestinationRow(
@@ -224,21 +295,6 @@ fun FilesStorageDrawerContent(
                 }
             )
 
-            DrawerDestinationRow(
-                icon = Icons.Rounded.Lock,
-                title = stringResource(R.string.files_nav_vault),
-                subtitle = drawerText(
-                    isRu,
-                    "Шифрованные архивы .phvault",
-                    "Encrypted .phvault archives"
-                ),
-                selected = isVaultSelected,
-                onClick = {
-                    haptics.tick()
-                    onOpenVault()
-                }
-            )
-
             if (isNetworkSupported) {
                 DrawerDestinationRow(
                     icon = Icons.Rounded.Cloud,
@@ -257,11 +313,7 @@ fun FilesStorageDrawerContent(
             Spacer(modifier = Modifier.height(PharosSpacing.xs))
 
             DrawerSectionHeader(
-                title = drawerText(
-                    isRu,
-                    "Подключённые папки (SAF)",
-                    "Connected folders (SAF)"
-                )
+                title = stringResource(R.string.files_settings_saf_folders)
             )
 
             safRoots.forEach { bookmark ->
@@ -365,15 +417,20 @@ private fun DrawerDestinationRow(
     onClick: () -> Unit,
     subtitle: String? = null,
     useTabularSubtitle: Boolean = false,
-    capacityFraction: Float? = null
+    capacityFraction: Float? = null,
+    showActiveIndicator: Boolean = false
 ) {
     val containerColor = if (selected) PharosTheme.colors.accentSoft else Color.Transparent
-    val iconTint = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+    val iconTint = when {
+        selected -> PharosTheme.colors.accentInk
+        showActiveIndicator -> PharosTheme.colors.accentInk
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val titleColor = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurface
-    val subtitleColor = if (selected) {
-        PharosTheme.colors.accentInk.copy(alpha = 0.85f)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val subtitleColor = when {
+        selected -> PharosTheme.colors.accentInk.copy(alpha = 0.85f)
+        showActiveIndicator -> PharosTheme.colors.accentInk
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Row(
@@ -431,6 +488,15 @@ private fun DrawerDestinationRow(
                     selected = selected
                 )
             }
+        }
+        if (showActiveIndicator) {
+            Spacer(modifier = Modifier.width(PharosSpacing.xs))
+            Box(
+                modifier = Modifier
+                    .size(DrawerStatusDotSize)
+                    .clip(CircleShape)
+                    .background(PharosTheme.colors.accentInk)
+            )
         }
     }
 }

@@ -5,8 +5,12 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +43,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -71,6 +76,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +94,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,13 +133,17 @@ import team.pharos.design.tokens.PharosTabContainer
 import team.pharos.design.tokens.PharosTextStyles
 import team.pharos.files.BuildConfig
 import team.pharos.files.R
+import team.pharos.crypto.BiometricAvailability
+import team.pharos.crypto.BiometricVaultHelper
 import team.pharos.crypto.VaultCipherSuite
+import team.pharos.crypto.VaultNodeEntry
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.core.StorageRoot
 import team.pharos.files.data.DeviceStorageVolumeProvider
 import team.pharos.files.remote.RemoteFilesBridgeFactory
+import team.pharos.files.vault.RegisteredVaultInfo
 import team.pharos.interop.ArcaOpenResult
 import team.pharos.interop.ArcaSafeOpener
 import team.pharos.interop.DeepLinkEvent
@@ -261,11 +272,28 @@ private fun PharosFilesAppImpl(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val pendingVaultArcaEvent by viewModel.pendingVaultArcaEvent.collectAsStateWithLifecycle()
     val isOfflineFlavor = BuildConfig.FLAVOR == FLAVOR_OFFLINE
     val remoteBridge = remember { RemoteFilesBridgeFactory.create() }
+    var biometricAvailable by remember(appContext) {
+        mutableStateOf(
+            BiometricVaultHelper.checkAvailability(appContext) == BiometricAvailability.AVAILABLE
+        )
+    }
+    var pendingPasswordUnlockVaultId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingVaultExportEntry by remember { mutableStateOf<VaultNodeEntry?>(null) }
+    val activeBiometricSignal = remember { arrayOfNulls<CancellationSignal>(1) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeBiometricSignal[0]?.cancel()
+            activeBiometricSignal[0] = null
+        }
+    }
 
     val updatePreferences = remember(appContext) { UpdatePreferences(appContext) }
     val updateChecker = remember(appContext, isOfflineFlavor) {
@@ -331,12 +359,15 @@ private fun PharosFilesAppImpl(
         arcaBlockDialog = null
         pendingUpdateRelease = null
         viewModel.dismissQuickPreview()
+        viewModel.dismissVaultTextPreview()
         viewModel.setDrawerOpen(false)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshArcaStatus()
         viewModel.refreshStorageAccess()
+        biometricAvailable =
+            BiometricVaultHelper.checkAvailability(appContext) == BiometricAvailability.AVAILABLE
     }
 
     val importFileLauncher = rememberLauncherForActivityResult(
@@ -344,6 +375,24 @@ private fun PharosFilesAppImpl(
     ) { uri ->
         if (uri != null) {
             viewModel.importUriToCurrentDir(uri)
+        }
+    }
+
+    val importVaultFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importUrisIntoActiveVault(uris)
+        }
+    }
+
+    val exportVaultFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(DEFAULT_MIME_TYPE)
+    ) { uri ->
+        val target = pendingVaultExportEntry
+        pendingVaultExportEntry = null
+        if (uri != null && target != null) {
+            viewModel.exportVaultFileDecrypted(target, uri)
         }
     }
 
@@ -420,10 +469,159 @@ private fun PharosFilesAppImpl(
     val arcaOpenFailedMsg = stringResource(R.string.files_arca_open_failed)
     val arcaInvalidUriMsg = stringResource(R.string.files_arca_invalid_uri)
     val arcaInstallOpenFailedMsg = stringResource(R.string.files_arca_install_open_failed)
+    val biometricUsePasswordLabel = stringResource(R.string.files_dirvault_biometric_use_password)
+    val biometricSubtitleLabel = stringResource(R.string.files_dirvault_unlock_biometric_subtitle)
+    val biometricUnavailableMsg = stringResource(R.string.files_dirvault_biometric_unavailable_desc)
+    val biometricFallbackMsg = navLocalized(
+        ru = "Отпечаток недоступен — введите пароль сейфа",
+        en = "Fingerprint unavailable — enter vault password"
+    )
 
     val showInfoMessage: (String) -> Unit = { message ->
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
+
+    LaunchedEffect(pendingVaultArcaEvent?.id) {
+        val event = pendingVaultArcaEvent ?: return@LaunchedEffect
+        viewModel.clearPendingVaultArcaEvent(event.id)
+        when (event) {
+            is VaultArcaHandoffEvent.Blocked -> {
+                viewModel.refreshArcaStatus()
+                arcaBlockDialog = ArcaBlockDialogState(
+                    fileName = event.fileName,
+                    isUntrusted = event.isUntrusted
+                )
+            }
+
+            is VaultArcaHandoffEvent.Ready -> {
+                when (
+                    ArcaSafeOpener.openInArca(
+                        context = context,
+                        contentUri = event.contentUri,
+                        mimeType = event.mimeType,
+                        displayName = event.displayName
+                    )
+                ) {
+                    ArcaOpenResult.Opened -> Unit
+                    ArcaOpenResult.ArcaNotInstalled -> {
+                        viewModel.sweepVaultHandoffCache()
+                        viewModel.refreshArcaStatus()
+                        arcaBlockDialog = ArcaBlockDialogState(
+                            fileName = event.displayName,
+                            isUntrusted = false
+                        )
+                    }
+                    ArcaOpenResult.ArcaSignatureUntrusted -> {
+                        viewModel.sweepVaultHandoffCache()
+                        viewModel.refreshArcaStatus()
+                        arcaBlockDialog = ArcaBlockDialogState(
+                            fileName = event.displayName,
+                            isUntrusted = true
+                        )
+                    }
+                    ArcaOpenResult.InvalidUri -> {
+                        viewModel.sweepVaultHandoffCache()
+                        showInfoMessage(arcaInvalidUriMsg)
+                    }
+                    ArcaOpenResult.LaunchFailed -> {
+                        viewModel.sweepVaultHandoffCache()
+                        showInfoMessage(arcaOpenFailedMsg)
+                    }
+                }
+            }
+        }
+    }
+
+    val launchBiometricUnlock: (RegisteredVaultInfo) -> Unit = { vault ->
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || activity == null || !biometricAvailable) {
+            pendingPasswordUnlockVaultId = vault.vaultId
+        } else {
+            scope.launch {
+                val cipher = viewModel.prepareBiometricUnlockCipher(vault.vaultId)
+                if (cipher == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    showInfoMessage(biometricFallbackMsg)
+                    pendingPasswordUnlockVaultId = vault.vaultId
+                    return@launch
+                }
+                activeBiometricSignal[0]?.cancel()
+                val title = context.getString(R.string.files_dirvault_unlock_biometric_title, vault.displayName)
+                activeBiometricSignal[0] = BiometricVaultHelper.authenticateWithCryptoObject(
+                    activity = activity,
+                    cryptoObject = BiometricPrompt.CryptoObject(cipher),
+                    title = title,
+                    subtitle = biometricSubtitleLabel,
+                    negativeButtonText = biometricUsePasswordLabel,
+                    onSuccess = { resultCrypto ->
+                        activeBiometricSignal[0] = null
+                        val authCipher = resultCrypto?.cipher ?: cipher
+                        viewModel.unlockDirectoryVaultWithBiometric(vault.vaultId, authCipher) { ok ->
+                            if (!ok) {
+                                pendingPasswordUnlockVaultId = vault.vaultId
+                            }
+                        }
+                    },
+                    onError = { errMsg ->
+                        activeBiometricSignal[0] = null
+                        showInfoMessage(errMsg)
+                        pendingPasswordUnlockVaultId = vault.vaultId
+                    },
+                    onCancel = {
+                        activeBiometricSignal[0] = null
+                        pendingPasswordUnlockVaultId = vault.vaultId
+                    }
+                )
+            }
+        }
+    }
+
+    val handleVaultSettingsUpdate: (String, Boolean?, Int?, Boolean?) -> Unit =
+        { vaultId, expose, autoLock, bioEnabled ->
+            if (expose != null || autoLock != null || bioEnabled == false) {
+                viewModel.updateVaultSettings(
+                    vaultId = vaultId,
+                    exposeInDocumentsProvider = expose,
+                    autoLockMinutes = autoLock,
+                    biometricEnabled = if (bioEnabled == false) false else null
+                )
+            }
+            if (bioEnabled == true) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || activity == null || !biometricAvailable) {
+                    showInfoMessage(biometricUnavailableMsg)
+                } else {
+                    scope.launch {
+                        val wrapCipher = viewModel.prepareBiometricEnrollmentCipher(vaultId)
+                        if (wrapCipher == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                            showInfoMessage(biometricUnavailableMsg)
+                            return@launch
+                        }
+                        val vaultName = uiState.registeredVaults
+                            .firstOrNull { it.vaultId == vaultId }
+                            ?.displayName
+                            ?: vaultLabel
+                        activeBiometricSignal[0]?.cancel()
+                        activeBiometricSignal[0] = BiometricVaultHelper.authenticateWithCryptoObject(
+                            activity = activity,
+                            cryptoObject = BiometricPrompt.CryptoObject(wrapCipher),
+                            title = context.getString(R.string.files_dirvault_unlock_biometric_title, vaultName),
+                            subtitle = biometricSubtitleLabel,
+                            negativeButtonText = context.getString(R.string.files_vault_cancel),
+                            onSuccess = { resultCrypto ->
+                                activeBiometricSignal[0] = null
+                                val authCipher = resultCrypto?.cipher ?: wrapCipher
+                                viewModel.completeBiometricEnrollment(vaultId, authCipher)
+                            },
+                            onError = { errMsg ->
+                                activeBiometricSignal[0] = null
+                                showInfoMessage(errMsg)
+                            },
+                            onCancel = {
+                                activeBiometricSignal[0] = null
+                            }
+                        )
+                    }
+                }
+            }
+        }
     val openLinkWithFallback: (String) -> Unit = { url ->
         if (!openExternalUrl(context, url)) {
             showInfoMessage(linkCopiedMessage)
@@ -766,6 +964,16 @@ private fun PharosFilesAppImpl(
         }
     }
 
+    BackHandler(
+        enabled = !hasOverlayScreen &&
+            !drawerState.isOpen &&
+            !remoteTabActive &&
+            uiState.activeTab == PharosFilesTab.VAULT &&
+            uiState.activeVaultId != null
+    ) {
+        viewModel.navigateVaultUp()
+    }
+
     BackHandler(enabled = !hasOverlayScreen && drawerState.isOpen) {
         closeDrawer()
     }
@@ -777,8 +985,8 @@ private fun PharosFilesAppImpl(
                 gesturesEnabled = drawerState.isOpen || (
                     !hasOverlayScreen &&
                         !remoteTabActive &&
-                        uiState.activeTab == PharosFilesTab.BROWSE &&
-                        uiState.selectedPaths.isEmpty()
+                        ((uiState.activeTab == PharosFilesTab.BROWSE && uiState.selectedPaths.isEmpty()) ||
+                            (uiState.activeTab == PharosFilesTab.VAULT && uiState.activeVaultId == null))
                     ),
                 drawerContent = {
                     FilesStorageDrawerContent(
@@ -811,6 +1019,7 @@ private fun PharosFilesAppImpl(
                         onOpenVault = {
                             isRemoteTabSelected = false
                             viewModel.setShowTrashView(false)
+                            viewModel.closeActiveVault()
                             viewModel.setActiveTab(PharosFilesTab.VAULT)
                             scope.launch { drawerState.close() }
                         },
@@ -833,6 +1042,22 @@ private fun PharosFilesAppImpl(
                             closeDrawer()
                             onRequestAllFilesAccess()
                         },
+                        registeredVaults = uiState.registeredVaults,
+                        unlockedVaultIds = uiState.unlockedVaultIds,
+                        activeVaultId = uiState.activeVaultId,
+                        onSelectRegisteredVault = { vault ->
+                            isRemoteTabSelected = false
+                            viewModel.setShowTrashView(false)
+                            viewModel.setActiveTab(PharosFilesTab.VAULT)
+                            scope.launch { drawerState.close() }
+                            if (vault.vaultId in uiState.unlockedVaultIds) {
+                                viewModel.openUnlockedVault(vault.vaultId)
+                            } else if (vault.biometricEnabled && biometricAvailable) {
+                                launchBiometricUnlock(vault)
+                            } else {
+                                pendingPasswordUnlockVaultId = vault.vaultId
+                            }
+                        },
                         isRecentsSelected = isShowingRecentsHub,
                         isTrashSelected = !remoteTabActive &&
                             uiState.activeTab == PharosFilesTab.BROWSE &&
@@ -847,17 +1072,23 @@ private fun PharosFilesAppImpl(
                 PharosScaffold(
                     topBar = {
                         val isBrowseTab = !remoteTabActive && uiState.activeTab == PharosFilesTab.BROWSE
-                        if (isBrowseTab) {
-                            FilesBrowseTopBar(
-                                title = topBarTitle,
-                                showBottomHairline = uiState.showTrashView,
-                                onOpenDrawer = openDrawer
-                            )
-                        } else {
-                            PharosTopBar(
-                                title = topBarTitle,
-                                showBottomHairline = true
-                            )
+                        val isVaultTab = !remoteTabActive && uiState.activeTab == PharosFilesTab.VAULT
+                        val isLiveVaultOpen = isVaultTab && uiState.activeVaultId != null
+                        when {
+                            isLiveVaultOpen -> Unit
+                            isBrowseTab || isVaultTab -> {
+                                FilesBrowseTopBar(
+                                    title = topBarTitle,
+                                    showBottomHairline = isVaultTab || uiState.showTrashView,
+                                    onOpenDrawer = openDrawer
+                                )
+                            }
+                            else -> {
+                                PharosTopBar(
+                                    title = topBarTitle,
+                                    showBottomHairline = true
+                                )
+                            }
                         }
                     },
                     snackbarHost = {
@@ -1052,6 +1283,56 @@ private fun PharosFilesAppImpl(
                                     },
                                     onShareVault = onShareEntry,
                                     onDeleteVault = viewModel::deleteEntry,
+                                    registeredVaults = uiState.registeredVaults,
+                                    unlockedVaultIds = uiState.unlockedVaultIds,
+                                    activeVaultId = uiState.activeVaultId,
+                                    activeVaultBreadcrumbs = uiState.activeVaultBreadcrumbs,
+                                    activeVaultEntries = uiState.activeVaultEntries,
+                                    isBusy = uiState.isBusy,
+                                    biometricAvailable = biometricAvailable,
+                                    requestedPasswordUnlockVaultId = pendingPasswordUnlockVaultId,
+                                    onConsumePasswordUnlockRequest = { pendingPasswordUnlockVaultId = null },
+                                    onCreateDirectoryVault = { displayName, passphrase, cipherSuite ->
+                                        viewModel.createDirectoryVault(displayName, passphrase, cipherSuite)
+                                    },
+                                    onUnlockDirectoryVault = { vaultId, passphrase, onResult ->
+                                        viewModel.unlockDirectoryVault(vaultId, passphrase, onResult)
+                                    },
+                                    onUnlockDirectoryVaultWithBiometric = launchBiometricUnlock,
+                                    onOpenUnlockedVault = viewModel::openUnlockedVault,
+                                    onLockDirectoryVault = viewModel::lockDirectoryVault,
+                                    onLockAllVaults = viewModel::lockAllVaults,
+                                    onUnregisterVault = viewModel::unregisterVault,
+                                    onNavigateVaultBack = { viewModel.navigateVaultUp() },
+                                    onNavigateVaultBreadcrumb = viewModel::navigateVaultBreadcrumb,
+                                    onOpenVaultFolder = { folder ->
+                                        folder.childDirId?.let { childId ->
+                                            viewModel.openVaultFolder(childId, folder.name)
+                                        }
+                                    },
+                                    onOpenVaultFile = viewModel::openVaultFile,
+                                    onOpenVaultFileInArca = viewModel::openVaultFileInArca,
+                                    onCreateVaultSubfolder = viewModel::createVaultSubfolder,
+                                    onImportFilesToActiveVault = {
+                                        importVaultFilesLauncher.launch(IMPORT_MIME_TYPES)
+                                    },
+                                    onRenameVaultNode = viewModel::renameVaultNode,
+                                    onDeleteVaultNode = viewModel::deleteVaultNode,
+                                    onExportVaultFileDecrypted = { entry ->
+                                        pendingVaultExportEntry = entry
+                                        exportVaultFileLauncher.launch(entry.name)
+                                    },
+                                    onUpdateVaultSettings = handleVaultSettingsUpdate,
+                                    onChangeVaultPassword = viewModel::changeVaultPassword,
+                                    onMigrateLegacyPhvault = { entry, passphrase, targetName, cipherSuite, onResult ->
+                                        viewModel.migrateLegacyPhvaultToVault(
+                                            legacyEntry = entry,
+                                            legacyPassphrase = passphrase,
+                                            targetVaultName = targetName,
+                                            cipherSuite = cipherSuite,
+                                            onResult = onResult
+                                        )
+                                    },
                                     onInspectVaultMetadata = { entry, passphrase ->
                                         viewModel.inspectVaultArchive(entry, passphrase)
                                     },
@@ -1207,6 +1488,15 @@ private fun PharosFilesAppImpl(
                 onDismiss = {
                     arcaBlockDialog = null
                 }
+            )
+        }
+
+        val activeVaultPreview = uiState.vaultPreviewText
+        if (activeVaultPreview != null) {
+            VaultTextPreviewDialog(
+                title = activeVaultPreview.first,
+                content = activeVaultPreview.second,
+                onDismiss = viewModel::dismissVaultTextPreview
             )
         }
 
@@ -1448,6 +1738,81 @@ private fun ArcaRequiredDialog(
             }
         }
     )
+}
+
+@Composable
+private fun VaultTextPreviewDialog(
+    title: String,
+    content: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.files_dirvault_preview_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            PharosPrivacyShield(enabled = true)
+            Surface(
+                shape = RoundedCornerShape(PharosCornerRadius.control),
+                color = PharosTheme.colors.surfaceSubtle,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = content,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(PharosSpacing.sm)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(R.string.files_vault_close),
+                    color = PharosTheme.colors.accentInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun validateGitHubReleaseUrl(rawUrl: String): String? {

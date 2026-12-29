@@ -3,14 +3,24 @@ package team.pharos.files.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,8 +37,14 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
+import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
+import team.pharos.crypto.DecryptionAuthException
+import team.pharos.crypto.DirectoryVaultEngine
+import team.pharos.crypto.DirectoryVaultKeyHandle
 import team.pharos.crypto.VaultCipherSuite
+import team.pharos.crypto.VaultNodeEntry
+import team.pharos.files.core.ArchiveEngine
 import team.pharos.files.core.ArchiveEntryInfo
 import team.pharos.files.core.ArchiveFormat
 import team.pharos.files.core.ChecksumResult
@@ -50,6 +66,9 @@ import team.pharos.files.data.FilesTrashManager
 import team.pharos.files.data.PHAROS_FILES_PREFS_NAME
 import team.pharos.files.data.TrashEntry
 import team.pharos.files.data.sortEntries
+import team.pharos.files.vault.DirectoryVaultRegistry
+import team.pharos.files.vault.RegisteredVaultInfo
+import team.pharos.files.vault.VaultSessionManager
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.interop.ArcaSafeOpener
 import team.pharos.sync.db.NetworkAuditLogEntity
@@ -65,11 +84,41 @@ private const val KEY_ALL_FILES_ONBOARDING_DISMISSED = "pref_all_files_onboardin
 private const val SEARCH_DEBOUNCE_MS = 150L
 private const val AUDIT_LIMIT = 200
 private const val TRASH_DIR_NAME = ".pharos_trash"
+private const val MAX_VAULT_TEXT_PREVIEW_BYTES = 128 * 1024
+private const val MAX_VAULT_TEXT_PREVIEW_FILE_BYTES = 2L * 1024L * 1024L
+private const val MAX_VAULT_IMPORT_NAME_BYTES = 200
+private const val MAX_VAULT_COLLISION_ATTEMPTS = 1000
+private const val DEFAULT_VAULT_IMPORT_NAME = "file"
+private const val DEFAULT_VAULT_MIME_TYPE = "*/*"
+private val VAULT_TEXT_PREVIEW_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "log", "csv", "json", "xml", "yaml", "yml",
+    "ini", "conf", "cfg", "properties", "toml", "kt", "kts", "java", "py",
+    "js", "jsx", "ts", "tsx", "html", "htm", "css", "sql", "sh", "c", "cpp",
+    "h", "hpp", "rs", "go", "gradle", "env", "rtf"
+)
+
+sealed interface VaultArcaHandoffEvent {
+    val id: Long
+
+    data class Ready(
+        override val id: Long,
+        val contentUri: Uri,
+        val mimeType: String,
+        val displayName: String
+    ) : VaultArcaHandoffEvent
+
+    data class Blocked(
+        override val id: Long,
+        val fileName: String,
+        val isUntrusted: Boolean
+    ) : VaultArcaHandoffEvent
+}
 
 class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefs = appContext.getSharedPreferences(PHAROS_FILES_PREFS_NAME, Context.MODE_PRIVATE)
     private val repository = FilesRepository(appContext, prefs)
+    private val vaultRegistry = DirectoryVaultRegistry(appContext)
     private val transferQueue = FileTransferQueue(viewModelScope)
     private val trashManager = FilesTrashManager(File(appContext.filesDir, TRASH_DIR_NAME))
     private val syncDao = SyncDatabase.getInstance(appContext).syncDao()
@@ -78,6 +127,10 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val keyedActionGuard = KeyedActionGuard<String>()
     private val activeTrashEntryIds = ConcurrentHashMap.newKeySet<String>()
     private val activeBusyCount = AtomicInteger(0)
+    private val vaultArcaEventSeq = AtomicLong(0L)
+
+    private val _pendingVaultArcaEvent = MutableStateFlow<VaultArcaHandoffEvent?>(null)
+    val pendingVaultArcaEvent: StateFlow<VaultArcaHandoffEvent?> = _pendingVaultArcaEvent.asStateFlow()
 
     private val initialSortBy = readSortBy()
     private val initialSortDir = readSortDir()
@@ -119,6 +172,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var storageAccessJob: Job? = null
     private var recentFilesJob: Job? = null
     private var trashRefreshJob: Job? = null
+    private var registeredVaultsJob: Job? = null
+    private var vaultFolderJob: Job? = null
     private var hasInitializedStorageRoots = false
 
     private val isRu: Boolean
@@ -126,6 +181,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         observeTransferTasks()
+        observeVaultSessions()
+        refreshRegisteredVaults()
         initializeTrash()
         refreshStorageAccess()
         observeAuditLog()
@@ -139,6 +196,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         storageAccessJob = viewModelScope.launch {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
+                    runCatchingCancellable { VaultSessionManager.sweepStaleHandoffCache(appContext) }
+                    runCatchingCancellable { VaultSessionManager.sweepExpiredSessions(appContext) }
                     val sandboxRoot = repository.workspaceRoot
                     val sandboxPath = sandboxRoot.canonicalPath
                     val accessStatus = DeviceStorageVolumeProvider.checkStorageAccess(appContext)
@@ -202,6 +261,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             refreshVaultFiles()
+            refreshRegisteredVaults()
             return
         }
         if (root.type == StorageRootType.SAF ||
@@ -595,11 +655,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 activeTab = tab,
                 isDrawerOpen = false,
                 showTrashView = if (tab == PharosFilesTab.BROWSE) state.showTrashView else false,
-                previewEntry = if (tab == PharosFilesTab.BROWSE) state.previewEntry else null
+                previewEntry = if (tab == PharosFilesTab.BROWSE) state.previewEntry else null,
+                vaultPreviewText = if (tab == PharosFilesTab.VAULT) state.vaultPreviewText else null
             )
         }
         if (tab == PharosFilesTab.VAULT) {
             refreshVaultFiles()
+            refreshRegisteredVaults()
         }
     }
 
@@ -1435,6 +1497,1060 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingSnackbarMessage = null) }
     }
 
+    fun clearPendingVaultArcaEvent(id: Long) {
+        _pendingVaultArcaEvent.update { current ->
+            if (current != null && current.id == id) null else current
+        }
+    }
+
+    fun sweepVaultHandoffCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    VaultSessionManager.sweepStaleHandoffCache(appContext)
+                }
+            }
+        }
+    }
+
+    fun refreshRegisteredVaults() {
+        registeredVaultsJob?.cancel()
+        registeredVaultsJob = viewModelScope.launch {
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    VaultSessionManager.sweepExpiredSessions(appContext)
+                    val vaults = vaultRegistry.listVaults()
+                    val unlocked = VaultSessionManager.unlockedVaultIds.value
+                    vaults to unlocked
+                }
+            }.onSuccess { (vaults, unlocked) ->
+                _uiState.update { state ->
+                    val activeStillExists = state.activeVaultId != null &&
+                        state.activeVaultId in unlocked &&
+                        vaults.any { it.vaultId == state.activeVaultId }
+                    if (activeStillExists || state.activeVaultId == null) {
+                        state.copy(
+                            registeredVaults = vaults,
+                            unlockedVaultIds = unlocked
+                        )
+                    } else {
+                        state.copy(
+                            registeredVaults = vaults,
+                            unlockedVaultIds = unlocked,
+                            activeVaultId = null,
+                            activeVaultDirId = "",
+                            activeVaultBreadcrumbs = emptyList(),
+                            activeVaultEntries = emptyList(),
+                            vaultPreviewText = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun createDirectoryVault(
+        displayName: String,
+        passphrase: CharArray,
+        cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM
+    ) {
+        val secretCopy = passphrase.copyOf()
+        passphrase.fill('\u0000')
+        if (!viewModelScope.isActive) {
+            secretCopy.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = runGuardedBusy("dirvault_create", exclusive = true) {
+                    val trimmedName = displayName.trim()
+                    require(trimmedName.isNotEmpty()) { "Vault name must not be empty" }
+                    require(secretCopy.size >= ArchiveEngine.MIN_PASSPHRASE_LENGTH) {
+                        "Passphrase is too short"
+                    }
+                    val vaultsRoot = vaultRegistry.defaultVaultsRoot()
+                    val vaultDir = File(vaultsRoot, "vault_${UUID.randomUUID()}")
+                    var registered: RegisteredVaultInfo? = null
+                    try {
+                        val config = DirectoryVaultEngine.createVault(
+                            vaultDir = vaultDir,
+                            displayName = trimmedName,
+                            passphrase = secretCopy,
+                            cipherSuite = cipherSuite
+                        )
+                        val info = vaultRegistry.registerVault(config, vaultDir)
+                        registered = info
+                        VaultSessionManager.unlockWithPassphrase(appContext, info, secretCopy)
+                        val vaults = vaultRegistry.listVaults()
+                        val unlocked = VaultSessionManager.unlockedVaultIds.value
+                        Triple(info, vaults, unlocked)
+                    } catch (error: Throwable) {
+                        if (registered == null) {
+                            deleteDirectoryQuietly(vaultDir)
+                        }
+                        throw error
+                    }
+                } ?: return@launch
+
+                result.onSuccess { (info, vaults, unlocked) ->
+                    _uiState.update { state ->
+                        state.copy(
+                            registeredVaults = vaults,
+                            unlockedVaultIds = unlocked,
+                            activeVaultId = info.vaultId,
+                            activeVaultDirId = DirectoryVaultEngine.ROOT_DIR_ID,
+                            activeVaultBreadcrumbs = listOf(DirectoryVaultEngine.ROOT_DIR_ID to info.displayName),
+                            activeVaultEntries = emptyList(),
+                            vaultPreviewText = null,
+                            pendingSnackbarMessage = msg(
+                                "Сейф «${info.displayName}» создан",
+                                "Vault \"${info.displayName}\" created"
+                            )
+                        )
+                    }
+                }.onFailure { error ->
+                    showMessage(
+                        userErrorMessage(
+                            error,
+                            msg("Не удалось создать сейф", "Could not create vault")
+                        )
+                    )
+                }
+            } finally {
+                secretCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun unlockDirectoryVault(
+        vaultId: String,
+        passphrase: CharArray,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        val secretCopy = passphrase.copyOf()
+        passphrase.fill('\u0000')
+        if (vaultId.isBlank() || !viewModelScope.isActive) {
+            secretCopy.fill('\u0000')
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = runGuardedBusy("dirvault_unlock:$vaultId") {
+                    val info = vaultRegistry.findVault(vaultId)
+                        ?: throw IOException("Vault not found")
+                    val handle = VaultSessionManager.unlockWithPassphrase(appContext, info, secretCopy)
+                    val entries = DirectoryVaultEngine.listDirectory(
+                        vaultDir = File(info.path),
+                        handle = handle,
+                        dirId = DirectoryVaultEngine.ROOT_DIR_ID
+                    )
+                    val vaults = vaultRegistry.listVaults()
+                    val unlocked = VaultSessionManager.unlockedVaultIds.value
+                    VaultUnlockSnapshot(info, entries, vaults, unlocked)
+                }
+                if (result == null) {
+                    onResult?.invoke(false)
+                    return@launch
+                }
+                result.onSuccess { snapshot ->
+                    applyOpenedVaultSnapshot(snapshot)
+                    onResult?.invoke(true)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (onResult == null) {
+                        showMessage(
+                            msg(
+                                "Не удалось открыть сейф. Проверьте пароль и повторите попытку.",
+                                "Could not unlock vault. Check the password and try again."
+                            )
+                        )
+                    }
+                    onResult?.invoke(false)
+                }
+            } finally {
+                secretCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun unlockDirectoryVaultWithBiometric(
+        vaultId: String,
+        cipher: Cipher,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        if (vaultId.isBlank() || !viewModelScope.isActive) {
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_unlock_bio:$vaultId") {
+                val info = vaultRegistry.findVault(vaultId)
+                    ?: throw IOException("Vault not found")
+                val handle = VaultSessionManager.unlockWithBiometricCipher(appContext, info, cipher)
+                val entries = DirectoryVaultEngine.listDirectory(
+                    vaultDir = File(info.path),
+                    handle = handle,
+                    dirId = DirectoryVaultEngine.ROOT_DIR_ID
+                )
+                val vaults = vaultRegistry.listVaults()
+                val unlocked = VaultSessionManager.unlockedVaultIds.value
+                VaultUnlockSnapshot(info, entries, vaults, unlocked)
+            }
+            if (result == null) {
+                onResult?.invoke(false)
+                return@launch
+            }
+            result.onSuccess { snapshot ->
+                applyOpenedVaultSnapshot(snapshot)
+                onResult?.invoke(true)
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                withContext(Dispatchers.IO) {
+                    if (!VaultSessionManager.hasBiometricWrappedKey(appContext, vaultId)) {
+                        runCatchingCancellable {
+                            vaultRegistry.updateVaultSettings(vaultId, biometricEnabled = false)
+                        }
+                    }
+                }
+                refreshRegisteredVaults()
+                showMessage(
+                    msg(
+                        "Не удалось открыть сейф по отпечатку. Введите пароль.",
+                        "Could not unlock with fingerprint. Enter your password."
+                    )
+                )
+                onResult?.invoke(false)
+            }
+        }
+    }
+
+    suspend fun prepareBiometricUnlockCipher(vaultId: String): Cipher? = withContext(Dispatchers.IO) {
+        if (vaultId.isBlank()) return@withContext null
+        val cipher = runCatchingCancellable {
+            VaultSessionManager.prepareBiometricUnwrapCipher(appContext, vaultId)
+        }.getOrNull()
+        if (cipher == null && !VaultSessionManager.hasBiometricWrappedKey(appContext, vaultId)) {
+            runCatchingCancellable {
+                vaultRegistry.updateVaultSettings(vaultId, biometricEnabled = false)
+            }
+            refreshRegisteredVaults()
+        }
+        cipher
+    }
+
+    suspend fun prepareBiometricEnrollmentCipher(vaultId: String): Cipher? = withContext(Dispatchers.IO) {
+        if (vaultId.isBlank()) return@withContext null
+        runCatchingCancellable {
+            VaultSessionManager.prepareBiometricWrapCipher(vaultId)
+        }.getOrNull()
+    }
+
+    fun completeBiometricEnrollment(vaultId: String, authenticatedCipher: Cipher) {
+        if (vaultId.isBlank()) return
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_bio_enroll:$vaultId") {
+                val info = vaultRegistry.findVault(vaultId)
+                    ?: throw IOException("Vault not found")
+                val handle = VaultSessionManager.getActiveHandle(vaultId)
+                    ?: throw IllegalStateException("Vault is locked")
+                val saved = VaultSessionManager.saveBiometricWrappedKey(
+                    context = appContext,
+                    info = info,
+                    handle = handle,
+                    authenticatedCipher = authenticatedCipher
+                )
+                if (!saved) {
+                    throw IOException("Could not wrap biometric key")
+                }
+                vaultRegistry.updateVaultSettings(vaultId, biometricEnabled = true)
+                VaultSessionManager.notifyVaultConfigChanged(appContext)
+                vaultRegistry.listVaults()
+            } ?: return@launch
+
+            result.onSuccess { vaults ->
+                _uiState.update { state ->
+                    state.copy(
+                        registeredVaults = vaults,
+                        pendingSnackbarMessage = msg(
+                            "Открытие по отпечатку включено",
+                            "Fingerprint unlock enabled"
+                        )
+                    )
+                }
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(
+                        error,
+                        msg("Не удалось настроить отпечаток", "Could not enable fingerprint unlock")
+                    )
+                )
+            }
+        }
+    }
+
+    fun openUnlockedVault(vaultId: String) {
+        if (vaultId.isBlank()) return
+        vaultFolderJob?.cancel()
+        vaultFolderJob = viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_open:$vaultId") {
+                val info = vaultRegistry.findVault(vaultId) ?: return@runGuardedBusy null
+                val handle = VaultSessionManager.getActiveHandle(vaultId) ?: return@runGuardedBusy null
+                val entries = DirectoryVaultEngine.listDirectory(
+                    vaultDir = File(info.path),
+                    handle = handle,
+                    dirId = DirectoryVaultEngine.ROOT_DIR_ID
+                )
+                val vaults = vaultRegistry.listVaults()
+                val unlocked = VaultSessionManager.unlockedVaultIds.value
+                VaultUnlockSnapshot(info, entries, vaults, unlocked)
+            } ?: return@launch
+
+            result.onSuccess { snapshot ->
+                if (snapshot == null) {
+                    refreshRegisteredVaults()
+                    showMessage(msg("Сейф заблокирован", "Vault is locked"))
+                } else {
+                    applyOpenedVaultSnapshot(snapshot)
+                }
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(
+                        error,
+                        msg("Не удалось открыть сейф", "Could not open vault")
+                    )
+                )
+            }
+        }
+    }
+
+    fun lockDirectoryVault(vaultId: String) {
+        if (vaultId.isBlank()) return
+        vaultFolderJob?.cancel()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    VaultSessionManager.lockVault(appContext, vaultId)
+                }
+            }
+            val unlocked = VaultSessionManager.unlockedVaultIds.value
+            _uiState.update { state ->
+                if (state.activeVaultId == vaultId) {
+                    state.copy(
+                        unlockedVaultIds = unlocked,
+                        activeVaultId = null,
+                        activeVaultDirId = "",
+                        activeVaultBreadcrumbs = emptyList(),
+                        activeVaultEntries = emptyList(),
+                        vaultPreviewText = null,
+                        pendingSnackbarMessage = msg("Сейф заблокирован", "Vault locked")
+                    )
+                } else {
+                    state.copy(
+                        unlockedVaultIds = unlocked,
+                        pendingSnackbarMessage = msg("Сейф заблокирован", "Vault locked")
+                    )
+                }
+            }
+        }
+    }
+
+    fun lockAllVaults() {
+        vaultFolderJob?.cancel()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable {
+                    VaultSessionManager.lockAll(appContext)
+                    VaultSessionManager.sweepStaleHandoffCache(appContext)
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    unlockedVaultIds = emptySet(),
+                    activeVaultId = null,
+                    activeVaultDirId = "",
+                    activeVaultBreadcrumbs = emptyList(),
+                    activeVaultEntries = emptyList(),
+                    vaultPreviewText = null,
+                    pendingSnackbarMessage = msg("Все сейфы заблокированы", "All vaults locked")
+                )
+            }
+        }
+    }
+
+    fun openVaultFolder(dirId: String, folderName: String? = null) {
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val vault = snapshot.registeredVaults.firstOrNull { it.vaultId == vaultId } ?: return
+        val resolvedLabel = folderName
+            ?: snapshot.activeVaultEntries.firstOrNull { it.isDirectory && it.childDirId == dirId }?.name
+        val nextBreadcrumbs = when {
+            dirId == DirectoryVaultEngine.ROOT_DIR_ID -> listOf(DirectoryVaultEngine.ROOT_DIR_ID to vault.displayName)
+            snapshot.activeVaultBreadcrumbs.any { it.first == dirId } -> {
+                val index = snapshot.activeVaultBreadcrumbs.indexOfFirst { it.first == dirId }
+                snapshot.activeVaultBreadcrumbs.take(index + 1)
+            }
+            else -> {
+                val base = snapshot.activeVaultBreadcrumbs.ifEmpty {
+                    listOf(DirectoryVaultEngine.ROOT_DIR_ID to vault.displayName)
+                }
+                base + (dirId to (resolvedLabel ?: dirId))
+            }
+        }
+        loadVaultDirectory(vaultId = vaultId, dirId = dirId, breadcrumbs = nextBreadcrumbs)
+    }
+
+    fun navigateVaultBreadcrumb(dirId: String) {
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val vault = snapshot.registeredVaults.firstOrNull { it.vaultId == vaultId } ?: return
+        val existingIdx = snapshot.activeVaultBreadcrumbs.indexOfFirst { it.first == dirId }
+        val nextBreadcrumbs = if (existingIdx >= 0) {
+            snapshot.activeVaultBreadcrumbs.take(existingIdx + 1)
+        } else {
+            listOf(DirectoryVaultEngine.ROOT_DIR_ID to vault.displayName)
+        }
+        val targetDirId = nextBreadcrumbs.last().first
+        loadVaultDirectory(vaultId = vaultId, dirId = targetDirId, breadcrumbs = nextBreadcrumbs)
+    }
+
+    fun navigateVaultUp(): Boolean {
+        val snapshot = _uiState.value
+        if (snapshot.activeVaultId == null) return false
+        if (snapshot.activeVaultBreadcrumbs.size > 1) {
+            val parentDirId = snapshot.activeVaultBreadcrumbs[snapshot.activeVaultBreadcrumbs.lastIndex - 1].first
+            navigateVaultBreadcrumb(parentDirId)
+        } else {
+            closeActiveVault()
+        }
+        return true
+    }
+
+    fun closeActiveVault() {
+        vaultFolderJob?.cancel()
+        _uiState.update { state ->
+            if (state.activeVaultId == null && state.vaultPreviewText == null) {
+                state
+            } else {
+                state.copy(
+                    activeVaultId = null,
+                    activeVaultDirId = "",
+                    activeVaultBreadcrumbs = emptyList(),
+                    activeVaultEntries = emptyList(),
+                    vaultPreviewText = null
+                )
+            }
+        }
+    }
+
+    fun createVaultSubfolder(name: String) {
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val parentDirId = snapshot.activeVaultDirId
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_mkdir:$vaultId:$parentDirId:$trimmed", exclusive = true) {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val created = DirectoryVaultEngine.createSubdirectory(
+                    vaultDir = File(vault.path),
+                    handle = handle,
+                    parentDirId = parentDirId,
+                    name = trimmed
+                )
+                val entries = DirectoryVaultEngine.listDirectory(File(vault.path), handle, parentDirId)
+                created to entries
+            } ?: return@launch
+
+            result.onSuccess { (created, entries) ->
+                _uiState.update { state ->
+                    if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
+                        state.copy(
+                            activeVaultEntries = entries,
+                            pendingSnackbarMessage = msg(
+                                "Папка «${created.name}» создана",
+                                "Folder \"${created.name}\" created"
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось создать папку в сейфе", "Could not create folder in vault")
+                )
+            }
+        }
+    }
+
+    fun importUriIntoActiveVault(uri: Uri) {
+        importUrisIntoActiveVault(listOf(uri))
+    }
+
+    fun importUrisIntoActiveVault(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val parentDirId = snapshot.activeVaultDirId
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_import:$vaultId:$parentDirId", exclusive = true) {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val vaultDir = File(vault.path)
+                val existingNames = DirectoryVaultEngine.listDirectory(vaultDir, handle, parentDirId)
+                    .mapTo(HashSet()) { it.name }
+                var importedCount = 0
+                var lastImportedName = ""
+                for (uri in uris) {
+                    coroutineContext.ensureActive()
+                    val desiredName = querySanitizedUriName(uri)
+                    val uniqueName = resolveUniqueVaultNodeName(desiredName, existingNames)
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Unable to read selected file")
+                    input.use { stream ->
+                        val written = DirectoryVaultEngine.writeFileStream(
+                            vaultDir = vaultDir,
+                            handle = handle,
+                            parentDirId = parentDirId,
+                            name = uniqueName,
+                            input = stream
+                        )
+                        existingNames.add(written.name)
+                        lastImportedName = written.name
+                        importedCount++
+                    }
+                }
+                val entries = DirectoryVaultEngine.listDirectory(vaultDir, handle, parentDirId)
+                Triple(importedCount, lastImportedName, entries)
+            } ?: return@launch
+
+            result.onSuccess { (count, lastName, entries) ->
+                val message = if (count == 1) {
+                    msg("Добавлено в сейф: «$lastName»", "Added to vault: \"$lastName\"")
+                } else {
+                    msg(
+                        "Добавлено в сейф: $count ${countItemsRu(count)}",
+                        "Added $count ${countItemsEn(count)} to vault"
+                    )
+                }
+                _uiState.update { state ->
+                    if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
+                        state.copy(
+                            activeVaultEntries = entries,
+                            pendingSnackbarMessage = message
+                        )
+                    } else {
+                        state.copy(pendingSnackbarMessage = message)
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось добавить файл в сейф", "Could not add file to vault")
+                )
+            }
+        }
+    }
+
+    fun openVaultFile(entry: VaultNodeEntry) {
+        if (entry.isDirectory) {
+            val childId = entry.childDirId ?: return
+            openVaultFolder(childId, entry.name)
+            return
+        }
+        val vaultId = _uiState.value.activeVaultId ?: return
+        val shouldTryTextPreview = isVaultTextPreviewCandidate(entry.name) &&
+            entry.sizeBytes in 0L..MAX_VAULT_TEXT_PREVIEW_FILE_BYTES
+        if (!shouldTryTextPreview) {
+            openVaultFileInArca(entry)
+            return
+        }
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_preview:${entry.nodeId}") {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val capture = BoundedMemoryPreviewOutputStream(MAX_VAULT_TEXT_PREVIEW_BYTES)
+                DirectoryVaultEngine.readFileStream(
+                    vaultDir = File(vault.path),
+                    handle = handle,
+                    parentDirId = entry.parentDirId,
+                    name = entry.name,
+                    output = capture
+                )
+                val bytes = capture.toByteArray()
+                try {
+                    if (containsNullByte(bytes)) {
+                        null
+                    } else {
+                        val decoded = decodeBoundedUtf8Preview(bytes, capture.wasTruncated)
+                        if (capture.wasTruncated) {
+                            "$decoded\n\n…"
+                        } else {
+                            decoded
+                        }
+                    }
+                } finally {
+                    bytes.fill(0)
+                    capture.wipe()
+                }
+            } ?: return@launch
+
+            result.onSuccess { previewText ->
+                if (previewText == null) {
+                    openVaultFileInArca(entry)
+                } else {
+                    _uiState.update { state ->
+                        if (state.activeVaultId == vaultId) {
+                            state.copy(vaultPreviewText = entry.name to previewText)
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось открыть файл из сейфа", "Could not open file from vault")
+                )
+            }
+        }
+    }
+
+    fun dismissVaultTextPreview() {
+        _uiState.update { state ->
+            if (state.vaultPreviewText == null) state else state.copy(vaultPreviewText = null)
+        }
+    }
+
+    fun openVaultFileInArca(entry: VaultNodeEntry) {
+        if (entry.isDirectory) return
+        val vaultId = _uiState.value.activeVaultId ?: return
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_arca:${entry.nodeId}") {
+                when (ArcaSafeOpener.inspectArca(appContext)) {
+                    ArcaInstallStatus.NotInstalled -> {
+                        return@runGuardedBusy VaultArcaHandoffEvent.Blocked(
+                            id = vaultArcaEventSeq.incrementAndGet(),
+                            fileName = entry.name,
+                            isUntrusted = false
+                        )
+                    }
+                    is ArcaInstallStatus.InstalledUntrustedSignature -> {
+                        return@runGuardedBusy VaultArcaHandoffEvent.Blocked(
+                            id = vaultArcaEventSeq.incrementAndGet(),
+                            fileName = entry.name,
+                            isUntrusted = true
+                        )
+                    }
+                    is ArcaInstallStatus.InstalledOfficial -> Unit
+                }
+                val (vault, _) = requireActiveVault(vaultId)
+                val staged = VaultSessionManager.stageFileForArcaHandoff(
+                    context = appContext,
+                    info = vault,
+                    parentDirId = entry.parentDirId,
+                    fileName = entry.name
+                )
+                val contentUri = VaultSessionManager.getHandoffContentUri(appContext, staged)
+                val mimeType = inferMimeTypeForFileName(entry.name)
+                VaultArcaHandoffEvent.Ready(
+                    id = vaultArcaEventSeq.incrementAndGet(),
+                    contentUri = contentUri,
+                    mimeType = mimeType,
+                    displayName = entry.name
+                )
+            } ?: return@launch
+
+            result.onSuccess { event ->
+                _pendingVaultArcaEvent.value = event
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось открыть файл в Arca", "Could not open file in Arca")
+                )
+            }
+        }
+    }
+
+    fun exportVaultFileDecrypted(entry: VaultNodeEntry, targetUri: Uri) {
+        if (entry.isDirectory) return
+        val vaultId = _uiState.value.activeVaultId ?: return
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_export:${entry.nodeId}", exclusive = true) {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val out = appContext.contentResolver.openOutputStream(targetUri, "wt")
+                    ?: appContext.contentResolver.openOutputStream(targetUri)
+                    ?: throw IOException("Unable to write to selected destination")
+                out.use { stream ->
+                    DirectoryVaultEngine.readFileStream(
+                        vaultDir = File(vault.path),
+                        handle = handle,
+                        parentDirId = entry.parentDirId,
+                        name = entry.name,
+                        output = stream
+                    )
+                    stream.flush()
+                }
+            } ?: return@launch
+
+            result.onSuccess {
+                showMessage(
+                    msg(
+                        "Копия «${entry.name}» сохранена без шифрования",
+                        "Saved unencrypted copy of \"${entry.name}\""
+                    )
+                )
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось сохранить копию файла", "Could not save decrypted copy")
+                )
+            }
+        }
+    }
+
+    fun renameVaultNode(entry: VaultNodeEntry, newName: String) {
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val parentDirId = entry.parentDirId
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == entry.name) return
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_rename:${entry.nodeId}", exclusive = true) {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val renamed = DirectoryVaultEngine.renameNode(
+                    vaultDir = File(vault.path),
+                    handle = handle,
+                    parentDirId = parentDirId,
+                    oldName = entry.name,
+                    newName = trimmed
+                )
+                val entries = DirectoryVaultEngine.listDirectory(File(vault.path), handle, parentDirId)
+                renamed to entries
+            } ?: return@launch
+
+            result.onSuccess { (renamed, entries) ->
+                _uiState.update { state ->
+                    if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
+                        state.copy(
+                            activeVaultEntries = entries,
+                            pendingSnackbarMessage = msg(
+                                "Переименовано в «${renamed.name}»",
+                                "Renamed to \"${renamed.name}\""
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось переименовать элемент", "Could not rename item")
+                )
+            }
+        }
+    }
+
+    fun deleteVaultNode(entry: VaultNodeEntry) {
+        val snapshot = _uiState.value
+        val vaultId = snapshot.activeVaultId ?: return
+        val parentDirId = entry.parentDirId
+
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_delete:${entry.nodeId}", exclusive = true) {
+                val (vault, handle) = requireActiveVault(vaultId)
+                val deleted = DirectoryVaultEngine.deleteNode(
+                    vaultDir = File(vault.path),
+                    handle = handle,
+                    parentDirId = parentDirId,
+                    name = entry.name
+                )
+                val entries = DirectoryVaultEngine.listDirectory(File(vault.path), handle, parentDirId)
+                deleted to entries
+            } ?: return@launch
+
+            result.onSuccess { (deleted, entries) ->
+                val message = if (deleted) {
+                    msg("Удалено из сейфа: «${entry.name}»", "Deleted from vault: \"${entry.name}\"")
+                } else {
+                    msg("Элемент не найден", "Item not found")
+                }
+                _uiState.update { state ->
+                    if (state.activeVaultId == vaultId && state.activeVaultDirId == parentDirId) {
+                        state.copy(
+                            activeVaultEntries = entries,
+                            pendingSnackbarMessage = message
+                        )
+                    } else {
+                        state.copy(pendingSnackbarMessage = message)
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось удалить элемент из сейфа", "Could not delete item from vault")
+                )
+            }
+        }
+    }
+
+    fun updateVaultSettings(
+        vaultId: String,
+        exposeInDocumentsProvider: Boolean? = null,
+        autoLockMinutes: Int? = null,
+        biometricEnabled: Boolean? = null
+    ) {
+        if (vaultId.isBlank()) return
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_settings:$vaultId") {
+                if (biometricEnabled == false) {
+                    VaultSessionManager.clearBiometricKey(appContext, vaultId)
+                }
+                val effectiveBiometric = when (biometricEnabled) {
+                    true -> VaultSessionManager.hasBiometricWrappedKey(appContext, vaultId)
+                    else -> biometricEnabled
+                }
+                val updated = vaultRegistry.updateVaultSettings(
+                    vaultId = vaultId,
+                    exposeInDocumentsProvider = exposeInDocumentsProvider,
+                    autoLockMinutes = autoLockMinutes,
+                    biometricEnabled = effectiveBiometric
+                )
+                if (autoLockMinutes != null) {
+                    VaultSessionManager.updateActiveSessionAutoLock(vaultId, autoLockMinutes, appContext)
+                }
+                VaultSessionManager.notifyVaultConfigChanged(appContext)
+                updated to vaultRegistry.listVaults()
+            } ?: return@launch
+
+            result.onSuccess { (_, vaults) ->
+                _uiState.update { state ->
+                    state.copy(
+                        registeredVaults = vaults,
+                        unlockedVaultIds = VaultSessionManager.unlockedVaultIds.value
+                    )
+                }
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(
+                        error,
+                        msg("Не удалось обновить настройки сейфа", "Could not update vault settings")
+                    )
+                )
+            }
+        }
+    }
+
+    fun changeVaultPassword(vaultId: String, newPassphrase: CharArray) {
+        val secretCopy = newPassphrase.copyOf()
+        newPassphrase.fill('\u0000')
+        if (vaultId.isBlank() || !viewModelScope.isActive) {
+            secretCopy.fill('\u0000')
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = runGuardedBusy("dirvault_passwd:$vaultId", exclusive = true) {
+                    require(secretCopy.size >= ArchiveEngine.MIN_PASSPHRASE_LENGTH) {
+                        "Passphrase is too short"
+                    }
+                    val (vault, handle) = requireActiveVault(vaultId)
+                    DirectoryVaultEngine.changePassphrase(
+                        vaultDir = File(vault.path),
+                        handle = handle,
+                        newPassphrase = secretCopy
+                    )
+                    VaultSessionManager.notifyVaultConfigChanged(appContext)
+                } ?: return@launch
+
+                result.onSuccess {
+                    showMessage(msg("Пароль сейфа обновлён", "Vault password updated"))
+                }.onFailure { error ->
+                    handleVaultOperationFailure(
+                        vaultId = vaultId,
+                        error = error,
+                        fallback = msg("Не удалось сменить пароль сейфа", "Could not update vault password")
+                    )
+                }
+            } finally {
+                secretCopy.fill('\u0000')
+            }
+        }
+    }
+
+    fun unregisterVault(vaultId: String, deleteFiles: Boolean) {
+        if (vaultId.isBlank()) return
+        vaultFolderJob?.cancel()
+        viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_unregister:$vaultId", exclusive = true) {
+                VaultSessionManager.lockVault(appContext, vaultId)
+                VaultSessionManager.clearBiometricKey(appContext, vaultId)
+                val removed = vaultRegistry.unregisterVault(vaultId, deleteFiles = deleteFiles)
+                VaultSessionManager.notifyVaultConfigChanged(appContext)
+                removed to vaultRegistry.listVaults()
+            } ?: return@launch
+
+            result.onSuccess { (removed, vaults) ->
+                val unlocked = VaultSessionManager.unlockedVaultIds.value
+                _uiState.update { state ->
+                    val clearedActive = state.activeVaultId == vaultId
+                    state.copy(
+                        registeredVaults = vaults,
+                        unlockedVaultIds = unlocked,
+                        activeVaultId = if (clearedActive) null else state.activeVaultId,
+                        activeVaultDirId = if (clearedActive) "" else state.activeVaultDirId,
+                        activeVaultBreadcrumbs = if (clearedActive) emptyList() else state.activeVaultBreadcrumbs,
+                        activeVaultEntries = if (clearedActive) emptyList() else state.activeVaultEntries,
+                        vaultPreviewText = if (clearedActive) null else state.vaultPreviewText,
+                        pendingSnackbarMessage = if (removed) {
+                            msg("Сейф удалён", "Vault deleted")
+                        } else {
+                            state.pendingSnackbarMessage
+                        }
+                    )
+                }
+            }.onFailure { error ->
+                showMessage(
+                    userErrorMessage(
+                        error,
+                        msg("Не удалось удалить сейф", "Could not delete vault")
+                    )
+                )
+            }
+        }
+    }
+
+    fun migrateLegacyPhvaultToVault(
+        legacyEntry: FileEntry,
+        legacyPassphrase: CharArray,
+        targetVaultName: String,
+        cipherSuite: VaultCipherSuite = VaultCipherSuite.AES_256_GCM,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        val secretCopy = legacyPassphrase.copyOf()
+        legacyPassphrase.fill('\u0000')
+        if (!viewModelScope.isActive) {
+            secretCopy.fill('\u0000')
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = runGuardedBusy("dirvault_migrate:${legacyEntry.path}", exclusive = true) {
+                    val trimmedName = targetVaultName.trim()
+                    require(trimmedName.isNotEmpty()) { "Vault name must not be empty" }
+                    require(secretCopy.size >= ArchiveEngine.MIN_PASSPHRASE_LENGTH) {
+                        "Passphrase is too short"
+                    }
+                    val archiveFile = repository.resolveContained(legacyEntry.path)
+                    if (!archiveFile.exists() || !archiveFile.isFile) {
+                        throw IOException("Legacy archive file not found")
+                    }
+                    val vaultsRoot = vaultRegistry.defaultVaultsRoot()
+                    val vaultDir = File(vaultsRoot, "vault_${UUID.randomUUID()}")
+                    var tempHandle: DirectoryVaultKeyHandle? = null
+                    var succeeded = false
+                    try {
+                        val config = DirectoryVaultEngine.createVault(
+                            vaultDir = vaultDir,
+                            displayName = trimmedName,
+                            passphrase = secretCopy,
+                            cipherSuite = cipherSuite
+                        )
+                        val unlockedTemp = DirectoryVaultEngine.unlockVault(vaultDir, secretCopy)
+                        tempHandle = unlockedTemp
+                        val importedCount = vaultRegistry.importLegacyPhvaultToDirectoryVault(
+                            legacyArchive = archiveFile,
+                            passphrase = secretCopy,
+                            targetVaultDir = vaultDir,
+                            handle = unlockedTemp
+                        )
+                        unlockedTemp.wipe()
+                        tempHandle = null
+                        val registered = vaultRegistry.registerVault(config, vaultDir)
+                        val activeHandle = VaultSessionManager.unlockWithPassphrase(
+                            context = appContext,
+                            info = registered,
+                            passphrase = secretCopy
+                        )
+                        val entries = DirectoryVaultEngine.listDirectory(
+                            vaultDir = File(registered.path),
+                            handle = activeHandle,
+                            dirId = DirectoryVaultEngine.ROOT_DIR_ID
+                        )
+                        val vaults = vaultRegistry.listVaults()
+                        val unlocked = VaultSessionManager.unlockedVaultIds.value
+                        succeeded = true
+                        VaultMigrationSnapshot(registered, entries, vaults, unlocked, importedCount)
+                    } finally {
+                        tempHandle?.wipe()
+                        if (!succeeded) {
+                            deleteDirectoryQuietly(vaultDir)
+                        }
+                    }
+                }
+                if (result == null) {
+                    onResult?.invoke(false)
+                    return@launch
+                }
+                result.onSuccess { snapshot ->
+                    _uiState.update { state ->
+                        state.copy(
+                            registeredVaults = snapshot.vaults,
+                            unlockedVaultIds = snapshot.unlockedIds,
+                            activeVaultId = snapshot.vault.vaultId,
+                            activeVaultDirId = DirectoryVaultEngine.ROOT_DIR_ID,
+                            activeVaultBreadcrumbs = listOf(
+                                DirectoryVaultEngine.ROOT_DIR_ID to snapshot.vault.displayName
+                            ),
+                            activeVaultEntries = snapshot.entries,
+                            vaultPreviewText = null,
+                            pendingSnackbarMessage = msg(
+                                "Архив перенесён в «${snapshot.vault.displayName}» (${snapshot.importedCount})",
+                                "Archive migrated to \"${snapshot.vault.displayName}\" (${snapshot.importedCount})"
+                            )
+                        )
+                    }
+                    onResult?.invoke(true)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    val message = when {
+                        error is DecryptionAuthException -> msg(
+                            "Неверный пароль архива",
+                            "Incorrect archive password"
+                        )
+                        error.message?.contains("PHSTE1", ignoreCase = true) == true -> msg(
+                            "Резервные копии Pharos Suite нельзя перенести в файловый сейф",
+                            "Pharos Suite backups cannot be imported into a file vault"
+                        )
+                        else -> msg(
+                            "Не удалось перенести архив. Проверьте пароль и повторите попытку.",
+                            "Could not migrate archive. Check the password and try again."
+                        )
+                    }
+                    showMessage(message)
+                    onResult?.invoke(false)
+                }
+            } finally {
+                secretCopy.fill('\u0000')
+            }
+        }
+    }
+
     private fun applyStorageAccessRefresh(
         result: StorageAccessRefreshResult,
         snapshotCurrentDir: String
@@ -1753,6 +2869,238 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun observeVaultSessions() {
+        viewModelScope.launch {
+            VaultSessionManager.unlockedVaultIds.collect { unlocked ->
+                _uiState.update { state ->
+                    val activeLost = state.activeVaultId != null && state.activeVaultId !in unlocked
+                    if (!activeLost && state.unlockedVaultIds == unlocked) {
+                        state
+                    } else if (activeLost) {
+                        state.copy(
+                            unlockedVaultIds = unlocked,
+                            activeVaultId = null,
+                            activeVaultDirId = "",
+                            activeVaultBreadcrumbs = emptyList(),
+                            activeVaultEntries = emptyList(),
+                            vaultPreviewText = null
+                        )
+                    } else {
+                        state.copy(unlockedVaultIds = unlocked)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            VaultSessionManager.sessionChanges.collect {
+                refreshRegisteredVaults()
+            }
+        }
+    }
+
+    private fun applyOpenedVaultSnapshot(snapshot: VaultUnlockSnapshot) {
+        _uiState.update { state ->
+            state.copy(
+                activeTab = PharosFilesTab.VAULT,
+                isDrawerOpen = false,
+                showTrashView = false,
+                registeredVaults = snapshot.vaults,
+                unlockedVaultIds = snapshot.unlockedIds,
+                activeVaultId = snapshot.vault.vaultId,
+                activeVaultDirId = DirectoryVaultEngine.ROOT_DIR_ID,
+                activeVaultBreadcrumbs = listOf(
+                    DirectoryVaultEngine.ROOT_DIR_ID to snapshot.vault.displayName
+                ),
+                activeVaultEntries = snapshot.entries,
+                vaultPreviewText = null
+            )
+        }
+    }
+
+    private fun loadVaultDirectory(
+        vaultId: String,
+        dirId: String,
+        breadcrumbs: List<Pair<String, String>>
+    ) {
+        vaultFolderJob?.cancel()
+        vaultFolderJob = viewModelScope.launch {
+            val result = runGuardedBusy("dirvault_list:$vaultId:$dirId") {
+                val (vault, handle) = requireActiveVault(vaultId)
+                DirectoryVaultEngine.listDirectory(File(vault.path), handle, dirId)
+            } ?: return@launch
+
+            result.onSuccess { entries ->
+                _uiState.update { state ->
+                    if (state.activeVaultId == vaultId) {
+                        state.copy(
+                            activeVaultDirId = dirId,
+                            activeVaultBreadcrumbs = breadcrumbs,
+                            activeVaultEntries = entries
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }.onFailure { error ->
+                handleVaultOperationFailure(
+                    vaultId = vaultId,
+                    error = error,
+                    fallback = msg("Не удалось открыть папку в сейфе", "Could not open folder in vault")
+                )
+            }
+        }
+    }
+
+    private fun requireActiveVault(vaultId: String): Pair<RegisteredVaultInfo, DirectoryVaultKeyHandle> {
+        val vault = vaultRegistry.findVault(vaultId)
+            ?: throw IOException("Vault not found")
+        val handle = VaultSessionManager.getActiveHandle(vaultId)
+            ?: throw VaultLockedException()
+        return vault to handle
+    }
+
+    private fun handleVaultOperationFailure(
+        vaultId: String,
+        error: Throwable,
+        fallback: String
+    ) {
+        if (error is CancellationException) throw error
+        if (error is VaultLockedException || !VaultSessionManager.isUnlocked(vaultId)) {
+            _uiState.update { state ->
+                val unlocked = VaultSessionManager.unlockedVaultIds.value
+                if (state.activeVaultId == vaultId) {
+                    state.copy(
+                        unlockedVaultIds = unlocked,
+                        activeVaultId = null,
+                        activeVaultDirId = "",
+                        activeVaultBreadcrumbs = emptyList(),
+                        activeVaultEntries = emptyList(),
+                        vaultPreviewText = null,
+                        pendingSnackbarMessage = msg(
+                            "Сейф заблокирован. Откройте его снова.",
+                            "Vault is locked. Unlock it again."
+                        )
+                    )
+                } else {
+                    state.copy(
+                        unlockedVaultIds = unlocked,
+                        pendingSnackbarMessage = msg(
+                            "Сейф заблокирован. Откройте его снова.",
+                            "Vault is locked. Unlock it again."
+                        )
+                    )
+                }
+            }
+            return
+        }
+        showMessage(userErrorMessage(error, fallback))
+    }
+
+    private fun querySanitizedUriName(uri: Uri): String {
+        val raw = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            ?: DEFAULT_VAULT_IMPORT_NAME
+        val cleaned = SafFileHelper.sanitizeFileName(raw, DEFAULT_VAULT_IMPORT_NAME)
+            .replace('/', '_')
+            .replace('\\', '_')
+            .replace('\u0000', '_')
+            .trim()
+            .ifBlank { DEFAULT_VAULT_IMPORT_NAME }
+        return truncateUtf8Filename(cleaned, MAX_VAULT_IMPORT_NAME_BYTES)
+    }
+
+    private fun truncateUtf8Filename(name: String, maxBytes: Int): String {
+        if (name.toByteArray(StandardCharsets.UTF_8).size <= maxBytes) return name
+        val dot = name.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < name.length - 1
+        val ext = if (hasExt) name.substring(dot) else ""
+        val extBytes = ext.toByteArray(StandardCharsets.UTF_8).size
+        val stemBudget = (maxBytes - extBytes).coerceAtLeast(1)
+        val stem = if (hasExt) name.substring(0, dot) else name
+        val sb = StringBuilder()
+        var used = 0
+        for (ch in stem) {
+            val chBytes = ch.toString().toByteArray(StandardCharsets.UTF_8).size
+            if (used + chBytes > stemBudget) break
+            sb.append(ch)
+            used += chBytes
+        }
+        val trimmedStem = sb.toString().ifBlank { DEFAULT_VAULT_IMPORT_NAME }
+        return if (extBytes < maxBytes) trimmedStem + ext else trimmedStem
+    }
+
+    private fun resolveUniqueVaultNodeName(
+        baseName: String,
+        existingNames: Set<String>
+    ): String {
+        if (baseName !in existingNames) return baseName
+        val dot = baseName.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < baseName.length - 1
+        val stem = if (hasExt) baseName.substring(0, dot) else baseName
+        val ext = if (hasExt) baseName.substring(dot) else ""
+        for (counter in 1..MAX_VAULT_COLLISION_ATTEMPTS) {
+            val candidate = "$stem ($counter)$ext"
+            if (candidate !in existingNames) return candidate
+        }
+        return "${stem}_${UUID.randomUUID().toString().take(8)}$ext"
+    }
+
+    private fun isVaultTextPreviewCandidate(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext.isNotEmpty() && ext in VAULT_TEXT_PREVIEW_EXTENSIONS
+    }
+
+    private fun containsNullByte(bytes: ByteArray): Boolean {
+        for (b in bytes) {
+            if (b.toInt() == 0) return true
+        }
+        return false
+    }
+
+    private fun decodeBoundedUtf8Preview(bytes: ByteArray, wasTruncated: Boolean): String {
+        if (bytes.isEmpty()) return ""
+        val decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+        val decoded = decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        return if (wasTruncated) decoded.trimEnd('\uFFFD') else decoded
+    }
+
+    private fun inferMimeTypeForFileName(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext.isEmpty()) return DEFAULT_VAULT_MIME_TYPE
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "md", "markdown" -> "text/markdown"
+                "json" -> "application/json"
+                "pdf" -> "application/pdf"
+                else -> DEFAULT_VAULT_MIME_TYPE
+            }
+    }
+
+    private fun deleteDirectoryQuietly(dir: File) {
+        runCatching {
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
     private fun initializeTrash() {
         viewModelScope.launch {
             runCatchingCancellable {
@@ -1948,6 +3296,59 @@ private data class DirectoryRefreshSnapshot(
     val roots: List<SafRootBookmark>,
     val validPaths: Set<String>
 )
+
+private data class VaultUnlockSnapshot(
+    val vault: RegisteredVaultInfo,
+    val entries: List<VaultNodeEntry>,
+    val vaults: List<RegisteredVaultInfo>,
+    val unlockedIds: Set<String>
+)
+
+private data class VaultMigrationSnapshot(
+    val vault: RegisteredVaultInfo,
+    val entries: List<VaultNodeEntry>,
+    val vaults: List<RegisteredVaultInfo>,
+    val unlockedIds: Set<String>,
+    val importedCount: Int
+)
+
+private class VaultLockedException : IllegalStateException("Vault is locked")
+
+private class BoundedMemoryPreviewOutputStream(
+    private val maxCaptureBytes: Int
+) : OutputStream() {
+    private val buffer = ByteArrayOutputStream(minOf(maxCaptureBytes, 16 * 1024))
+    var wasTruncated: Boolean = false
+        private set
+
+    override fun write(b: Int) {
+        if (buffer.size() < maxCaptureBytes) {
+            buffer.write(b)
+        } else {
+            wasTruncated = true
+        }
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        if (len <= 0) return
+        val remaining = maxCaptureBytes - buffer.size()
+        if (remaining > 0) {
+            val toWrite = minOf(len, remaining)
+            buffer.write(b, off, toWrite)
+            if (toWrite < len) {
+                wasTruncated = true
+            }
+        } else {
+            wasTruncated = true
+        }
+    }
+
+    fun toByteArray(): ByteArray = buffer.toByteArray()
+
+    fun wipe() {
+        buffer.reset()
+    }
+}
 
 private fun NetworkAuditLogEntity.toAuditEntry(): NetworkAuditEntry = NetworkAuditEntry(
     timestampMillis = timestampMillis,

@@ -1,6 +1,7 @@
 package team.pharos.files.ui
 
 import androidx.compose.runtime.Immutable
+import team.pharos.crypto.VaultNodeEntry
 import team.pharos.files.core.FileEntry
 import team.pharos.files.core.FileSortBy
 import team.pharos.files.core.FileSortDir
@@ -11,6 +12,7 @@ import team.pharos.files.core.SafRootBookmark
 import team.pharos.files.core.StorageAccessStatus
 import team.pharos.files.core.StorageRoot
 import team.pharos.files.data.TrashEntry
+import team.pharos.files.vault.RegisteredVaultInfo
 import team.pharos.interop.ArcaInstallStatus
 import team.pharos.sync.network.NetworkAuditEntry
 
@@ -48,7 +50,14 @@ data class FilesUiState(
     val isDrawerOpen: Boolean = false,
     val transferTasks: List<FileTransferTask> = emptyList(),
     val trashEntries: List<TrashEntry> = emptyList(),
-    val previewEntry: FileEntry? = null
+    val previewEntry: FileEntry? = null,
+    val registeredVaults: List<RegisteredVaultInfo> = emptyList(),
+    val unlockedVaultIds: Set<String> = emptySet(),
+    val activeVaultId: String? = null,
+    val activeVaultDirId: String = "",
+    val activeVaultBreadcrumbs: List<Pair<String, String>> = emptyList(),
+    val activeVaultEntries: List<VaultNodeEntry> = emptyList(),
+    val vaultPreviewText: Pair<String, String>? = null
 ) {
     val selectionCount: Int
         get() = selectedPaths.size
