@@ -455,6 +455,7 @@ class VoiceMemoPlayer {
     private var paused: Boolean = false
     private var cachedDurationMs: Int = 0
     private var playbackSpeed: Float = DEFAULT_PLAYBACK_SPEED
+    private var appliedPlaybackSpeed: Float = DEFAULT_PLAYBACK_SPEED
 
     fun play(
         file: File,
@@ -470,8 +471,10 @@ class VoiceMemoPlayer {
             activeOnCompleted = onCompleted
             return try {
                 existing.start()
-                if (playbackSpeed != DEFAULT_PLAYBACK_SPEED) {
+                if (appliedPlaybackSpeed != playbackSpeed &&
                     applyPlaybackSpeedLocked(existing, playbackSpeed)
+                ) {
+                    appliedPlaybackSpeed = playbackSpeed
                 }
                 paused = false
                 true
@@ -516,9 +519,11 @@ class VoiceMemoPlayer {
                 if (autoPlay) {
                     if (!isPlayingLocked(existing)) {
                         existing.start()
-                        if (playbackSpeed != DEFAULT_PLAYBACK_SPEED) {
-                            applyPlaybackSpeedLocked(existing, playbackSpeed)
-                        }
+                    }
+                    if (appliedPlaybackSpeed != playbackSpeed &&
+                        applyPlaybackSpeedLocked(existing, playbackSpeed)
+                    ) {
+                        appliedPlaybackSpeed = playbackSpeed
                     }
                     paused = false
                 } else {
@@ -567,6 +572,7 @@ class VoiceMemoPlayer {
             if (!applyPlaybackSpeedLocked(player, speed)) {
                 return false
             }
+            appliedPlaybackSpeed = speed
         }
         playbackSpeed = speed
         true
@@ -667,10 +673,13 @@ class VoiceMemoPlayer {
                 seekPlayerSafely(player, clampedPosition)
             }
 
+            appliedPlaybackSpeed = DEFAULT_PLAYBACK_SPEED
             if (autoPlay) {
                 player.start()
-                if (playbackSpeed != DEFAULT_PLAYBACK_SPEED) {
+                if (playbackSpeed != DEFAULT_PLAYBACK_SPEED &&
                     applyPlaybackSpeedLocked(player, playbackSpeed)
+                ) {
+                    appliedPlaybackSpeed = playbackSpeed
                 }
                 paused = false
             } else {
@@ -743,6 +752,7 @@ class VoiceMemoPlayer {
         activeOnCompleted = null
         paused = false
         cachedDurationMs = 0
+        appliedPlaybackSpeed = DEFAULT_PLAYBACK_SPEED
         if (resetSpeed) {
             playbackSpeed = DEFAULT_PLAYBACK_SPEED
         }

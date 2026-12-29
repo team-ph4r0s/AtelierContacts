@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -158,6 +160,7 @@ fun SketchCanvasSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val scope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
 
@@ -197,12 +200,18 @@ fun SketchCanvasSheetContent(
                 val snapshot = strokes
                 isSaving = true
                 scope.launch {
-                    var rendered: Bitmap? = null
                     try {
-                        rendered = withContext(Dispatchers.Default) {
-                            renderSketchBitmap(snapshot)
+                        val result = withContext(Dispatchers.IO) {
+                            var rendered: Bitmap? = null
+                            try {
+                                rendered = renderSketchBitmap(snapshot)
+                                NoteAttachmentHelper.saveSketchBitmap(appContext, rendered)
+                            } finally {
+                                rendered?.let { bmp ->
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            }
                         }
-                        val result = NoteAttachmentHelper.saveSketchBitmap(context, rendered)
                         result.onSuccess { saved ->
                             haptics.confirm()
                             onSaveSketch(saved.relativePath, saved.sizeBytes)
@@ -210,8 +219,12 @@ fun SketchCanvasSheetContent(
                             haptics.warning()
                             onError(saveErrorText)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        haptics.warning()
+                        onError(saveErrorText)
                     } finally {
-                        rendered?.recycle()
                         isSaving = false
                     }
                 }
@@ -222,6 +235,7 @@ fun SketchCanvasSheetContent(
 
         SketchToolAndHistoryRow(
             activeTool = activeTool,
+            controlsEnabled = !isSaving,
             canUndo = strokes.isNotEmpty() && !isSaving,
             canRedo = redoStack.isNotEmpty() && !isSaving,
             canClear = strokes.isNotEmpty() && !isSaving,
@@ -336,6 +350,7 @@ fun SketchCanvasSheetContent(
             selectedColorArgb = selectedColorArgb,
             isEraserActive = activeTool == SketchTool.ERASER,
             selectedWidth = selectedWidth,
+            controlsEnabled = !isSaving,
             onSelectColor = { colorArgb ->
                 selectedColorArgb = colorArgb
                 if (activeTool == SketchTool.ERASER) {
@@ -353,10 +368,14 @@ fun SketchCanvasSheetContent(
     }
 
     if (showClearDialog) {
+        val actionMinModifier = Modifier.defaultMinSize(
+            minWidth = PharosSpacing.minTouchTarget,
+            minHeight = PharosSpacing.minTouchTarget,
+        )
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            title = { Text(text = stringResource(R.string.notes_sketch_clear_title)) },
-            text = { Text(text = stringResource(R.string.notes_sketch_clear_body)) },
+            title = { Text(stringResource(R.string.notes_sketch_clear_title), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Text(stringResource(R.string.notes_sketch_clear_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -366,20 +385,19 @@ fun SketchCanvasSheetContent(
                         activeStroke = null
                         haptics.confirm()
                     },
-                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+                    modifier = actionMinModifier,
                 ) {
                     Text(
                         text = stringResource(R.string.notes_sketch_clear_confirm),
                         color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = { showClearDialog = false },
-                    modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
-                ) {
-                    Text(text = stringResource(R.string.notes_sketch_cancel))
+                TextButton(onClick = { showClearDialog = false }, modifier = actionMinModifier) {
+                    Text(stringResource(R.string.notes_sketch_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             },
         )
@@ -394,20 +412,11 @@ private fun SketchHeaderBar(
     onSave: () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = PharosSpacing.listRowMinHeight),
+        modifier = Modifier.fillMaxWidth().heightIn(min = PharosSpacing.listRowMinHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(
-            onClick = onDismiss,
-            enabled = !isSaving,
-            modifier = Modifier.size(PharosSpacing.minTouchTarget),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.notes_sketch_close),
-            )
+        IconButton(onClick = onDismiss, enabled = !isSaving, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
+            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.notes_sketch_close))
         }
         Text(
             text = stringResource(R.string.notes_sketch_title),
@@ -415,30 +424,24 @@ private fun SketchHeaderBar(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = PharosSpacing.xs),
+            modifier = Modifier.weight(1f).padding(horizontal = PharosSpacing.xs),
         )
+        val saveLabel = stringResource(R.string.notes_sketch_save)
         Button(
             onClick = onSave,
             enabled = canSave,
             shape = RoundedCornerShape(PharosCornerRadius.pill),
             contentPadding = PaddingValues(horizontal = PharosSpacing.md, vertical = PharosSpacing.xs),
-            modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
+            modifier = Modifier.defaultMinSize(minWidth = PharosSpacing.minTouchTarget, minHeight = PharosSpacing.minTouchTarget),
         ) {
             if (isSaving) {
                 CircularProgressIndicator(
                     strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(16.dp).semantics { contentDescription = saveLabel },
                 )
             } else {
-                Text(
-                    text = stringResource(R.string.notes_sketch_save),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(saveLabel, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -447,6 +450,7 @@ private fun SketchHeaderBar(
 @Composable
 private fun SketchToolAndHistoryRow(
     activeTool: SketchTool,
+    controlsEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     canClear: Boolean,
@@ -465,12 +469,7 @@ private fun SketchToolAndHistoryRow(
             shape = RoundedCornerShape(PharosCornerRadius.control),
             border = BorderStroke(HairlineWidth, MaterialTheme.colorScheme.outlineVariant),
         ) {
-            Row(
-                modifier = Modifier
-                    .selectableGroup()
-                    .padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(modifier = Modifier.selectableGroup().padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 SketchTool.entries.forEach { tool ->
                     val selected = tool == activeTool
                     val label = stringResource(tool.labelRes)
@@ -478,25 +477,17 @@ private fun SketchToolAndHistoryRow(
                         modifier = Modifier
                             .size(PharosSpacing.minTouchTarget)
                             .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                            )
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelectTool(tool) },
-                            )
+                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .selectable(selected = selected, enabled = controlsEnabled, role = Role.RadioButton) {
+                                onSelectTool(tool)
+                            }
                             .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = tool.icon,
                             contentDescription = null,
-                            tint = if (selected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -505,35 +496,14 @@ private fun SketchToolAndHistoryRow(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onUndo,
-                enabled = canUndo,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                    contentDescription = stringResource(R.string.notes_sketch_undo),
-                )
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
+                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = stringResource(R.string.notes_sketch_undo))
             }
-            IconButton(
-                onClick = onRedo,
-                enabled = canRedo,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Redo,
-                    contentDescription = stringResource(R.string.notes_sketch_redo),
-                )
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
+                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = stringResource(R.string.notes_sketch_redo))
             }
-            IconButton(
-                onClick = onClear,
-                enabled = canClear,
-                modifier = Modifier.size(PharosSpacing.minTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.notes_sketch_clear),
-                )
+            IconButton(onClick = onClear, enabled = canClear, modifier = Modifier.size(PharosSpacing.minTouchTarget)) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.notes_sketch_clear))
             }
         }
     }
@@ -544,6 +514,7 @@ private fun SketchPaletteAndWidthBar(
     selectedColorArgb: Int,
     isEraserActive: Boolean,
     selectedWidth: StrokeWidthPreset,
+    controlsEnabled: Boolean,
     onSelectColor: (Int) -> Unit,
     onSelectWidth: (StrokeWidthPreset) -> Unit,
 ) {
@@ -554,15 +525,10 @@ private fun SketchPaletteAndWidthBar(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = PharosSpacing.xxs, vertical = PharosSpacing.xxs),
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup()
-                    .alpha(if (isEraserActive) 0.45f else 1f),
+                modifier = Modifier.fillMaxWidth().selectableGroup().alpha(if (isEraserActive) 0.45f else 1f),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -573,11 +539,9 @@ private fun SketchPaletteAndWidthBar(
                         modifier = Modifier
                             .size(PharosSpacing.minTouchTarget)
                             .clip(CircleShape)
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelectColor(swatch.colorArgb) },
-                            )
+                            .selectable(selected = selected, enabled = controlsEnabled, role = Role.RadioButton) {
+                                onSelectColor(swatch.colorArgb)
+                            }
                             .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -585,15 +549,8 @@ private fun SketchPaletteAndWidthBar(
                             modifier = Modifier
                                 .size(SwatchRingSize)
                                 .then(
-                                    if (selected) {
-                                        Modifier.border(
-                                            width = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            shape = CircleShape,
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
+                                    if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                    else Modifier
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -602,11 +559,7 @@ private fun SketchPaletteAndWidthBar(
                                     .size(SwatchVisualSize)
                                     .clip(CircleShape)
                                     .background(Color(swatch.colorArgb))
-                                    .border(
-                                        width = HairlineWidth,
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                        shape = CircleShape,
-                                    ),
+                                    .border(HairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape),
                             )
                         }
                     }
@@ -614,47 +567,27 @@ private fun SketchPaletteAndWidthBar(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup(),
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StrokeWidthPreset.entries.forEach { preset ->
                     val selected = preset == selectedWidth
                     val label = stringResource(preset.labelRes)
-                    val dotColor = if (isEraserActive) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        Color(selectedColorArgb)
-                    }
+                    val dotColor = if (isEraserActive) MaterialTheme.colorScheme.onSurfaceVariant else Color(selectedColorArgb)
+                    val chipShape = RoundedCornerShape(PharosCornerRadius.chip)
                     Box(
                         modifier = Modifier
                             .size(width = 64.dp, height = PharosSpacing.minTouchTarget)
-                            .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                            .background(
-                                if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    Color.Transparent
-                                }
-                            )
+                            .clip(chipShape)
+                            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
                             .then(
-                                if (selected) {
-                                    Modifier.border(
-                                        width = HairlineWidth,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                        shape = RoundedCornerShape(PharosCornerRadius.chip),
-                                    )
-                                } else {
-                                    Modifier
-                                }
+                                if (selected) Modifier.border(HairlineWidth, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), chipShape)
+                                else Modifier
                             )
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelectWidth(preset) },
-                            )
+                            .selectable(selected = selected, enabled = controlsEnabled, role = Role.RadioButton) {
+                                onSelectWidth(preset)
+                            }
                             .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -663,11 +596,7 @@ private fun SketchPaletteAndWidthBar(
                                 .size(preset.indicatorSize)
                                 .clip(CircleShape)
                                 .background(dotColor)
-                                .border(
-                                    width = HairlineWidth,
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                                    shape = CircleShape,
-                                ),
+                                .border(HairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape),
                         )
                     }
                 }
@@ -743,53 +672,60 @@ private fun DrawScope.drawSketchStroke(stroke: SketchStroke) {
 
 private fun renderSketchBitmap(strokes: List<SketchStroke>): Bitmap {
     val bitmap = Bitmap.createBitmap(EXPORT_WIDTH_PX, EXPORT_HEIGHT_PX, Bitmap.Config.ARGB_8888)
-    val canvas = AndroidCanvas(bitmap)
-    canvas.drawColor(PAPER_COLOR_ARGB)
+    try {
+        val canvas = AndroidCanvas(bitmap)
+        canvas.drawColor(PAPER_COLOR_ARGB)
 
-    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = AndroidPaint.Cap.ROUND
-        strokeJoin = AndroidPaint.Join.ROUND
-    }
-
-    val w = EXPORT_WIDTH_PX.toFloat()
-    val h = EXPORT_HEIGHT_PX.toFloat()
-
-    strokes.forEach { stroke ->
-        if (stroke.points.isEmpty()) return@forEach
-        val strokeWidth = effectiveStrokeWidthPx(stroke, w)
-        paint.color = when (stroke.tool) {
-            SketchTool.PEN -> stroke.colorArgb
-            SketchTool.HIGHLIGHTER -> {
-                (stroke.colorArgb and 0x00FFFFFF) or (HIGHLIGHTER_ALPHA shl 24)
-            }
-            SketchTool.ERASER -> PAPER_COLOR_ARGB
+        val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = AndroidPaint.Cap.ROUND
+            strokeJoin = AndroidPaint.Join.ROUND
         }
 
-        if (stroke.points.size == 1) {
-            paint.style = AndroidPaint.Style.FILL
-            val p = stroke.points.first()
-            canvas.drawCircle(p.x * w, p.y * h, strokeWidth / 2f, paint)
-        } else {
-            paint.style = AndroidPaint.Style.STROKE
-            paint.strokeWidth = strokeWidth
-            val path = AndroidPath().apply {
-                val first = stroke.points.first()
-                moveTo(first.x * w, first.y * h)
-                for (i in 1 until stroke.points.lastIndex) {
-                    val current = stroke.points[i]
-                    val next = stroke.points[i + 1]
-                    val cx = current.x * w
-                    val cy = current.y * h
-                    val mx = (cx + next.x * w) / 2f
-                    val my = (cy + next.y * h) / 2f
-                    quadTo(cx, cy, mx, my)
+        val w = EXPORT_WIDTH_PX.toFloat()
+        val h = EXPORT_HEIGHT_PX.toFloat()
+
+        strokes.forEach { stroke ->
+            if (stroke.points.isEmpty()) return@forEach
+            val strokeWidth = effectiveStrokeWidthPx(stroke, w)
+            paint.color = when (stroke.tool) {
+                SketchTool.PEN -> stroke.colorArgb
+                SketchTool.HIGHLIGHTER -> {
+                    (stroke.colorArgb and 0x00FFFFFF) or (HIGHLIGHTER_ALPHA shl 24)
                 }
-                val last = stroke.points.last()
-                lineTo(last.x * w, last.y * h)
+                SketchTool.ERASER -> PAPER_COLOR_ARGB
             }
-            canvas.drawPath(path, paint)
-        }
-    }
 
-    return bitmap
+            if (stroke.points.size == 1) {
+                paint.style = AndroidPaint.Style.FILL
+                val p = stroke.points.first()
+                canvas.drawCircle(p.x * w, p.y * h, strokeWidth / 2f, paint)
+            } else {
+                paint.style = AndroidPaint.Style.STROKE
+                paint.strokeWidth = strokeWidth
+                val path = AndroidPath().apply {
+                    val first = stroke.points.first()
+                    moveTo(first.x * w, first.y * h)
+                    for (i in 1 until stroke.points.lastIndex) {
+                        val current = stroke.points[i]
+                        val next = stroke.points[i + 1]
+                        val cx = current.x * w
+                        val cy = current.y * h
+                        val mx = (cx + next.x * w) / 2f
+                        val my = (cy + next.y * h) / 2f
+                        quadTo(cx, cy, mx, my)
+                    }
+                    val last = stroke.points.last()
+                    lineTo(last.x * w, last.y * h)
+                }
+                canvas.drawPath(path, paint)
+            }
+        }
+
+        return bitmap
+    } catch (t: Throwable) {
+        if (!bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        throw t
+    }
 }

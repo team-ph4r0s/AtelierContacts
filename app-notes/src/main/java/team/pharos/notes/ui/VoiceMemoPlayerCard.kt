@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,8 +84,14 @@ private val ActiveBorderWidth = 1.dp
 private val PlayButtonSize = 48.dp
 private val ScrubberHeight = 48.dp
 private val WaveformDrawVerticalPadding = 8.dp
+private val WaveformDrawHorizontalPadding = 2.dp
 private val PlayheadWidth = 2.dp
+private val PlayheadDragWidth = 3.dp
+private val PlayheadThumbRadius = 3.5.dp
 private val SpeedChipMinWidth = 48.dp
+private val SpeedPillVisualMinWidth = 44.dp
+private val SpeedPillVisualMinHeight = 30.dp
+private val SpeedPillActiveBorderWidth = 1.dp
 private val DeleteTouchSize = 48.dp
 private val WarningIconSize = 24.dp
 private const val BAR_WIDTH_FRACTION = 0.58f
@@ -122,6 +129,7 @@ fun InteractiveWaveformScrubber(
     showPlayhead: Boolean = true,
     onScrubStart: () -> Unit = {},
     onScrubEnd: () -> Unit = {},
+    onScrubPreviewFraction: (Float?) -> Unit = {},
 ) {
     val haptics = rememberPharosHaptics()
     val scrubberCd = stringResource(R.string.notes_voice_scrubber_cd)
@@ -140,6 +148,15 @@ fun InteractiveWaveformScrubber(
     val currentOnSeek by rememberUpdatedState(onSeekFraction)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnScrubPreview by rememberUpdatedState(onScrubPreviewFraction)
+
+    LaunchedEffect(enabled) {
+        if (!enabled && dragFraction != null) {
+            dragFraction = null
+            currentOnScrubPreview(null)
+            currentOnScrubEnd()
+        }
+    }
 
     val safeDurationMs = durationMs.coerceAtLeast(0L)
     val currentDisplayPosMs = VoiceWaveformExtractor.positionMsForFraction(displayFraction, safeDurationMs)
@@ -152,6 +169,7 @@ fun InteractiveWaveformScrubber(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = PharosSpacing.minTouchTarget)
             .height(ScrubberHeight)
             .clip(RoundedCornerShape(PharosCornerRadius.chip))
             .semantics {
@@ -171,10 +189,11 @@ fun InteractiveWaveformScrubber(
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
+                val insetPx = WaveformDrawHorizontalPadding.toPx()
                 detectTapGestures { offset ->
-                    val width = size.width.toFloat()
-                    if (width > 0f) {
-                        val fraction = (offset.x / width).coerceIn(0f, 1f)
+                    val usableWidth = (size.width.toFloat() - insetPx * 2f).coerceAtLeast(0f)
+                    if (usableWidth > 0f) {
+                        val fraction = ((offset.x - insetPx) / usableWidth).coerceIn(0f, 1f)
                         haptics.tick()
                         currentOnSeek(fraction)
                     }
@@ -182,26 +201,31 @@ fun InteractiveWaveformScrubber(
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
+                val insetPx = WaveformDrawHorizontalPadding.toPx()
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val width = size.width.toFloat()
-                        if (width > 0f) {
-                            val fraction = (offset.x / width).coerceIn(0f, 1f)
+                        val usableWidth = (size.width.toFloat() - insetPx * 2f).coerceAtLeast(0f)
+                        if (usableWidth > 0f) {
+                            val fraction = ((offset.x - insetPx) / usableWidth).coerceIn(0f, 1f)
                             dragFraction = fraction
+                            currentOnScrubPreview(fraction)
                             haptics.tick()
                             currentOnScrubStart()
                         }
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val width = size.width.toFloat()
-                        if (width > 0f) {
-                            dragFraction = (change.position.x / width).coerceIn(0f, 1f)
+                        val usableWidth = (size.width.toFloat() - insetPx * 2f).coerceAtLeast(0f)
+                        if (usableWidth > 0f) {
+                            val fraction = ((change.position.x - insetPx) / usableWidth).coerceIn(0f, 1f)
+                            dragFraction = fraction
+                            currentOnScrubPreview(fraction)
                         }
                     },
                     onDragEnd = {
                         val finalFraction = dragFraction
                         dragFraction = null
+                        currentOnScrubPreview(null)
                         if (finalFraction != null) {
                             haptics.tick()
                             currentOnSeek(finalFraction)
@@ -210,6 +234,7 @@ fun InteractiveWaveformScrubber(
                     },
                     onDragCancel = {
                         dragFraction = null
+                        currentOnScrubPreview(null)
                         currentOnScrubEnd()
                     },
                 )
@@ -220,7 +245,7 @@ fun InteractiveWaveformScrubber(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(ScrubberHeight - WaveformDrawVerticalPadding * 2)
-                .padding(horizontal = 2.dp),
+                .padding(horizontal = WaveformDrawHorizontalPadding),
         ) {
             val count = safeBars.size
             if (count <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
@@ -230,6 +255,7 @@ fun InteractiveWaveformScrubber(
             val cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
             val centerY = size.height / 2f
             val playheadX = (displayFraction * size.width).coerceIn(0f, size.width)
+            val isDragging = dragFraction != null
 
             for (index in 0 until count) {
                 val sample = safeBars[index]
@@ -247,8 +273,8 @@ fun InteractiveWaveformScrubber(
                 )
             }
 
-            if (showPlayhead && (displayFraction > 0f || dragFraction != null)) {
-                val markerWidthPx = PlayheadWidth.toPx()
+            if (isDragging || (showPlayhead && displayFraction > 0f)) {
+                val markerWidthPx = if (isDragging) PlayheadDragWidth.toPx() else PlayheadWidth.toPx()
                 val markerLeft = (playheadX - markerWidthPx / 2f)
                     .coerceIn(0f, (size.width - markerWidthPx).coerceAtLeast(0f))
                 drawRoundRect(
@@ -257,6 +283,18 @@ fun InteractiveWaveformScrubber(
                     size = Size(width = markerWidthPx, height = size.height),
                     cornerRadius = CornerRadius(markerWidthPx / 2f, markerWidthPx / 2f),
                 )
+                if (isDragging) {
+                    val thumbRadiusPx = PlayheadThumbRadius.toPx()
+                    val thumbCenterX = playheadX.coerceIn(
+                        thumbRadiusPx,
+                        (size.width - thumbRadiusPx).coerceAtLeast(thumbRadiusPx),
+                    )
+                    drawCircle(
+                        color = playedColor,
+                        radius = thumbRadiusPx,
+                        center = Offset(x = thumbCenterX, y = centerY),
+                    )
+                }
             }
         }
     }
@@ -286,6 +324,10 @@ fun VoiceMemoPlayerCard(
 
     val safeDurationMs = durationMs.coerceAtLeast(attachment.durationMillis ?: 0L).coerceAtLeast(0L)
     val safePositionMs = if (isActive) positionMs.coerceIn(0, safeDurationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) else 0
+    var scrubbingFraction by remember(attachment.id, attachment.relativePath) { mutableStateOf<Float?>(null) }
+    val displayedPositionMs = scrubbingFraction?.let { fraction ->
+        VoiceWaveformExtractor.positionMsForFraction(fraction, safeDurationMs)
+    } ?: safePositionMs
     val progressFraction = if (isActive && safeDurationMs > 0L) {
         VoiceWaveformExtractor.fractionForPositionMs(safePositionMs, safeDurationMs)
     } else {
@@ -379,7 +421,7 @@ fun VoiceMemoPlayerCard(
                         text = stringResource(R.string.notes_voice_card_title),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -389,6 +431,7 @@ fun VoiceMemoPlayerCard(
                         style = PharosTextStyles.tabularNumberCaption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         softWrap = false,
                     )
                 }
@@ -400,6 +443,7 @@ fun VoiceMemoPlayerCard(
                     onSeekFraction = onSeekFraction,
                     enabled = enabled,
                     showPlayhead = isActive,
+                    onScrubPreviewFraction = { scrubbingFraction = it },
                     modifier = Modifier.padding(end = PharosSpacing.xs),
                 )
 
@@ -407,17 +451,18 @@ fun VoiceMemoPlayerCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val elapsedText = VoiceWaveformExtractor.formatDurationMmSs(safePositionMs.toLong())
+                    val elapsedText = VoiceWaveformExtractor.formatDurationMmSs(displayedPositionMs.toLong())
                     val totalText = VoiceWaveformExtractor.formatDurationMmSs(safeDurationMs)
                     Text(
                         text = "$elapsedText / $totalText",
                         style = PharosTextStyles.tabularNumberCaption,
-                        color = if (isActive) {
+                        color = if (isActive || scrubbingFraction != null) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         softWrap = false,
                     )
 
@@ -460,21 +505,31 @@ internal fun VoiceSpeedChip(
 ) {
     val label = voiceSpeedLabel(speed)
     val isBoosted = kotlin.math.abs(speed - VoiceMemoPlayer.DEFAULT_PLAYBACK_SPEED) >= SPEED_STEP_EPSILON
+    val pillShape = RoundedCornerShape(PharosCornerRadius.pill)
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        isBoosted -> PharosTheme.colors.accentInk
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = SpeedChipMinWidth, minHeight = PharosSpacing.minTouchTarget)
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
+            .clip(pillShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = contentDesc },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(PharosCornerRadius.chip),
-            color = if (isBoosted) PharosTheme.colors.accentSoft else MaterialTheme.colorScheme.surface,
+            shape = pillShape,
+            color = if (isBoosted && enabled) {
+                PharosTheme.colors.accentSoft
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
             border = BorderStroke(
-                width = HairlineWidth,
-                color = if (isBoosted) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                width = if (isBoosted && enabled) SpeedPillActiveBorderWidth else HairlineWidth,
+                color = if (isBoosted && enabled) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                 } else {
                     PharosTheme.colors.hairline
                 },
@@ -482,8 +537,8 @@ internal fun VoiceSpeedChip(
         ) {
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = 40.dp, minHeight = 28.dp)
-                    .padding(horizontal = PharosSpacing.xs, vertical = 2.dp),
+                    .defaultMinSize(minWidth = SpeedPillVisualMinWidth, minHeight = SpeedPillVisualMinHeight)
+                    .padding(horizontal = PharosSpacing.xs, vertical = 3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -491,11 +546,7 @@ internal fun VoiceSpeedChip(
                     style = PharosTextStyles.tabularNumberCaption.copy(
                         fontWeight = FontWeight.SemiBold,
                     ),
-                    color = if (isBoosted) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = contentColor,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -521,7 +572,11 @@ fun VoiceRecordingLegalDisclaimerDialog(
             )
         },
         title = {
-            Text(text = stringResource(R.string.notes_voice_legal_dialog_title))
+            Text(
+                text = stringResource(R.string.notes_voice_legal_dialog_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         text = {
             Column(
@@ -549,7 +604,11 @@ fun VoiceRecordingLegalDisclaimerDialog(
                 onClick = onAcknowledge,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
             ) {
-                Text(text = stringResource(R.string.notes_voice_legal_dialog_confirm))
+                Text(
+                    text = stringResource(R.string.notes_voice_legal_dialog_confirm),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
         dismissButton = {
@@ -557,7 +616,11 @@ fun VoiceRecordingLegalDisclaimerDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
             ) {
-                Text(text = stringResource(R.string.notes_voice_legal_dialog_cancel))
+                Text(
+                    text = stringResource(R.string.notes_voice_legal_dialog_cancel),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
     )
@@ -578,7 +641,11 @@ internal fun VoiceRecordingLegalNoticeDialog(
             )
         },
         title = {
-            Text(text = stringResource(R.string.notes_voice_settings_title))
+            Text(
+                text = stringResource(R.string.notes_voice_settings_title),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         text = {
             Column(
@@ -606,7 +673,11 @@ internal fun VoiceRecordingLegalNoticeDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = PharosSpacing.minTouchTarget),
             ) {
-                Text(text = stringResource(R.string.notes_action_close))
+                Text(
+                    text = stringResource(R.string.notes_action_close),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
     )

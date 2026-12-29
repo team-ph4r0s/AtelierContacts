@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
+import team.pharos.common.NameAndNoteNormalizer
 import team.pharos.common.SafFileHelper
 import team.pharos.common.runCatchingCancellable
 import team.pharos.crypto.DecryptionAuthException
@@ -71,6 +73,8 @@ private const val TRASH_RETENTION_DAYS = 30L
 private const val AUDIT_FLOW_STOP_TIMEOUT_MS = 5_000L
 private const val DRAFT_UID_DOMAIN = "pharos.local"
 private const val ATTACHMENTS_PREFIX = "attachments/"
+private const val MIN_LAYOUT_SWAP_TOKEN_LENGTH = 3
+private const val MIN_LAYOUT_SWAP_LETTERS = 2
 
 enum class NoteExportFormat {
     MARKDOWN,
@@ -107,26 +111,268 @@ private data class DisplayFilterInput(
     }
 }
 
+private data class PreparedSearchToken(
+    val lower: String,
+    val swappedLower: String?,
+    val tagCandidateLower: String?,
+    val tagCandidateSwappedLower: String?,
+)
+
+private fun splitSearchTokens(query: String): List<String> {
+    if (query.isBlank()) return emptyList()
+    val tokens = ArrayList<String>()
+    var start = -1
+    for (i in query.indices) {
+        if (query[i].isWhitespace()) {
+            if (start >= 0) {
+                tokens.add(query.substring(start, i))
+                start = -1
+            }
+        } else if (start < 0) {
+            start = i
+        }
+    }
+    if (start >= 0) {
+        tokens.add(query.substring(start))
+    }
+    return tokens
+}
+
+private fun computeLayoutSwapCandidate(lowerToken: String): String? {
+    if (lowerToken.length < MIN_LAYOUT_SWAP_TOKEN_LENGTH) return null
+    var letterCount = 0
+    for (ch in lowerToken) {
+        if (ch.isLetter()) {
+            letterCount += 1
+            if (letterCount >= MIN_LAYOUT_SWAP_LETTERS) break
+        }
+    }
+    if (letterCount < MIN_LAYOUT_SWAP_LETTERS) return null
+    val swapped = NameAndNoteNormalizer.swapKeyboardLayout(lowerToken).lowercase(Locale.ROOT)
+    return swapped.takeIf { it != lowerToken }
+}
+
+private fun prepareSearchTokens(query: String): List<PreparedSearchToken> {
+    val rawTokens = splitSearchTokens(query)
+    if (rawTokens.isEmpty()) return emptyList()
+    val seen = HashSet<String>(rawTokens.size)
+    val prepared = ArrayList<PreparedSearchToken>(rawTokens.size)
+    for (raw in rawTokens) {
+        val lower = raw.lowercase(Locale.ROOT)
+        if (!seen.add(lower)) continue
+        val swappedLower = computeLayoutSwapCandidate(lower)
+        val tagCandidateLower = if (
+            lower.length > 1 &&
+            lower[0] == '#' &&
+            lower[1] != '#' &&
+            lower.substring(1).any(Char::isLetterOrDigit)
+        ) {
+            lower.substring(1)
+        } else {
+            null
+        }
+        val tagCandidateSwappedLower = tagCandidateLower?.let(::computeLayoutSwapCandidate)
+        prepared.add(
+            PreparedSearchToken(
+                lower = lower,
+                swappedLower = swappedLower,
+                tagCandidateLower = tagCandidateLower,
+                tagCandidateSwappedLower = tagCandidateSwappedLower,
+            )
+        )
+    }
+    return prepared
+}
+
+private fun containsPreparedToken(haystackLower: String, token: PreparedSearchToken): Boolean {
+    if (haystackLower.isEmpty()) return false
+    if (haystackLower.contains(token.lower)) return true
+    val swapped = token.swappedLower
+    return swapped != null && haystackLower.contains(swapped)
+}
+
+private fun tagMatchesPreparedToken(tagLower: String, token: PreparedSearchToken): Boolean {
+    if (tagLower.isEmpty()) return false
+    if (tagLower.contains(token.lower)) return true
+    val swapped = token.swappedLower
+    if (swapped != null && tagLower.contains(swapped)) return true
+    val tagCandidate = token.tagCandidateLower ?: return false
+    val cleanTag = tagLower.trim().removePrefix("#").trim()
+    if (cleanTag.isEmpty()) return false
+    if (cleanTag.contains(tagCandidate)) return true
+    val tagCandidateSwapped = token.tagCandidateSwappedLower
+    return tagCandidateSwapped != null && cleanTag.contains(tagCandidateSwapped)
+}
+
+private fun matchesPreparedSearch(
+    note: NoteItem,
+    tokens: List<PreparedSearchToken>,
+    allowBodySearch: Boolean = true,
+): Boolean {
+    if (tokens.isEmpty()) return true
+    val canSearchBody = allowBodySearch && !note.isLocked && !note.hasEncryptedPayload
+    val titleLower = note.title.lowercase(Locale.ROOT)
+    var tagsLower: List<String>? = null
+    var bodyLower: String? = null
+
+    for (token in tokens) {
+        if (containsPreparedToken(titleLower, token)) continue
+
+        if (note.tags.isNotEmpty()) {
+            val resolvedTags = tagsLower ?: note.tags.map { it.lowercase(Locale.ROOT) }.also { tagsLower = it }
+            if (resolvedTags.any { tagMatchesPreparedToken(it, token) }) continue
+        }
+
+        if (canSearchBody && note.contentMarkdown.isNotEmpty()) {
+            val resolvedBody = bodyLower ?: note.contentMarkdown.lowercase(Locale.ROOT).also { bodyLower = it }
+            if (containsPreparedToken(resolvedBody, token)) continue
+        }
+
+        return false
+    }
+    return true
+}
+
+internal fun matchesNoteSearch(note: NoteItem, query: String): Boolean {
+    if (query.isBlank()) return true
+    val tokens = prepareSearchTokens(query)
+    if (tokens.isEmpty()) return true
+    return matchesPreparedSearch(note, tokens)
+}
+
+internal fun computeToggledChecklistMarkdown(note: NoteItem, lineIndex: Int): String? {
+    if (note.isLocked || note.hasEncryptedPayload || note.isTrashed) return null
+    if (lineIndex < 0) return null
+    val markdown = note.contentMarkdown
+    if (markdown.isEmpty()) return null
+    var lineCount = 1
+    var i = 0
+    while (i < markdown.length) {
+        val ch = markdown[i]
+        if (ch == '\r') {
+            lineCount += 1
+            if (i + 1 < markdown.length && markdown[i + 1] == '\n') {
+                i += 1
+            }
+        } else if (ch == '\n') {
+            lineCount += 1
+        }
+        i += 1
+    }
+    if (lineIndex >= lineCount) return null
+    val updatedMarkdown = MarkdownBlockParser.toggleChecklistAtLine(markdown, lineIndex)
+    return updatedMarkdown.takeIf { it != markdown }
+}
+
+private fun collectExcludedIds(vararg lists: List<NoteItem>): Set<Long> {
+    var total = 0
+    for (list in lists) total += list.size
+    if (total == 0) return emptySet()
+    val excluded = HashSet<Long>(total)
+    for (list in lists) {
+        for (note in list) {
+            if (note.id > 0L) excluded.add(note.id)
+        }
+    }
+    return excluded
+}
+
+private fun mergeSearchCandidates(
+    primary: List<NoteItem>,
+    secondary: List<NoteItem>,
+    excludedIds: Set<Long>,
+): List<NoteItem> {
+    if (secondary.isEmpty()) return primary
+    if (primary.isEmpty()) {
+        return if (excludedIds.isEmpty()) {
+            secondary
+        } else {
+            secondary.filter { it.id <= 0L || it.id !in excludedIds }
+        }
+    }
+    val seenIds = HashSet<Long>(primary.size + secondary.size)
+    val seenUids = HashSet<String>(primary.size + secondary.size)
+    val merged = ArrayList<NoteItem>(primary.size + secondary.size)
+    for (note in primary) {
+        merged.add(note)
+        if (note.id > 0L) seenIds.add(note.id)
+        if (note.uid.isNotBlank()) seenUids.add(note.uid)
+    }
+    for (note in secondary) {
+        if (note.id > 0L && (note.id in excludedIds || note.id in seenIds)) continue
+        if (note.uid.isNotBlank() && note.uid in seenUids) continue
+        merged.add(note)
+        if (note.id > 0L) seenIds.add(note.id)
+        if (note.uid.isNotBlank()) seenUids.add(note.uid)
+    }
+    return merged
+}
+
 private fun computeDisplayedNotesFromInput(input: DisplayFilterInput): List<NoteItem> {
-    val isSearching = input.searchQuery.isNotBlank()
+    val searchTokens = prepareSearchTokens(input.searchQuery)
+    val isSearching = searchTokens.isNotEmpty()
     val base = if (isSearching) {
-        val normalizedQuery = input.searchQuery.trim().lowercase(Locale.ROOT)
         when (input.filterMode) {
-            NoteFilterMode.ALL -> input.searchResults.filter {
-                !it.isArchived && !it.isTrashed && !it.isLocked
+            NoteFilterMode.ALL -> {
+                val excludedIds = collectExcludedIds(
+                    input.archivedNotes,
+                    input.trashedNotes,
+                    input.lockedNotes,
+                )
+                mergeSearchCandidates(
+                    primary = input.activeNotes,
+                    secondary = input.searchResults,
+                    excludedIds = excludedIds,
+                ).filter { note ->
+                    !note.isArchived &&
+                        !note.isTrashed &&
+                        !note.isLocked &&
+                        !note.hasEncryptedPayload &&
+                        matchesPreparedSearch(note, searchTokens)
+                }
             }
-            NoteFilterMode.PINNED -> input.searchResults.filter {
-                it.isPinned && !it.isArchived && !it.isTrashed && !it.isLocked
+            NoteFilterMode.PINNED -> {
+                val excludedIds = collectExcludedIds(
+                    input.archivedNotes,
+                    input.trashedNotes,
+                    input.lockedNotes,
+                )
+                mergeSearchCandidates(
+                    primary = input.activeNotes,
+                    secondary = input.searchResults,
+                    excludedIds = excludedIds,
+                ).filter { note ->
+                    note.isPinned &&
+                        !note.isArchived &&
+                        !note.isTrashed &&
+                        !note.isLocked &&
+                        !note.hasEncryptedPayload &&
+                        matchesPreparedSearch(note, searchTokens)
+                }
             }
-            NoteFilterMode.ARCHIVED -> input.searchResults.filter {
-                it.isArchived && !it.isTrashed && !it.isLocked
+            NoteFilterMode.ARCHIVED -> {
+                val excludedIds = collectExcludedIds(
+                    input.activeNotes,
+                    input.trashedNotes,
+                    input.lockedNotes,
+                )
+                mergeSearchCandidates(
+                    primary = input.archivedNotes,
+                    secondary = input.searchResults,
+                    excludedIds = excludedIds,
+                ).filter { note ->
+                    note.isArchived &&
+                        !note.isTrashed &&
+                        !note.isLocked &&
+                        !note.hasEncryptedPayload &&
+                        matchesPreparedSearch(note, searchTokens)
+                }
             }
             NoteFilterMode.TRASH -> input.trashedNotes.filter { note ->
-                note.title.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    (!note.isLocked && note.contentMarkdown.lowercase(Locale.ROOT).contains(normalizedQuery))
+                matchesPreparedSearch(note, searchTokens)
             }
             NoteFilterMode.LOCKED -> input.lockedNotes.filter { note ->
-                note.title.lowercase(Locale.ROOT).contains(normalizedQuery)
+                matchesPreparedSearch(note, searchTokens, allowBodySearch = false)
             }
         }
     } else {
@@ -146,7 +392,7 @@ private fun computeDisplayedNotesFromInput(input: DisplayFilterInput): List<Note
     val normalizedTag = normalizeTag(input.selectedTag)
     val byTag = if (normalizedTag != null) {
         byNotebook.filter { note ->
-            !note.isLocked && note.tags.any { normalizeTag(it) == normalizedTag }
+            !note.isLocked && !note.hasEncryptedPayload && note.tags.any { normalizeTag(it) == normalizedTag }
         }
     } else {
         byNotebook
@@ -183,7 +429,7 @@ private fun normalizeAttachmentPath(rawPath: String): String =
 
 private fun deriveAllTags(notes: List<NoteItem>): List<String> =
     notes.asSequence()
-        .filter { !it.isTrashed && !it.isLocked }
+        .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload }
         .flatMap { it.tags.asSequence() }
         .mapNotNull { normalizeTag(it) }
         .distinct()
@@ -255,6 +501,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Serializes saves with lock/unlock/removeLock transitions to prevent plaintext/ciphertext races.
     private val saveMutex = Mutex()
     private val pinActionGuard = KeyedActionGuard<Long>()
+    private val checklistToggleGuard = KeyedActionGuard<String>()
     private val lockActionGuard = KeyedActionGuard<Long>()
     private val notebookCreateGuard = IdempotentActionGuard()
     private val notebookUpdateGuard = KeyedActionGuard<Long>()
@@ -272,11 +519,23 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val manualAttachmentUsageCounts = HashMap<String, Int>()
     private val trackedLocalAttachmentCounts = HashMap<String, Int>()
 
+    private val jobStateLock = Any()
+    private val displayPublishLock = Any()
+    private val graphPublishLock = Any()
+    private val backlinksPublishLock = Any()
+    private val searchGeneration = AtomicLong(0L)
+    private val displayFilterGeneration = AtomicLong(0L)
+    private val graphGeneration = AtomicLong(0L)
+    private val backlinksGeneration = AtomicLong(0L)
+    private val arcaStatusGeneration = AtomicLong(0L)
+    private val syncStateGeneration = AtomicLong(0L)
+
     private var searchJob: Job? = null
     private var displayFilterJob: Job? = null
     private var graphJob: Job? = null
     private var backlinksJob: Job? = null
     private var arcaStatusJob: Job? = null
+    private var syncStateJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -328,19 +587,33 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshArcaStatus() {
-        arcaStatusJob?.cancel()
-        arcaStatusJob = viewModelScope.launch {
+        val generation = arcaStatusGeneration.incrementAndGet()
+        synchronized(jobStateLock) {
+            arcaStatusJob?.cancel()
+            arcaStatusJob = null
+        }
+        val job = viewModelScope.launch {
             val status = withContext(Dispatchers.IO) {
                 runCatchingCancellable {
                     ArcaSafeOpener.inspectArca(appContext)
                 }.getOrDefault(ArcaInstallStatus.NotInstalled)
             }
+            ensureActive()
+            if (arcaStatusGeneration.get() != generation) return@launch
             _uiState.update { current ->
-                if (current.arcaStatus == status) {
+                if (arcaStatusGeneration.get() != generation || current.arcaStatus == status) {
                     current
                 } else {
                     current.copy(arcaStatus = status)
                 }
+            }
+        }
+        synchronized(jobStateLock) {
+            if (arcaStatusGeneration.get() == generation) {
+                arcaStatusJob?.cancel()
+                arcaStatusJob = job
+            } else {
+                job.cancel()
             }
         }
     }
@@ -419,6 +692,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onSearchQueryChange(query: String) {
+        val generation = searchGeneration.incrementAndGet()
+        cancelSearchJob()
         _uiState.update { current ->
             if (query.isBlank()) {
                 current.copy(searchQuery = query, searchResults = emptyList())
@@ -426,14 +701,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 current.copy(searchQuery = query)
             }
         }
-        searchJob?.cancel()
         if (query.isBlank()) {
             return
         }
-        searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(SEARCH_DEBOUNCE_MS)
-            executeSearch(query)
-        }
+        launchTrackedSearch(
+            query = query,
+            debounceMs = SEARCH_DEBOUNCE_MS,
+            preallocatedGeneration = generation,
+        )
     }
 
     /**
@@ -628,10 +903,42 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleChecklistLine(note: NoteItem, lineIndex: Int) {
-        if (note.isLocked || note.hasEncryptedPayload) return
-        val updatedMarkdown = MarkdownBlockParser.toggleChecklistAtLine(note.contentMarkdown, lineIndex)
-        if (updatedMarkdown == note.contentMarkdown) return
-        saveNote(note = note, plaintext = updatedMarkdown, createRevision = false)
+        val previewUpdated = computeToggledChecklistMarkdown(note, lineIndex) ?: return
+        if (note.id <= 0L) {
+            saveNote(note = note, plaintext = previewUpdated, createRevision = false)
+            return
+        }
+        val noteId = note.id
+        val guardKey = "$noteId:$lineIndex"
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            checklistToggleGuard.runOrSkip(guardKey) {
+                runSafely {
+                    var persistedNote: NoteItem? = null
+                    saveMutex.withLock {
+                        val isLockingNow = synchronized(sessionLock) {
+                            noteId in lockingNoteIds
+                        }
+                        if (isLockingNow) return@withLock
+                        val latest = repository.getNoteById(noteId) ?: return@withLock
+                        val updatedMarkdown = computeToggledChecklistMarkdown(latest, lineIndex)
+                            ?: return@withLock
+                        val updatedNote = latest.copy(
+                            contentMarkdown = updatedMarkdown,
+                            isLocked = false,
+                            hasEncryptedPayload = false,
+                        )
+                        val savedId = repository.saveNote(
+                            note = updatedNote,
+                            createRevisionSnapshot = false,
+                        )
+                        persistedNote = updatedNote.copy(id = savedId)
+                    }
+                    val saved = persistedNote ?: return@runSafely
+                    updateActiveNoteIfMatching(saved.id) { saved }
+                    refreshSearchIfActive()
+                }
+            }
+        }
     }
 
     /**
@@ -1379,7 +1686,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         isBusy: Boolean = false,
         inlineError: String? = null,
     ) {
-        viewModelScope.launch {
+        val generation = syncStateGeneration.incrementAndGet()
+        synchronized(jobStateLock) {
+            syncStateJob?.cancel()
+            syncStateJob = null
+        }
+        val job = viewModelScope.launch {
             runCatchingCancellable {
                 syncController.buildSyncSetupUiState(
                     passphraseConfigured = passphraseConfigured,
@@ -1387,7 +1699,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     inlineError = inlineError,
                 )
             }.onSuccess { state ->
-                _syncSetupState.value = state
+                ensureActive()
+                if (syncStateGeneration.get() == generation) {
+                    _syncSetupState.value = state
+                }
+            }
+        }
+        synchronized(jobStateLock) {
+            if (syncStateGeneration.get() == generation) {
+                syncStateJob?.cancel()
+                syncStateJob = job
+            } else {
+                job.cancel()
             }
         }
     }
@@ -1552,10 +1875,26 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        searchJob?.cancel()
-        displayFilterJob?.cancel()
-        graphJob?.cancel()
-        backlinksJob?.cancel()
+        searchGeneration.incrementAndGet()
+        displayFilterGeneration.incrementAndGet()
+        graphGeneration.incrementAndGet()
+        backlinksGeneration.incrementAndGet()
+        arcaStatusGeneration.incrementAndGet()
+        syncStateGeneration.incrementAndGet()
+        synchronized(jobStateLock) {
+            searchJob?.cancel()
+            searchJob = null
+            displayFilterJob?.cancel()
+            displayFilterJob = null
+            graphJob?.cancel()
+            graphJob = null
+            backlinksJob?.cancel()
+            backlinksJob = null
+            arcaStatusJob?.cancel()
+            arcaStatusJob = null
+            syncStateJob?.cancel()
+            syncStateJob = null
+        }
         val toWipe = synchronized(sessionLock) {
             val snapshot = unlockedSessionPassphrases.values.toList()
             unlockedSessionPassphrases.clear()
@@ -1612,8 +1951,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.collect { snapshot ->
                 val currentSnapshot = _uiState.value
+                val precomputeGeneration = if (currentSnapshot.isLoading) {
+                    displayFilterGeneration.incrementAndGet()
+                } else {
+                    -1L
+                }
                 val precomputedDisplayed = if (currentSnapshot.isLoading) {
                     withContext(Dispatchers.Default) {
+                        val reconciledSearch = currentSnapshot.searchResults.mapNotNull { stale ->
+                            snapshot.liveSearchableById[stale.id]
+                        }
                         computeDisplayedNotesFromInput(
                             DisplayFilterInput(
                                 searchQuery = currentSnapshot.searchQuery,
@@ -1629,7 +1976,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                                 archivedNotes = snapshot.primary.archivedNotes,
                                 trashedNotes = snapshot.secondary.trashedNotes,
                                 lockedNotes = snapshot.secondary.lockedNotes,
-                                searchResults = currentSnapshot.searchResults,
+                                searchResults = reconciledSearch,
                             )
                         )
                     }
@@ -1638,8 +1985,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 _noteCountsByNotebook.value = snapshot.noteCountsByNotebook
-                if (precomputedDisplayed != null) {
-                    _displayedNotes.value = precomputedDisplayed
+                if (precomputedDisplayed != null && precomputeGeneration >= 0L) {
+                    publishDisplayedNotesIfCurrent(precomputeGeneration, precomputedDisplayed)
                 }
 
                 _uiState.update { current ->
@@ -1652,6 +1999,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     val validSelectedTag = current.selectedTag?.takeIf {
                         it in snapshot.allTagsSet
                     }
+                    val reconciledSearchResults = if (current.searchResults.isEmpty()) {
+                        current.searchResults
+                    } else {
+                        current.searchResults.mapNotNull { stale ->
+                            snapshot.liveSearchableById[stale.id]
+                        }
+                    }
                     current.copy(
                         notebooks = snapshot.primary.notebooks,
                         activeNotes = snapshot.primary.activeNotes,
@@ -1659,6 +2013,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         trashedNotes = snapshot.secondary.trashedNotes,
                         lockedNotes = snapshot.secondary.lockedNotes,
                         allNonTrashedNotes = snapshot.secondary.allNonTrashedNotes,
+                        searchResults = reconciledSearchResults,
                         allTags = snapshot.allTags,
                         selectedNotebookId = validSelectedNotebookId,
                         selectedTag = validSelectedTag,
@@ -1679,6 +2034,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         )
         secondary.allNonTrashedNotes.forEach { validNoteIds.add(it.id) }
         secondary.trashedNotes.forEach { validNoteIds.add(it.id) }
+        val liveSearchableById = HashMap<Long, NoteItem>(
+            primary.activeNotes.size + primary.archivedNotes.size
+        )
+        for (note in primary.activeNotes) {
+            if (note.id > 0L && !note.isLocked && !note.hasEncryptedPayload) {
+                liveSearchableById[note.id] = note
+            }
+        }
+        for (note in primary.archivedNotes) {
+            if (note.id > 0L && !note.isLocked && !note.hasEncryptedPayload) {
+                liveSearchableById[note.id] = note
+            }
+        }
         val validNotebookIds = primary.notebooks.mapTo(HashSet()) { it.id }
         val allTags = deriveAllTags(secondary.allNonTrashedNotes)
         val allTagsSet = allTags.toHashSet()
@@ -1687,11 +2055,20 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             primary = primary,
             secondary = secondary,
             validNoteIds = validNoteIds,
+            liveSearchableById = liveSearchableById,
             validNotebookIds = validNotebookIds,
             allTags = allTags,
             allTagsSet = allTagsSet,
             noteCountsByNotebook = noteCountsByNotebook,
         )
+    }
+
+    private fun publishDisplayedNotesIfCurrent(generation: Long, notes: List<NoteItem>) {
+        synchronized(displayPublishLock) {
+            if (displayFilterGeneration.get() == generation) {
+                _displayedNotes.value = notes
+            }
+        }
     }
 
     private fun observeDisplayedNotes() {
@@ -1700,11 +2077,23 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 .map { DisplayFilterInput.from(it) }
                 .distinctUntilChanged()
                 .collect { input ->
-                    displayFilterJob?.cancel()
-                    displayFilterJob = viewModelScope.launch(Dispatchers.Default) {
+                    val generation = displayFilterGeneration.incrementAndGet()
+                    synchronized(jobStateLock) {
+                        displayFilterJob?.cancel()
+                        displayFilterJob = null
+                    }
+                    val job = viewModelScope.launch(Dispatchers.Default) {
                         val computed = computeDisplayedNotesFromInput(input)
                         ensureActive()
-                        _displayedNotes.value = computed
+                        publishDisplayedNotesIfCurrent(generation, computed)
+                    }
+                    synchronized(jobStateLock) {
+                        if (displayFilterGeneration.get() == generation) {
+                            displayFilterJob?.cancel()
+                            displayFilterJob = job
+                        } else {
+                            job.cancel()
+                        }
                     }
                 }
         }
@@ -1717,11 +2106,27 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             nonTrashedNotesFlow.collect { notes ->
-                graphJob?.cancel()
-                graphJob = viewModelScope.launch(Dispatchers.Default) {
+                val generation = graphGeneration.incrementAndGet()
+                synchronized(jobStateLock) {
+                    graphJob?.cancel()
+                    graphJob = null
+                }
+                val job = viewModelScope.launch(Dispatchers.Default) {
                     val graph = WikilinkParser.buildLocalGraph(notes)
                     ensureActive()
-                    _localGraph.value = graph
+                    synchronized(graphPublishLock) {
+                        if (graphGeneration.get() == generation) {
+                            _localGraph.value = graph
+                        }
+                    }
+                }
+                synchronized(jobStateLock) {
+                    if (graphGeneration.get() == generation) {
+                        graphJob?.cancel()
+                        graphJob = job
+                    } else {
+                        job.cancel()
+                    }
                 }
             }
         }
@@ -1730,26 +2135,52 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             combine(nonTrashedNotesFlow, _focusedGraphNoteId) { notes, targetId ->
                 notes to targetId
             }.collect { (notes, targetId) ->
-                backlinksJob?.cancel()
+                val generation = backlinksGeneration.incrementAndGet()
+                synchronized(jobStateLock) {
+                    backlinksJob?.cancel()
+                    backlinksJob = null
+                }
                 if (targetId == null) {
-                    _focusedBacklinks.value = emptyList()
-                    _focusedOutgoingLinks.value = emptyList()
-                } else {
-                    backlinksJob = viewModelScope.launch(Dispatchers.Default) {
-                        val targetNote = notes.firstOrNull { it.id == targetId && !it.isLocked }
-                        if (targetNote == null) {
-                            ensureActive()
+                    synchronized(backlinksPublishLock) {
+                        if (backlinksGeneration.get() == generation) {
                             _focusedBacklinks.value = emptyList()
                             _focusedOutgoingLinks.value = emptyList()
+                        }
+                    }
+                } else {
+                    val job = viewModelScope.launch(Dispatchers.Default) {
+                        val targetNote = notes.firstOrNull {
+                            it.id == targetId && !it.isLocked && !it.hasEncryptedPayload
+                        }
+                        if (targetNote == null) {
+                            ensureActive()
+                            synchronized(backlinksPublishLock) {
+                                if (backlinksGeneration.get() == generation) {
+                                    _focusedBacklinks.value = emptyList()
+                                    _focusedOutgoingLinks.value = emptyList()
+                                }
+                            }
                             return@launch
                         }
                         val backlinks = WikilinkParser.buildBacklinks(notes, targetNote)
                         ensureActive()
                         val outgoing = WikilinkParser.buildOutgoingLinks(notes, targetNote)
-                            .filter { !it.isTrashed && !it.isLocked }
+                            .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload }
                         ensureActive()
-                        _focusedBacklinks.value = backlinks
-                        _focusedOutgoingLinks.value = outgoing
+                        synchronized(backlinksPublishLock) {
+                            if (backlinksGeneration.get() == generation) {
+                                _focusedBacklinks.value = backlinks
+                                _focusedOutgoingLinks.value = outgoing
+                            }
+                        }
+                    }
+                    synchronized(jobStateLock) {
+                        if (backlinksGeneration.get() == generation) {
+                            backlinksJob?.cancel()
+                            backlinksJob = job
+                        } else {
+                            job.cancel()
+                        }
                     }
                 }
             }
@@ -2020,37 +2451,84 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun executeSearch(query: String) {
+    private fun cancelSearchJob() {
+        synchronized(jobStateLock) {
+            searchJob?.cancel()
+            searchJob = null
+        }
+    }
+
+    private fun launchTrackedSearch(
+        query: String,
+        debounceMs: Long,
+        preallocatedGeneration: Long? = null,
+    ) {
+        val generation = preallocatedGeneration ?: searchGeneration.incrementAndGet()
+        if (preallocatedGeneration == null) {
+            cancelSearchJob()
+        }
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            if (searchGeneration.get() != generation) return@launch
+            executeSearch(query = query, generation = generation)
+        }
+        synchronized(jobStateLock) {
+            if (searchGeneration.get() == generation) {
+                searchJob?.cancel()
+                searchJob = job
+            } else {
+                job.cancel()
+            }
+        }
+    }
+
+    private suspend fun executeSearch(query: String, generation: Long) {
         withContext(Dispatchers.IO) {
+            if (searchGeneration.get() != generation) return@withContext
             runCatchingCancellable {
-                repository.searchNotes(query)
+                val rawResults = repository.searchNotes(query)
+                val tokens = prepareSearchTokens(query)
+                rawResults.filter { note ->
+                    !note.isLocked &&
+                        !note.hasEncryptedPayload &&
+                        matchesPreparedSearch(note, tokens)
+                }
             }.onSuccess { results ->
                 ensureActive()
-                if (_uiState.value.searchQuery == query) {
-                    _uiState.update { it.copy(searchResults = results) }
+                if (searchGeneration.get() != generation) return@onSuccess
+                _uiState.update { current ->
+                    if (searchGeneration.get() == generation && current.searchQuery == query) {
+                        current.copy(searchResults = results)
+                    } else {
+                        current
+                    }
                 }
             }.onFailure {
                 ensureActive()
-                if (_uiState.value.searchQuery == query) {
-                    _uiState.update {
-                        it.copy(
+                if (searchGeneration.get() != generation) return@onFailure
+                _uiState.update { current ->
+                    if (searchGeneration.get() == generation && current.searchQuery == query) {
+                        current.copy(
                             searchResults = emptyList(),
                             pendingSnackbarMessage = localized(
                                 ru = "Ошибка поиска по заметкам",
                                 en = "Failed to search notes",
                             ),
                         )
+                    } else {
+                        current
                     }
                 }
             }
         }
     }
 
-    private suspend fun refreshSearchIfActive() {
+    private fun refreshSearchIfActive() {
         val activeQuery = _uiState.value.searchQuery
-        if (activeQuery.isNotBlank()) {
-            executeSearch(activeQuery)
-        }
+        if (activeQuery.isBlank()) return
+        launchTrackedSearch(query = activeQuery, debounceMs = 0L)
     }
 
     private fun storeSessionPassphrase(noteId: Long, passphraseCopy: CharArray) {
@@ -2176,6 +2654,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val primary: PrimarySnapshot,
         val secondary: SecondarySnapshot,
         val validNoteIds: Set<Long>,
+        val liveSearchableById: Map<Long, NoteItem>,
         val validNotebookIds: Set<Long>,
         val allTags: List<String>,
         val allTagsSet: Set<String>,

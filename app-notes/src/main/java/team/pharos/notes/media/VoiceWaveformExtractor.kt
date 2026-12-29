@@ -199,11 +199,11 @@ object VoiceWaveformExtractor {
         barCount: Int = DEFAULT_WAVEFORM_BAR_COUNT,
     ): List<Float> = withContext(Dispatchers.IO) {
         if (barCount <= 0) return@withContext emptyList()
-        val fallbackSeed = "${file.name}:${file.length()}"
+        val fileLength = file.length()
+        val fallbackSeed = "${file.name}:$fileLength"
         if (!file.exists() || !file.isFile || !file.canRead()) {
             return@withContext fallbackEnvelope(fallbackSeed, barCount)
         }
-        val fileLength = file.length()
         if (fileLength <= 0L) {
             return@withContext fallbackEnvelope(fallbackSeed, barCount)
         }
@@ -390,8 +390,8 @@ object VoiceWaveformExtractor {
         maxSamples: Long,
         accumulator: StreamingRmsAccumulator,
     ): Long {
-        if (maxSamples <= 0L) return 0L
-        val end = (offset + size).coerceAtMost(buffer.capacity())
+        if (maxSamples <= 0L || offset < 0 || size <= 0 || offset >= buffer.capacity()) return 0L
+        val end = (offset.toLong() + size.toLong()).coerceAtMost(buffer.capacity().toLong()).toInt()
         if (end <= offset) return 0L
         buffer.limit(end)
         buffer.position(offset)

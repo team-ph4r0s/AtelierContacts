@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,8 +41,10 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.Archive
@@ -66,6 +70,7 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -100,7 +105,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,8 +145,13 @@ private val NotebookDotSize = 8.dp
 private val HairlineBorderWidth = 0.5.dp
 private val SelectedBorderWidth = 1.5.dp
 private val FilterChipVisualHeight = 36.dp
-private val FilterChipMinTouchTarget = 44.dp
+private val FilterChipMinTouchTarget = PharosSpacing.minTouchTarget
+private val FilterChipMaxWidth = 220.dp
 private val FilterDividerHeight = 20.dp
+private val EmptySearchIconPlateSize = 56.dp
+private val EmptySearchIconSize = 26.dp
+private val EmptySearchVerticalPadding = 32.dp
+private val SearchQueryChipMaxWidth = 280.dp
 private val SmallIconSize = 14.dp
 private val ActionIconSize = 18.dp
 private val ChecklistIconSize = 18.dp
@@ -158,6 +172,13 @@ private const val MAX_DATE_FORMATTER_CACHE_ENTRIES = 16
 private const val MAX_VISIBLE_TAGS = 3
 private const val MAX_CARD_CHECKLIST_ITEMS = 3
 private const val SNIPPET_MAX_CHARS = 240
+private const val SEARCH_SNIPPET_MAX_CHARS = 180
+private const val COMPACT_SEARCH_SNIPPET_MAX_CHARS = 150
+private const val SNIPPET_WORD_SNAP_LIMIT = 24
+private const val MAX_SEARCH_QUERY_TOKENS = 32
+private const val SEARCH_ELLIPSIS = "…"
+private const val SEARCH_HIGHLIGHT_LIGHT_ALPHA = 0.20f
+private const val SEARCH_HIGHLIGHT_DARK_ALPHA = 0.28f
 private const val SUCCESS_TINT_ALPHA = 0.12f
 private const val CHECKED_ITEM_TEXT_ALPHA = 0.72f
 private const val TINTED_BORDER_LIGHT_ALPHA = 0.22f
@@ -182,6 +203,272 @@ private val markdownLinkRegex = Regex("""\[([^\]]*)]\([^)]*\)""")
 private val wikilinkSyntaxRegex = Regex("""\[\[([^\]|]+)(?:\|([^\]]+))?]]""")
 private val inlineFormatRegex = Regex("""(\*\*|__|~~|\*|`)""")
 private val whitespaceRunRegex = Regex("""\s+""")
+
+internal fun findSearchHighlightRanges(text: String, query: String): List<IntRange> {
+    if (text.isEmpty() || query.isBlank()) return emptyList()
+    val tokens = query.trim()
+        .split(whitespaceRunRegex)
+        .asSequence()
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase(Locale.ROOT) }
+        .take(MAX_SEARCH_QUERY_TOKENS)
+        .toList()
+    if (tokens.isEmpty()) return emptyList()
+
+    val rawRanges = ArrayList<IntRange>()
+    for (token in tokens) {
+        if (token.length > text.length) continue
+        var searchFrom = 0
+        while (searchFrom <= text.length - token.length) {
+            val matchIndex = text.indexOf(token, startIndex = searchFrom, ignoreCase = true)
+            if (matchIndex < 0) break
+            val endInclusive = matchIndex + token.length - 1
+            if (endInclusive < text.length) {
+                rawRanges.add(matchIndex..endInclusive)
+            }
+            searchFrom = matchIndex + 1
+        }
+    }
+    if (rawRanges.isEmpty()) return emptyList()
+
+    rawRanges.sortWith(compareBy<IntRange>({ it.first }, { it.last }))
+    val merged = ArrayList<IntRange>(rawRanges.size)
+    var current = rawRanges[0]
+    for (i in 1 until rawRanges.size) {
+        val next = rawRanges[i]
+        if (next.first - 1 <= current.last) {
+            if (next.last > current.last) {
+                current = current.first..next.last
+            }
+        } else {
+            merged.add(current)
+            current = next
+        }
+    }
+    merged.add(current)
+    return merged
+}
+
+internal fun buildHighlightedSnippet(
+    rawSnippet: String,
+    query: String,
+    maxChars: Int = SEARCH_SNIPPET_MAX_CHARS
+): Pair<String, List<IntRange>> {
+    if (rawSnippet.isEmpty() || maxChars <= 0) return "" to emptyList()
+
+    val allRanges = findSearchHighlightRanges(rawSnippet, query)
+    if (rawSnippet.length <= maxChars) {
+        return rawSnippet to allRanges
+    }
+    if (maxChars == 1) {
+        return SEARCH_ELLIPSIS to emptyList()
+    }
+
+    if (allRanges.isEmpty()) {
+        val budget = maxChars - SEARCH_ELLIPSIS.length
+        var end = budget.coerceAtMost(rawSnippet.length)
+        end = snapWindowEndToWordBoundary(rawSnippet, start = 0, end = end, minEnd = 1)
+        end = adjustEndForSurrogate(rawSnippet, start = 0, end = end)
+        val slice = rawSnippet.substring(0, end).trimEnd()
+        return (slice + SEARCH_ELLIPSIS) to emptyList()
+    }
+
+    val firstMatch = allRanges.first()
+    val matchStart = firstMatch.first
+    val matchEndExclusive = firstMatch.last + 1
+    val matchLen = matchEndExclusive - matchStart
+    val matchCenter = matchStart + matchLen / 2
+
+    val singleEllipsisBudget = maxChars - SEARCH_ELLIPSIS.length
+    val doubleEllipsisBudget = (maxChars - SEARCH_ELLIPSIS.length * 2).coerceAtLeast(1)
+
+    var windowStart: Int
+    var windowEnd: Int
+    var includeLeadingEllipsis: Boolean
+    var includeTrailingEllipsis: Boolean
+
+    if (maxChars <= SEARCH_ELLIPSIS.length * 2) {
+        if (matchStart == 0) {
+            windowStart = 0
+            windowEnd = singleEllipsisBudget.coerceAtMost(rawSnippet.length)
+            includeLeadingEllipsis = false
+            includeTrailingEllipsis = windowEnd < rawSnippet.length
+        } else {
+            windowStart = matchStart.coerceAtMost(rawSnippet.length - singleEllipsisBudget)
+            windowEnd = (windowStart + singleEllipsisBudget).coerceAtMost(rawSnippet.length)
+            includeLeadingEllipsis = windowStart > 0
+            includeTrailingEllipsis = false
+        }
+    } else {
+        val idealStart = if (matchLen >= doubleEllipsisBudget) {
+            matchStart
+        } else {
+            matchCenter - doubleEllipsisBudget / 2
+        }
+        val tailStart = (rawSnippet.length - singleEllipsisBudget).coerceAtLeast(0)
+        when {
+            idealStart <= 0 -> {
+                windowStart = 0
+                windowEnd = singleEllipsisBudget.coerceAtMost(rawSnippet.length)
+                includeLeadingEllipsis = false
+                includeTrailingEllipsis = windowEnd < rawSnippet.length
+            }
+            idealStart >= tailStart && matchStart >= tailStart -> {
+                windowStart = tailStart
+                windowEnd = rawSnippet.length
+                includeLeadingEllipsis = windowStart > 0
+                includeTrailingEllipsis = false
+            }
+            else -> {
+                val maxPossibleStart = (rawSnippet.length - doubleEllipsisBudget).coerceAtLeast(1)
+                val upperStart = minOf(matchStart, maxPossibleStart).coerceAtLeast(1)
+                windowStart = idealStart.coerceIn(1, upperStart)
+                windowEnd = (windowStart + doubleEllipsisBudget).coerceAtMost(rawSnippet.length)
+                includeLeadingEllipsis = windowStart > 0
+                includeTrailingEllipsis = windowEnd < rawSnippet.length
+            }
+        }
+    }
+
+    if (includeLeadingEllipsis) {
+        windowStart = snapWindowStartToWordBoundary(
+            text = rawSnippet,
+            start = windowStart,
+            maxStart = matchStart,
+            windowLength = windowEnd - windowStart
+        )
+    }
+    if (windowStart > 0) {
+        windowStart = adjustStartForSurrogate(rawSnippet, windowStart, matchStart)
+    }
+    if (includeTrailingEllipsis) {
+        val minEnd = minOf(matchEndExclusive, windowEnd).coerceAtLeast(windowStart + 1)
+        windowEnd = snapWindowEndToWordBoundary(
+            text = rawSnippet,
+            start = windowStart,
+            end = windowEnd,
+            minEnd = minEnd
+        )
+    }
+    if (windowEnd < rawSnippet.length) {
+        windowEnd = adjustEndForSurrogate(rawSnippet, windowStart, windowEnd)
+    }
+
+    includeLeadingEllipsis = windowStart > 0
+    if (maxChars > SEARCH_ELLIPSIS.length * 2) {
+        includeTrailingEllipsis = windowEnd < rawSnippet.length
+    }
+
+    val prefix = if (includeLeadingEllipsis) SEARCH_ELLIPSIS else ""
+    val suffix = if (includeTrailingEllipsis) SEARCH_ELLIPSIS else ""
+    val slice = rawSnippet.substring(windowStart, windowEnd)
+    val snippetText = prefix + slice + suffix
+
+    if (windowStart >= windowEnd) {
+        return snippetText to emptyList()
+    }
+
+    val offset = prefix.length - windowStart
+    val adjustedRanges = ArrayList<IntRange>(allRanges.size)
+    for (range in allRanges) {
+        if (range.last < windowStart) continue
+        if (range.first >= windowEnd) break
+        val clippedStart = maxOf(range.first, windowStart)
+        val clippedEnd = minOf(range.last, windowEnd - 1)
+        if (clippedStart <= clippedEnd) {
+            adjustedRanges.add((clippedStart + offset)..(clippedEnd + offset))
+        }
+    }
+    return snippetText to adjustedRanges
+}
+
+private fun snapWindowStartToWordBoundary(
+    text: String,
+    start: Int,
+    maxStart: Int,
+    windowLength: Int
+): Int {
+    if (start <= 0 || start >= maxStart) return start
+    var candidate = start
+    if (!text[candidate - 1].isWhitespace() && !text[candidate].isWhitespace()) {
+        val maxSnap = minOf(SNIPPET_WORD_SNAP_LIMIT, windowLength / 4)
+        val searchLimit = minOf(maxStart, candidate + maxSnap)
+        var probe = candidate
+        while (probe < searchLimit && !text[probe].isWhitespace()) {
+            probe++
+        }
+        if (probe < maxStart && probe <= candidate + maxSnap && text[probe].isWhitespace()) {
+            candidate = probe
+        }
+    }
+    while (candidate < maxStart && text[candidate].isWhitespace()) {
+        candidate++
+    }
+    return candidate
+}
+
+private fun snapWindowEndToWordBoundary(
+    text: String,
+    start: Int,
+    end: Int,
+    minEnd: Int
+): Int {
+    if (end >= text.length || end <= minEnd) return end
+    var candidate = end
+    if (!text[candidate - 1].isWhitespace() && !text[candidate].isWhitespace()) {
+        val maxSnap = minOf(SNIPPET_WORD_SNAP_LIMIT, (candidate - start) / 4)
+        val searchFloor = maxOf(minEnd, candidate - maxSnap)
+        var probe = candidate - 1
+        while (probe > searchFloor && !text[probe].isWhitespace()) {
+            probe--
+        }
+        if (probe >= searchFloor && text[probe].isWhitespace()) {
+            candidate = probe
+        }
+    }
+    while (candidate > minEnd && text[candidate - 1].isWhitespace()) {
+        candidate--
+    }
+    return candidate
+}
+
+private fun adjustStartForSurrogate(text: String, start: Int, maxStart: Int): Int {
+    if (start in 1 until text.length &&
+        Character.isLowSurrogate(text[start]) &&
+        Character.isHighSurrogate(text[start - 1])
+    ) {
+        return if (start + 1 <= maxStart) start + 1 else start
+    }
+    return start
+}
+
+private fun adjustEndForSurrogate(text: String, start: Int, end: Int): Int {
+    if (end in (start + 1) until text.length &&
+        Character.isHighSurrogate(text[end - 1]) &&
+        Character.isLowSurrogate(text[end])
+    ) {
+        return (end - 1).coerceAtLeast(start)
+    }
+    return end
+}
+
+private fun buildHighlightedAnnotatedString(
+    text: String,
+    ranges: List<IntRange>,
+    highlightStyle: SpanStyle
+): AnnotatedString {
+    if (text.isEmpty() || ranges.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        for (range in ranges) {
+            val start = range.first.coerceIn(0, text.length)
+            val endExclusive = (range.last + 1).coerceIn(start, text.length)
+            if (start < endExclusive) {
+                addStyle(style = highlightStyle, start = start, end = endExclusive)
+            }
+        }
+    }
+}
 
 internal data class CardChecklistPreviewItem(
     val lineIndex: Int,
@@ -459,21 +746,29 @@ fun NotesListScreen(
         uiState.selectedTag
     ) {
         if (isArchiveTab && uiState.filterMode != NoteFilterMode.ARCHIVED) {
-            val normalizedQuery = uiState.searchQuery.trim().lowercase(Locale.ROOT)
+            val queryTokens = uiState.searchQuery.trim()
+                .split(whitespaceRunRegex)
+                .filter { it.isNotEmpty() }
             val normalizedTag = uiState.selectedTag?.trim()?.removePrefix("#")?.trim()
                 ?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
             uiState.archivedNotes.filter { note ->
-                val matchesSearch = normalizedQuery.isEmpty() ||
-                    note.title.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    (!note.isLocked && note.contentMarkdown.lowercase(Locale.ROOT).contains(normalizedQuery))
+                val isProtected = note.isLocked || note.hasEncryptedPayload
+                val matchesSearch = queryTokens.isEmpty() || queryTokens.all { token ->
+                    note.title.contains(token, ignoreCase = true) ||
+                        (!isProtected && note.contentMarkdown.contains(token, ignoreCase = true)) ||
+                        (!isProtected && note.tags.any { it.contains(token, ignoreCase = true) })
+                }
                 val matchesTag = normalizedTag == null ||
-                    (!note.isLocked && note.tags.any { it.trim().removePrefix("#").lowercase(Locale.ROOT) == normalizedTag })
+                    (!isProtected && note.tags.any { it.trim().removePrefix("#").lowercase(Locale.ROOT) == normalizedTag })
                 matchesSearch && matchesTag
             }
         } else {
             displayedNotes
         }
     }
+
+    val activeSearchQuery = remember(uiState.searchQuery) { uiState.searchQuery.trim() }
+    val isRussianLocale = remember(locale) { locale.language.equals("ru", ignoreCase = true) }
 
     val sections = remember(
         effectiveNotes,
@@ -581,14 +876,20 @@ fun NotesListScreen(
                 }
 
                 effectiveNotes.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         NotesEmptyStateView(
                             filterMode = effectiveFilterMode,
-                            searchQuery = uiState.searchQuery,
+                            isArchiveTab = isArchiveTab,
+                            searchQuery = activeSearchQuery,
                             selectedTag = uiState.selectedTag,
+                            hasSelectedNotebook = uiState.selectedNotebookId != null,
+                            isRussianLocale = isRussianLocale,
                             onClearSearch = {
                                 haptics.tick()
                                 onSearchQueryChange("")
@@ -596,6 +897,18 @@ fun NotesListScreen(
                             onClearTag = {
                                 haptics.tick()
                                 onSelectTag(null)
+                            },
+                            onResetSearchFilters = {
+                                haptics.tick()
+                                if (uiState.selectedTag != null) {
+                                    onSelectTag(null)
+                                }
+                                if (uiState.selectedNotebookId != null) {
+                                    onSelectNotebook(null)
+                                }
+                                if (!isArchiveTab && effectiveFilterMode != NoteFilterMode.ALL) {
+                                    onSelectFilterMode(NoteFilterMode.ALL)
+                                }
                             },
                             onCreateNote = safeCreateNote
                         )
@@ -630,6 +943,7 @@ fun NotesListScreen(
                                 notes = sections.pinned,
                                 keyPrefix = "pinned",
                                 filterMode = effectiveFilterMode,
+                                searchQuery = activeSearchQuery,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
@@ -664,6 +978,7 @@ fun NotesListScreen(
                                     notes = sections.other,
                                     keyPrefix = "note",
                                     filterMode = effectiveFilterMode,
+                                    searchQuery = activeSearchQuery,
                                     selectedTag = uiState.selectedTag,
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
@@ -688,6 +1003,7 @@ fun NotesListScreen(
                                 notes = effectiveNotes,
                                 keyPrefix = "note",
                                 filterMode = effectiveFilterMode,
+                                searchQuery = activeSearchQuery,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
@@ -732,6 +1048,7 @@ fun NotesListScreen(
                                 notes = sections.pinned,
                                 keyPrefix = "pinned",
                                 filterMode = effectiveFilterMode,
+                                searchQuery = activeSearchQuery,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
@@ -762,6 +1079,7 @@ fun NotesListScreen(
                                     notes = sections.other,
                                     keyPrefix = "note",
                                     filterMode = effectiveFilterMode,
+                                    searchQuery = activeSearchQuery,
                                     selectedTag = uiState.selectedTag,
                                     selectedNoteIds = uiState.selectedNoteIds,
                                     isSelectionMode = isSelectionMode,
@@ -786,6 +1104,7 @@ fun NotesListScreen(
                                 notes = effectiveNotes,
                                 keyPrefix = "note",
                                 filterMode = effectiveFilterMode,
+                                searchQuery = activeSearchQuery,
                                 selectedTag = uiState.selectedTag,
                                 selectedNoteIds = uiState.selectedNoteIds,
                                 isSelectionMode = isSelectionMode,
@@ -890,6 +1209,7 @@ private fun LazyListScope.noteCardItems(
     notes: List<NoteItem>,
     keyPrefix: String,
     filterMode: NoteFilterMode,
+    searchQuery: String,
     selectedTag: String?,
     selectedNoteIds: Set<Long>,
     isSelectionMode: Boolean,
@@ -913,6 +1233,7 @@ private fun LazyListScope.noteCardItems(
         NoteListCard(
             note = note,
             filterMode = filterMode,
+            searchQuery = searchQuery,
             selectedTag = selectedTag,
             isSelected = note.id in selectedNoteIds,
             isSelectionMode = isSelectionMode,
@@ -963,6 +1284,7 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
     notes: List<NoteItem>,
     keyPrefix: String,
     filterMode: NoteFilterMode,
+    searchQuery: String,
     selectedTag: String?,
     selectedNoteIds: Set<Long>,
     isSelectionMode: Boolean,
@@ -986,6 +1308,7 @@ private fun LazyStaggeredGridScope.noteGridCardItems(
         NoteListCard(
             note = note,
             filterMode = filterMode,
+            searchQuery = searchQuery,
             selectedTag = selectedTag,
             isSelected = note.id in selectedNoteIds,
             isSelectionMode = isSelectionMode,
@@ -1350,6 +1673,7 @@ private fun FilterPillChip(
                 minWidth = FilterChipMinTouchTarget,
                 minHeight = FilterChipMinTouchTarget
             )
+            .widthIn(max = FilterChipMaxWidth)
             .clip(PillShape)
             .semantics { this.selected = selected }
             .clickable(role = Role.Tab, onClick = onClick),
@@ -1382,8 +1706,8 @@ private fun FilterPillChip(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = contentColor,
-                    maxLines = 1,
-                    softWrap = false
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1401,6 +1725,7 @@ private fun ActiveTagClearChip(
                 minWidth = FilterChipMinTouchTarget,
                 minHeight = FilterChipMinTouchTarget
             )
+            .widthIn(max = FilterChipMaxWidth)
             .clip(PillShape)
             .clickable(
                 role = Role.Button,
@@ -1425,8 +1750,9 @@ private fun ActiveTagClearChip(
                     text = stringResource(R.string.notes_list_tag_chip, tag),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onPrimary,
-                    maxLines = 1,
-                    softWrap = false
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -1444,6 +1770,7 @@ private fun ActiveTagClearChip(
 private fun NoteListCard(
     note: NoteItem,
     filterMode: NoteFilterMode,
+    searchQuery: String = "",
     selectedTag: String?,
     isSelected: Boolean,
     isSelectionMode: Boolean,
@@ -1461,6 +1788,7 @@ private fun NoteListCard(
     compactMode: Boolean = false
 ) {
     val isEncrypted = note.isLocked || note.hasEncryptedPayload
+    val isSearching = searchQuery.isNotBlank()
     val allChecklistItems = remember(note.contentMarkdown, isEncrypted) {
         if (isEncrypted) emptyList()
         else extractCardChecklistItems(note.contentMarkdown, maxItems = Int.MAX_VALUE)
@@ -1469,9 +1797,52 @@ private fun NoteListCard(
         allChecklistItems.take(MAX_CARD_CHECKLIST_ITEMS)
     }
     val checklistOverflowCount = (allChecklistItems.size - visibleChecklistItems.size).coerceAtLeast(0)
-    val snippet = remember(note.contentMarkdown, isEncrypted, visibleChecklistItems.isNotEmpty()) {
-        if (isEncrypted || visibleChecklistItems.isNotEmpty()) "" else buildMarkdownSnippet(note.contentMarkdown)
+    val visibleChecklistHasSearchMatch = remember(visibleChecklistItems, searchQuery) {
+        if (searchQuery.isBlank() || visibleChecklistItems.isEmpty()) {
+            false
+        } else {
+            visibleChecklistItems.any { item ->
+                findSearchHighlightRanges(item.text, searchQuery).isNotEmpty()
+            }
+        }
     }
+    val snippetMaxChars = if (compactMode) COMPACT_SEARCH_SNIPPET_MAX_CHARS else SEARCH_SNIPPET_MAX_CHARS
+    val snippetResult = remember(
+        note.contentMarkdown,
+        isEncrypted,
+        visibleChecklistItems.isNotEmpty(),
+        visibleChecklistHasSearchMatch,
+        searchQuery,
+        snippetMaxChars
+    ) {
+        when {
+            isEncrypted -> "" to emptyList()
+            visibleChecklistItems.isNotEmpty() -> {
+                if (searchQuery.isNotBlank() && !visibleChecklistHasSearchMatch) {
+                    val rawSearchText = buildSearchSnippetSource(note.contentMarkdown, searchQuery)
+                    val highlighted = buildHighlightedSnippet(
+                        rawSnippet = rawSearchText,
+                        query = searchQuery,
+                        maxChars = snippetMaxChars
+                    )
+                    if (highlighted.second.isNotEmpty()) highlighted else ("" to emptyList())
+                } else {
+                    "" to emptyList()
+                }
+            }
+            searchQuery.isNotBlank() -> {
+                val rawSearchText = buildSearchSnippetSource(note.contentMarkdown, searchQuery)
+                buildHighlightedSnippet(
+                    rawSnippet = rawSearchText,
+                    query = searchQuery,
+                    maxChars = snippetMaxChars
+                )
+            }
+            else -> buildMarkdownSnippet(note.contentMarkdown) to emptyList()
+        }
+    }
+    val snippet = snippetResult.first
+    val snippetHighlightRanges = snippetResult.second
     val checklistStats = remember(note.contentMarkdown, isEncrypted) {
         if (isEncrypted) ChecklistStats(checked = 0, total = 0)
         else WikilinkParser.countChecklist(note.contentMarkdown)
@@ -1488,7 +1859,10 @@ private fun NoteListCard(
     val isDark = PharosTheme.colors.isDark
     val cardShape = NoteCardShape
     val baseCardSurface = MaterialTheme.colorScheme.surface
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val selectedContainerColor = PharosTheme.colors.accentSoft
+    val accentInkColor = PharosTheme.colors.accentInk
     val hasColorTint = note.colorArgb != 0
     val containerColor = remember(
         isSelected,
@@ -1507,8 +1881,36 @@ private fun NoteListCard(
             else -> baseCardSurface
         }
     }
+    val highlightBg = remember(
+        isDark,
+        isSelected,
+        hasColorTint,
+        primaryColor,
+        selectedContainerColor,
+        containerColor
+    ) {
+        if (!isSelected && !hasColorTint) {
+            selectedContainerColor
+        } else {
+            primaryColor.copy(
+                alpha = if (isDark) SEARCH_HIGHLIGHT_DARK_ALPHA else SEARCH_HIGHLIGHT_LIGHT_ALPHA
+            ).compositeOver(containerColor)
+        }
+    }
+    val highlightColor = if (!isSelected && !hasColorTint) {
+        accentInkColor
+    } else {
+        onSurfaceColor
+    }
+    val highlightStyle = remember(highlightBg, highlightColor) {
+        SpanStyle(
+            background = highlightBg,
+            color = highlightColor,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
     val border = when {
-        isSelected -> BorderStroke(SelectedBorderWidth, MaterialTheme.colorScheme.primary)
+        isSelected -> BorderStroke(SelectedBorderWidth, primaryColor)
         hasColorTint -> BorderStroke(
             HairlineBorderWidth,
             Color(note.colorArgb).copy(
@@ -1520,8 +1922,23 @@ private fun NoteListCard(
     }
     val isTintedCard = hasColorTint && !isSelected
     val hasColorRail = hasColorTint
-    val hasTitle = note.title.isNotBlank()
+    val trimmedTitle = remember(note.title) { note.title.trim() }
+    val hasTitle = trimmedTitle.isNotEmpty()
     val untitledLabel = stringResource(R.string.notes_list_untitled)
+    val titleDisplayText = if (hasTitle) trimmedTitle else untitledLabel
+    val titleHighlightRanges = remember(trimmedTitle, hasTitle, searchQuery) {
+        if (hasTitle && searchQuery.isNotBlank()) {
+            findSearchHighlightRanges(trimmedTitle, searchQuery)
+        } else {
+            emptyList()
+        }
+    }
+    val highlightedTitle = remember(titleDisplayText, titleHighlightRanges, highlightStyle) {
+        buildHighlightedAnnotatedString(titleDisplayText, titleHighlightRanges, highlightStyle)
+    }
+    val highlightedSnippet = remember(snippet, snippetHighlightRanges, highlightStyle) {
+        buildHighlightedAnnotatedString(snippet, snippetHighlightRanges, highlightStyle)
+    }
     val showMetadataRow = (!isEncrypted && (checklistStats.total > 0 || note.tags.isNotEmpty())) ||
         formattedDate.isNotEmpty()
 
@@ -1579,7 +1996,7 @@ private fun NoteListCard(
                     }
 
                     Text(
-                        text = if (hasTitle) note.title.trim() else untitledLabel,
+                        text = highlightedTitle,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = if (hasTitle) FontWeight.SemiBold else FontWeight.Medium
                         ),
@@ -1807,14 +2224,26 @@ private fun NoteListCard(
                         items = visibleChecklistItems,
                         overflowCount = checklistOverflowCount,
                         interactive = !isSelectionMode && filterMode != NoteFilterMode.TRASH,
+                        searchQuery = searchQuery,
+                        highlightStyle = highlightStyle,
                         onToggleLine = onToggleChecklistLine
                     )
+                    if (isSearching && snippet.isNotEmpty()) {
+                        Text(
+                            text = highlightedSnippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (compactMode) 3 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = PharosSpacing.sm, top = 2.dp)
+                        )
+                    }
                 } else if (snippet.isNotEmpty()) {
                     Text(
-                        text = snippet,
+                        text = highlightedSnippet,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (compactMode) 6 else 3,
+                        maxLines = if (compactMode) 6 else if (isSearching) 4 else 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(end = PharosSpacing.sm)
                     )
@@ -1844,6 +2273,8 @@ private fun NoteListCard(
                                         tag = tag,
                                         isActive = tag.equals(selectedTag, ignoreCase = true),
                                         isTintedCard = isTintedCard,
+                                        searchQuery = searchQuery,
+                                        highlightStyle = highlightStyle,
                                         onClick = {
                                             if (isSelectionMode) {
                                                 onClick()
@@ -1916,6 +2347,8 @@ private fun CardChecklistPreview(
     items: List<CardChecklistPreviewItem>,
     overflowCount: Int,
     interactive: Boolean,
+    searchQuery: String,
+    highlightStyle: SpanStyle,
     onToggleLine: (Int) -> Unit
 ) {
     Column(
@@ -1929,6 +2362,8 @@ private fun CardChecklistPreview(
                 CardChecklistPreviewRow(
                     item = item,
                     interactive = interactive,
+                    searchQuery = searchQuery,
+                    highlightStyle = highlightStyle,
                     onToggle = { onToggleLine(item.lineIndex) }
                 )
             }
@@ -1953,6 +2388,8 @@ private fun CardChecklistPreview(
 private fun CardChecklistPreviewRow(
     item: CardChecklistPreviewItem,
     interactive: Boolean,
+    searchQuery: String,
+    highlightStyle: SpanStyle,
     onToggle: () -> Unit
 ) {
     val stateLabel = stringResource(
@@ -1976,6 +2413,16 @@ private fun CardChecklistPreviewRow(
         MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val itemHighlightRanges = remember(item.text, searchQuery) {
+        if (searchQuery.isNotBlank()) {
+            findSearchHighlightRanges(item.text, searchQuery)
+        } else {
+            emptyList()
+        }
+    }
+    val highlightedItemText = remember(item.text, itemHighlightRanges, highlightStyle) {
+        buildHighlightedAnnotatedString(item.text, itemHighlightRanges, highlightStyle)
     }
 
     val rowModifier = if (interactive) {
@@ -2010,7 +2457,7 @@ private fun CardChecklistPreviewRow(
             modifier = Modifier.size(ChecklistIconSize)
         )
         Text(
-            text = item.text,
+            text = highlightedItemText,
             style = MaterialTheme.typography.bodyMedium.copy(
                 textDecoration = textDecoration
             ),
@@ -2101,6 +2548,8 @@ private fun NoteTagPill(
     tag: String,
     isActive: Boolean,
     isTintedCard: Boolean = false,
+    searchQuery: String = "",
+    highlightStyle: SpanStyle? = null,
     onClick: () -> Unit
 ) {
     val isDark = PharosTheme.colors.isDark
@@ -2112,6 +2561,15 @@ private fun NoteTagPill(
         else -> PharosTheme.colors.surfaceSubtle
     }
     val fgColor = if (isActive) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+    val tagLabel = stringResource(R.string.notes_list_tag_chip, tag)
+    val tagText = remember(tagLabel, isActive, searchQuery, highlightStyle) {
+        if (!isActive && searchQuery.isNotBlank() && highlightStyle != null) {
+            val ranges = findSearchHighlightRanges(tagLabel, searchQuery)
+            buildHighlightedAnnotatedString(tagLabel, ranges, highlightStyle)
+        } else {
+            AnnotatedString(tagLabel)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -2121,7 +2579,7 @@ private fun NoteTagPill(
             .padding(horizontal = 7.dp, vertical = 3.dp)
     ) {
         Text(
-            text = stringResource(R.string.notes_list_tag_chip, tag),
+            text = tagText,
             style = MaterialTheme.typography.labelSmall,
             color = fgColor,
             maxLines = 2,
@@ -2162,12 +2620,39 @@ private fun TagOverflowPill(
 @Composable
 private fun NotesEmptyStateView(
     filterMode: NoteFilterMode,
+    isArchiveTab: Boolean,
     searchQuery: String,
     selectedTag: String?,
+    hasSelectedNotebook: Boolean,
+    isRussianLocale: Boolean,
     onClearSearch: () -> Unit,
     onClearTag: () -> Unit,
+    onResetSearchFilters: () -> Unit,
     onCreateNote: () -> Unit
 ) {
+    if (searchQuery.isNotBlank()) {
+        val hasNonTagFilters = hasSelectedNotebook || (!isArchiveTab && filterMode != NoteFilterMode.ALL)
+        val hasExtraFilters = selectedTag != null || hasNonTagFilters
+        val secondaryLabel = when {
+            !hasExtraFilters -> null
+            selectedTag != null && !hasNonTagFilters -> stringResource(R.string.notes_list_clear_tag)
+            isRussianLocale -> "Сбросить фильтры"
+            else -> "Reset filters"
+        }
+        val onSecondaryAction: (() -> Unit)? = when {
+            !hasExtraFilters -> null
+            selectedTag != null && !hasNonTagFilters -> onClearTag
+            else -> onResetSearchFilters
+        }
+        NotesSearchEmptyState(
+            query = searchQuery,
+            secondaryLabel = secondaryLabel,
+            onClearSearch = onClearSearch,
+            onSecondaryAction = onSecondaryAction
+        )
+        return
+    }
+
     val icon: ImageVector
     val title: String
     val description: String
@@ -2175,14 +2660,6 @@ private fun NotesEmptyStateView(
     val onAction: (() -> Unit)?
 
     when {
-        searchQuery.isNotBlank() -> {
-            icon = Icons.Rounded.SearchOff
-            title = stringResource(R.string.notes_list_empty_search_title)
-            description = stringResource(R.string.notes_list_empty_search_desc)
-            actionLabel = stringResource(R.string.notes_list_clear_search)
-            onAction = onClearSearch
-        }
-
         selectedTag != null -> {
             icon = Icons.Rounded.Tag
             title = stringResource(R.string.notes_list_empty_tag_title, selectedTag)
@@ -2242,6 +2719,120 @@ private fun NotesEmptyStateView(
     )
 }
 
+@Composable
+private fun NotesSearchEmptyState(
+    query: String,
+    secondaryLabel: String?,
+    onClearSearch: () -> Unit,
+    onSecondaryAction: (() -> Unit)?
+) {
+    val isDark = PharosTheme.colors.isDark
+    val chipBorder = if (!isDark) {
+        BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = PharosSpacing.xxl, vertical = EmptySearchVerticalPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(EmptySearchIconPlateSize)
+                .clip(CircleShape)
+                .background(PharosTheme.colors.surfaceSubtle),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SearchOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(EmptySearchIconSize)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(PharosSpacing.md))
+
+        Text(
+            text = stringResource(R.string.notes_list_empty_search_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(PharosSpacing.xs))
+
+        Surface(
+            shape = PillShape,
+            color = PharosTheme.colors.surfaceSubtle,
+            border = chipBorder,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.widthIn(max = SearchQueryChipMaxWidth)
+        ) {
+            Text(
+                text = "«$query»",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = 6.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(PharosSpacing.xs))
+
+        Text(
+            text = stringResource(R.string.notes_list_empty_search_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(PharosSpacing.lg))
+
+        Button(
+            onClick = onClearSearch,
+            shape = ControlShape,
+            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+        ) {
+            Text(
+                text = stringResource(R.string.notes_list_clear_search),
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (!secondaryLabel.isNullOrBlank() && onSecondaryAction != null) {
+            Spacer(modifier = Modifier.height(PharosSpacing.xxs))
+            TextButton(
+                onClick = onSecondaryAction,
+                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+            ) {
+                Text(
+                    text = secondaryLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 private fun splitNoteSections(
     notes: List<NoteItem>,
     filterMode: NoteFilterMode,
@@ -2273,7 +2864,7 @@ private fun splitNoteSections(
     )
 }
 
-private fun buildMarkdownSnippet(markdown: String): String {
+private fun cleanMarkdownToPlainText(markdown: String): String {
     if (markdown.isBlank()) return ""
     val withoutFences = fencedBlockRegex.replace(markdown, " ")
     val cleanedLines = withoutFences.lineSequence()
@@ -2295,7 +2886,25 @@ private fun buildMarkdownSnippet(markdown: String): String {
         }
         .filter { it.isNotEmpty() }
         .joinToString(" ")
-    val collapsed = whitespaceRunRegex.replace(cleanedLines, " ").trim()
+    return whitespaceRunRegex.replace(cleanedLines, " ").trim()
+}
+
+private fun buildSearchSnippetSource(markdown: String, query: String): String {
+    if (markdown.isBlank()) return ""
+    val cleaned = cleanMarkdownToPlainText(markdown)
+    if (cleaned.isNotEmpty() && findSearchHighlightRanges(cleaned, query).isNotEmpty()) {
+        return cleaned
+    }
+    val fallback = whitespaceRunRegex.replace(markdown, " ").trim()
+    return if (fallback.isNotEmpty() && findSearchHighlightRanges(fallback, query).isNotEmpty()) {
+        fallback
+    } else {
+        cleaned
+    }
+}
+
+private fun buildMarkdownSnippet(markdown: String): String {
+    val collapsed = cleanMarkdownToPlainText(markdown)
     return if (collapsed.length <= SNIPPET_MAX_CHARS) {
         collapsed
     } else {
