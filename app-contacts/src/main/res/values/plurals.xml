@@ -23,4 +23,20 @@
         <item quantity="one">Skipped %d duplicate</item>
         <item quantity="other">Skipped %d duplicates</item>
     </plurals>
+    <plurals name="duplicates_records_meta">
+        <item quantity="one">%1$d record</item>
+        <item quantity="other">%1$d records</item>
+    </plurals>
+    <plurals name="vault_dialog_export_desc">
+        <item quantity="one">Enter a passphrase of at least %1$d character. Keep it safe — it cannot be recovered.</item>
+        <item quantity="other">Enter a passphrase of at least %1$d characters. Keep it safe — it cannot be recovered.</item>
+    </plurals>
+    <plurals name="vault_passphrase_min_hint">
+        <item quantity="one">At least %1$d character</item>
+        <item quantity="other">At least %1$d characters</item>
+    </plurals>
+    <plurals name="vault_passphrase_error_min_length">
+        <item quantity="one">Enter at least %1$d character</item>
+        <item quantity="other">Enter at least %1$d characters</item>
+    </plurals>
 </resources>

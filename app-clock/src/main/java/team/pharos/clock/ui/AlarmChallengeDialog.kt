@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -352,7 +354,9 @@ internal fun AlarmChallengePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val haptics = rememberPharosHaptics()
-    val isRu = alarmIsRussianLocale()
+    val configuration = LocalConfiguration.current
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    val isRu = alarmIsRussianLocale(locale)
 
     var mode by remember(initialMode) { mutableStateOf(alarmNormalizePreviewMode(initialMode)) }
     var seed by remember { mutableLongStateOf(System.nanoTime()) }

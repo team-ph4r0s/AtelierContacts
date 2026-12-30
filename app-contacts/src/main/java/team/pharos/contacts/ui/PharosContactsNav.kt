@@ -67,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -78,6 +79,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
+import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -150,8 +152,19 @@ private data class EditorOverlayState(
 private fun tabFromId(id: String): PharosContactsTab =
     PharosContactsTab.entries.firstOrNull { it.name == id } ?: PharosContactsTab.CONTACTS
 
-private fun navLocalized(ru: String, en: String): String =
-    if (Locale.getDefault().language == "ru") ru else en
+private fun navLocalized(
+    ru: String,
+    en: String,
+    locale: Locale = Locale.getDefault()
+): String = if (locale.language.equals("ru", ignoreCase = true)) ru else en
+
+@Composable
+private fun rememberNavLocale(): Locale {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
+}
 
 internal fun isContactsEmptyStateCtaVisible(
     selectedTab: PharosContactsTab,
@@ -206,6 +219,7 @@ fun PharosContactsApp(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val locale = rememberNavLocale()
     val isOfflineFlavor = BuildConfig.FLAVOR == "offline"
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -432,15 +446,18 @@ fun PharosContactsApp(
     val vCardExportedLabel = stringResource(R.string.vcard_exported)
     val vCardExportFailedMsg = navLocalized(
         "Не удалось экспортировать выбранные контакты",
-        "Failed to export selected contacts"
+        "Failed to export selected contacts",
+        locale
     )
     val noSelectedContactsMsg = navLocalized(
         "Выберите контакты для экспорта",
-        "Select contacts to export"
+        "Select contacts to export",
+        locale
     )
     val vaultPassphraseReenterMsg = navLocalized(
         "Повторите ввод парольной фразы для сохранения или восстановления копии",
-        "Re-enter the passphrase to continue with the backup file"
+        "Re-enter the passphrase to continue with the backup file",
+        locale
     )
 
     val exportSelectedVCardLauncher = rememberLauncherForActivityResult(
@@ -605,23 +622,28 @@ fun PharosContactsApp(
     val filesNotInstalledMsg = stringResource(R.string.interop_files_not_installed)
     val updateUpToDateMsg = navLocalized(
         "Установлена актуальная версия",
-        "You're up to date"
+        "You're up to date",
+        locale
     )
     val updateOfflineDisabledMsg = navLocalized(
         "Проверка обновлений отключена в офлайн-версии",
-        "Update checks are disabled in the offline edition"
+        "Update checks are disabled in the offline edition",
+        locale
     )
     val updateCheckFailedMsg = navLocalized(
         "Не удалось проверить обновления. Попробуйте позже.",
-        "Could not check for updates. Please try again later."
+        "Could not check for updates. Please try again later.",
+        locale
     )
     val updateSkippedMsg = navLocalized(
         "Проверка обновлений пропущена по расписанию",
-        "Update check skipped by schedule"
+        "Update check skipped by schedule",
+        locale
     )
     val updateInvalidUrlMsg = navLocalized(
         "Недопустимая ссылка на релиз",
-        "Invalid release link"
+        "Invalid release link",
+        locale
     )
     val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
         updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
@@ -631,7 +653,8 @@ fun PharosContactsApp(
                 val versionLabel = release.versionName.ifBlank { release.tagName }
                 updateStatusMessage = navLocalized(
                     "Доступно обновление: $versionLabel",
-                    "Update available: $versionLabel"
+                    "Update available: $versionLabel",
+                    locale
                 )
                 val isDismissed = release.tagName == updatePreferences.getDismissedTag()
                 if (force || !isDismissed) {
@@ -1102,10 +1125,11 @@ fun PharosContactsApp(
         PharosOverlayHost(visible = showTransferHub) {
             val offlineSyncDisabledMsg = navLocalized(
                 "Сетевая синхронизация отключена в офлайн-версии. Используйте локальные файлы.",
-                "Network sync is disabled in the offline edition. Use local backup files."
+                "Network sync is disabled in the offline edition. Use local backup files.",
+                locale
             )
-            val syncStatusSummary = remember(syncSetupState, isOfflineFlavor) {
-                buildSyncStatusSummary(syncSetupState, isOfflineFlavor)
+            val syncStatusSummary = remember(syncSetupState, isOfflineFlavor, locale) {
+                buildSyncStatusSummary(syncSetupState, isOfflineFlavor, locale)
             }
             TransferHubScreen(
                 contactCount = uiState.allContacts.size,
@@ -1431,7 +1455,8 @@ fun PharosContactsApp(
     if (noteContact != null) {
         val notesNotInstalledMsg = navLocalized(
             "Установите Pharos Notes, чтобы создавать заметки для контактов",
-            "Install Pharos Notes to create notes for contacts"
+            "Install Pharos Notes to create notes for contacts",
+            locale
         )
         CreateContactNoteDialog(
             contact = noteContact,
@@ -1458,12 +1483,14 @@ fun PharosContactsApp(
         val webDavTestStatus = if (isOfflineFlavor) {
             navLocalized(
                 "WebDAV отключён в офлайн-версии. Используйте локальные файлы .phvault или .vcf.",
-                "WebDAV is disabled in the offline edition. Use local .phvault or .vcf files instead."
+                "WebDAV is disabled in the offline edition. Use local .phvault or .vcf files instead.",
+                locale
             )
         } else {
             navLocalized(
                 "Прямая проверка WebDAV пока недоступна. Для синхронизации используйте локальную папку или локальные копии .phvault.",
-                "Direct WebDAV connection check is not available yet. Use a local folder or local .phvault backups for now."
+                "Direct WebDAV connection check is not available yet. Use a local folder or local .phvault backups for now.",
+                locale
             )
         }
         val webDavSaveStatus = if (isOfflineFlavor) {
@@ -1471,7 +1498,8 @@ fun PharosContactsApp(
         } else {
             navLocalized(
                 "Сохранение профиля WebDAV пока недоступно. Для синхронизации используйте локальную папку.",
-                "Saving WebDAV profiles is not available yet. Use a local folder for now."
+                "Saving WebDAV profiles is not available yet. Use a local folder for now.",
+                locale
             )
         }
         WebDavDialog(
@@ -1709,6 +1737,7 @@ private fun SyncPassphrasePromptDialog(
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
+    val locale = rememberNavLocale()
     var passphraseText by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     var showEmptyError by remember { mutableStateOf(false) }
@@ -1727,7 +1756,7 @@ private fun SyncPassphrasePromptDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = navLocalized("Парольная фраза синхронизации", "Sync passphrase"),
+                text = navLocalized("Парольная фраза синхронизации", "Sync passphrase", locale),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -1737,7 +1766,8 @@ private fun SyncPassphrasePromptDialog(
                 Text(
                     text = navLocalized(
                         "Введите парольную фразу для шифрования и расшифровки файла синхронизации в выбранной папке.",
-                        "Enter the passphrase used to encrypt and decrypt the sync file in the selected folder."
+                        "Enter the passphrase used to encrypt and decrypt the sync file in the selected folder.",
+                        locale
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1798,7 +1828,7 @@ private fun SyncPassphrasePromptDialog(
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
-                    text = navLocalized("Синхронизировать", "Sync"),
+                    text = navLocalized("Синхронизировать", "Sync", locale),
                     color = PharosTheme.colors.accentInk
                 )
             }
@@ -1982,15 +2012,16 @@ private fun TransferVaultPassphraseDialog(
 
 private fun buildSyncStatusSummary(
     state: SyncSetupUiState,
-    isOfflineFlavor: Boolean
+    isOfflineFlavor: Boolean,
+    locale: Locale = Locale.getDefault()
 ): String {
     if (isOfflineFlavor) {
-        return navLocalized("Отключена в офлайн-версии", "Disabled in offline edition")
+        return navLocalized("Отключена в офлайн-версии", "Disabled in offline edition", locale)
     }
-    val strings = SyncStrings.defaultFor()
+    val strings = SyncStrings.defaultFor(locale)
     val provider = state.activeProvider
     if (!state.isConfigured || provider == null) {
-        return navLocalized("Не настроена", "Not configured")
+        return navLocalized("Не настроена", "Not configured", locale)
     }
     val stateLabel = when (state.status.state) {
         SyncState.UNCONFIGURED -> strings.statusDisabled
@@ -2138,6 +2169,7 @@ private fun CreateContactNoteDialog(
     onDismiss: () -> Unit,
     onCreate: (title: String, body: String, tags: String, label: String, contactRef: String?) -> Unit
 ) {
+    val locale = rememberNavLocale()
     val defaultTitle = remember(contact.displayName, unnamedLabel) {
         contact.displayName.trim().ifBlank { unnamedLabel }
     }
@@ -2145,7 +2177,7 @@ private fun CreateContactNoteDialog(
         val firstGroup = contact.groups.firstOrNull { it.isNotBlank() }?.trim()
         if (firstGroup != null) "contact,$firstGroup" else "contact"
     }
-    val defaultLabel = remember { navLocalized("Контакт", "Contact") }
+    val defaultLabel = remember(locale) { navLocalized("Контакт", "Contact", locale) }
     val contactRef = remember(contact.phoneEntries, contact.phones, contact.emailEntries, contact.emails, defaultTitle) {
         val phones = contact.effectivePhones().filter { it.number.isNotBlank() }
         phones.firstOrNull { it.isPrimary }?.number
@@ -2163,7 +2195,7 @@ private fun CreateContactNoteDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = navLocalized("Новая заметка о контакте", "Create note for contact"),
+                text = navLocalized("Новая заметка о контакте", "Create note for contact", locale),
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -2177,28 +2209,28 @@ private fun CreateContactNoteDialog(
                 OutlinedTextField(
                     value = titleText,
                     onValueChange = { titleText = it },
-                    label = { Text(navLocalized("Заголовок", "Title")) },
+                    label = { Text(navLocalized("Заголовок", "Title", locale)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = tagsText,
                     onValueChange = { tagsText = it },
-                    label = { Text(navLocalized("Теги", "Tags")) },
+                    label = { Text(navLocalized("Теги", "Tags", locale)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = labelText,
                     onValueChange = { labelText = it },
-                    label = { Text(navLocalized("Метка", "Label")) },
+                    label = { Text(navLocalized("Метка", "Label", locale)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = bodyText,
                     onValueChange = { bodyText = it },
-                    label = { Text(navLocalized("Текст заметки (необязательно)", "Note text (optional)")) },
+                    label = { Text(navLocalized("Текст заметки (необязательно)", "Note text (optional)", locale)) },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
@@ -2219,7 +2251,7 @@ private fun CreateContactNoteDialog(
                 }
             ) {
                 Text(
-                    text = navLocalized("Создать", "Create"),
+                    text = navLocalized("Создать", "Create", locale),
                     color = if (titleText.isNotBlank()) {
                         PharosTheme.colors.accentInk
                     } else {

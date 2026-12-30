@@ -47,11 +47,11 @@ private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 @Composable
 fun PharosTopBar(
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     containerColor: Color = MaterialTheme.colorScheme.background,
-    modifier: Modifier = Modifier,
     backContentDescription: String = stringResource(CommonR.string.action_back),
     showBottomHairline: Boolean = false,
     titleContent: (@Composable () -> Unit)? = null

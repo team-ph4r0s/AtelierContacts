@@ -35,4 +35,28 @@
         <item quantity="many">Пропущено %d дубликатов</item>
         <item quantity="other">Пропущено %d дубликата</item>
     </plurals>
+    <plurals name="duplicates_records_meta">
+        <item quantity="one">%1$d запись</item>
+        <item quantity="few">%1$d записи</item>
+        <item quantity="many">%1$d записей</item>
+        <item quantity="other">%1$d записи</item>
+    </plurals>
+    <plurals name="vault_dialog_export_desc">
+        <item quantity="one">Задайте парольную фразу длиной не менее %1$d символа. Сохраните её — восстановление невозможно.</item>
+        <item quantity="few">Задайте парольную фразу длиной не менее %1$d символов. Сохраните её — восстановление невозможно.</item>
+        <item quantity="many">Задайте парольную фразу длиной не менее %1$d символов. Сохраните её — восстановление невозможно.</item>
+        <item quantity="other">Задайте парольную фразу длиной не менее %1$d символа. Сохраните её — восстановление невозможно.</item>
+    </plurals>
+    <plurals name="vault_passphrase_min_hint">
+        <item quantity="one">Не менее %1$d символа</item>
+        <item quantity="few">Не менее %1$d символов</item>
+        <item quantity="many">Не менее %1$d символов</item>
+        <item quantity="other">Не менее %1$d символа</item>
+    </plurals>
+    <plurals name="vault_passphrase_error_min_length">
+        <item quantity="one">Введите не менее %1$d символа</item>
+        <item quantity="few">Введите не менее %1$d символов</item>
+        <item quantity="many">Введите не менее %1$d символов</item>
+        <item quantity="other">Введите не менее %1$d символа</item>
+    </plurals>
 </resources>

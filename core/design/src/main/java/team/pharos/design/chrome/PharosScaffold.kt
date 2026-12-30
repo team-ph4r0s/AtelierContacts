@@ -17,7 +17,9 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.dp
 
 /**
  * Adaptive edge-to-edge scaffold that switches automatically between [PharosBottomBar]
@@ -26,6 +28,7 @@ import androidx.compose.ui.platform.LocalConfiguration
  */
 @Composable
 fun PharosScaffold(
+    modifier: Modifier = Modifier,
     topBar: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
@@ -33,13 +36,13 @@ fun PharosScaffold(
     navItems: List<PharosNavItem> = emptyList(),
     selectedNavId: String? = null,
     onNavSelect: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.background,
     contentColor: Color = MaterialTheme.colorScheme.onBackground,
     content: @Composable (PaddingValues) -> Unit
 ) {
-    val configuration = LocalConfiguration.current
-    val useNavRail = configuration.screenWidthDp >= PharosExpandedWidthBreakpointDp
+    val density = LocalDensity.current
+    val containerWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val useNavRail = containerWidthDp >= PharosExpandedWidthBreakpointDp.dp
     val hasAdaptiveNav = navItems.isNotEmpty() && selectedNavId != null && onNavSelect != null
 
     if (useNavRail && hasAdaptiveNav) {

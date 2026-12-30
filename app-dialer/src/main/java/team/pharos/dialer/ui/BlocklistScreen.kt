@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.util.Locale
 import team.pharos.design.chrome.PharosTopBar
 import team.pharos.design.components.PharosEmptyState
@@ -479,14 +481,18 @@ private fun BlocklistRuleRow(
     rule: BlocklistRuleEntity,
     onDelete: () -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val parsedMatchType = remember(rule.matchType) { parseMatchType(rule.matchType) }
     val matchTypeLabel = when (parsedMatchType) {
         BlockMatchType.EXACT -> stringResource(R.string.blocklist_match_exact)
         BlockMatchType.PREFIX -> stringResource(R.string.blocklist_match_prefix)
         BlockMatchType.MASK -> stringResource(R.string.blocklist_match_mask)
-        null -> rule.matchType.lowercase(Locale.getDefault())
-            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        null -> rule.matchType.lowercase(locale)
+            .replaceFirstChar { it.titlecase(locale) }
     }
     val badgeTint = if (rule.isAllowlist) {
         PharosTheme.colors.success

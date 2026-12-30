@@ -22,9 +22,9 @@ private val GroupedSectionShape = RoundedCornerShape(PharosCornerRadius.surface)
 
 @Composable
 fun PharosGroupedSection(
+    modifier: Modifier = Modifier,
     title: String? = null,
     footer: String? = null,
-    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = PharosTheme.colors

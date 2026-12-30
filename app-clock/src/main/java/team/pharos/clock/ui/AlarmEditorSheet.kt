@@ -67,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
+import androidx.core.os.ConfigurationCompat
 import java.time.ZoneId
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -127,7 +129,8 @@ internal fun AlarmEditorSheet(
 ) {
     val context = LocalContext.current
     val haptics = rememberPharosHaptics()
-    val locale = Locale.getDefault()
+    val configuration = LocalConfiguration.current
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     val isRu = alarmIsRussianLocale(locale)
     val isLargeFontScale = LocalDensity.current.fontScale >= ALARM_LARGE_FONT_SCALE_THRESHOLD
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -156,7 +159,7 @@ internal fun AlarmEditorSheet(
     var ringtoneTitle by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf<String?>(null) }
     var actionCommitted by remember(initialAlarm.id, initialAlarm.uid) { mutableStateOf(false) }
 
-    LaunchedEffect(ringtoneUri, context) {
+    LaunchedEffect(ringtoneUri, context, locale) {
         val currentUri = ringtoneUri
         ringtoneTitle = if (currentUri == null) {
             null

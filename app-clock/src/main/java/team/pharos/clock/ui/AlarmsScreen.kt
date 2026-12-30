@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -116,15 +118,16 @@ fun AlarmsScreen(
     onSkipNextAlarm: (AlarmItem) -> Unit,
     onClearSkipNext: (AlarmItem) -> Unit,
     onCreateAlarmClick: () -> Unit,
+    modifier: Modifier = Modifier,
     externalEditorAlarm: AlarmItem? = null,
     onDismissExternalEditor: () -> Unit = {},
-    onShowMessage: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = rememberPharosHaptics()
-    val locale = Locale.getDefault()
+    val configuration = LocalConfiguration.current
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     val isRu = alarmIsRussianLocale(locale)
     val systemZone = ZoneId.systemDefault()
 

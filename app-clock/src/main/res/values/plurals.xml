@@ -15,4 +15,28 @@
         <item quantity="one">%d lap</item>
         <item quantity="other">%d laps</item>
     </plurals>
+    <plurals name="clock_passphrase_export_body">
+        <item quantity="one">Choose a passphrase of at least %1$d character to encrypt this backup. It cannot be recovered if lost.</item>
+        <item quantity="other">Choose a passphrase of at least %1$d characters to encrypt this backup. It cannot be recovered if lost.</item>
+    </plurals>
+    <plurals name="clock_passphrase_min_length">
+        <item quantity="one">Use at least %1$d character</item>
+        <item quantity="other">Use at least %1$d characters</item>
+    </plurals>
+    <plurals name="clock_msg_passphrase_too_short">
+        <item quantity="one">Passphrase must be at least %1$d character</item>
+        <item quantity="other">Passphrase must be at least %1$d characters</item>
+    </plurals>
+    <plurals name="clock_msg_sync_completed">
+        <item quantity="one">Sync completed (%1$d entry)</item>
+        <item quantity="other">Sync completed (%1$d entries)</item>
+    </plurals>
+    <plurals name="clock_msg_vault_exported">
+        <item quantity="one">Backup saved (%1$d entry)</item>
+        <item quantity="other">Backup saved (%1$d entries)</item>
+    </plurals>
+    <plurals name="clock_msg_vault_imported">
+        <item quantity="one">Backup restored (%1$d entry)</item>
+        <item quantity="other">Backup restored (%1$d entries)</item>
+    </plurals>
 </resources>

@@ -1,7 +1,6 @@
 package team.pharos.dialer.ui
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioRecord
 import android.os.SystemClock
@@ -50,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -157,11 +158,8 @@ private fun tryAcquireDiagnosticCooldown(
     return true
 }
 
-private fun isDiagnosticRussianLocale(context: Context): Boolean {
-    val locales = context.resources.configuration.locales
-    val locale = if (locales.isEmpty) Locale.getDefault() else (locales[0] ?: Locale.getDefault())
-    return locale.language.equals("ru", ignoreCase = true)
-}
+private fun isDiagnosticRussianLocale(locale: Locale = Locale.getDefault()): Boolean =
+    locale.language.equals("ru", ignoreCase = true)
 
 @Composable
 fun RecordingDiagnosticScreen(
@@ -171,12 +169,16 @@ fun RecordingDiagnosticScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val haptics = rememberPharosHaptics()
 
     var capabilities by remember(context) { mutableStateOf(PrivilegedTierDetector.detect(context)) }
-    val isRu = remember(context) { isDiagnosticRussianLocale(context) }
+    val isRu = remember(locale) { isDiagnosticRussianLocale(locale) }
     val latestConfig by rememberUpdatedState(config)
     val latestOnUpdateConfig by rememberUpdatedState(onUpdateConfig)
     val latestOnBack by rememberUpdatedState(onBack)

@@ -61,8 +61,8 @@ private val DarkAvatarTones = listOf(
 @Composable
 fun PharosAvatar(
     name: String,
-    size: Dp = 42.dp,
     modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
     photo: ImageBitmap? = null,
     isStarred: Boolean = false
 ) {

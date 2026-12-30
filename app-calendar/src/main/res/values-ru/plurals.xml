@@ -5,4 +5,34 @@
         <item quantity="many">%d событий</item>
         <item quantity="other">%d события</item>
     </plurals>
+    <plurals name="calendar_month_day_a11y_events">
+        <item quantity="one">%1$s, %2$d событие</item>
+        <item quantity="few">%1$s, %2$d события</item>
+        <item quantity="many">%1$s, %2$d событий</item>
+        <item quantity="other">%1$s, %2$d события</item>
+    </plurals>
+    <plurals name="year_heatmap_month_summary">
+        <item quantity="one">%1$s %2$d, %3$d событие</item>
+        <item quantity="few">%1$s %2$d, %3$d события</item>
+        <item quantity="many">%1$s %2$d, %3$d событий</item>
+        <item quantity="other">%1$s %2$d, %3$d события</item>
+    </plurals>
+    <plurals name="free_slots_range_days">
+        <item quantity="one">%1$d день</item>
+        <item quantity="few">%1$d дня</item>
+        <item quantity="many">%1$d дней</item>
+        <item quantity="other">%1$d дня</item>
+    </plurals>
+    <plurals name="cal_passphrase_export_body">
+        <item quantity="one">Придумайте парольную фразу не короче %1$d символа. Она понадобится для восстановления копии.</item>
+        <item quantity="few">Придумайте парольную фразу не короче %1$d символов. Она понадобится для восстановления копии.</item>
+        <item quantity="many">Придумайте парольную фразу не короче %1$d символов. Она понадобится для восстановления копии.</item>
+        <item quantity="other">Придумайте парольную фразу не короче %1$d символа. Она понадобится для восстановления копии.</item>
+    </plurals>
+    <plurals name="cal_passphrase_min_length">
+        <item quantity="one">Минимум %1$d символ</item>
+        <item quantity="few">Минимум %1$d символа</item>
+        <item quantity="many">Минимум %1$d символов</item>
+        <item quantity="other">Минимум %1$d символа</item>
+    </plurals>
 </resources>

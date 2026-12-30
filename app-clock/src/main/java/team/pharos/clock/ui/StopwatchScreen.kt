@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.os.ConfigurationCompat
 import java.util.Locale
 import team.pharos.clock.R
 import team.pharos.clock.core.StopwatchLap
@@ -381,12 +383,14 @@ private fun StopwatchReadout(elapsedMillis: Long, isLargeFontScale: Boolean) {
 
 @Composable
 private fun CurrentLapReadout(elapsedMillis: Long, lastTotalMillis: Long) {
+    val configuration = LocalConfiguration.current
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     val template = stringResource(R.string.clock_stopwatch_current_lap)
     val templateParts = remember(template) { splitStopwatchCurrentLapTemplate(template) }
     val currentLapCentiseconds =
         computeStopwatchCurrentLapMillis(elapsedMillis, lastTotalMillis) / MILLIS_PER_CENTISECOND
-    val formatted = remember(currentLapCentiseconds, template, templateParts) {
-        formatStopwatchCurrentLapFromParts(template, templateParts, currentLapCentiseconds)
+    val formatted = remember(currentLapCentiseconds, template, templateParts, locale) {
+        formatStopwatchCurrentLapFromParts(template, templateParts, currentLapCentiseconds, locale)
     }
     Text(
         text = formatted,

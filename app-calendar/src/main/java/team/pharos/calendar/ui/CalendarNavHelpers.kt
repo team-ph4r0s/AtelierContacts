@@ -9,10 +9,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import java.net.URI
 import java.time.LocalDate
 import java.time.LocalTime
@@ -493,6 +496,14 @@ internal class CalendarNavOverlayController(initialSelectedDate: LocalDate) {
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun rememberCalendarLocale(): Locale {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     }
 }
 

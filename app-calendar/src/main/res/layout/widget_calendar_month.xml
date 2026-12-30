@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Home-screen AppWidget RemoteViews renders directly over launcher wallpaper without an Activity windowBackground; this single card background provides contrast with zero double-background overdraw. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@android:id/background"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#F6F8F7"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="12dp"
+    tools:ignore="Overdraw">
 
     <LinearLayout
         android:id="@+id/widget_month_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:baselineAligned="false"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -31,14 +35,15 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:background="#E6F2F1"
+            android:includeFontPadding="false"
             android:paddingStart="7dp"
-            android:paddingTop="2dp"
+            android:paddingTop="3dp"
             android:paddingEnd="7dp"
-            android:paddingBottom="2dp"
+            android:paddingBottom="3dp"
             android:singleLine="true"
             android:text="@string/calendar_today"
             android:textColor="#0F766E"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -52,9 +57,11 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:baselineAligned="false"
         android:orientation="horizontal"
         android:paddingTop="2dp"
-        android:paddingBottom="2dp">
+        android:paddingBottom="2dp"
+        android:weightSum="7">
 
         <TextView
             android:id="@+id/widget_month_dow_0"
@@ -62,9 +69,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_mon"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -73,9 +81,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_tue"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -84,9 +93,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_wed"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -95,9 +105,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_thu"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -106,9 +117,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_fri"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -117,9 +129,10 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_sat"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -128,26 +141,31 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center"
+            android:includeFontPadding="false"
             android:text="@string/widget_month_dow_sun"
             android:textColor="#4A5C5A"
-            android:textSize="10sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 
+    <!-- 6x7 RemoteViews calendar grid: LinearLayout rows remain universally supported across OEM launchers (unlike TableLayout or GridLayout resize quirks); 0dp dimensions + baselineAligned=false keep measurement linear. -->
     <!-- Week 0 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_5" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_6" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_5" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_6" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 
     <!-- Week 1 -->
@@ -155,15 +173,18 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_7" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_8" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_9" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_10" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_11" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_12" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_13" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_7" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_8" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_9" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_10" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_11" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_12" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_13" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 
     <!-- Week 2 -->
@@ -171,15 +192,18 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_14" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_15" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_16" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_17" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_18" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_19" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_20" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_14" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_15" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_16" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_17" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_18" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_19" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_20" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 
     <!-- Week 3 -->
@@ -187,15 +211,18 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_21" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_22" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_23" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_24" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_25" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_26" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_27" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_21" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_22" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_23" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_24" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_25" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_26" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_27" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 
     <!-- Week 4 -->
@@ -203,15 +230,18 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_28" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_29" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_30" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_31" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_32" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_33" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_34" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_28" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_29" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_30" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_31" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_32" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_33" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_34" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 
     <!-- Week 5 -->
@@ -219,14 +249,17 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="horizontal">
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:weightSum="7"
+        tools:ignore="NestedWeights">
 
-        <TextView android:id="@+id/widget_month_cell_35" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_36" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_37" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_38" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_39" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_40" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
-        <TextView android:id="@+id/widget_month_cell_41" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="11sp" />
+        <TextView android:id="@+id/widget_month_cell_35" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_36" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_37" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_38" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_39" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_40" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
+        <TextView android:id="@+id/widget_month_cell_41" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:includeFontPadding="false" android:lineSpacingMultiplier="0.78" android:maxLines="2" android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

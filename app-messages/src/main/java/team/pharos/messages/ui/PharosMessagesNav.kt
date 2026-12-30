@@ -64,6 +64,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.net.toUri
+import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -143,8 +145,19 @@ private data class ActiveThreadOverlayTarget(
     val displayName: String?
 )
 
-private fun navLocalized(ru: String, en: String): String =
-    if (Locale.getDefault().language.equals("ru", ignoreCase = true)) ru else en
+private fun navLocalized(
+    ru: String,
+    en: String,
+    locale: Locale = Locale.getDefault()
+): String = if (locale.language.equals("ru", ignoreCase = true)) ru else en
+
+@Composable
+private fun rememberNavLocale(): Locale {
+    val configuration = LocalConfiguration.current
+    return remember(configuration) {
+        ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    }
+}
 
 private fun runtimePermissionsToRequest(): Array<String> = buildList {
     add(Manifest.permission.READ_SMS)
@@ -173,6 +186,7 @@ fun PharosMessagesApp(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val locale = rememberNavLocale()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -320,19 +334,20 @@ fun PharosMessagesApp(
 
     val appName = stringResource(R.string.app_name)
     val editionLabel = if (isOfflineFlavor) {
-        navLocalized(ru = "Офлайн", en = "Offline")
+        navLocalized(ru = "Офлайн", en = "Offline", locale = locale)
     } else {
-        navLocalized(ru = "Стандарт", en = "Standard")
+        navLocalized(ru = "Стандарт", en = "Standard", locale = locale)
     }
-    val conversationsLabel = navLocalized(ru = "Чаты", en = "Conversations")
-    val blockedLabel = navLocalized(ru = "Спам", en = "Blocked")
-    val settingsLabel = navLocalized(ru = "Настройки", en = "Settings")
-    val otpCopiedMessage = navLocalized(ru = "Код скопирован", en = "Code copied")
-    val copiedMessage = navLocalized(ru = "Скопировано", en = "Copied")
-    val linkCopiedMessage = navLocalized(ru = "Ссылка скопирована", en = "Link copied")
+    val conversationsLabel = navLocalized(ru = "Чаты", en = "Conversations", locale = locale)
+    val blockedLabel = navLocalized(ru = "Спам", en = "Blocked", locale = locale)
+    val settingsLabel = navLocalized(ru = "Настройки", en = "Settings", locale = locale)
+    val otpCopiedMessage = navLocalized(ru = "Код скопирован", en = "Code copied", locale = locale)
+    val copiedMessage = navLocalized(ru = "Скопировано", en = "Copied", locale = locale)
+    val linkCopiedMessage = navLocalized(ru = "Ссылка скопирована", en = "Link copied", locale = locale)
     val roleUnavailableMessage = navLocalized(
         ru = "Не удалось открыть выбор SMS-приложения",
-        en = "Unable to open default SMS app prompt"
+        en = "Unable to open default SMS app prompt",
+        locale = locale
     )
 
     val onRequestPermissions: () -> Unit = {
@@ -342,7 +357,8 @@ fun PharosMessagesApp(
             showSnackbar(
                 navLocalized(
                     ru = "Не удалось запросить разрешения",
-                    en = "Unable to request permissions"
+                    en = "Unable to request permissions",
+                    locale = locale
                 )
             )
         }
@@ -360,7 +376,7 @@ fun PharosMessagesApp(
         if (code.isNotBlank()) {
             copySensitiveToClipboard(
                 context = context,
-                label = navLocalized(ru = "Код подтверждения", en = "Verification code"),
+                label = navLocalized(ru = "Код подтверждения", en = "Verification code", locale = locale),
                 text = code
             )
             haptics.tick()
@@ -376,23 +392,28 @@ fun PharosMessagesApp(
 
     val updateUpToDateMsg = navLocalized(
         ru = "Установлена актуальная версия",
-        en = "You're up to date"
+        en = "You're up to date",
+        locale = locale
     )
     val updateOfflineDisabledMsg = navLocalized(
         ru = "Проверка обновлений отключена в офлайн-версии",
-        en = "Update checks are disabled in the offline edition"
+        en = "Update checks are disabled in the offline edition",
+        locale = locale
     )
     val updateCheckFailedMsg = navLocalized(
         ru = "Не удалось проверить обновления. Попробуйте позже.",
-        en = "Could not check for updates. Please try again later."
+        en = "Could not check for updates. Please try again later.",
+        locale = locale
     )
     val updateSkippedMsg = navLocalized(
         ru = "Проверка обновлений пропущена по расписанию",
-        en = "Update check skipped by schedule"
+        en = "Update check skipped by schedule",
+        locale = locale
     )
     val updateInvalidUrlMsg = navLocalized(
         ru = "Недопустимая ссылка на релиз",
-        en = "Invalid release link"
+        en = "Invalid release link",
+        locale = locale
     )
     val handleUpdateOutcome: (UpdateCheckOutcome, Boolean) -> Unit = { outcome, force ->
         updateLastCheckedMillis = updatePreferences.getLastCheckEpochMs()
@@ -402,7 +423,8 @@ fun PharosMessagesApp(
                 val versionLabel = release.versionName.ifBlank { release.tagName }
                 updateStatusMessage = navLocalized(
                     ru = "Доступно обновление: $versionLabel",
-                    en = "Update available: $versionLabel"
+                    en = "Update available: $versionLabel",
+                    locale = locale
                 )
                 val isDismissed = release.tagName == updatePreferences.getDismissedTag()
                 if (force || !isDismissed) {
@@ -436,6 +458,7 @@ fun PharosMessagesApp(
         }
     }
     val latestHandleUpdateOutcome by rememberUpdatedState(handleUpdateOutcome)
+    val latestUpdateCheckFailedMsg by rememberUpdatedState(updateCheckFailedMsg)
 
     LaunchedEffect(Unit) {
         if (!isOfflineFlavor) {
@@ -449,7 +472,7 @@ fun PharosMessagesApp(
                 if (outcome != null) {
                     latestHandleUpdateOutcome(outcome, false)
                 } else {
-                    updateStatusMessage = updateCheckFailedMsg
+                    updateStatusMessage = latestUpdateCheckFailedMsg
                 }
             } finally {
                 isCheckingUpdate = false
@@ -1132,6 +1155,7 @@ private fun BackupPassphraseDialog(
     onDismiss: () -> Unit,
     onConfirm: (CharArray) -> Unit
 ) {
+    val locale = rememberNavLocale()
     var passphrase by remember { mutableStateOf("") }
     var confirmPassphrase by remember { mutableStateOf("") }
     var revealPassphrase by remember { mutableStateOf(false) }
@@ -1139,14 +1163,14 @@ private fun BackupPassphraseDialog(
 
     val isExport = mode == BackupPassphraseMode.EXPORT
     val title = if (isExport) {
-        navLocalized(ru = "Экспорт резервной копии", en = "Export encrypted backup")
+        navLocalized(ru = "Экспорт резервной копии", en = "Export encrypted backup", locale = locale)
     } else {
-        navLocalized(ru = "Импорт резервной копии", en = "Import encrypted backup")
+        navLocalized(ru = "Импорт резервной копии", en = "Import encrypted backup", locale = locale)
     }
     val confirmLabel = if (isExport) {
-        navLocalized(ru = "Экспортировать", en = "Export")
+        navLocalized(ru = "Экспортировать", en = "Export", locale = locale)
     } else {
-        navLocalized(ru = "Импортировать", en = "Import")
+        navLocalized(ru = "Импортировать", en = "Import", locale = locale)
     }
 
     val clearAndDismiss: () -> Unit = {
@@ -1168,12 +1192,14 @@ private fun BackupPassphraseDialog(
                     text = if (isExport) {
                         navLocalized(
                             ru = "Задайте пароль для шифрования файла .phvault.",
-                            en = "Choose a passphrase to encrypt the .phvault archive."
+                            en = "Choose a passphrase to encrypt the .phvault archive.",
+                            locale = locale
                         )
                     } else {
                         navLocalized(
                             ru = "Введите пароль для расшифровки файла .phvault.",
-                            en = "Enter the passphrase to decrypt the .phvault archive."
+                            en = "Enter the passphrase to decrypt the .phvault archive.",
+                            locale = locale
                         )
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -1185,7 +1211,7 @@ private fun BackupPassphraseDialog(
                         passphrase = it
                         validationError = null
                     },
-                    label = { Text(navLocalized(ru = "Пароль", en = "Passphrase")) },
+                    label = { Text(navLocalized(ru = "Пароль", en = "Passphrase", locale = locale)) },
                     singleLine = true,
                     visualTransformation = if (revealPassphrase) {
                         VisualTransformation.None
@@ -1209,7 +1235,8 @@ private fun BackupPassphraseDialog(
                                 },
                                 contentDescription = navLocalized(
                                     ru = if (revealPassphrase) "Скрыть пароль" else "Показать пароль",
-                                    en = if (revealPassphrase) "Hide passphrase" else "Show passphrase"
+                                    en = if (revealPassphrase) "Hide passphrase" else "Show passphrase",
+                                    locale = locale
                                 )
                             )
                         }
@@ -1223,7 +1250,9 @@ private fun BackupPassphraseDialog(
                             confirmPassphrase = it
                             validationError = null
                         },
-                        label = { Text(navLocalized(ru = "Подтвердите пароль", en = "Confirm passphrase")) },
+                        label = {
+                            Text(navLocalized(ru = "Подтвердите пароль", en = "Confirm passphrase", locale = locale))
+                        },
                         singleLine = true,
                         visualTransformation = if (revealPassphrase) {
                             VisualTransformation.None
@@ -1254,13 +1283,15 @@ private fun BackupPassphraseDialog(
                         trimmed.isEmpty() -> {
                             validationError = navLocalized(
                                 ru = "Пароль не может быть пустым",
-                                en = "Passphrase cannot be empty"
+                                en = "Passphrase cannot be empty",
+                                locale = locale
                             )
                         }
                         isExport && trimmed != confirmPassphrase -> {
                             validationError = navLocalized(
                                 ru = "Пароли не совпадают",
-                                en = "Passphrases do not match"
+                                en = "Passphrases do not match",
+                                locale = locale
                             )
                         }
                         else -> {
@@ -1287,7 +1318,7 @@ private fun BackupPassphraseDialog(
                 modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
             ) {
                 Text(
-                    text = navLocalized(ru = "Отмена", en = "Cancel"),
+                    text = navLocalized(ru = "Отмена", en = "Cancel", locale = locale),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

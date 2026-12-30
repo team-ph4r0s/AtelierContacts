@@ -23,4 +23,40 @@
         <item quantity="many">%d кругов</item>
         <item quantity="other">%d круга</item>
     </plurals>
+    <plurals name="clock_passphrase_export_body">
+        <item quantity="one">Задайте парольную фразу длиной не менее %1$d символа для шифрования копии. При утере её нельзя восстановить.</item>
+        <item quantity="few">Задайте парольную фразу длиной не менее %1$d символов для шифрования копии. При утере её нельзя восстановить.</item>
+        <item quantity="many">Задайте парольную фразу длиной не менее %1$d символов для шифрования копии. При утере её нельзя восстановить.</item>
+        <item quantity="other">Задайте парольную фразу длиной не менее %1$d символа для шифрования копии. При утере её нельзя восстановить.</item>
+    </plurals>
+    <plurals name="clock_passphrase_min_length">
+        <item quantity="one">Введите не менее %1$d символа</item>
+        <item quantity="few">Введите не менее %1$d символов</item>
+        <item quantity="many">Введите не менее %1$d символов</item>
+        <item quantity="other">Введите не менее %1$d символа</item>
+    </plurals>
+    <plurals name="clock_msg_passphrase_too_short">
+        <item quantity="one">Длина парольной фразы — не менее %1$d символа</item>
+        <item quantity="few">Длина парольной фразы — не менее %1$d символов</item>
+        <item quantity="many">Длина парольной фразы — не менее %1$d символов</item>
+        <item quantity="other">Длина парольной фразы — не менее %1$d символа</item>
+    </plurals>
+    <plurals name="clock_msg_sync_completed">
+        <item quantity="one">Синхронизация завершена (%1$d запись)</item>
+        <item quantity="few">Синхронизация завершена (%1$d записи)</item>
+        <item quantity="many">Синхронизация завершена (%1$d записей)</item>
+        <item quantity="other">Синхронизация завершена (%1$d записи)</item>
+    </plurals>
+    <plurals name="clock_msg_vault_exported">
+        <item quantity="one">Копия сохранена (%1$d запись)</item>
+        <item quantity="few">Копия сохранена (%1$d записи)</item>
+        <item quantity="many">Копия сохранена (%1$d записей)</item>
+        <item quantity="other">Копия сохранена (%1$d записи)</item>
+    </plurals>
+    <plurals name="clock_msg_vault_imported">
+        <item quantity="one">Копия восстановлена (%1$d запись)</item>
+        <item quantity="few">Копия восстановлена (%1$d записи)</item>
+        <item quantity="many">Копия восстановлена (%1$d записей)</item>
+        <item quantity="other">Копия восстановлена (%1$d записи)</item>
+    </plurals>
 </resources>

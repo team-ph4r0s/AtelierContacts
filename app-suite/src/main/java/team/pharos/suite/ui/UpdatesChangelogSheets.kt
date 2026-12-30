@@ -370,7 +370,7 @@ private fun ChangelogSheetFooterActions(
 }
 
 @Composable
-internal fun ChangelogVersionBadge(label: String, emphasized: Boolean = false, modifier: Modifier = Modifier) {
+internal fun ChangelogVersionBadge(label: String, modifier: Modifier = Modifier, emphasized: Boolean = false) {
     val colors = PharosTheme.colors
     UpdatesPillBadge(
         label = label,
@@ -399,7 +399,7 @@ private fun UpdatesPillBadge(
     containerColor: Color,
     contentColor: Color,
     tabular: Boolean,
-    modifier: Modifier
+    modifier: Modifier = Modifier
 ) {
     val baseStyle = MaterialTheme.typography.labelSmall
     val style = remember(baseStyle, tabular) { if (tabular) baseStyle.copy(fontFeatureSettings = "tnum") else baseStyle }

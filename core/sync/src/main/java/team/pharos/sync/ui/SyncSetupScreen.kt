@@ -148,7 +148,6 @@ internal fun shouldStackSyncActions(fontScale: Float): Boolean =
 @Composable
 fun SyncSetupScreen(
     state: SyncSetupUiState,
-    onBack: (() -> Unit)? = null,
     onConnectGoogleDrive: () -> Unit,
     onConnectYandexDisk: () -> Unit,
     onOpenWebDavSetup: () -> Unit,
@@ -161,6 +160,7 @@ fun SyncSetupScreen(
     onOpenConflicts: () -> Unit,
     onOpenAuditLog: () -> Unit,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
     strings: SyncStrings = rememberSyncStrings()
 ) {
     var showDisconnectConfirm by remember { mutableStateOf(false) }

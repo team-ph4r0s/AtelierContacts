@@ -60,9 +60,9 @@ fun PharosEmptyState(
     icon: ImageVector,
     title: String,
     description: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onAction: (() -> Unit)? = null
 ) {
     StateLayout(
         icon = icon,
@@ -107,9 +107,9 @@ fun PharosPermissionState(
     description: String,
     grantLabel: String,
     onGrant: () -> Unit,
+    modifier: Modifier = Modifier,
     secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onSecondary: (() -> Unit)? = null
 ) {
     StateLayout(
         icon = icon,
@@ -127,8 +127,8 @@ fun PharosPermissionState(
 
 @Composable
 fun PharosLoadingListSkeleton(
-    rowCount: Int = 6,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rowCount: Int = 6
 ) {
     val safeCount = rowCount.coerceAtLeast(0)
     if (safeCount == 0) return

@@ -45,12 +45,12 @@ private val SectionHeadingModifier = Modifier.semantics { heading() }
 @Composable
 fun PharosListRow(
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     meta: String? = null,
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
     titleColor: Color = Color.Unspecified,
     singleLineTitle: Boolean = false,
     subtitleMaxLines: Int = 3
@@ -146,9 +146,9 @@ fun PharosListRow(
 
 @Composable
 fun PharosInsetDivider(
+    modifier: Modifier = Modifier,
     startIndent: Dp = PharosSpacing.listInsetStart,
-    endIndent: Dp = 0.dp,
-    modifier: Modifier = Modifier
+    endIndent: Dp = 0.dp
 ) {
     HorizontalDivider(
         modifier = modifier.padding(start = startIndent, end = endIndent),
@@ -160,9 +160,9 @@ fun PharosInsetDivider(
 @Composable
 fun PharosSectionHeader(
     title: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onAction: (() -> Unit)? = null
 ) {
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
     val titleSmall = MaterialTheme.typography.titleSmall
