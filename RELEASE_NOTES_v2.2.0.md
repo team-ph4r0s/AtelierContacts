@@ -62,19 +62,18 @@ Release date: 2026-12-30 | `versionCode 4` · `versionName 2.2.0` | `minSdk 26` 
 
 ### Размеры APK и проверка подлинности
 
-<!-- SIZES_TBD_W40 -->
-Точные проверенные размеры подписанных релизных R8 APK для `v2.2.0` (`versionCode 4`) будут добавлены сразу после финальной релизной сборки.
+Проверенные размеры подписанных релизных R8 APK (`v2.2.0`, `versionCode 4`): **`offline` (7 APK) — `17.74 MB`**, **`standard` (7 основных APK) — `19.55 MB`**, **`PharosSuite` (1 APK) — `2.47 MB`** (итого **15 APK — `39.75 MB`**).
 
 | Приложение | `standard` APK | `offline` APK |
 | --- | :---: | :---: |
-| **PharosSuite** (`app-suite-standard-release.apk`) | _после релизной сборки_ | — |
-| **PharosContacts** (`app-contacts-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosDialer** (`app-dialer-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosMessages** (`app-messages-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosCalendar** (`app-calendar-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosNotes** (`app-notes-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosClock** (`app-clock-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
-| **PharosFiles** (`app-files-*-release.apk`) | _после релизной сборки_ | _после релизной сборки_ |
+| **PharosSuite** (`app-suite-standard-release.apk`) | `2.47 MB` | — |
+| **PharosContacts** (`app-contacts-*-release.apk`) | `2.66 MB` | `2.64 MB` |
+| **PharosDialer** (`app-dialer-*-release.apk`) | `2.54 MB` | `2.52 MB` |
+| **PharosMessages** (`app-messages-*-release.apk`) | `2.15 MB` | `2.13 MB` |
+| **PharosCalendar** (`app-calendar-*-release.apk`) | `2.63 MB` | `2.61 MB` |
+| **PharosNotes** (`app-notes-*-release.apk`) | `3.01 MB` | `2.99 MB` |
+| **PharosClock** (`app-clock-*-release.apk`) | `2.39 MB` | `2.39 MB` |
+| **PharosFiles** (`app-files-*-release.apk`) | `4.18 MB` | `2.45 MB` |
 
 1. Проверить контрольные суммы:
 
@@ -170,19 +169,18 @@ C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4
 
 ### APK sizes & verification
 
-<!-- SIZES_TBD_W40 -->
-Verified signed R8 release APK sizes for `v2.2.0` (`versionCode 4`) will be recorded right after the final release build.
+Verified signed R8 release APK sizes (`v2.2.0`, `versionCode 4`): **`offline` (7 APKs) — `17.74 MB`**, **`standard` (7 core APKs) — `19.55 MB`**, **`PharosSuite` (1 APK) — `2.47 MB`** (grand total **15 APKs — `39.75 MB`**).
 
 | App | `standard` APK | `offline` APK |
 | --- | :---: | :---: |
-| **PharosSuite** (`app-suite-standard-release.apk`) | _pending release build_ | — |
-| **PharosContacts** (`app-contacts-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosDialer** (`app-dialer-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosMessages** (`app-messages-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosCalendar** (`app-calendar-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosNotes** (`app-notes-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosClock** (`app-clock-*-release.apk`) | _pending release build_ | _pending release build_ |
-| **PharosFiles** (`app-files-*-release.apk`) | _pending release build_ | _pending release build_ |
+| **PharosSuite** (`app-suite-standard-release.apk`) | `2.47 MB` | — |
+| **PharosContacts** (`app-contacts-*-release.apk`) | `2.66 MB` | `2.64 MB` |
+| **PharosDialer** (`app-dialer-*-release.apk`) | `2.54 MB` | `2.52 MB` |
+| **PharosMessages** (`app-messages-*-release.apk`) | `2.15 MB` | `2.13 MB` |
+| **PharosCalendar** (`app-calendar-*-release.apk`) | `2.63 MB` | `2.61 MB` |
+| **PharosNotes** (`app-notes-*-release.apk`) | `3.01 MB` | `2.99 MB` |
+| **PharosClock** (`app-clock-*-release.apk`) | `2.39 MB` | `2.39 MB` |
+| **PharosFiles** (`app-files-*-release.apk`) | `4.18 MB` | `2.45 MB` |
 
 1. Verify checksums:
 

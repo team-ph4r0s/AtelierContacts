@@ -162,7 +162,7 @@
 ./gradlew lintDebug
 ```
 
-Текущая версия пакета: **`v2.2.0`** (`versionCode 4`, `versionName 2.2.0`). Точные размеры подписанных релизных R8 APK для `v2.2.0` (15 APK: 7 `offline`, 7 основных `standard` и 1 `PharosSuite`) будут добавлены сразу после финальной релизной сборки <!-- SIZES_TBD_W40 -->. Контрольные суммы публикуются в `SHA256SUMS.txt` каждого релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Текущая версия пакета: **`v2.2.0`** (`versionCode 4`, `versionName 2.2.0`). Размеры подписанных релизных R8 APK (`15` APK): **`offline` (7 APK) — `17.74 MB`**, **`standard` (7 основных APK) — `19.55 MB`**, **`PharosSuite` (1 APK) — `2.47 MB`** (итого 15 APK — **`39.75 MB`**). Контрольные суммы публикуются в `SHA256SUMS.txt` каждого релиза. Параметры подписи передаются только через переменные окружения (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Ключи и пароли не коммитятся. Настройка OAuth Client ID описана в [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Лицензия, атрибуция (GPL-3.0 §7(b)) и поддержка
 
@@ -316,7 +316,7 @@ Requirements: JDK 17+, Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 26`
 ./gradlew lintDebug
 ```
 
-Current release version: **`v2.2.0`** (`versionCode 4`, `versionName 2.2.0`). Exact verified signed R8 APK sizes for `v2.2.0` (15 APKs: 7 `offline`, 7 core `standard`, and 1 `PharosSuite`) will be updated right after the final release build <!-- SIZES_TBD_W40 -->. Full checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Current release version: **`v2.2.0`** (`versionCode 4`, `versionName 2.2.0`). Signed R8 release APK sizes (`15` APKs): **`offline` (7 APKs) — `17.74 MB`**, **`standard` (7 core APKs) — `19.55 MB`**, **`PharosSuite` (1 APK) — `2.47 MB`** (grand total 15 APKs — **`39.75 MB`**). Full checksums are published in each release's `SHA256SUMS.txt`. Release signing reads environment variables only (`SIGNING_KEYSTORE_PATH`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`). Never commit keystores, private keys, or passwords. Public OAuth Client ID setup is documented in [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ### Documentation
 
