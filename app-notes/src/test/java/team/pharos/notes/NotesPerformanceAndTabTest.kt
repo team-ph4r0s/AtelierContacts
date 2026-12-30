@@ -35,6 +35,14 @@ class NotesPerformanceAndTabTest {
     fun notesListScreen_usesKeyedLazyItems() {
         assertScreenUsesKeyedLazyItems(
             relativePath = "ui/NotesListScreen.kt",
+            requireCollectionCall = false
+        )
+        assertScreenUsesKeyedLazyItems(
+            relativePath = "ui/NotesListCardParts.kt",
+            requireCollectionCall = true
+        )
+        assertScreenUsesKeyedLazyItems(
+            relativePath = "ui/NotesListBars.kt",
             requireCollectionCall = true
         )
     }

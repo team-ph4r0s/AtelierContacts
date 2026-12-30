@@ -174,7 +174,7 @@ class FilesQaPass1Test {
         val recentsHub = readMainSource("ui/FilesRecentsHub.kt")
         val trashScreen = readMainSource("ui/FilesTrashScreen.kt")
         val filesNav = readMainSource("ui/PharosFilesNav.kt")
-        val browser = readMainSource("ui/FilesBrowserScreen.kt")
+        val browserBars = readMainSource("ui/FilesBrowserBars.kt")
         val provider = readMainSource("vault/PharosVaultDocumentsProvider.kt")
 
         // W9 compiler warning fixes must not regress.
@@ -189,7 +189,7 @@ class FilesQaPass1Test {
         assertTrue(liveVault.contains("existingNames = existingNames"))
         assertTrue(liveVault.contains("existingNames = siblingNames"))
         assertTrue(liveVault.contains("minWidth = 44.dp"))
-        assertTrue(browser.contains("minWidth = 44.dp"))
+        assertTrue(browserBars.contains("minWidth = 44.dp"))
 
         // Keyed lists with contentType & Russian wrapping / FlowRow guards.
         assertTrue(recentsHub.contains("FlowRow("))

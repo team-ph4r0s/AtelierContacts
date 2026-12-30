@@ -222,36 +222,48 @@ class NotesEasyNotesWave12Test {
 
     @Test
     fun notesListScreen_staticGuardsVerifyPastelWashesNoDuplicateArchiveChipAndChecklistToggle() {
-        val rawSource = resolveUiSourceFile("NotesListScreen.kt").readText(StandardCharsets.UTF_8)
-        val code = stripCommentsAndStrings(rawSource)
+        val screenRaw = resolveUiSourceFile("NotesListScreen.kt").readText(StandardCharsets.UTF_8)
+        val screenCode = stripCommentsAndStrings(screenRaw)
+        val cardsRaw = resolveUiSourceFile("NotesListCards.kt").readText(StandardCharsets.UTF_8)
+        val cardsCode = stripCommentsAndStrings(cardsRaw)
+        val notesListSources = listOf(
+            "NotesListScreen.kt" to screenRaw,
+            "NotesListCards.kt" to cardsRaw,
+            "NotesListBars.kt" to resolveUiSourceFile("NotesListBars.kt").readText(StandardCharsets.UTF_8),
+            "NotesListCardParts.kt" to resolveUiSourceFile("NotesListCardParts.kt").readText(StandardCharsets.UTF_8),
+            "NotesListContent.kt" to resolveUiSourceFile("NotesListContent.kt").readText(StandardCharsets.UTF_8),
+            "NotesListHelpers.kt" to resolveUiSourceFile("NotesListHelpers.kt").readText(StandardCharsets.UTF_8),
+        )
 
         assertTrue(
-            "NotesListScreen.kt must apply NOTE_TINT_LIGHT_ALPHA for light-mode card washes",
-            code.contains("NOTE_TINT_LIGHT_ALPHA"),
+            "NotesListCards.kt must apply NOTE_TINT_LIGHT_ALPHA for light-mode card washes",
+            cardsCode.contains("NOTE_TINT_LIGHT_ALPHA"),
         )
         assertTrue(
-            "NotesListScreen.kt must apply NOTE_TINT_DARK_ALPHA for dark-mode card washes",
-            code.contains("NOTE_TINT_DARK_ALPHA"),
+            "NotesListCards.kt must apply NOTE_TINT_DARK_ALPHA for dark-mode card washes",
+            cardsCode.contains("NOTE_TINT_DARK_ALPHA"),
         )
         assertTrue(
-            "NotesListScreen.kt must composite pastel card tint over baseCardSurface",
-            code.contains("compositeOver(baseCardSurface)"),
+            "NotesListCards.kt must composite pastel card tint over baseCardSurface",
+            cardsCode.contains("compositeOver(baseCardSurface)"),
         )
-        assertFalse(
-            "NotesListScreen.kt must not render duplicate R.string.notes_list_filter_archived chip",
-            rawSource.contains("notes_list_filter_archived"),
-        )
-        assertFalse(
-            "NotesListScreen.kt must not contain duplicate filter_archived chip key",
-            rawSource.contains("\"filter_archived\""),
-        )
+        for ((fileName, raw) in notesListSources) {
+            assertFalse(
+                "$fileName must not render duplicate R.string.notes_list_filter_archived chip",
+                raw.contains("notes_list_filter_archived"),
+            )
+            assertFalse(
+                "$fileName must not contain duplicate filter_archived chip key",
+                raw.contains("\"filter_archived\""),
+            )
+        }
         assertTrue(
             "NotesListScreen must expose onToggleChecklistLine callback parameter",
-            Regex("""fun\s+NotesListScreen\s*\([\s\S]{0,1400}\bonToggleChecklistLine\s*:\s*\(\s*noteId\s*:\s*Long\s*,\s*lineIndex\s*:\s*Int\s*\)\s*->\s*Unit""").containsMatchIn(code),
+            Regex("""fun\s+NotesListScreen\s*\([\s\S]{0,1400}\bonToggleChecklistLine\s*:\s*\(\s*noteId\s*:\s*Long\s*,\s*lineIndex\s*:\s*Int\s*\)\s*->\s*Unit""").containsMatchIn(screenCode),
         )
         assertTrue(
-            "NotesListScreen.kt must render checklist previews using extractCardChecklistItems",
-            code.contains("extractCardChecklistItems("),
+            "NotesListCards.kt must render checklist previews using extractCardChecklistItems",
+            cardsCode.contains("extractCardChecklistItems("),
         )
     }
 

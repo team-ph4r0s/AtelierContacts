@@ -322,11 +322,11 @@ class NotesVoiceAndSearchWave13Test {
                 .containsMatchIn(attachmentViewerCode),
         )
 
-        // 4. NotesListScreen.kt renders highlighted search results cleanly and protects encrypted bodies.
-        val notesListRaw = resolveUiSourceFile("NotesListScreen.kt").readText(StandardCharsets.UTF_8)
+        // 4. NotesListCards.kt renders highlighted search results cleanly and protects encrypted bodies.
+        val notesListRaw = resolveUiSourceFile("NotesListCards.kt").readText(StandardCharsets.UTF_8)
         val notesListCode = stripCommentsAndStrings(notesListRaw)
         val noteListCardBody = extractFunctionBody(notesListCode, "NoteListCard")
-        assertTrue("NotesListScreen.kt must define NoteListCard", noteListCardBody.isNotEmpty())
+        assertTrue("NotesListCards.kt must define NoteListCard", noteListCardBody.isNotEmpty())
         assertTrue(
             "NoteListCard must compute highlight ranges via findSearchHighlightRanges",
             noteListCardBody.contains("findSearchHighlightRanges("),

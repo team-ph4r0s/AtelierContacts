@@ -644,6 +644,31 @@ class NotesEasyParityPart2Wave14CTest {
             "app-notes/src/main/java/team/pharos/notes/ui/OcrImportSheet.kt",
         )
 
+        val notesListScreenFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListScreen.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListScreen.kt",
+        )
+        val notesListHelpersFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListHelpers.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListHelpers.kt",
+        )
+        val notesListBarsFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListBars.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListBars.kt",
+        )
+        val notesListCardsFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListCards.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListCards.kt",
+        )
+        val notesListCardPartsFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListCardParts.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListCardParts.kt",
+        )
+        val notesListContentFile = resolveExistingFile(
+            "src/main/java/team/pharos/notes/ui/NotesListContent.kt",
+            "app-notes/src/main/java/team/pharos/notes/ui/NotesListContent.kt",
+        )
+
         val boundedFiles = listOf(
             editorScreenFile,
             editorChromeFile,
@@ -651,6 +676,12 @@ class NotesEasyParityPart2Wave14CTest {
             paperCanvasFile,
             styleSheetFile,
             ocrSheetFile,
+            notesListScreenFile,
+            notesListHelpersFile,
+            notesListBarsFile,
+            notesListCardsFile,
+            notesListCardPartsFile,
+            notesListContentFile,
         )
         for (file in boundedFiles) {
             val lineCount = file.readLines(Charsets.UTF_8).size
@@ -668,10 +699,6 @@ class NotesEasyParityPart2Wave14CTest {
         )
 
         val zeroEmojiFiles = boundedFiles + listOf(
-            resolveExistingFile(
-                "src/main/java/team/pharos/notes/ui/NotesListScreen.kt",
-                "app-notes/src/main/java/team/pharos/notes/ui/NotesListScreen.kt",
-            ),
             resolveExistingFile(
                 "src/main/java/team/pharos/notes/ui/NotesHelpGuideScreen.kt",
                 "app-notes/src/main/java/team/pharos/notes/ui/NotesHelpGuideScreen.kt",
