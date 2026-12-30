@@ -2,6 +2,7 @@ package team.pharos.files.vault
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
@@ -753,7 +754,7 @@ class DirectoryVaultRegistry @JvmOverloads constructor(
 
     private fun persistVaultsLocked(vaults: List<RegisteredVaultInfo>) {
         val encoded = VaultRegistryJsonCodec.encodeList(vaults)
-        prefs.edit().putString(KEY_REGISTERED_VAULTS, encoded).apply()
+        prefs.edit { putString(KEY_REGISTERED_VAULTS, encoded) }
     }
 
     private fun validateAutoLockMinutes(minutes: Int) {

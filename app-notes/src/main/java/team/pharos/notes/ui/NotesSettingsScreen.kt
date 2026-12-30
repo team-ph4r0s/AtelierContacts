@@ -393,7 +393,7 @@ private fun NotesAndExportSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_graph),
             subtitle = stringResource(R.string.notes_settings_graph_desc),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenGraph
         )
@@ -405,7 +405,7 @@ private fun NotesAndExportSection(
                 "Примеры заголовков, списков, цитат, таблиц и ссылок",
                 "Examples of headings, lists, quotes, tables, and links"
             ),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenMarkdownCheatSheet
         )
@@ -417,7 +417,7 @@ private fun NotesAndExportSection(
                 "Сохранить открытые заметки в ZIP-архив ($notesLabel)",
                 "Save unlocked notes as a ZIP archive ($notesLabel)"
             ),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onExportAllZip
         )
@@ -429,7 +429,8 @@ private fun NotesAndExportSection(
                     R.string.notes_settings_library_counts,
                     safeArchivedCount,
                     safeLockedCount
-                )
+                ),
+                subtitleMaxLines = 6
             )
         }
         if (trashedCount > 0) {
@@ -437,6 +438,7 @@ private fun NotesAndExportSection(
             PharosListRow(
                 title = stringResource(R.string.notes_settings_empty_trash),
                 subtitle = stringResource(R.string.notes_settings_empty_trash_desc),
+                subtitleMaxLines = 6,
                 meta = pluralStringResource(R.plurals.notes_count, trashedCount, trashedCount),
                 trailing = {
                     Icon(
@@ -481,7 +483,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_vault_backup),
             subtitle = stringResource(R.string.notes_settings_vault_backup_desc),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenVaultBackup
         )
@@ -489,7 +491,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_cloud_sync),
             subtitle = cloudSyncSubtitle,
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenCloudSync
         )
@@ -497,7 +499,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_audit_log),
             subtitle = stringResource(R.string.notes_settings_audit_log_desc),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAuditLog
         )
@@ -515,7 +517,6 @@ private fun PrivacyAndDataSection(
         SettingsToggleRow(
             title = stringResource(R.string.notes_arca_settings_only_title),
             subtitle = stringResource(R.string.notes_arca_settings_only_desc),
-            subtitleMaxLines = 6,
             checked = openAttachmentsOnlyInArca,
             onCheckedChange = onArcaOnlyToggleRequest
         )
@@ -523,6 +524,7 @@ private fun PrivacyAndDataSection(
         PharosListRow(
             title = stringResource(R.string.notes_voice_settings_title),
             subtitle = stringResource(R.string.notes_voice_settings_subtitle),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenVoiceLegalNotice
         )
@@ -557,7 +559,7 @@ private fun ProjectAndSupportSection(
                 "Оформление текста, списки дел, защита паролем, копии и приватность",
                 "Formatting, checklists, password protection, backups, and privacy"
             ),
-            subtitleMaxLines = 4,
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenHelpGuide
         )
@@ -565,6 +567,7 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_support),
             subtitle = stringResource(R.string.notes_settings_support_desc),
+            subtitleMaxLines = 6,
             meta = supportHost,
             trailing = {
                 Icon(
@@ -580,12 +583,14 @@ private fun ProjectAndSupportSection(
         PharosListRow(
             title = stringResource(R.string.notes_settings_about),
             subtitle = stringResource(R.string.notes_settings_about_license_desc),
+            subtitleMaxLines = 6,
             trailing = { RowChevronIcon() },
             onClick = onOpenAbout
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
+            subtitleMaxLines = 6,
             meta = "$versionName · ${shortEditionLabel(editionLabel)}"
         )
     }
@@ -652,6 +657,7 @@ private fun ArcaStatusSettingsRow(
                         R.string.notes_arca_settings_install_action
                     }
                 ),
+                subtitleMaxLines = 6,
                 titleColor = if (isUntrusted) {
                     PharosTheme.colors.danger
                 } else {
@@ -727,13 +733,12 @@ private fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null,
-    subtitleMaxLines: Int = 6
+    subtitle: String? = null
 ) {
     PharosListRow(
         title = title,
         subtitle = subtitle,
-        subtitleMaxLines = subtitleMaxLines,
+        subtitleMaxLines = 6,
         trailing = {
             Switch(
                 checked = checked,

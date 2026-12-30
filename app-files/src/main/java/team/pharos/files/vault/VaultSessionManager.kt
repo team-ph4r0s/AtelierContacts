@@ -15,6 +15,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
@@ -453,10 +454,9 @@ object VaultSessionManager {
             if (ciphertext.size != EXPECTED_WRAPPED_CIPHERTEXT_BYTES) return false
             blob = encodeBiometricBlob(iv, ciphertext)
             val encoded = Base64.getEncoder().encodeToString(blob)
-            biometricPrefs(context)
-                .edit()
-                .putString(biometricPrefKey(info.vaultId), encoded)
-                .apply()
+            biometricPrefs(context).edit {
+                putString(biometricPrefKey(info.vaultId), encoded)
+            }
             true
         } catch (error: Exception) {
             if (isPermanentKeyInvalidation(error)) {
@@ -1109,7 +1109,9 @@ object VaultSessionManager {
     }
 
     private fun removeBiometricPrefsEntry(context: Context, vaultId: String) {
-        runCatching { biometricPrefs(context).edit().remove(biometricPrefKey(vaultId)).apply() }
+        runCatching {
+            biometricPrefs(context).edit { remove(biometricPrefKey(vaultId)) }
+        }
     }
 
     private fun biometricPrefKey(vaultId: String): String =

@@ -470,8 +470,7 @@ private fun PrivacyAndMessagingSection(
                 "Blocks screenshots and recents previews"
             ),
             checked = flagSecureEnabled,
-            onCheckedChange = onFlagSecureChange,
-            subtitleMaxLines = 6
+            onCheckedChange = onFlagSecureChange
         )
 
         PharosInsetDivider(startIndent = PharosSpacing.md)
@@ -615,8 +614,7 @@ private fun SafeAttachmentsSection(
             title = stringResource(R.string.settings_arca_only_title),
             subtitle = stringResource(R.string.settings_arca_only_desc),
             checked = openAttachmentsOnlyInArca,
-            onCheckedChange = onToggleOpenOnlyInArca,
-            subtitleMaxLines = 6
+            onCheckedChange = onToggleOpenOnlyInArca
         )
     }
 }
@@ -644,7 +642,8 @@ private fun BackupAndSyncSection(
                 "Messages and rules encrypted before writing"
             ),
             trailing = { RowChevronIcon() },
-            onClick = onExportBackup
+            onClick = onExportBackup,
+            subtitleMaxLines = 6
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -655,7 +654,8 @@ private fun BackupAndSyncSection(
                 "Restore from an encrypted file or cloud folder bridge"
             ),
             trailing = { RowChevronIcon() },
-            onClick = onImportBackup
+            onClick = onImportBackup,
+            subtitleMaxLines = 6
         )
 
         if (!isOfflineFlavor) {
@@ -669,14 +669,16 @@ private fun BackupAndSyncSection(
                 ),
                 meta = safeAuditCount.toString(),
                 trailing = { RowChevronIcon() },
-                onClick = onOpenAuditLog
+                onClick = onOpenAuditLog,
+                subtitleMaxLines = 6
             )
             if (safeAuditCount > 0) {
                 PharosInsetDivider(startIndent = PharosSpacing.md)
                 PharosListRow(
                     title = settingsText(isRu, "Очистить журнал сети", "Clear network log"),
                     titleColor = PharosTheme.colors.accentInk,
-                    onClick = onRequestClearAudit
+                    onClick = onRequestClearAudit,
+                    subtitleMaxLines = 6
                 )
             }
         }
@@ -712,7 +714,8 @@ private fun HelpAndAboutSection(
                 "SMS role, segments, OTP codes, spam rules, links, and .phvault backups"
             ),
             trailing = { RowChevronIcon() },
-            onClick = onOpenHelpGuide
+            onClick = onOpenHelpGuide,
+            subtitleMaxLines = 6
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -731,12 +734,14 @@ private fun HelpAndAboutSection(
                     modifier = Modifier.size(ExternalIconSize)
                 )
             },
-            onClick = onOpenSupport
+            onClick = onOpenSupport,
+            subtitleMaxLines = 6
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
             title = settingsText(isRu, "Сборка", "Build"),
-            meta = "$versionName · ${shortEditionLabel(editionLabel)}"
+            meta = "$versionName · ${shortEditionLabel(editionLabel)}",
+            subtitleMaxLines = 6
         )
         PharosInsetDivider(startIndent = PharosSpacing.md)
         PharosListRow(
@@ -747,7 +752,8 @@ private fun HelpAndAboutSection(
                 "GPL-3.0-or-later and Section 7(b) notices"
             ),
             trailing = { RowChevronIcon() },
-            onClick = onOpenAbout
+            onClick = onOpenAbout,
+            subtitleMaxLines = 6
         )
     }
 }
@@ -757,8 +763,7 @@ private fun SettingsToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null,
-    subtitleMaxLines: Int = 3
+    subtitle: String? = null
 ) {
     PharosListRow(
         title = title,
@@ -770,7 +775,7 @@ private fun SettingsToggleRow(
             )
         },
         onClick = { onCheckedChange(!checked) },
-        subtitleMaxLines = subtitleMaxLines
+        subtitleMaxLines = 6
     )
 }
 

@@ -1,5 +1,6 @@
 package team.pharos.files.remote
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import java.nio.ByteBuffer
@@ -91,6 +92,9 @@ private class SharedPrefsKeyValueStore(
 ) : RemoteKeyValueStore {
     override fun getString(key: String): String? = preferences.getString(key, null)
 
+    // Synchronous commit() is required for durable encrypted credential persistence and
+    // explicit failure detection via its Boolean result (KTX edit(commit = true) discards it).
+    @SuppressLint("ApplySharedPref")
     override fun applyBatch(
         puts: Map<String, String>,
         removes: Set<String>,

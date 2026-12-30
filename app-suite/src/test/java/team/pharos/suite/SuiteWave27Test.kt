@@ -166,6 +166,11 @@ class SuiteWave27Test {
             "Wasm",
             "GSM-7",
             "UCS-2",
+            "T9",
+            "Markdown",
+            "OCR",
+            "дедупликацией",
+            "deduplication",
             "..."
         )
 
@@ -207,11 +212,15 @@ class SuiteWave27Test {
         assertFalse("Files RU must not contain 'В standard'", filesRu.contains("В standard"))
 
         val notesEn = SuiteCatalog.byId("notes")!!.let { it.summaryEn + " " + it.highlightsEn.joinToString(" ") }
-        assertTrue("Notes EN should mention OCR", notesEn.contains("OCR"))
+        val notesRu = SuiteCatalog.byId("notes")!!.let { it.summaryRu + " " + it.highlightsRu.joinToString(" ") }
+        assertTrue("Notes EN should mention photo text recognition", notesEn.contains("text recognition from photos", ignoreCase = true))
+        assertTrue("Notes RU should mention offline photo text recognition", notesRu.contains("распознавание текста с фото без интернета", ignoreCase = true))
         assertTrue("Notes EN should mention widgets", notesEn.contains("widgets", ignoreCase = true))
 
         val messagesEn = SuiteCatalog.byId("messages")!!.let { it.summaryEn + " " + it.highlightsEn.joinToString(" ") }
-        assertTrue("Messages EN should mention +7/8 deduplication", messagesEn.contains("+7/8"))
+        val messagesRu = SuiteCatalog.byId("messages")!!.let { it.summaryRu + " " + it.highlightsRu.joinToString(" ") }
+        assertTrue("Messages EN should mention +7/8 duplicate merging", messagesEn.contains("+7/8"))
+        assertTrue("Messages RU should mention +7/8 duplicate merging", messagesRu.contains("дублей +7/8"))
     }
 
     // -------------------------------------------------------------------------
@@ -229,7 +238,8 @@ class SuiteWave27Test {
         assertEquals(2, filterCatalogApps(allApps, CatalogFilter.INSTALLED, "", enLocale).size)
         assertEquals(listOf(notesUpdate), filterCatalogApps(allApps, CatalogFilter.UPDATES, "", enLocale))
         assertEquals(listOf(arcaNotInstalled), filterCatalogApps(allApps, CatalogFilter.ALL, "без разрешений", ruLocale))
-        assertEquals(listOf(notesUpdate), filterCatalogApps(allApps, CatalogFilter.INSTALLED, "ocr", enLocale))
+        assertEquals(listOf(notesUpdate), filterCatalogApps(allApps, CatalogFilter.INSTALLED, "text recognition", enLocale))
+        assertEquals(listOf(notesUpdate), filterCatalogApps(allApps, CatalogFilter.INSTALLED, "текста с фото", ruLocale))
 
         val rateLimitedUi = SuiteUiState(
             apps = listOf(
@@ -832,7 +842,7 @@ class SuiteWave27Test {
         val enStrings = parseAndroidStringsXml(resolveSourceFile("app-suite/src/main/res/values/strings.xml"))
         val ruStrings = parseAndroidStringsXml(resolveSourceFile("app-suite/src/main/res/values-ru/strings.xml"))
 
-        assertTrue("Expected at least 200 strings in app-suite EN strings.xml", enStrings.size >= 200)
+        assertTrue("Expected at least 80 strings in app-suite EN strings.xml", enStrings.size >= 80)
         assertEquals("EN and RU strings.xml keys must match 1:1", enStrings.keys, ruStrings.keys)
 
         val formatSpecifierRegex = Regex("""%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]""")

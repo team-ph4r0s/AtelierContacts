@@ -1,5 +1,6 @@
 package team.pharos.files.remote
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
@@ -865,6 +866,9 @@ private class SharedPrefsSshKeyStorage(context: Context) : SshKeyBlobStorage {
 
     override fun loadMetadataJson(): String? = preferences.getString(METADATA_KEY, null)
 
+    // Synchronous commit() is required for durable SSH key metadata/blob persistence and
+    // fail-closed error propagation via its Boolean result (KTX edit(commit = true) discards it).
+    @SuppressLint("ApplySharedPref")
     override fun saveMetadataJson(json: String) {
         val committed = preferences.edit()
             .putString(METADATA_KEY, json)
@@ -883,6 +887,7 @@ private class SharedPrefsSshKeyStorage(context: Context) : SshKeyBlobStorage {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     override fun saveEncryptedKey(keyId: String, blob: ByteArray) {
         val encoded = Base64.getEncoder().encodeToString(blob)
         val committed = preferences.edit()
@@ -893,6 +898,7 @@ private class SharedPrefsSshKeyStorage(context: Context) : SshKeyBlobStorage {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     override fun deleteEncryptedKey(keyId: String) {
         val committed = preferences.edit()
             .remove(blobKey(keyId))

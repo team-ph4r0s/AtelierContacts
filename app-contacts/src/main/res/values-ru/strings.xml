@@ -212,7 +212,6 @@
     <string name="duplicates_reason_similar_name">Похожее имя</string>
 
     <!-- Зашифрованный архив и синхронизация -->
-    <string name="vault_screen_title">Резервные копии и синхронизация</string>
     <string name="vault_section_encrypted">Зашифрованный архив</string>
     <string name="vault_section_encrypted_footer">Копия шифруется на устройстве вашей парольной фразой перед сохранением.</string>
     <string name="vault_export_title">Экспорт копии (.phvault)</string>
@@ -228,7 +227,6 @@
     <string name="vault_offline_sync_title">Сетевая синхронизация отключена</string>
     <string name="vault_offline_sync_subtitle">Офлайн-версия сохраняет копии только в выбранные локальные файлы.</string>
     <string name="vault_cloud_sync_title">Синхронизация и папки</string>
-    <string name="vault_cloud_sync_subtitle">Локальная папка, Google Диск, Яндекс Диск, Proton Drive или WebDAV</string>
     <string name="vault_audit_log_title">Журнал сети</string>
     <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без паролей и данных контактов</string>
     <string name="vault_dialog_export_title">Шифрование копии</string>

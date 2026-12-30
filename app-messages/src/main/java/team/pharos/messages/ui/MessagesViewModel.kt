@@ -63,6 +63,8 @@ import team.pharos.messages.sync.MessagesSyncController
 import team.pharos.messages.sync.SpamRuleBackupRecord
 import team.pharos.messages.sync.ThreadMetaBackupRecord
 import team.pharos.sync.SyncProviderType
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncResult
 
 class MessagesViewModel(application: Application) : AndroidViewModel(application) {
@@ -1370,17 +1372,10 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(isBusy = true, errorMessage = null) }
                 try {
                     if (provider != SyncProviderType.PROTON_DRIVE_BRIDGE) {
-                        val message = if (syncController.isOfflineFlavor()) {
-                            localized(
-                                "В офлайн-сборке доступна только синхронизация через локальную папку",
-                                "Only folder bridge sync is available in the offline build",
-                            )
-                        } else {
-                            localized(
-                                "Настройте подключение провайдера или используйте синхронизацию через папку",
-                                "Configure provider credentials or use folder bridge sync",
-                            )
-                        }
+                        val message = SyncErrorFormatter.format(
+                            code = SyncErrorCode.CLOUD_NOT_CONFIGURED,
+                            isOfflineFlavor = syncController.isOfflineFlavor(),
+                        )
                         _uiState.update { it.copy(isBusy = false, errorMessage = message) }
                         refreshSyncSetupState(inlineError = message)
                         return@runOrSkip
@@ -1415,8 +1410,12 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
                             refreshSyncSetupState()
                         }
                         is SyncResult.Failure -> {
-                            val message = sanitizeUiMessage(
+                            val formatted = SyncErrorFormatter.formatSyncMessage(
                                 raw = result.message,
+                                isOfflineFlavor = syncController.isOfflineFlavor(),
+                            )
+                            val message = sanitizeUiMessage(
+                                raw = formatted,
                                 fallback = localized(
                                     "Не удалось завершить синхронизацию. Попробуйте снова.",
                                     "Sync didn't finish. Please try again.",
@@ -2355,8 +2354,7 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     private fun sanitizeUiMessage(raw: String?, fallback: String): String {
         val message = raw?.trim().orEmpty()
-        if (message.isEmpty()) return fallback
-        if (TECHNICAL_ERROR_REGEX.containsMatchIn(message)) return fallback
+        if (message.isEmpty() || !SyncErrorFormatter.isSafeUserMessage(message)) return fallback
         if (isRussianLocale() && message.none { it in '\u0400'..'\u04FF' || it in '\u0500'..'\u052F' }) {
             return fallback
         }
@@ -2391,12 +2389,6 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
         private const val MAX_BACKUP_SIM_SLOT = 15
         private const val MAX_BACKUP_RULE_PATTERN_LENGTH = 128
         private const val MAX_BACKUP_RULE_LABEL_LENGTH = 80
-        private val TECHNICAL_ERROR_REGEX = Regex(
-            "(?:\\b(?:SAF|OAuth|E2EE|HLC|PBKDF2|PHAR02|PHMSG1|SQLite|Exception|Throwable|IOException|" +
-                "ENOENT|EACCES|EPERM|EIO|ENOSPC|constraint|permission)\\b|" +
-                "(?:content|file)://|/storage/|/data/|\\b(?:java|kotlin|android|androidx)\\.)",
-            RegexOption.IGNORE_CASE,
-        )
 
         private fun filterAndSortThreads(
             threads: List<SmsThreadSummary>,

@@ -212,8 +212,6 @@
     <string name="rec_diag_tier1_ready">Доступ к микрофону разрешён</string>
     <string name="rec_diag_tier1_permission_needed">Нажмите, чтобы разрешить доступ к микрофону</string>
     <string name="rec_diag_tier2_title">Мост Shizuku</string>
-    <string name="rec_diag_tier2_installed_no_bridge">Приложение Shizuku установлено, но мост Shizuku не встроен в эту сборку. Стандартная запись работает без root и Shizuku.</string>
-    <string name="rec_diag_tier2_not_installed">Не установлено (необязательно). Мост Shizuku не встроен в эту сборку; стандартная запись работает без root и Shizuku.</string>
     <string name="rec_diag_tier3_title">Запись линии через root</string>
     <string name="rec_diag_status_ready">Готово</string>
     <string name="rec_diag_status_permission">Доступ</string>

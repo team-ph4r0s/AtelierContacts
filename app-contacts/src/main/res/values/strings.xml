@@ -212,7 +212,6 @@
     <string name="duplicates_reason_similar_name">Similar name</string>
 
     <!-- Encrypted vault and backup -->
-    <string name="vault_screen_title">Backup and sync</string>
     <string name="vault_section_encrypted">Encrypted vault</string>
     <string name="vault_section_encrypted_footer">Backups are encrypted on this device with your passphrase before saving.</string>
     <string name="vault_export_title">Export backup (.phvault)</string>
@@ -228,7 +227,6 @@
     <string name="vault_offline_sync_title">Network sync disabled</string>
     <string name="vault_offline_sync_subtitle">This offline edition stores backups only in local files you choose.</string>
     <string name="vault_cloud_sync_title">Cloud and folder sync</string>
-    <string name="vault_cloud_sync_subtitle">Configure a local folder, Google Drive, Yandex Disk, Proton Drive, or WebDAV</string>
     <string name="vault_audit_log_title">Network log</string>
     <string name="vault_audit_log_subtitle">Review outbound requests without passwords or contact data</string>
     <string name="vault_dialog_export_title">Encrypt backup</string>

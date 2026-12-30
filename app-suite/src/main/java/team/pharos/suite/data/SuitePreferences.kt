@@ -2,6 +2,7 @@ package team.pharos.suite.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import team.pharos.suite.catalog.AppEdition
 import team.pharos.sync.update.UpdateCheckInterval
 import team.pharos.sync.update.UpdatePreferences
@@ -20,7 +21,7 @@ class SuitePreferences(context: Context) {
     var defaultEdition: AppEdition
         get() = parseEdition(prefs.getString(KEY_DEFAULT_EDITION, null)) ?: AppEdition.OFFLINE
         set(value) {
-            prefs.edit().putString(KEY_DEFAULT_EDITION, value.name).apply()
+            prefs.edit { putString(KEY_DEFAULT_EDITION, value.name) }
         }
 
     var updateInterval: UpdateCheckInterval
@@ -38,7 +39,7 @@ class SuitePreferences(context: Context) {
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
         set(value) {
-            prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, value).apply()
+            prefs.edit { putBoolean(KEY_NOTIFICATIONS_ENABLED, value) }
         }
 
     fun getPreferredEditionOverride(appId: String): AppEdition? {
@@ -48,13 +49,13 @@ class SuitePreferences(context: Context) {
 
     fun setPreferredEditionOverride(appId: String, edition: AppEdition?) {
         val key = overrideKeyFor(appId) ?: return
-        prefs.edit().apply {
+        prefs.edit {
             if (edition == null) {
                 remove(key)
             } else {
                 putString(key, edition.name)
             }
-        }.apply()
+        }
     }
 
     fun shouldRunScheduledCheck(nowMs: Long = System.currentTimeMillis()): Boolean {

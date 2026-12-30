@@ -378,21 +378,7 @@ class DialerWave19Test {
 
         assertEquals("EN and RU strings.xml must have 1:1 key parity", enMap.keys, ruMap.keys)
 
-        // P0-D1: Shizuku strings must honestly state bridge is not bundled and Standard works without Root/Shizuku
-        val enInstalled = enMap["rec_diag_tier2_installed_no_bridge"].orEmpty()
-        val ruInstalled = ruMap["rec_diag_tier2_installed_no_bridge"].orEmpty()
-        val enNotInstalled = enMap["rec_diag_tier2_not_installed"].orEmpty()
-        val ruNotInstalled = ruMap["rec_diag_tier2_not_installed"].orEmpty()
-
-        assertTrue("EN installed Shizuku string must say not bundled: '$enInstalled'", enInstalled.contains("not bundled in this build", ignoreCase = true))
-        assertTrue("EN installed Shizuku string must reassure standard recording: '$enInstalled'", enInstalled.contains("standard recording", ignoreCase = true))
-        assertTrue("RU installed Shizuku string must say not bundled: '$ruInstalled'", ruInstalled.contains("не встроен в эту сборку", ignoreCase = true))
-        assertTrue("RU installed Shizuku string must reassure standard recording: '$ruInstalled'", ruInstalled.contains("Стандартная запись", ignoreCase = true))
-
-        assertTrue("EN not-installed Shizuku string must say not bundled: '$enNotInstalled'", enNotInstalled.contains("not bundled in this build", ignoreCase = true))
-        assertTrue("RU not-installed Shizuku string must say not bundled: '$ruNotInstalled'", ruNotInstalled.contains("не встроен в эту сборку", ignoreCase = true))
-
-        // Must never falsely claim Shizuku service is not running in either locale
+        // Live Shizuku capability copy is asserted via PrivilegedTierDetector above; strings.xml must never falsely claim Shizuku service is not running in either locale
         for ((loc, text) in listOf("values/strings.xml" to enRaw, "values-ru/strings.xml" to ruRaw)) {
             assertFalse("$loc must not claim 'служба не запущена'", text.contains("служба не запущена", ignoreCase = true))
             assertFalse("$loc must not claim 'служба ещё не запущена'", text.contains("служба ещё не запущена", ignoreCase = true))
