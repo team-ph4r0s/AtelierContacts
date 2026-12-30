@@ -3,6 +3,53 @@
 All notable changes to the **Pharos Suite** ([`team-ph4r0s/PharosSuite`](https://github.com/team-ph4r0s/PharosSuite)) are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-30
+
+Minor release across the **13-module** [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo (5 shared `:core:*` libraries + 8 Android applications, `versionCode 4`, `versionName 2.2.0`, `minSdk 26`, `targetSdk 36`, **15 signed R8 release APKs**: 8 `standard` + 7 `offline`). <!-- SIZES_TBD_W40 --> Verified signed APK sizes will be recorded after the release build. See [RELEASE_NOTES_v2.2.0.md](RELEASE_NOTES_v2.2.0.md) and [docs/EDITIONS.md](docs/EDITIONS.md).
+
+### Added
+
+- **Cryptomator-style live encrypted directory vaults (`:core:crypto`, `:app-files`)**:
+  - `DirectoryVaultEngine` & `DirectoryVaultRegistry`: sharded ciphertext directory layout (`d/<2-hex>/<62-hex>`), authenticated `vault.pharos.json` metadata with a PBKDF2-HMAC-SHA256 / AES-256-GCM wrapped 64-byte master key (`contentKey || nameKey`) bound via AAD (`vaultId`, `cipherSuite`), encrypted filenames and subdirectory pointers (`.phd`), and `PHRK02` 56-byte streaming file containers (`.phf`) with domain-separated HKDF-SHA256 subkeys supporting `AES-256-GCM`, GOST R 34.12-2015 Kuznyechik, and `AES-256-GCM + Kuznyechik` cascade.
+  - `LiveVaultBrowserScreen` & `VaultSessionManager`: live in-place vault browsing, biometric unlock, configurable auto-lock, vault password rotation, and migration from legacy `.phvault` archives.
+  - **Zero-plaintext `PharosVaultDocumentsProvider`** (`${applicationId}.vault.documents`, `MANAGE_DOCUMENTS`): opt-in Android system file picker integration streaming reads and writes through `ParcelFileDescriptor.createReliablePipe` with zero plaintext temporary files written to disk; locked vaults never expose filenames, directory listings, sizes, or streams.
+- **Google Files-style browsing, storage management & transfers (`:app-files`)**:
+  - `FilesRecentsHub`, file category filters, storage breakdown bar, multi-volume `FilesStorageDrawer` (internal storage, SD cards, and USB OTG via `DeviceStorageVolumeProvider`), breadcrumb navigation, and dedicated Network tab (`standard` edition).
+  - Optional all-files access (`MANAGE_EXTERNAL_STORAGE`, declared strictly in `:app-files` with full SAF fallback when not granted) and multi-root canonical path containment.
+  - Cancellable `FileTransferQueue`, 30-day recoverable Trash (`FilesTrashManager`), multi-select action bar, and `FilesQuickPreviewSheet` with Arca-first safe attachment opening.
+- **Live incoming SMS, contact resolution, `+7`/`8` dedup & Arca verification (`:app-messages`)**:
+  - Live incoming SMS/MMS updates (`MessagesChangeBus` and live `ContentObserver`s), canonical conversations query with batched contact resolution and caching, `+7`/`8` thread deduplication with merged-thread routing, and clear contact headers without UI jargon.
+  - Actionable `ArcaInboxBanner` alerting users when Arca is missing or installed with an unofficial signature.
+- **Full Easy Notes parity & richer note workspace (`:app-notes`)**:
+  - Quick-create flows, inline card checklists with drag-and-drop reordering, note card color tints, paper styles, font presets, vector badges, built-in scheduled reminders, home screen widgets with deep links, and offline on-device OCR from photos.
+  - Upgraded inline voice memo player (interactive waveform scrubber, speed selector, amplitude capture), search term highlights, revision history, safe Markdown/HTML/PDF export, and polished backlinks and interactive note graph.
+- **Live observers & daily-use upgrades across companion apps**:
+  - **`PharosContacts` (`:app-contacts`)**: live contacts `ContentObserver`, T9 and `+7`/`8` search, fast alphabetic scrubber, unified `TransferHub` (vCard, QR cards, SIM import, encrypted backup; retiring duplicate `VaultBackup` route), and hardened editor, hygiene, trash, and widget flows.
+  - **`PharosDialer` (`:app-dialer`)**: live call-log and contacts observers, `+7`/`8` recents grouping, fast T9 dialpad, aligned honest call-recording device tiers, and off-main-thread waveform rendering.
+  - **`PharosCalendar` (`:app-calendar`)**: live calendar `ContentObserver`s, RU/EN quick event entry parsing, optimized year heatmap and free-slot finder, hardened DST/RRULE engines, and reliable `.ics` transfer, reminders, and widgets.
+  - **`PharosClock` (`:app-clock`)**: interactive world-clock time scrubber, hardened `AlarmScheduler`, polished stopwatch/timer/ringing flows, and reboot recovery.
+- **Live locale reactivity & EN/RU pluralization**: runtime locale updates across app screens and Android `plurals.xml` support (including Russian `one`/`few`/`many` forms) across `PharosCalendar`, `PharosClock`, `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosNotes`, `PharosFiles`, and `PharosSuite`.
+
+### Changed
+
+- **Version bump across all 8 apps**: updated `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`, and `PharosSuite` to `versionCode 4` and `versionName 2.2.0`.
+- **`:core:design` & `:core:sync` polish**:
+  - `:core:design`: added reduced-motion support (`PharosMotion`), split `PharosHelpGuide` into focused `<= 800` LOC modules, replaced all 17 non-mirrored chevrons with RTL-safe `AutoMirrored` icons, cleaned `Modifier` parameters, and removed unused legacy components.
+  - `:core:sync`: added typed localized `SyncError` reporting, unified `WebDavPreset` with wipeable `CharArray` credentials, polished `SyncSetupScreen`, `ConflictResolverSheet`, and `NetworkAuditLogScreen`, and retired fragile regex error scrubbers.
+- **`PharosSuite` catalog & modular UI cleanup (`:app-suite` & suite-wide)**: refreshed `SuiteCatalog` descriptions for `v2.2.0`, humanized integrity and signature status copy, split large screens into `<= 800` LOC modules across `:app-suite`, `:app-files`, `:app-notes`, `:app-calendar`, `:app-clock`, and `:app-dialer`, purged 435 unused resources, and resolved `DefaultLocale` and `SmallSp` lint warnings.
+- **Two-pass live device QA (OnePlus 8 Pro)**: Pass 1 live screenshot and UI-hierarchy review across all 8 apps (light/dark themes, `1.0x` and `1.15x` font scale) uncovered and fixed **21 visual truncation, contrast, spacing, and layout defects** across `PharosSuite`, `PharosFiles`, `PharosMessages`, `PharosNotes`, `PharosCalendar`, `PharosDialer`, and `PharosClock`; Pass 2 re-verified all **21/21** fixes with **0 residual visual defects**, **0 runtime crashes**, clean interop navigation, and verified `FLAG_SECURE` active on all **8/8** apps.
+
+### Security
+
+- **Wave 35 security hardening across all 13 modules**:
+  - **Locked-note isolation & export XSS hardening (`:app-notes`)**: locked and encrypted notes scrub plaintext and tags before sync wire serialization and never leak into search, tag lists, wikilinks, backlinks, graph nodes, or editor autocomplete; `NoteExportEngine` sanitizes nested and deeply nested unsafe URIs during Markdown/HTML export while preserving safe links.
+  - **Vault provider & preview memory hygiene (`:app-files`)**: `PharosVaultDocumentsProvider` fails closed on unexposed or locked roots and clears cancellation listeners; bounded in-memory preview streams zero backing buffers on resize and wipe; expired external handoff files are swept automatically while skipping symlinks; `MANAGE_EXTERNAL_STORAGE` remains strictly isolated to `:app-files` (enforced by automated manifest checks).
+  - **Arca preflight & untrusted byte isolation (`:app-messages`)**: `MessagesViewModel` verifies Arca presence and pinned signing certificate before staging untrusted MMS attachment bytes; `ArcaInboxBanner` alerts users if Arca is missing or installed with an unofficial signature.
+  - **`PharosSuite` download, URL & installer hardening (`:app-suite`)**: download, redirect, and UI URL validators strictly pin `team-ph4r0s` GitHub paths; `SuiteDownloadClient` rejects malformed expected SHA-256 digests; `SuitePackageInstaller` and `SuiteInstallResultReceiver` enforce canonical cache containment and strict 128-bit session nonces; `ApkIntegrityVerifier` rejects `versionCode <= 0` and any `offline` APK declaring `INTERNET` or `ACCESS_NETWORK_STATE`.
+  - **OAuth PKCE & secret redaction (`:core:sync`, `:core:design`, app controllers)**: `PharosOAuthManager` enforces RFC 8252 loopback/custom-scheme callbacks and state binding; `SyncError` and sync controllers across `PharosContacts`, `PharosDialer`, `PharosMessages`, and `PharosNotes` redact OAuth tokens, bare userinfo, file paths, URIs, and passphrases without exposing raw exception strings to UI; `PharosAboutSupportSheet` external URL guard permits only official HTTPS links and blocks cleartext or hostile URIs.
+  - **Window privacy & recording/notification safety**: `PharosPrivacyShield` (`FLAG_SECURE`) enforced on separate Compose passphrase, vault, archive, backup, remote-connection, and SSH-key dialog windows across the suite; `CallRecordingForegroundService` (`:app-dialer`) sanitizes call labels, redacts lock-screen `publicVersion` notifications, and sweeps orphaned temp export files without following symlinks; `allowBackup="false"`, `usesCleartextTraffic="false"`, and `<device-transfer>` exclusions remain enforced across all **8/8** apps, with zero network permissions in all `offline` builds.
+  - License & attribution: GPL-3.0-or-later with Section 7(b) Additional Terms (`team-ph4r0s/PharosSuite`; `@Johnny-Wickky`, `@bezpaniki-arch`, `@ghostoftheeleven`; `@team-ph4r0s`, `@ph4r0s-team`; voluntary support `https://app.lava.top/pharosteam`).
+
 ## [2.1.0] - 2026-12-27
 
 Minor release expanding the [Pharos Suite](https://github.com/team-ph4r0s/PharosSuite) monorepo to **13 Gradle modules** (5 shared `:core:*` libraries + 8 Android applications, **15 signed R8 APKs**: `offline` 7 APKs `16.81 MB`, `standard` 7 core APKs `18.61 MB`, `PharosSuite` hub `2.52 MB`; total `37.94 MB`). See [docs/EDITIONS.md](docs/EDITIONS.md) for the updated edition and verification model.

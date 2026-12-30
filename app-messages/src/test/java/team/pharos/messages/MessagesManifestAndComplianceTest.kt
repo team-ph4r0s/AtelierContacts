@@ -175,12 +175,12 @@ class MessagesManifestAndComplianceTest {
             Regex("""includeInBundle\s*=?\s*false""").containsMatchIn(infoBody)
         )
         assertTrue(
-            "app-messages/build.gradle must declare versionCode 3",
-            Regex("""(?m)^\s*versionCode\s*=?\s*3\b""").containsMatchIn(gradleText)
+            "app-messages/build.gradle must declare versionCode 4",
+            Regex("""(?m)^\s*versionCode\s*=?\s*4\b""").containsMatchIn(gradleText)
         )
         assertTrue(
-            "app-messages/build.gradle must declare versionName '2.1.0'",
-            Regex("""(?m)^\s*versionName\s*=?\s*['"]2\.1\.0['"]""").containsMatchIn(gradleText)
+            "app-messages/build.gradle must declare versionName '2.2.0'",
+            Regex("""(?m)^\s*versionName\s*=?\s*['"]2\.2\.0['"]""").containsMatchIn(gradleText)
         )
     }
 

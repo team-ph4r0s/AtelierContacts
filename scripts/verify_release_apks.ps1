@@ -14,8 +14,8 @@
     is not 15.
 
     Finds the latest aapt2.exe in Android SDK build-tools and verifies:
-      1. All 15 APKs have expected versionCode (default: 3) and versionName
-         (default: 2.1.0) via 'aapt2 dump badging'.
+      1. All 15 APKs have expected versionCode (default: 4) and versionName
+         (default: 2.2.0) via 'aapt2 dump badging'.
       2. All 7 offline APKs have zero occurrences of forbidden permissions via
          'aapt2 dump permissions':
            - android.permission.INTERNET
@@ -47,10 +47,10 @@
     Optional output directory for SHA256SUMS.txt. Defaults to <RepoRoot>\dist.
 
 .PARAMETER ExpectedVersionCode
-    Expected Android versionCode for all release APKs (default: 3).
+    Expected Android versionCode for all release APKs (default: 4).
 
 .PARAMETER ExpectedVersionName
-    Expected Android versionName for all release APKs (default: '2.1.0').
+    Expected Android versionName for all release APKs (default: '2.2.0').
 
 .PARAMETER VerifySignature
     When set, verifies every release APK signature with apksigner.bat.
@@ -64,8 +64,8 @@
 param(
     [string]$RepoRoot = '',
     [string]$OutDir = '',
-    [int]$ExpectedVersionCode = 3,
-    [string]$ExpectedVersionName = '2.1.0',
+    [int]$ExpectedVersionCode = 4,
+    [string]$ExpectedVersionName = '2.2.0',
     [switch]$VerifySignature,
     [string]$ExpectedCertSha256 = ''
 )

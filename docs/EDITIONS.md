@@ -1,8 +1,8 @@
 # Издания Pharos Suite: Standard и Offline / Pharos Suite Editions: Standard vs Offline
 
-Каждое из 7 основных приложений Pharos Suite v2.1.0 (`PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`) собирается в двух вариантах: `standard` и `offline`. Обе сборки работают локально по умолчанию и используют один и тот же код ядра. Дополнительно пакет включает опциональный хаб и центр обновлений **`PharosSuite`** (`:app-suite`), который поставляется только в варианте `standard` (итого **15 APK**: 8 `standard` + 7 `offline`).
+Каждое из 7 основных приложений Pharos Suite v2.2.0 (`versionCode 4`, `versionName 2.2.0` — `PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`) собирается в двух вариантах: `standard` и `offline`. Обе сборки работают локально по умолчанию и используют один и тот же код ядра. Дополнительно пакет включает опциональный хаб и центр обновлений **`PharosSuite`** (`:app-suite`), который поставляется только в варианте `standard` (итого **15 APK**: 8 `standard` + 7 `offline`).
 
-Each of the 7 core Pharos Suite v2.1.0 apps (`PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`) ships in two editions: `standard` and `offline`. Both run locally by default and share the same core codebase. The suite also includes the optional **`PharosSuite`** hub and verified updater app (`:app-suite`), which ships in `standard` only (**15 APKs** total: 8 `standard` + 7 `offline`).
+Each of the 7 core Pharos Suite v2.2.0 (`versionCode 4`, `versionName 2.2.0`) apps (`PharosContacts`, `PharosDialer`, `PharosMessages`, `PharosCalendar`, `PharosNotes`, `PharosClock`, `PharosFiles`) ships in two editions: `standard` and `offline`. Both run locally by default and share the same core codebase. The suite also includes the optional **`PharosSuite`** hub and verified updater app (`:app-suite`), which ships in `standard` only (**15 APKs** total: 8 `standard` + 7 `offline`).
 
 - [Русская версия](#русская-версия)
 - [English version](#english-version)
@@ -19,9 +19,9 @@ Each of the 7 core Pharos Suite v2.1.0 apps (`PharosContacts`, `PharosDialer`, `
 | Параметр | `standard` | `offline` |
 | --- | --- | --- |
 | Охватываемые приложения (7) | PharosContacts, PharosDialer, PharosMessages, PharosCalendar, PharosNotes, PharosClock, PharosFiles | PharosContacts, PharosDialer, PharosMessages, PharosCalendar, PharosNotes, PharosClock, PharosFiles |
-| Разрешения в манифесте | Добавляет `INTERNET` и `ACCESS_NETWORK_STATE` только для добровольной синхронизации, удалённых протоколов и проверки обновлений. Без `USE_EXACT_ALARM` и `MANAGE_EXTERNAL_STORAGE`. | Без `INTERNET`, без `ACCESS_NETWORK_STATE`, без `USE_EXACT_ALARM`, без `MANAGE_EXTERNAL_STORAGE`. |
+| Разрешения в манифесте | Добавляет `INTERNET` и `ACCESS_NETWORK_STATE` только для добровольной синхронизации, удалённых протоколов и проверки обновлений. Без `USE_EXACT_ALARM` во всех приложениях; опциональное `MANAGE_EXTERNAL_STORAGE` объявлено строго только в `PharosFiles` (резервный режим — Android SAF). | `0` активных сетевых разрешений (без `INTERNET` и `ACCESS_NETWORK_STATE`), без `USE_EXACT_ALARM` во всех 7 приложениях; опциональное `MANAGE_EXTERNAL_STORAGE` объявлено строго только в `PharosFiles` (резервный режим — Android SAF). |
 | Облачная E2EE-синхронизация | По желанию пользователя (выключена по умолчанию): Google Drive (`appDataFolder`, OAuth 2.0 PKCE), Яндекс Диск (`app:/` или WebDAV), Nextcloud/WebDAV (обязательный TLS). | Отсутствует. |
-| Локальный экспорт и Proton Drive | Поддерживаются: локальный экспорт/импорт `.phvault` и Proton Drive через системный Android SAF bridge. | Поддерживаются: локальный экспорт/импорт `.phvault` и Proton Drive через системный Android SAF bridge. |
+| Локальный экспорт, сейфы и Proton Drive | Поддерживаются: локальный экспорт/импорт `.phvault`, живые директории-сейфы `PHRK02` и `DocumentsProvider` в `PharosFiles`, а также Proton Drive через системный Android SAF bridge. | Поддерживаются: локальный экспорт/импорт `.phvault`, живые директории-сейфы `PHRK02` и `DocumentsProvider` в `PharosFiles`, а также Proton Drive через системный Android SAF bridge. |
 | Удалённые протоколы в PharosFiles | SFTP, FTPS, FTP, WebDAV, SMB (с поддержкой SSH-ключей и проверкой хоста TOFU). | Полностью исключены вместе с сетевыми библиотеками (`jsch`, `smbj`, `bcprov`). |
 | Проверка обновлений GitHub Releases | По желанию пользователя: по умолчанию раз в 7 дней, настраивается до 30 дней, доступна ручная проверка или полное отключение. Персональные данные не отправляются — выполняется только HTTPS `GET` к API GitHub Releases конкретного приложения. | Отсутствует внутри приложения; обновления можно устанавливать через опциональный `PharosSuite` или вручную с GitHub Releases. |
 | Телеметрия, реклама и сторонние SDK | Отсутствуют: нет телеметрии, рекламы, аналитики, crash reporting SDK, Firebase и Google Play Services. | Отсутствуют: нет телеметрии, рекламы, аналитики, crash reporting SDK, Firebase и Google Play Services. |
@@ -49,7 +49,7 @@ Each of the 7 core Pharos Suite v2.1.0 apps (`PharosContacts`, `PharosDialer`, `
   2. точное совпадение `packageName`;
   3. наличие ровно одного подписанта и совпадение SHA-256 его сертификата с закреплённым отпечатком `OFFICIAL_CERT_SHA256` (мультиподпись отклоняется);
   4. отсутствие даунгрейда (`archiveVersionCode >= installedVersionCode`);
-  5. для `AppEdition.OFFLINE` — **явное отсутствие `android.permission.INTERNET`** в списке `requestedPermissions` архива (`OFFLINE_HAS_INTERNET`).
+  5. для `AppEdition.OFFLINE` — **явное отсутствие `android.permission.INTERNET` и `android.permission.ACCESS_NETWORK_STATE`** в списке `requestedPermissions` архива (`OFFLINE_HAS_INTERNET`).
   Таким образом, установленное `offline`-приложение получает обновления через `PharosSuite`, **никогда не получая разрешения `INTERNET`**.
 - **Независимость загрузок:** установка `PharosSuite` полностью добровольна; прямые загрузки `Standard` и `Offline` APK со страниц GitHub Releases каждого приложения всегда остаются доступными.
 
@@ -88,9 +88,9 @@ C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4
 | Aspect | `standard` | `offline` |
 | --- | --- | --- |
 | Apps covered (7) | PharosContacts, PharosDialer, PharosMessages, PharosCalendar, PharosNotes, PharosClock, PharosFiles | PharosContacts, PharosDialer, PharosMessages, PharosCalendar, PharosNotes, PharosClock, PharosFiles |
-| Manifest permissions | Adds `INTERNET` and `ACCESS_NETWORK_STATE` only for opt-in sync, remote protocols, and update checks. No `USE_EXACT_ALARM` and no `MANAGE_EXTERNAL_STORAGE`. | Zero `INTERNET`, zero `ACCESS_NETWORK_STATE`, zero `USE_EXACT_ALARM`, zero `MANAGE_EXTERNAL_STORAGE`. |
+| Manifest permissions | Adds `INTERNET` and `ACCESS_NETWORK_STATE` only for opt-in sync, remote protocols, and update checks. Zero `USE_EXACT_ALARM` across all apps; optional `MANAGE_EXTERNAL_STORAGE` is declared strictly in `PharosFiles` only (Android SAF fallback). | `0` active network permissions (zero `INTERNET`, zero `ACCESS_NETWORK_STATE`), zero `USE_EXACT_ALARM` across all 7 apps; optional `MANAGE_EXTERNAL_STORAGE` is declared strictly in `PharosFiles` only (Android SAF fallback). |
 | Cloud E2EE sync | Opt-in (disabled by default): Google Drive (`appDataFolder`, OAuth 2.0 PKCE), Yandex Disk (`app:/` or WebDAV), Nextcloud/WebDAV (TLS required). | Not included. |
-| Local export & Proton Drive | Supported: local `.phvault` export/import and Proton Drive via Android SAF bridge. | Supported: local `.phvault` export/import and Proton Drive via Android SAF bridge. |
+| Local export, vaults & Proton Drive | Supported: local `.phvault` export/import, live `PHRK02` directory vaults and `DocumentsProvider` in `PharosFiles`, and Proton Drive via Android SAF bridge. | Supported: local `.phvault` export/import, live `PHRK02` directory vaults and `DocumentsProvider` in `PharosFiles`, and Proton Drive via Android SAF bridge. |
 | PharosFiles remote protocols | SFTP, FTPS, FTP, WebDAV, SMB (with SSH keys and TOFU host verification). | Completely omitted along with remote network libraries (`jsch`, `smbj`, `bcprov`). |
 | GitHub Releases update checker | Opt-in: defaults to every 7 days, configurable up to 30 days, manual check, or completely disabled. Sends zero PII (only an HTTPS `GET` to the app's GitHub Releases API endpoint). | Not included inside the app; updates can still be installed via the optional `PharosSuite` app or manually from GitHub Releases. |
 | Telemetry, ads & third-party SDKs | None: zero telemetry, zero ads, zero analytics, zero crash reporting SDKs, zero Firebase, zero Google Play Services. | None: zero telemetry, zero ads, zero analytics, zero crash reporting SDKs, zero Firebase, zero Google Play Services. |
@@ -118,7 +118,7 @@ C7:10:1F:23:D6:23:75:F7:3F:DB:CC:E8:18:C8:D0:6B:0E:DC:7C:B7:73:CB:58:A3:B1:DC:B4
   2. exact `packageName` match;
   3. single-signer requirement and constant-time match against the pinned `OFFICIAL_CERT_SHA256` fingerprint (multi-signer APKs are rejected);
   4. non-downgrade enforcement (`archiveVersionCode >= installedVersionCode`);
-  5. for `AppEdition.OFFLINE`, **explicit verification that `android.permission.INTERNET` is absent** from `requestedPermissions` (`OFFLINE_HAS_INTERNET`).
+  5. for `AppEdition.OFFLINE`, **explicit verification that `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` are absent** from `requestedPermissions` (`OFFLINE_HAS_INTERNET`).
   Installed `offline` apps receive verified updates through `PharosSuite` without ever declaring or gaining `INTERNET`.
 - **Standalone downloads remain available:** `PharosSuite` is strictly optional; direct `Standard` and `Offline` APK downloads from each app's GitHub Releases always remain supported.
 
