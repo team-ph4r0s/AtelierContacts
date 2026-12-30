@@ -283,7 +283,8 @@ internal fun TimeGridDayHeaderRow(
                 Text(
                     text = "$weekPrefix$weekLabel",
                     style = PharosTextStyles.tabularNumberCaption.copy(
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
@@ -338,7 +339,8 @@ internal fun TimeGridDayHeaderRow(
                 Text(
                     text = shortWeekday,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     color = weekdayColor,
@@ -390,16 +392,16 @@ internal fun TimeGridAllDayStrip(
     val baseLabelSmall = MaterialTheme.typography.labelSmall
     val activeChipTextStyle = remember(baseLabelSmall) {
         baseLabelSmall.copy(
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Medium,
             textDecoration = TextDecoration.None
         )
     }
     val completedChipTextStyle = remember(baseLabelSmall) {
         baseLabelSmall.copy(
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Medium,
             textDecoration = TextDecoration.LineThrough
         )
@@ -422,8 +424,8 @@ internal fun TimeGridAllDayStrip(
             Text(
                 text = stringResource(R.string.calendar_all_day),
                 style = baseLabelSmall.copy(
-                    fontSize = 9.5.sp,
-                    lineHeight = 11.sp
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                 textAlign = TextAlign.End,
@@ -533,8 +535,8 @@ internal fun TimeGridAllDayStrip(
                         Text(
                             text = stringResource(R.string.calendar_month_more_events, overflowCount),
                             style = PharosTextStyles.tabularNumberCaption.copy(
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = MaterialTheme.colorScheme.primary,

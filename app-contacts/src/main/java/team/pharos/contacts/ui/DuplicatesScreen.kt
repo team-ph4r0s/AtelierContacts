@@ -29,9 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Group
@@ -533,7 +533,7 @@ private fun DuplicateClusterRow(
         Spacer(modifier = Modifier.width(PharosSpacing.xxs))
 
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(ChevronSize)
@@ -1047,7 +1047,7 @@ private fun MergedResultPreview(
             .map(String::trim)
             .filter(String::isNotBlank)
             .distinct()
-            .sortedBy(String::lowercase)
+            .sortedBy { it.lowercase(Locale.ROOT) }
     }
     val note = contact.note.trim()
 

@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EnhancedEncryption
@@ -620,7 +620,7 @@ private fun rememberGuardedAction(
 @Composable
 private fun TransferChevronIcon() {
     Icon(
-        imageVector = Icons.Rounded.ChevronRight,
+        imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurfaceVariant
     )

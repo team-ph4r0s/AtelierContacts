@@ -73,7 +73,7 @@ private const val INDICATOR_WIDTH_STANDARD_DP = 56f
 private const val INDICATOR_WIDTH_COMPACT_DP = 52f
 private val IndicatorHeight = 32.dp
 private val NavIconSize = 22.dp
-private val BadgeMinSize = 16.dp
+private val BadgeMinSize = 18.dp
 private val BadgeHorizontalPadding = 4.dp
 private val BadgeOffsetX = 11.dp
 private val BadgeOffsetY = (-3).dp
@@ -444,8 +444,8 @@ private fun PharosNavBadge(
     val labelSmall = MaterialTheme.typography.labelSmall
     val badgeTextStyle = remember(labelSmall) {
         labelSmall.copy(
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = TABULAR_NUMBERS
         )

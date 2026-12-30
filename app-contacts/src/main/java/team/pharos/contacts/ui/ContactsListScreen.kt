@@ -124,7 +124,7 @@ private val RowSlotSpacing = 14.dp
 internal const val ALPHABET_RAIL_TOUCH_WIDTH_DP = 48
 private val AlphabetRailTouchWidth = ALPHABET_RAIL_TOUCH_WIDTH_DP.dp
 private val AlphabetRailVisualWidth = 24.dp
-private val RailLetterSlotMinHeight = 14.dp
+private val RailLetterSlotMinHeight = 16.dp
 private val RailIndicatorSize = 56.dp
 private val ChipShape = RoundedCornerShape(PharosCornerRadius.chip)
 internal const val MIN_LETTERS_FOR_RAIL = 4
@@ -1281,8 +1281,8 @@ private fun AlphabetFastScrollRail(
                 Text(
                     text = letter,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 11.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = if (isActive) {

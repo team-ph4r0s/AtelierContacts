@@ -1174,7 +1174,7 @@ private fun collectGroupsAndTags(groups: Set<String>, tags: Set<String>): List<S
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
-        .sortedBy { it.lowercase() }
+        .sortedBy { it.lowercase(Locale.ROOT) }
 
 private data class CachedContactPhoto(
     val image: ImageBitmap,

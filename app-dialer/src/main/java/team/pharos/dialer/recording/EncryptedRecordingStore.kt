@@ -1,5 +1,6 @@
 package team.pharos.dialer.recording
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
@@ -368,6 +369,9 @@ class EncryptedRecordingStore(
         }
     }
 
+    // Synchronous commit() is required for durable wrapped master key persistence and
+    // fail-closed error propagation via its Boolean result (KTX edit(commit = true) discards it).
+    @SuppressLint("ApplySharedPref")
     private fun createAndPersistMasterKeyLocked(): ByteArray {
         val rawKey = ByteArray(MASTER_KEY_BYTES)
         var wrappedBlob = ByteArray(0)

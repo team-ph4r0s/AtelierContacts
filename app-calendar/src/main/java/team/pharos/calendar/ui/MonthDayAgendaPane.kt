@@ -475,8 +475,8 @@ private fun MonthDayOccurrenceRow(
                     Text(
                         text = endTimeLabel,
                         style = PharosTextStyles.tabularNumberCaption.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
                         textAlign = TextAlign.End,

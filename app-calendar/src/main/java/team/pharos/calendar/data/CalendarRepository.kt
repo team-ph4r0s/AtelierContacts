@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.room.withTransaction
 import java.time.DateTimeException
 import java.time.Duration
@@ -371,10 +372,10 @@ class CalendarRepository(context: Context) {
                 }
                 CalendarSource.SYSTEM -> {
                     val sysId = descriptor.systemCalendarId ?: parseSystemCalendarId(descriptor.id) ?: return@withContext
-                    prefs.edit().putBoolean("$KEY_SYSTEM_VISIBILITY_PREFIX$sysId", visible).apply()
+                    prefs.edit { putBoolean("$KEY_SYSTEM_VISIBILITY_PREFIX$sysId", visible) }
                 }
                 CalendarSource.BIRTHDAY -> {
-                    prefs.edit().putBoolean(KEY_BIRTHDAYS_VISIBLE, visible).apply()
+                    prefs.edit { putBoolean(KEY_BIRTHDAYS_VISIBLE, visible) }
                 }
             }
         }

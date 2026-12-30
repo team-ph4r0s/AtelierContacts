@@ -109,9 +109,9 @@ private const val MONTH_AGENDA_PANE_WEIGHT = 0.40f
 
 private val MonthGridHairlineWidth = 0.5.dp
 private val MonthSelectedBorderWidth = 1.5.dp
-private val MonthWeekNumberColumnWidth = 22.dp
-private val MonthDayBadgeSize = 18.dp
-private val MonthEventBarHeight = 13.dp
+private val MonthWeekNumberColumnWidth = 24.dp
+private val MonthDayBadgeSize = 20.dp
+private val MonthEventBarHeight = 15.dp
 private val MonthEventBarStripeWidth = 2.dp
 private val MonthSwipeThresholdDp = 56.dp
 private val MonthMaxLiveDragShiftDp = 36.dp
@@ -330,7 +330,11 @@ private fun MonthWeekdayHeaderRow(
         if (showWeekNumbers) {
             Text(
                 text = stringResource(R.string.calendar_week_number_short),
-                style = PharosTextStyles.tabularNumberCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                style = PharosTextStyles.tabularNumberCaption.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -503,7 +507,10 @@ private fun MonthGridRows(
                         ) {
                             Text(
                                 text = isoWeekNumber.toString(),
-                                style = PharosTextStyles.tabularNumberCaption.copy(fontSize = 10.sp),
+                                style = PharosTextStyles.tabularNumberCaption.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
                                 maxLines = 1,
                                 softWrap = false
@@ -626,8 +633,8 @@ private fun MonthDayCell(
             Text(
                 text = date.dayOfMonth.toString(),
                 style = PharosTextStyles.tabularNumberCaption.copy(
-                    fontSize = 11.5.sp,
-                    lineHeight = 13.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     fontWeight = when {
                         isToday || isSelected -> FontWeight.Bold
                         isCurrentMonth -> FontWeight.Medium
@@ -666,8 +673,8 @@ private fun MonthDayCell(
             Text(
                 text = stringResource(R.string.calendar_month_more_events, overflowCount),
                 style = PharosTextStyles.tabularNumberCaption.copy(
-                    fontSize = 8.5.sp,
-                    lineHeight = 9.5.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium
                 ),
                 color = if (isCurrentMonth) {
@@ -677,6 +684,7 @@ private fun MonthDayCell(
                 },
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Start,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -729,8 +737,8 @@ private fun MonthEventTitleBar(
         Text(
             text = displayTitle,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
+                fontSize = 12.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.Medium,
                 textDecoration = if (event.isCompleted) TextDecoration.LineThrough else TextDecoration.None
             ),

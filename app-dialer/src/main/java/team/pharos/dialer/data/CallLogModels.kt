@@ -87,7 +87,7 @@ object CallLogGrouper {
         if (entries.isEmpty()) return emptyList()
 
         val trimmedQuery = sanitizePhoneInput(query)
-        val lowercaseQuery = trimmedQuery.lowercase()
+        val lowercaseQuery = trimmedQuery.lowercase(Locale.ROOT)
         val queryDigits = PhoneNormalizer.searchableDigits(trimmedQuery)
         val useT9 = trimmedQuery.isNotEmpty() && trimmedQuery.all { it in '0'..'9' }
 
@@ -269,9 +269,9 @@ object CallLogGrouper {
         queryDigits: String,
         useT9: Boolean
     ): Boolean {
-        if (entry.contactName.lowercase().contains(lowercaseQuery)) return true
-        if (entry.organization.lowercase().contains(lowercaseQuery)) return true
-        if (entry.number.lowercase().contains(lowercaseQuery)) return true
+        if (entry.contactName.lowercase(Locale.ROOT).contains(lowercaseQuery)) return true
+        if (entry.organization.lowercase(Locale.ROOT).contains(lowercaseQuery)) return true
+        if (entry.number.lowercase(Locale.ROOT).contains(lowercaseQuery)) return true
 
         if (queryDigits.isNotEmpty()) {
             val numberDigits = PhoneNormalizer.searchableDigits(entry.number)

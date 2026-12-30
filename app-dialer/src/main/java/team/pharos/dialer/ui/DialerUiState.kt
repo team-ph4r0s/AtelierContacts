@@ -1,5 +1,6 @@
 package team.pharos.dialer.ui
 
+import java.util.Locale
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.T9Matcher
 import team.pharos.dialer.data.CallLogEntry
@@ -139,7 +140,7 @@ object DialerT9Engine {
         trimmedQuery: String,
         contacts: List<DialerContactInfo>
     ): List<T9ContactResult> {
-        val lowerQuery = trimmedQuery.lowercase()
+        val lowerQuery = trimmedQuery.lowercase(Locale.ROOT)
         val compactQuery = stripDialFormatting(lowerQuery)
         val hasLetters = trimmedQuery.any(Char::isLetter)
         val digitQuery = PhoneNormalizer.searchableDigits(trimmedQuery)
@@ -157,7 +158,7 @@ object DialerT9Engine {
             }
 
             if (contact.organization.isNotEmpty()) {
-                val orgLower = contact.organization.lowercase()
+                val orgLower = contact.organization.lowercase(Locale.ROOT)
                 val orgScore = when {
                     orgLower.startsWith(lowerQuery) -> SCORE_TEXT_ORG_PREFIX
                     orgLower.contains(lowerQuery) -> SCORE_TEXT_ORG_SUBSTRING
@@ -170,7 +171,7 @@ object DialerT9Engine {
             }
 
             if (contact.note.isNotEmpty() && bestScore < SCORE_TEXT_NOTE_SUBSTRING) {
-                if (contact.note.lowercase().contains(lowerQuery)) {
+                if (contact.note.lowercase(Locale.ROOT).contains(lowerQuery)) {
                     bestScore = SCORE_TEXT_NOTE_SUBSTRING
                     bestRanges = emptyList()
                 }
@@ -301,7 +302,7 @@ object DialerT9Engine {
         digitQuery: String,
         normalizedQuery: String?
     ): Int {
-        val phoneLower = phone.lowercase()
+        val phoneLower = phone.lowercase(Locale.ROOT)
         val compactPhone = stripDialFormatting(phoneLower)
         var best = 0
 
@@ -318,7 +319,7 @@ object DialerT9Engine {
             if (best < SCORE_PHONE_LITERAL_PREFIX && compactQuery.startsWith('+')) {
                 val normalizedPhone = PhoneNormalizer.normalize(phone)
                 if (normalizedPhone != null) {
-                    val normLower = normalizedPhone.lowercase()
+                    val normLower = normalizedPhone.lowercase(Locale.ROOT)
                     when {
                         normLower == compactQuery || (normalizedQuery != null && normalizedPhone == normalizedQuery) ->
                             best = maxOf(best, SCORE_PHONE_LITERAL_EXACT)
@@ -349,7 +350,7 @@ object DialerT9Engine {
 
     private fun scoreDisplayName(displayName: String, lowerQuery: String): TextScore {
         if (displayName.isEmpty() || lowerQuery.isEmpty()) return TextScore.NONE
-        val nameLower = displayName.lowercase()
+        val nameLower = displayName.lowercase(Locale.ROOT)
         val matchIdx = nameLower.indexOf(lowerQuery)
         if (matchIdx < 0) return TextScore.NONE
 

@@ -85,10 +85,10 @@ internal fun TimeGridTimeGutter(
     }
     val density = LocalDensity.current
     val hourHeightPx = remember(density, hourHeightDp) { with(density) { hourHeightDp.toPx() } }
-    val halfLabelHeightPx = remember(density) { with(density) { 7.dp.roundToPx() } }
+    val halfLabelHeightPx = remember(density) { with(density) { 8.dp.roundToPx() } }
     val baseCaptionStyle = PharosTextStyles.tabularNumberCaption
     val labelStyle = remember(baseCaptionStyle) {
-        baseCaptionStyle.copy(fontSize = 10.5.sp, lineHeight = 13.sp)
+        baseCaptionStyle.copy(fontSize = 12.sp, lineHeight = 15.sp)
     }
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val labelColor = remember(onSurfaceVariant) { onSurfaceVariant.copy(alpha = 0.85f) }
@@ -470,16 +470,16 @@ private fun TimeGridEventBlock(
     val baseLabelSmall = MaterialTheme.typography.labelSmall
     val titleStyle = remember(baseLabelSmall, event.isCompleted) {
         baseLabelSmall.copy(
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.SemiBold,
             textDecoration = if (event.isCompleted) TextDecoration.LineThrough else TextDecoration.None
         )
     }
     val baseCaption = PharosTextStyles.tabularNumberCaption
-    val timeStyle = remember(baseCaption) { baseCaption.copy(fontSize = 9.5.sp, lineHeight = 12.sp) }
+    val timeStyle = remember(baseCaption) { baseCaption.copy(fontSize = 12.sp, lineHeight = 14.sp) }
     val locationStyle = remember(baseLabelSmall) {
-        baseLabelSmall.copy(fontSize = 9.5.sp, lineHeight = 12.sp, fontWeight = FontWeight.Normal)
+        baseLabelSmall.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Normal)
     }
 
     val currentOnStartMove by rememberUpdatedState(onStartMoveDrag)
@@ -648,14 +648,14 @@ private fun TimeGridDragPreviewBlock(
 
     val baseLabelSmall = MaterialTheme.typography.labelSmall
     val previewTitleStyle = remember(baseLabelSmall) {
-        baseLabelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+        baseLabelSmall.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
     }
     val baseCaption = PharosTextStyles.tabularNumberCaption
     val previewTimeStyle = remember(baseCaption) {
-        baseCaption.copy(fontSize = 9.5.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium)
+        baseCaption.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
     }
     val badgeStyle = remember(baseCaption) {
-        baseCaption.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        baseCaption.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 
     Surface(
@@ -698,7 +698,7 @@ private fun TimeGridDragPreviewBlock(
         val badgeOffsetY = if (dragState.currentStartMinute < 30) {
             topOffset + previewHeight + 2.dp
         } else {
-            topOffset - 22.dp
+            topOffset - 24.dp
         }
         Surface(
             modifier = Modifier

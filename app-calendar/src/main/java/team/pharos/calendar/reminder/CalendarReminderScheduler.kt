@@ -13,6 +13,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -467,8 +468,9 @@ object CalendarReminderScheduler {
 
     private fun writePersistedSnoozesLocked(context: Context, entries: List<PersistedSnooze>) {
         val prefs = context.getSharedPreferences(SNOOZE_PREFS_NAME, Context.MODE_PRIVATE)
+        // Synchronous commit on IO ensures snooze state hits disk before BroadcastReceiver.PendingResult.finish().
         if (entries.isEmpty()) {
-            prefs.edit().remove(KEY_PERSISTED_SNOOZES).commit()
+            prefs.edit(commit = true) { remove(KEY_PERSISTED_SNOOZES) }
             return
         }
         val array = JSONArray()
@@ -482,7 +484,7 @@ object CalendarReminderScheduler {
                 .put("isPrivate", entry.isPrivate)
             array.put(obj)
         }
-        prefs.edit().putString(KEY_PERSISTED_SNOOZES, array.toString()).commit()
+        prefs.edit(commit = true) { putString(KEY_PERSISTED_SNOOZES, array.toString()) }
     }
 
     private fun cancelAlarmByOffset(appContext: Context, eventId: Long, offset: Int) {

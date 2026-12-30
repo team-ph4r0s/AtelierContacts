@@ -2131,7 +2131,7 @@ private suspend fun decodeAndCompressPhoto(
 }
 
 private fun isAllowedPhotoScheme(uri: Uri): Boolean {
-    val scheme = uri.scheme?.lowercase() ?: return false
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
     return scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE
 }
 
