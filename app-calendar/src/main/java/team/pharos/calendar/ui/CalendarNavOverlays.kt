@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -542,7 +543,11 @@ private fun CalendarVaultPassphraseDialog(
         CalendarPassphraseDialogMode.SYNC -> R.string.cal_passphrase_sync_title
     }
     val bodyText = when (mode) {
-        CalendarPassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.cal_passphrase_export_body, minLength)
+        CalendarPassphraseDialogMode.EXPORT_VAULT -> pluralStringResource(
+            R.plurals.cal_passphrase_export_body,
+            minLength,
+            minLength
+        )
         CalendarPassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.cal_passphrase_import_body)
         CalendarPassphraseDialogMode.SYNC -> calendarNavLocalized(
             ru = "Хранится только в памяти для шифрования резервной копии синхронизации (минимум $minLength символов).",
@@ -587,7 +592,7 @@ private fun CalendarVaultPassphraseDialog(
                     singleLine = true,
                     isError = isTooShort,
                     supportingText = if (isTooShort) {
-                        { Text(stringResource(R.string.cal_passphrase_min_length, minLength)) }
+                        { Text(pluralStringResource(R.plurals.cal_passphrase_min_length, minLength, minLength)) }
                     } else {
                         null
                     },

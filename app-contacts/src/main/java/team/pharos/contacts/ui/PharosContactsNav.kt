@@ -1861,7 +1861,11 @@ private fun TransferVaultPassphraseDialog(
     var errorText by remember(isExport) { mutableStateOf<String?>(null) }
 
     val minLength = ContactsSyncController.MIN_PASSPHRASE_LENGTH
-    val minLengthError = stringResource(R.string.vault_passphrase_error_min_length, minLength)
+    val minLengthError = pluralStringResource(
+        R.plurals.vault_passphrase_error_min_length,
+        minLength,
+        minLength
+    )
     val mismatchError = stringResource(R.string.vault_passphrase_error_mismatch)
     val emptyError = stringResource(R.string.vault_passphrase_error_empty)
 
@@ -1893,7 +1897,7 @@ private fun TransferVaultPassphraseDialog(
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
                     text = if (isExport) {
-                        stringResource(R.string.vault_dialog_export_desc, minLength)
+                        pluralStringResource(R.plurals.vault_dialog_export_desc, minLength, minLength)
                     } else {
                         stringResource(R.string.vault_dialog_import_desc)
                     },
@@ -1959,7 +1963,7 @@ private fun TransferVaultPassphraseDialog(
                         supportingText = if (errorText != null) {
                             { Text(errorText.orEmpty()) }
                         } else {
-                            { Text(stringResource(R.string.vault_passphrase_min_hint, minLength)) }
+                            { Text(pluralStringResource(R.plurals.vault_passphrase_min_hint, minLength, minLength)) }
                         },
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -22,7 +22,6 @@
 
     <string name="calendar_all_day">All day</string>
     <string name="calendar_month_add_event">Add</string>
-    <string name="calendar_month_day_a11y_events">%1$s, %2$d events</string>
     <string name="calendar_month_more_events">+%1$d</string>
     <string name="calendar_month_next">Next month</string>
     <string name="calendar_month_no_events">No events on this day</string>
@@ -42,7 +41,6 @@
     <string name="year_heatmap_legend_4_plus">4+</string>
     <string name="year_heatmap_legend_description">Event density per day</string>
     <string name="year_heatmap_month_empty">%1$s %2$d, no events</string>
-    <string name="year_heatmap_month_summary">%1$s %2$d, %3$d events</string>
     <string name="year_heatmap_next_year">Next year</string>
     <string name="year_heatmap_prev_year">Previous year</string>
 
@@ -211,7 +209,6 @@
     <string name="free_slots_preset_evening">Evening</string>
     <string name="free_slots_preset_morning">Morning</string>
     <string name="free_slots_preset_standard">Standard</string>
-    <string name="free_slots_range_days">%1$d days</string>
     <string name="free_slots_section_duration">Duration</string>
     <string name="free_slots_section_hours">Hours</string>
     <string name="free_slots_section_range">Search range</string>
@@ -310,14 +307,12 @@
     <string name="cal_vault_action_import">Import encrypted backup</string>
     <string name="cal_vault_action_import_desc">Restore from a .phvault archive</string>
     <string name="cal_passphrase_export_title">Encrypt backup</string>
-    <string name="cal_passphrase_export_body">Choose a passphrase of at least %1$d characters. You will need it to restore this backup.</string>
     <string name="cal_passphrase_import_title">Decrypt backup</string>
     <string name="cal_passphrase_import_body">Enter the passphrase used to encrypt this .phvault file.</string>
     <string name="cal_passphrase_sync_title">Sync passphrase</string>
     <string name="cal_passphrase_label">Passphrase</string>
     <string name="cal_passphrase_confirm_label">Confirm passphrase</string>
     <string name="cal_passphrase_mismatch">Passphrases do not match</string>
-    <string name="cal_passphrase_min_length">Minimum %1$d characters</string>
     <string name="cal_passphrase_show_cd">Show passphrase</string>
     <string name="cal_passphrase_hide_cd">Hide passphrase</string>
     <string name="cal_passphrase_continue">Continue</string>

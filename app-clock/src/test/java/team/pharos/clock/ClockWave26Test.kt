@@ -605,7 +605,7 @@ class ClockWave26Test {
         val enStrings = parseAndroidStringsXml(resolveSourceFile("app-clock/src/main/res/values/strings.xml"))
         val ruStrings = parseAndroidStringsXml(resolveSourceFile("app-clock/src/main/res/values-ru/strings.xml"))
 
-        assertTrue("Expected at least 200 strings in app-clock EN strings.xml", enStrings.size >= 200)
+        assertTrue("Expected at least 194 strings in app-clock EN strings.xml", enStrings.size >= 194)
         assertEquals("EN and RU strings.xml keys must match 1:1", enStrings.keys, ruStrings.keys)
 
         val formatSpecifierRegex = Regex("""%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z]""")

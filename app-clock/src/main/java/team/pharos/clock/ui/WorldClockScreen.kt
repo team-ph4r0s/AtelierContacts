@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -166,7 +167,7 @@ fun WorldClockScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val haptics = rememberPharosHaptics()
-    val locale = Locale.getDefault()
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     val localZone = ZoneId.systemDefault()
     val isRu = locale.language.equals("ru", ignoreCase = true)
 

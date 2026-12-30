@@ -200,7 +200,6 @@
     <string name="duplicates_title">Duplicates</string>
     <string name="duplicates_empty_title">No duplicates found</string>
     <string name="duplicates_empty_desc">Every contact has unique details in your address book.</string>
-    <string name="duplicates_records_meta">%1$d records</string>
     <string name="duplicates_preview_title">Merge preview</string>
     <string name="duplicates_choose_name">Choose primary name</string>
     <string name="duplicates_preview_result">Resulting contact</string>
@@ -230,17 +229,14 @@
     <string name="vault_audit_log_title">Network log</string>
     <string name="vault_audit_log_subtitle">Review outbound requests without passwords or contact data</string>
     <string name="vault_dialog_export_title">Encrypt backup</string>
-    <string name="vault_dialog_export_desc">Enter a passphrase of at least %1$d characters. Keep it safe — it cannot be recovered.</string>
     <string name="vault_dialog_import_title">Decrypt backup</string>
     <string name="vault_dialog_import_desc">Enter the passphrase used to encrypt this .phvault file.</string>
     <string name="vault_dialog_export_action">Continue</string>
     <string name="vault_dialog_import_action">Decrypt</string>
     <string name="vault_passphrase_label">Passphrase</string>
     <string name="vault_passphrase_confirm_label">Confirm passphrase</string>
-    <string name="vault_passphrase_min_hint">At least %1$d characters</string>
     <string name="vault_passphrase_show">Show passphrase</string>
     <string name="vault_passphrase_hide">Hide passphrase</string>
-    <string name="vault_passphrase_error_min_length">Enter at least %1$d characters</string>
     <string name="vault_passphrase_error_mismatch">Passphrases do not match</string>
     <string name="vault_passphrase_error_empty">Enter the passphrase</string>
 

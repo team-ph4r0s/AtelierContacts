@@ -491,8 +491,8 @@ internal fun InlineInstallProgress(
     stage: InstallStage,
     onCancel: () -> Unit,
     contentColor: Color,
-    trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceVariant
 ) {
     val stageLabel = installStageLabel(stage)
     val progressFraction = when (stage) {

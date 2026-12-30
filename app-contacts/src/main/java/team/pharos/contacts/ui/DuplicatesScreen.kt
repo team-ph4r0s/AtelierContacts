@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -478,7 +479,11 @@ private fun DuplicateClusterRow(
     val subtitle = remember(reasonLabel, formattedKey) {
         if (formattedKey != null) "$reasonLabel · $formattedKey" else reasonLabel
     }
-    val recordsMeta = stringResource(R.string.duplicates_records_meta, cluster.contacts.size)
+    val recordsMeta = pluralStringResource(
+        R.plurals.duplicates_records_meta,
+        cluster.contacts.size,
+        cluster.contacts.size
+    )
 
     Row(
         modifier = Modifier
@@ -618,7 +623,11 @@ private fun DuplicateMergePreviewSheetContent(
         buildDuplicateMergeSummary(cluster, previewMerged, unnamedLabel)
     }
     val reasonLabel = duplicateReasonLabel(cluster.reason)
-    val recordsMeta = stringResource(R.string.duplicates_records_meta, cluster.contacts.size)
+    val recordsMeta = pluralStringResource(
+        R.plurals.duplicates_records_meta,
+        cluster.contacts.size,
+        cluster.contacts.size
+    )
 
     Column(
         modifier = Modifier

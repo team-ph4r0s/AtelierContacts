@@ -180,14 +180,12 @@
     <string name="clock_passphrase_export_title">Защита копии</string>
     <string name="clock_passphrase_import_title">Расшифровка копии</string>
     <string name="clock_passphrase_sync_title">Парольная фраза синхронизации</string>
-    <string name="clock_passphrase_export_body">Задайте парольную фразу длиной не менее %1$d символов для шифрования копии. При утере её нельзя восстановить.</string>
     <string name="clock_passphrase_import_body">Введите парольную фразу от этого файла .phvault.</string>
     <string name="clock_passphrase_export_confirm">Сохранить</string>
     <string name="clock_passphrase_import_confirm">Восстановить</string>
     <string name="clock_passphrase_continue">Продолжить</string>
     <string name="clock_passphrase_label">Парольная фраза</string>
     <string name="clock_passphrase_confirm_label">Повторите фразу</string>
-    <string name="clock_passphrase_min_length">Введите не менее %1$d символов</string>
     <string name="clock_passphrase_mismatch">Парольные фразы не совпадают</string>
     <string name="clock_passphrase_show_cd">Показать фразу</string>
     <string name="clock_passphrase_hide_cd">Скрыть фразу</string>
@@ -203,8 +201,6 @@
     <string name="clock_msg_audit_cleared">Журнал сети очищен</string>
     <string name="clock_msg_oauth_offline_disabled">Облачная синхронизация отключена в офлайн-версии</string>
     <string name="clock_msg_passphrase_required">Введите парольную фразу</string>
-    <string name="clock_msg_passphrase_too_short">Длина парольной фразы — не менее %1$d символов</string>
-    <string name="clock_msg_sync_completed">Синхронизация завершена (записей: %1$d)</string>
     <string name="clock_msg_sync_disconnected">Синхронизация отключена</string>
     <string name="clock_msg_sync_folder_selected">Папка синхронизации выбрана</string>
     <string name="clock_msg_timer_default_label">Таймер</string>
@@ -214,9 +210,7 @@
     <string name="clock_msg_timer_preset_save_failed">Не удалось сохранить пресет</string>
     <string name="clock_msg_timer_preset_saved">Пресет сохранён</string>
     <string name="clock_msg_vault_export_failed">Не удалось сохранить копию</string>
-    <string name="clock_msg_vault_exported">Копия сохранена (записей: %1$d)</string>
     <string name="clock_msg_vault_import_failed">Не удалось восстановить копию</string>
-    <string name="clock_msg_vault_imported">Копия восстановлена (записей: %1$d)</string>
     <string name="clock_msg_vault_wrong_passphrase">Неверная парольная фраза</string>
     <string name="clock_msg_world_city_add_failed">Не удалось добавить город</string>
     <string name="clock_msg_world_city_added">Город добавлен</string>

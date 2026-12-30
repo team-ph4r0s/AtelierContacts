@@ -60,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -585,7 +586,12 @@ private fun MonthDayCell(
     val cellA11y = if (occurrences.isEmpty()) {
         formattedDate
     } else {
-        stringResource(R.string.calendar_month_day_a11y_events, formattedDate, occurrences.size)
+        pluralStringResource(
+            R.plurals.calendar_month_day_a11y_events,
+            occurrences.size,
+            formattedDate,
+            occurrences.size
+        )
     }
 
     val hasOverflow = occurrences.size > maxBars

@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -440,7 +441,13 @@ private fun MiniMonthCard(
     modifier: Modifier = Modifier
 ) {
     val summary = if (data.totalCount > 0) {
-        stringResource(R.string.year_heatmap_month_summary, fullTitle, data.yearMonth.year, data.totalCount)
+        pluralStringResource(
+            R.plurals.year_heatmap_month_summary,
+            data.totalCount,
+            fullTitle,
+            data.yearMonth.year,
+            data.totalCount
+        )
     } else {
         stringResource(R.string.year_heatmap_month_empty, fullTitle, data.yearMonth.year)
     }

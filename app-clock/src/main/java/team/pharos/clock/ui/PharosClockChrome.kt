@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -660,7 +661,7 @@ internal fun ClockVaultPassphraseDialog(
         ClockPassphraseDialogMode.SYNC -> R.string.clock_passphrase_sync_title to R.string.clock_passphrase_continue
     }
     val bodyText = when (mode) {
-        ClockPassphraseDialogMode.EXPORT_VAULT -> stringResource(R.string.clock_passphrase_export_body, minLength)
+        ClockPassphraseDialogMode.EXPORT_VAULT -> pluralStringResource(R.plurals.clock_passphrase_export_body, minLength, minLength)
         ClockPassphraseDialogMode.IMPORT_VAULT -> stringResource(R.string.clock_passphrase_import_body)
         ClockPassphraseDialogMode.SYNC -> clockNavLocalized(
             "Хранится только в памяти для шифрования резервной копии синхронизации (минимум $minLength символов).",
@@ -694,7 +695,7 @@ internal fun ClockVaultPassphraseDialog(
                     onValueChange = { passphrase = it },
                     label = stringResource(R.string.clock_passphrase_label),
                     isError = isTooShort,
-                    errorText = if (isTooShort) stringResource(R.string.clock_passphrase_min_length, minLength) else null,
+                    errorText = if (isTooShort) pluralStringResource(R.plurals.clock_passphrase_min_length, minLength, minLength) else null,
                     visible = visible,
                     onToggleVisibility = { visible = !visible }
                 )

@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -469,7 +470,7 @@ private fun FreeSlotFiltersSection(
         FilterChipGroup(label = stringResource(R.string.free_slots_section_range)) {
             SEARCH_RANGE_OPTIONS_DAYS.forEach { days ->
                 SlotFilterChip(
-                    label = stringResource(R.string.free_slots_range_days, days),
+                    label = pluralStringResource(R.plurals.free_slots_range_days, days, days),
                     selected = days == selectedRangeDays,
                     chipColors = chipColors,
                     onClick = { onSelectRange(days) }

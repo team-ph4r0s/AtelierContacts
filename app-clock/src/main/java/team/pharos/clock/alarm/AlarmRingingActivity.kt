@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.os.ConfigurationCompat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -388,7 +389,7 @@ private fun AlarmRingingScreen(
     val haptics = rememberPharosHaptics()
     val configuration = LocalConfiguration.current
     val isLargeFontScale = LocalDensity.current.fontScale >= LARGE_FONT_SCALE_THRESHOLD
-    val locale = Locale.getDefault()
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
     val zoneId = ZoneId.systemDefault()
     val isRu = isRussianRingingLocale(locale)
 

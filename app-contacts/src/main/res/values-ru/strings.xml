@@ -200,7 +200,6 @@
     <string name="duplicates_title">Дубликаты</string>
     <string name="duplicates_empty_title">Дубликатов нет</string>
     <string name="duplicates_empty_desc">Все контакты в адресной книге уникальны.</string>
-    <string name="duplicates_records_meta">Записей: %1$d</string>
     <string name="duplicates_preview_title">Объединение</string>
     <string name="duplicates_choose_name">Основное имя</string>
     <string name="duplicates_preview_result">Итоговый контакт</string>
@@ -230,17 +229,14 @@
     <string name="vault_audit_log_title">Журнал сети</string>
     <string name="vault_audit_log_subtitle">Просмотр исходящих запросов без паролей и данных контактов</string>
     <string name="vault_dialog_export_title">Шифрование копии</string>
-    <string name="vault_dialog_export_desc">Задайте парольную фразу длиной не менее %1$d символов. Сохраните её — восстановление невозможно.</string>
     <string name="vault_dialog_import_title">Расшифровка копии</string>
     <string name="vault_dialog_import_desc">Введите парольную фразу, которой был зашифрован файл .phvault.</string>
     <string name="vault_dialog_export_action">Продолжить</string>
     <string name="vault_dialog_import_action">Расшифровать</string>
     <string name="vault_passphrase_label">Парольная фраза</string>
     <string name="vault_passphrase_confirm_label">Подтвердите фразу</string>
-    <string name="vault_passphrase_min_hint">Не менее %1$d символов</string>
     <string name="vault_passphrase_show">Показать фразу</string>
     <string name="vault_passphrase_hide">Скрыть фразу</string>
-    <string name="vault_passphrase_error_min_length">Введите не менее %1$d символов</string>
     <string name="vault_passphrase_error_mismatch">Фразы не совпадают</string>
     <string name="vault_passphrase_error_empty">Введите парольную фразу</string>
 

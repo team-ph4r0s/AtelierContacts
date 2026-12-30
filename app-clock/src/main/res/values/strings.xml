@@ -180,14 +180,12 @@
     <string name="clock_passphrase_export_title">Protect backup</string>
     <string name="clock_passphrase_import_title">Unlock backup</string>
     <string name="clock_passphrase_sync_title">Sync passphrase</string>
-    <string name="clock_passphrase_export_body">Choose a passphrase of at least %1$d characters to encrypt this backup. It cannot be recovered if lost.</string>
     <string name="clock_passphrase_import_body">Enter the passphrase used to protect this .phvault file.</string>
     <string name="clock_passphrase_export_confirm">Save</string>
     <string name="clock_passphrase_import_confirm">Restore</string>
     <string name="clock_passphrase_continue">Continue</string>
     <string name="clock_passphrase_label">Passphrase</string>
     <string name="clock_passphrase_confirm_label">Confirm passphrase</string>
-    <string name="clock_passphrase_min_length">Use at least %1$d characters</string>
     <string name="clock_passphrase_mismatch">Passphrases do not match</string>
     <string name="clock_passphrase_show_cd">Show passphrase</string>
     <string name="clock_passphrase_hide_cd">Hide passphrase</string>
@@ -203,8 +201,6 @@
     <string name="clock_msg_audit_cleared">Network log cleared</string>
     <string name="clock_msg_oauth_offline_disabled">Cloud sync is disabled in the offline edition</string>
     <string name="clock_msg_passphrase_required">Enter a passphrase to continue</string>
-    <string name="clock_msg_passphrase_too_short">Passphrase must be at least %1$d characters</string>
-    <string name="clock_msg_sync_completed">Sync completed (%1$d entries)</string>
     <string name="clock_msg_sync_disconnected">Sync disconnected</string>
     <string name="clock_msg_sync_folder_selected">Sync folder selected</string>
     <string name="clock_msg_timer_default_label">Timer</string>
@@ -214,9 +210,7 @@
     <string name="clock_msg_timer_preset_save_failed">Could not save preset</string>
     <string name="clock_msg_timer_preset_saved">Preset saved</string>
     <string name="clock_msg_vault_export_failed">Could not save backup</string>
-    <string name="clock_msg_vault_exported">Backup saved (%1$d entries)</string>
     <string name="clock_msg_vault_import_failed">Could not restore backup</string>
-    <string name="clock_msg_vault_imported">Backup restored (%1$d entries)</string>
     <string name="clock_msg_vault_wrong_passphrase">Incorrect passphrase</string>
     <string name="clock_msg_world_city_add_failed">Could not add city</string>
     <string name="clock_msg_world_city_added">City added</string>

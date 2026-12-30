@@ -3,6 +3,7 @@ package team.pharos.clock.ui
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import androidx.annotation.PluralsRes
 import androidx.core.content.edit
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -547,12 +548,16 @@ internal class ClockVmSyncCoordinator(
         passphrase = passphrase,
         minLength = ClockSyncController.MIN_PASSPHRASE_LENGTH,
         onTooShort = {
-            postString(R.string.clock_msg_passphrase_too_short, ClockSyncController.MIN_PASSPHRASE_LENGTH)
+            postQuantityString(
+                R.plurals.clock_msg_passphrase_too_short,
+                ClockSyncController.MIN_PASSPHRASE_LENGTH,
+                ClockSyncController.MIN_PASSPHRASE_LENGTH
+            )
         }
     ) { safePassphrase ->
         val outcome = runCatchingCancellable { syncController.exportToSaf(uri, safePassphrase) }
             .getOrElse { Result.failure(it) }
-        outcome.onSuccess { count -> postString(R.string.clock_msg_vault_exported, count) }
+        outcome.onSuccess { count -> postQuantityString(R.plurals.clock_msg_vault_exported, count, count) }
             .onFailure { postString(R.string.clock_msg_vault_export_failed) }
     }
 
@@ -565,7 +570,7 @@ internal class ClockVmSyncCoordinator(
             .getOrElse { Result.failure(it) }
         outcome.onSuccess { count ->
             runCatchingCancellable { AlarmScheduler.rescheduleAllEnabled(appContext) }
-            postString(R.string.clock_msg_vault_imported, count)
+            postQuantityString(R.plurals.clock_msg_vault_imported, count, count)
         }.onFailure { error ->
             postString(
                 if (error is DecryptionAuthException) R.string.clock_msg_vault_wrong_passphrase
@@ -637,7 +642,7 @@ internal class ClockVmSyncCoordinator(
                         if (conflictCount > 0) {
                             onPostInfoMessage(clockVmFormatSyncConflictsMessage(itemCount, conflictCount))
                         } else {
-                            postString(R.string.clock_msg_sync_completed, itemCount)
+                            postQuantityString(R.plurals.clock_msg_sync_completed, itemCount, itemCount)
                         }
                     }
                     is SyncResult.Skipped -> {
@@ -753,4 +758,7 @@ internal class ClockVmSyncCoordinator(
     }
 
     private fun postString(resId: Int, vararg formatArgs: Any) = onPostString(resId, formatArgs)
+
+    private fun postQuantityString(@PluralsRes resId: Int, quantity: Int, vararg formatArgs: Any) =
+        onPostInfoMessage(appContext.resources.getQuantityString(resId, quantity, *formatArgs))
 }
