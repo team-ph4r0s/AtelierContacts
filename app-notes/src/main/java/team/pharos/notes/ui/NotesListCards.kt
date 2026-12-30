@@ -185,7 +185,11 @@ internal fun NoteListCard(
 
     val isDark = PharosTheme.colors.isDark
     val cardShape = NoteCardShape
-    val baseCardSurface = MaterialTheme.colorScheme.surface
+    val baseCardSurface = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
     val primaryColor = MaterialTheme.colorScheme.primary
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val selectedContainerColor = PharosTheme.colors.accentSoft
@@ -244,8 +248,7 @@ internal fun NoteListCard(
                 alpha = if (isDark) TINTED_BORDER_DARK_ALPHA else TINTED_BORDER_LIGHT_ALPHA
             )
         )
-        !isDark -> BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
-        else -> null
+        else -> BorderStroke(HairlineBorderWidth, PharosTheme.colors.hairline)
     }
     val isTintedCard = hasColorTint && !isSelected
     val hasColorRail = hasColorTint

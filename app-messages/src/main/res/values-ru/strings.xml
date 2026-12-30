@@ -111,7 +111,7 @@
     <string name="conversations_arca_banner_title">Вложения открываются в Arca</string>
     <string name="conversations_arca_banner_body">PharosMessages открывает вложения через Arca — изолированный просмотрщик без разрешений. Установите Arca через PharosSuite.</string>
     <string name="conversations_arca_untrusted_banner_title">Неофициальная версия Arca</string>
-    <string name="conversations_arca_untrusted_banner_body">Arca установлена не из PharosSuite. Переустановите её, чтобы открывать вложения.</string>
+    <string name="conversations_arca_untrusted_banner_body">Просмотрщик вложений Arca установлен не из PharosSuite. Переустановите его, чтобы открывать файлы.</string>
     <string name="conversations_default_banner_exclusive_body">Просмотр уже работает. Назначьте PharosMessages основным, чтобы SMS и MMS приходили только сюда, с локальной фильтрацией спама и открытием вложений через Arca.</string>
 
     <string name="settings_section_safe_attachments">Безопасное открытие вложений</string>

@@ -71,7 +71,7 @@ private val RowPillShape = RoundedCornerShape(PharosCornerRadius.pill)
 private val RowHairlineThickness = 0.5.dp
 private val ProgressHeight = 4.dp
 private val ActionButtonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-private val RowOuterSpacing = Arrangement.spacedBy(PharosSpacing.sm)
+private val RowOuterSpacing = Arrangement.spacedBy(PharosSpacing.xs)
 private val RowTextSpacing = Arrangement.spacedBy(4.dp)
 private val BannerInnerSpacing = Arrangement.spacedBy(PharosSpacing.xs)
 private val BannerTextSpacing = Arrangement.spacedBy(2.dp)
@@ -291,11 +291,10 @@ internal fun CatalogAppRow(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .padding(top = 2.dp)
                     .width(AppAccentBarWidth)
                     .height(AppAccentBarHeight)
                     .clip(AppAccentBarShape)
@@ -328,46 +327,51 @@ internal fun CatalogAppRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 4 else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (pills.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = PillFlowSpacing,
-                        verticalArrangement = PillFlowSpacing
-                    ) {
-                        pills.forEach { pill ->
-                            CatalogStatusPill(pill = pill)
-                        }
-                    }
-                }
-                Text(
                     text = statusText,
                     style = statusStyle,
                     color = statusColor,
-                    maxLines = if (isLargeFontScale) 3 else 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (visibleError != null) {
-                    Text(
-                        text = stringResource(installErrorTitleRes(visibleError.messageKey)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PharosTheme.colors.danger,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             if (!isInstalling && !isLargeFontScale) {
                 Spacer(modifier = Modifier.width(PharosSpacing.sm))
                 CatalogActionButton(
                     item = item,
-                    onClick = onPrimaryAction,
-                    modifier = Modifier.align(Alignment.CenterVertically)
+                    onClick = onPrimaryAction
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = ProgressStartPadding),
+            verticalArrangement = RowTextSpacing
+        ) {
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (pills.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = PillFlowSpacing,
+                    verticalArrangement = PillFlowSpacing
+                ) {
+                    pills.forEach { pill ->
+                        CatalogStatusPill(pill = pill)
+                    }
+                }
+            }
+            if (visibleError != null) {
+                Text(
+                    text = stringResource(installErrorTitleRes(visibleError.messageKey)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PharosTheme.colors.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

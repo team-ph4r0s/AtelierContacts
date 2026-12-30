@@ -285,13 +285,16 @@ private fun OverflowMenuRow(label: String, icon: ImageVector, isDanger: Boolean 
 @Composable
 private fun EditorModeTogglePill(isPreviewMode: Boolean, onToggleMode: (Boolean) -> Unit) {
     val pillShape = RoundedCornerShape(PharosCornerRadius.pill)
-    Row(
-        modifier = Modifier.clip(pillShape).background(PharosTheme.colors.surfaceSubtle).border(HairlineWidth, PharosTheme.colors.hairline, pillShape).padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        ModePillSegment(!isPreviewMode, Icons.Rounded.Edit, stringResource(R.string.notes_editor_mode_edit)) { onToggleMode(false) }
-        ModePillSegment(isPreviewMode, Icons.Rounded.Visibility, stringResource(R.string.notes_editor_mode_preview)) { onToggleMode(true) }
+    Box(contentAlignment = Alignment.Center) {
+        Box(Modifier.matchParentSize().padding(vertical = 6.dp).clip(pillShape).background(PharosTheme.colors.surfaceSubtle).border(HairlineWidth, PharosTheme.colors.hairline, pillShape))
+        Row(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            ModePillSegment(!isPreviewMode, Icons.Rounded.Edit, stringResource(R.string.notes_editor_mode_edit)) { onToggleMode(false) }
+            ModePillSegment(isPreviewMode, Icons.Rounded.Visibility, stringResource(R.string.notes_editor_mode_preview)) { onToggleMode(true) }
+        }
     }
 }
 
@@ -365,9 +368,9 @@ internal fun EditorMetadataStrip(
     val colorDesc = stringResource(R.string.notes_editor_color_label)
 
     Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = PharosSpacing.screenHorizontal),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(PharosSpacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MetadataChipTrigger(onClick = onNotebookClick) {
             Surface(shape = chipShape, color = PharosTheme.colors.surfaceSubtle, border = hairlineBorder) {
@@ -387,7 +390,7 @@ internal fun EditorMetadataStrip(
             modifier = Modifier.size(PharosSpacing.minTouchTarget).clip(CircleShape).clickable(role = Role.Button, onClick = onColorClick).semantics { contentDescription = colorDesc },
             contentAlignment = Alignment.Center,
         ) {
-            Surface(shape = CircleShape, color = PharosTheme.colors.surfaceSubtle, border = hairlineBorder, modifier = Modifier.size(32.dp)) {
+            Surface(shape = chipShape, color = PharosTheme.colors.surfaceSubtle, border = hairlineBorder, modifier = Modifier.size(width = 38.dp, height = 32.dp)) {
                 Box(contentAlignment = Alignment.Center) {
                     val dotMod = Modifier.size(14.dp).clip(CircleShape)
                     if (colorArgb != 0) {

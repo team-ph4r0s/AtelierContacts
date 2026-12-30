@@ -576,9 +576,9 @@ fun NoteEditorScreen(
             HorizontalDivider(thickness = EditorHairlineWidth, color = PharosTheme.colors.hairline)
 
             NotePaperBackground(paperStyle = paperStyle, isDark = isDark, modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Column(modifier = Modifier.fillMaxSize().verticalScroll(if (isPreviewMode) previewScrollState else editScrollState).padding(horizontal = PharosSpacing.screenHorizontal)) {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(if (isPreviewMode) previewScrollState else editScrollState)) {
                     Spacer(modifier = Modifier.height(PharosSpacing.sm))
-                    EditorTitleField(value = title, onValueChange = { title = it }, readOnly = isPreviewMode, isLocked = isLocked, fontFamily = noteFontFamily)
+                    EditorTitleField(value = title, onValueChange = { title = it }, readOnly = isPreviewMode, isLocked = isLocked, fontFamily = noteFontFamily, modifier = Modifier.padding(horizontal = PharosSpacing.screenHorizontal))
                     Spacer(modifier = Modifier.height(PharosSpacing.xs))
                     EditorMetadataStrip(
                         notebookName = selectedNotebook?.name ?: stringResource(R.string.notes_editor_notebook_fallback),
@@ -592,48 +592,50 @@ fun NoteEditorScreen(
                         badgeKey = badgeKey, onAppearanceClick = { haptics.tick(); openOverlay(ActiveEditorOverlay.STYLE) },
                         onOcrClick = if (!isPreviewMode) ({ haptics.tick(); openOverlay(ActiveEditorOverlay.OCR) }) else null,
                     )
-                    if (otherAttachments.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                        EditorAttachmentStrip(
-                            attachments = otherAttachments,
-                            onAttachmentClick = ::handleAttachmentClick,
-                            onRequestDelete = { att -> haptics.warning(); pendingDeleteAttachmentId = att.id },
-                        )
-                    }
-                    if (voiceAttachments.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(PharosSpacing.xs))
-                        VoiceAttachmentsSection(
-                            voiceAttachments = voiceAttachments, voiceUi = voiceUi, isLocked = isLocked,
-                            onPlayPause = ::handleVoicePlayPause, onSeekFraction = ::handleVoiceSeek, onCycleSpeed = ::handleVoiceCycleSpeed,
-                            onRequestDelete = { att -> if (!isLocked) { haptics.warning(); pendingDeleteAttachmentId = att.id } },
-                        )
-                    }
-                    EditorChecklistReorderSection(
-                        bodyText = bodyText, expanded = showChecklistReorder,
-                        onToggleExpanded = { haptics.tick(); showChecklistReorder = !showChecklistReorder },
-                        onMoveChecklistItem = { from, to ->
-                            val u = moveChecklistLine(bodyField.text, from, to)
-                            if (u != bodyField.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(bodyField.selection.start.coerceIn(0, u.length), bodyField.selection.end.coerceIn(0, u.length))), forceBreak = true) }
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(PharosSpacing.md))
-                    if (isPreviewMode) {
-                        WithNoteFontStyle(fontStyle = fontStyle) {
-                            MarkdownPreviewContent(
-                                blocks = parsedBlocks, resolveWikilinkColor = wikilinkColorResolver, resolveTagColor = tagColorResolver,
-                                onToggleChecklist = { lineIndex ->
-                                    val cur = bodyField; val u = MarkdownBlockParser.toggleChecklistAtLine(cur.text, lineIndex)
-                                    if (u != cur.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(cur.selection.start.coerceIn(0, u.length), cur.selection.end.coerceIn(0, u.length))), forceBreak = true) }
-                                },
-                                onWikilinkClick = { t -> haptics.tick(); saveDirtyBeforeLeave(); onNavigateToWikilink(t) },
-                                modifier = Modifier.fillMaxWidth().padding(bottom = PharosSpacing.xxl),
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PharosSpacing.screenHorizontal)) {
+                        if (otherAttachments.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                            EditorAttachmentStrip(
+                                attachments = otherAttachments,
+                                onAttachmentClick = ::handleAttachmentClick,
+                                onRequestDelete = { att -> haptics.warning(); pendingDeleteAttachmentId = att.id },
                             )
                         }
-                    } else {
-                        EditorBodyField(
-                            value = bodyField, onValueChange = { updateBodyField(it) }, isLocked = isLocked, fontFamily = noteFontFamily,
-                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 360.dp).padding(bottom = PharosSpacing.xxl),
+                        if (voiceAttachments.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(PharosSpacing.xs))
+                            VoiceAttachmentsSection(
+                                voiceAttachments = voiceAttachments, voiceUi = voiceUi, isLocked = isLocked,
+                                onPlayPause = ::handleVoicePlayPause, onSeekFraction = ::handleVoiceSeek, onCycleSpeed = ::handleVoiceCycleSpeed,
+                                onRequestDelete = { att -> if (!isLocked) { haptics.warning(); pendingDeleteAttachmentId = att.id } },
+                            )
+                        }
+                        EditorChecklistReorderSection(
+                            bodyText = bodyText, expanded = showChecklistReorder,
+                            onToggleExpanded = { haptics.tick(); showChecklistReorder = !showChecklistReorder },
+                            onMoveChecklistItem = { from, to ->
+                                val u = moveChecklistLine(bodyField.text, from, to)
+                                if (u != bodyField.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(bodyField.selection.start.coerceIn(0, u.length), bodyField.selection.end.coerceIn(0, u.length))), forceBreak = true) }
+                            },
                         )
+                        Spacer(modifier = Modifier.height(PharosSpacing.md))
+                        if (isPreviewMode) {
+                            WithNoteFontStyle(fontStyle = fontStyle) {
+                                MarkdownPreviewContent(
+                                    blocks = parsedBlocks, resolveWikilinkColor = wikilinkColorResolver, resolveTagColor = tagColorResolver,
+                                    onToggleChecklist = { lineIndex ->
+                                        val cur = bodyField; val u = MarkdownBlockParser.toggleChecklistAtLine(cur.text, lineIndex)
+                                        if (u != cur.text) { haptics.tick(); updateBodyField(TextFieldValue(u, TextRange(cur.selection.start.coerceIn(0, u.length), cur.selection.end.coerceIn(0, u.length))), forceBreak = true) }
+                                    },
+                                    onWikilinkClick = { t -> haptics.tick(); saveDirtyBeforeLeave(); onNavigateToWikilink(t) },
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = PharosSpacing.xxl),
+                                )
+                            }
+                        } else {
+                            EditorBodyField(
+                                value = bodyField, onValueChange = { updateBodyField(it) }, isLocked = isLocked, fontFamily = noteFontFamily,
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 360.dp).padding(bottom = PharosSpacing.xxl),
+                            )
+                        }
                     }
                 }
             }

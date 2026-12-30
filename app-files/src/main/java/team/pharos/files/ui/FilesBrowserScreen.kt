@@ -656,7 +656,7 @@ fun FilesBrowserScreen(
         }
 
         BrowserCreateImportFab(
-            visible = !isSelectionMode && !uiState.showTrashView,
+            visible = !isSelectionMode && !uiState.showTrashView && !showingRecentsHub,
             isBusy = uiState.isBusy,
             isRu = isRu,
             runActionGuarded = runActionGuarded,

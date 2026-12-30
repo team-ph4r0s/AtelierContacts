@@ -38,9 +38,9 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsPaused
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -508,13 +508,11 @@ private fun ExactAlarmNoticeBanner(onAllowClick: () -> Unit, modifier: Modifier 
                     Text(
                         text = stringResource(R.string.clock_exact_alarm_banner_body),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Button(
+            FilledTonalButton(
                 onClick = onAllowClick,
                 shape = AlarmControlShape,
                 modifier = Modifier

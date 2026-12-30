@@ -29,7 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Settings
@@ -497,7 +497,7 @@ fun PharosMessagesApp(
             PharosNavItem(
                 id = MessagesTab.BLOCKED.name,
                 label = blockedLabel,
-                icon = Icons.Rounded.Block,
+                icon = Icons.Outlined.Shield,
                 selectedIcon = Icons.Rounded.Shield,
                 badgeCount = uiState.quarantinedMessages.size
             ),

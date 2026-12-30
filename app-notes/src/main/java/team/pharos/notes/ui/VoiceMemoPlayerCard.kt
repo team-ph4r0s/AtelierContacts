@@ -63,8 +63,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.ConfigurationCompat
-import java.text.DateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import team.pharos.design.haptics.rememberPharosHaptics
 import team.pharos.design.security.PharosPrivacyShield
@@ -340,8 +342,10 @@ fun VoiceMemoPlayerCard(
     val dateLabel = remember(attachment.createdAtMillis, locale) {
         if (attachment.createdAtMillis > 0L) {
             runCatching {
-                DateFormat.getDateInstance(DateFormat.MEDIUM, locale)
-                    .format(Date(attachment.createdAtMillis))
+                val zone = ZoneId.systemDefault()
+                val date = Instant.ofEpochMilli(attachment.createdAtMillis).atZone(zone).toLocalDate()
+                val pattern = if (date.year == LocalDate.now(zone).year) "d MMM" else "d MMM yyyy"
+                DateTimeFormatter.ofPattern(pattern, locale).format(date)
             }.getOrNull()
         } else {
             null

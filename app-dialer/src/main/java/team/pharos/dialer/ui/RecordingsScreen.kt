@@ -1318,9 +1318,7 @@ private fun RecordingConsentReminderCard(
                     Text(
                         text = stringResource(R.string.rec_legal_warning_summary),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

@@ -92,14 +92,14 @@ import team.pharos.design.tokens.PharosTextStyles
 
 private const val MONTH_TRANSITION_MS = 210
 private const val MONTH_EXIT_FADE_MS = 110
-private const val MONTH_OUT_OF_MONTH_DAY_ALPHA = 0.36f
+private const val MONTH_OUT_OF_MONTH_DAY_ALPHA = 0.56f
 private const val MONTH_OUT_OF_MONTH_BAR_ALPHA = 0.45f
 private const val MONTH_WEEKEND_BG_ALPHA_LIGHT = 0.58f
 private const val MONTH_WEEKEND_BG_ALPHA_DARK = 0.34f
 private const val MONTH_SELECTED_BG_ALPHA_LIGHT = 0.34f
 private const val MONTH_SELECTED_BG_ALPHA_DARK = 0.22f
-private const val MONTH_PILL_BG_ALPHA_LIGHT = 0.14f
-private const val MONTH_PILL_BG_ALPHA_DARK = 0.26f
+private const val MONTH_PILL_BG_ALPHA_LIGHT = 0.12f
+private const val MONTH_PILL_BG_ALPHA_DARK = 0.20f
 private const val MONTH_PILL_INK_BLEND_LIGHT = 0.42f
 private const val MONTH_PILL_INK_BLEND_DARK = 0.58f
 private const val MONTH_ACTION_DEBOUNCE_MS = 450L
@@ -111,8 +111,8 @@ private const val MONTH_AGENDA_PANE_WEIGHT = 0.40f
 private val MonthGridHairlineWidth = 0.5.dp
 private val MonthSelectedBorderWidth = 1.5.dp
 private val MonthWeekNumberColumnWidth = 24.dp
-private val MonthDayBadgeSize = 20.dp
-private val MonthEventBarHeight = 15.dp
+private val MonthDayBadgeSize = 24.dp
+private val MonthEventBarHeight = 17.dp
 private val MonthEventBarStripeWidth = 2.dp
 private val MonthSwipeThresholdDp = 56.dp
 private val MonthMaxLiveDragShiftDp = 36.dp
@@ -336,7 +336,7 @@ private fun MonthWeekdayHeaderRow(
                     lineHeight = 15.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false,
@@ -512,7 +512,7 @@ private fun MonthGridRows(
                                     fontSize = 12.sp,
                                     lineHeight = 15.sp
                                 ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -598,6 +598,7 @@ private fun MonthDayCell(
     val visibleCount = if (hasOverflow) (maxBars - 1).coerceAtLeast(1) else occurrences.size
     val overflowCount = (occurrences.size - visibleCount).coerceAtLeast(0)
     val untitledLabel = stringResource(R.string.calendar_untitled_event)
+    val dayBadgeSize = MonthDayBadgeSize * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
 
     Column(
         modifier = modifier
@@ -619,21 +620,20 @@ private fun MonthDayCell(
                 selected = isSelected
                 contentDescription = cellA11y
             }
-            .padding(horizontal = 2.dp, vertical = 1.dp),
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minWidth = MonthDayBadgeSize, minHeight = MonthDayBadgeSize)
+                .defaultMinSize(minWidth = dayBadgeSize, minHeight = dayBadgeSize)
                 .then(
                     if (isToday) {
                         Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                     } else {
                         Modifier
                     }
-                )
-                .padding(horizontal = 2.dp),
+                ),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -754,7 +754,7 @@ private fun MonthEventTitleBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 2.5.dp)
+                .padding(start = 4.dp, end = 3.dp, top = 1.dp, bottom = 1.dp)
         )
     }
 }

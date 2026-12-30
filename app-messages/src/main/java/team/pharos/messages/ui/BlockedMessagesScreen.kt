@@ -350,7 +350,7 @@ fun BlockedMessagesScreen(
                                     description = blockedText(
                                         isRu,
                                         en = "Filter messages by number, number prefix, or word to block unwanted SMS or always allow trusted senders.",
-                                        ru = "Фильтруйте сообщения по номеру, началу номера или слову в тексте, чтобы блокировать нежелательные SMS или разрешать доверенных."
+                                        ru = "Фильтруйте сообщения по номеру, началу номера или слову в тексте, чтобы блокировать нежелательные SMS или разрешать доверенных отправителей."
                                     ),
                                     actionLabel = blockedText(
                                         isRu,

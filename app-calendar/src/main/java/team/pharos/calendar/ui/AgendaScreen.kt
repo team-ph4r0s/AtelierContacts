@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,7 +89,7 @@ import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTextStyles
 
 private val CalendarBarWidth = 3.dp
-private val TimeColumnWidth = 74.dp
+private val TimeColumnWidth = 82.dp
 private val EventDividerIndent =
     PharosSpacing.screenHorizontal + TimeColumnWidth + PharosSpacing.sm + CalendarBarWidth + PharosSpacing.sm
 private val HairlineThickness = 0.5.dp
@@ -571,12 +572,13 @@ private fun EventTimeColumn(
                     text = stringResource(R.string.agenda_all_day),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .clip(RoundedCornerShape(PharosCornerRadius.chip))
                         .background(PharosTheme.colors.surfaceSubtle)
-                        .padding(horizontal = PharosSpacing.xs, vertical = PharosSpacing.xxs)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
                 )
             }
 

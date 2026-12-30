@@ -1,6 +1,7 @@
 package team.pharos.messages.ui
 
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +68,7 @@ private val StatusIconSize = 16.dp
 private val SegmentedTrackPadding = 3.dp
 private val SegmentedItemSpacing = 2.dp
 private val SegmentedItemVerticalPadding = 6.dp
+private val SegmentedSelectedBorderWidth = 0.5.dp
 
 private const val SUPPORT_DOMAIN_FALLBACK = "lava.top"
 private const val SUPPORT_DOMAIN_PREFIX = "app."
@@ -785,7 +788,7 @@ private fun ThemeModeSegmentedSelector(
     selected: PharosThemeMode,
     onSelect: (PharosThemeMode) -> Unit
 ) {
-    val systemLabel = settingsText(isRu, "Система", "System")
+    val systemLabel = settingsText(isRu, "Системная", "System")
     val lightLabel = settingsText(isRu, "Светлая", "Light")
     val darkLabel = settingsText(isRu, "Тёмная", "Dark")
     val amoledLabel = "AMOLED"
@@ -798,50 +801,81 @@ private fun ThemeModeSegmentedSelector(
         )
     }
 
-    Row(
+    val colors = PharosTheme.colors
+    val itemShape = RoundedCornerShape(PharosCornerRadius.chip)
+    val configuration = LocalConfiguration.current
+    val useTwoRows = configuration.fontScale >= 1.15f || configuration.screenWidthDp < 380
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .selectableGroup()
             .clip(RoundedCornerShape(PharosCornerRadius.control))
-            .background(PharosTheme.colors.surfaceSubtle)
+            .background(colors.surfaceSubtle)
             .padding(SegmentedTrackPadding),
-        horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
+        verticalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
     ) {
-        options.forEach { (mode, label) ->
-            val isSelected = mode == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = PharosSpacing.minTouchTarget)
-                    .clip(RoundedCornerShape(PharosCornerRadius.chip))
-                    .background(
-                        if (isSelected) PharosTheme.colors.accentSoft else Color.Transparent
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(mode) }
-                    )
-                    .padding(
-                        horizontal = PharosSpacing.xxs,
-                        vertical = SegmentedItemVerticalPadding
-                    ),
-                contentAlignment = Alignment.Center
+        val rows = if (useTwoRows) options.chunked(2) else listOf(options)
+        rows.forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SegmentedItemSpacing)
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (isSelected) {
-                        PharosTheme.colors.accentInk
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                rowOptions.forEach { (mode, label) ->
+                    val isSelected = mode == selected
+                    val containerColor = when {
+                        !isSelected -> Color.Transparent
+                        colors.isDark -> colors.accentSoft
+                        else -> MaterialTheme.colorScheme.surface
+                    }
+                    val borderStroke = when {
+                        !isSelected -> null
+                        colors.isDark -> BorderStroke(
+                            SegmentedSelectedBorderWidth,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        )
+                        else -> BorderStroke(SegmentedSelectedBorderWidth, colors.hairline)
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = PharosSpacing.minTouchTarget)
+                            .clip(itemShape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(mode) }
+                            ),
+                        shape = itemShape,
+                        color = containerColor,
+                        border = borderStroke,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(
+                                horizontal = PharosSpacing.xxs,
+                                vertical = SegmentedItemVerticalPadding
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (isSelected) {
+                                    colors.accentInk
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     }

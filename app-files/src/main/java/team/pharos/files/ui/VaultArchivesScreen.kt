@@ -419,56 +419,54 @@ private fun VaultListContent(
                 .nestedScroll(dismissKeyboardConnection),
             contentPadding = PaddingValues(top = PharosSpacing.xs, bottom = PharosSpacing.xxl)
         ) {
-            item(key = "dirvaults_header", contentType = "section_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = PharosSpacing.screenHorizontal,
-                            end = PharosSpacing.xs,
-                            top = PharosSpacing.xs,
-                            bottom = PharosSpacing.xxs
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (registeredVaults.isEmpty()) {
-                            stringResource(R.string.files_dirvault_section_title)
-                        } else {
-                            "${stringResource(R.string.files_dirvault_section_title)} (${registeredVaults.size})"
-                        },
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+            if (registeredVaults.isNotEmpty()) {
+                item(key = "dirvaults_header", contentType = "section_header") {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .semantics { heading() }
-                    )
-                    if (hasAnyUnlocked) {
-                        TextButton(
-                            onClick = {
-                                runActionGuarded {
-                                    haptics.confirm()
-                                    onLockAllVaults()
-                                }
-                            },
-                            modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = PharosTheme.colors.accentInk,
-                                modifier = Modifier.size(ActionIconSize)
-                            )
-                            Spacer(Modifier.width(PharosSpacing.xxs))
-                            Text(
-                                text = stringResource(R.string.files_dirvault_action_lock_all),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = PharosTheme.colors.accentInk,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            .fillMaxWidth()
+                            .padding(
+                                start = PharosSpacing.screenHorizontal,
+                                end = PharosSpacing.xs,
+                                top = PharosSpacing.xs,
+                                bottom = PharosSpacing.xxs
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.files_dirvault_section_title)} (${registeredVaults.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        if (hasAnyUnlocked) {
+                            TextButton(
+                                onClick = {
+                                    runActionGuarded {
+                                        haptics.confirm()
+                                        onLockAllVaults()
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = PharosTheme.colors.accentInk,
+                                    modifier = Modifier.size(ActionIconSize)
+                                )
+                                Spacer(Modifier.width(PharosSpacing.xxs))
+                                Text(
+                                    text = stringResource(R.string.files_dirvault_action_lock_all),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PharosTheme.colors.accentInk,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

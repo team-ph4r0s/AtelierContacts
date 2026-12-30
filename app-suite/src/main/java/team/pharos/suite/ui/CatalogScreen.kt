@@ -47,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -356,7 +355,6 @@ private fun OfflineVerificationStrip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isLargeFontScale = LocalDensity.current.fontScale >= CATALOG_LARGE_FONT_SCALE_THRESHOLD
     val noticeBody = remember(isRu) { buildOfflineVerificationNoticeText(isRu) }
     val hairlineColor = PharosTheme.colors.hairline
     val stripBorder = remember(hairlineColor) { BorderStroke(HairlineThickness, hairlineColor) }
@@ -400,9 +398,7 @@ private fun OfflineVerificationStrip(
                 Text(
                     text = noticeBody,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (isLargeFontScale) 4 else 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.width(PharosSpacing.xxs))

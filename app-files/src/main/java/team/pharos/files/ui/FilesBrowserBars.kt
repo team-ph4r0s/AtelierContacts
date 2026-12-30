@@ -134,40 +134,59 @@ private fun RootModeSegment(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val containerColor = if (selected) PharosTheme.colors.accentSoft else Color.Transparent
-    val contentColor = if (selected) PharosTheme.colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = PharosTheme.colors
+    val containerColor = when {
+        !selected -> Color.Transparent
+        colors.isDark -> colors.accentSoft
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val borderStroke = when {
+        !selected -> null
+        colors.isDark -> BorderStroke(HairlineWidth, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        else -> BorderStroke(HairlineWidth, colors.hairline)
+    }
+    val contentColor = if (selected) colors.accentInk else MaterialTheme.colorScheme.onSurfaceVariant
+    val shape = RoundedCornerShape(PharosCornerRadius.chip)
 
-    Row(
+    Surface(
         modifier = modifier
             .heightIn(min = PharosSpacing.minTouchTarget)
-            .clip(RoundedCornerShape(PharosCornerRadius.chip))
-            .background(containerColor)
+            .clip(shape)
             .selectable(
                 selected = selected,
                 role = Role.Tab,
                 onClick = onClick
-            )
-            .padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = contentColor,
-            maxLines = 2,
-            textAlign = TextAlign.Center,
-            overflow = TextOverflow.Ellipsis
-        )
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = borderStroke,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = PharosSpacing.sm, vertical = PharosSpacing.xs),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 2,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

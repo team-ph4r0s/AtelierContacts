@@ -780,7 +780,7 @@ private fun ThemeModeSegmentedSelector(
             val isSelected = mode == selected
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(if (label.length >= 8) 1.24f else 1f)
                     .heightIn(min = PharosSpacing.minTouchTarget)
                     .clip(RoundedCornerShape(PharosCornerRadius.chip))
                     .background(
@@ -792,7 +792,7 @@ private fun ThemeModeSegmentedSelector(
                         onClick = { onSelect(mode) }
                     )
                     .padding(
-                        horizontal = PharosSpacing.xxs,
+                        horizontal = 2.dp,
                         vertical = SegmentedItemVerticalPadding
                     ),
                 contentAlignment = Alignment.Center

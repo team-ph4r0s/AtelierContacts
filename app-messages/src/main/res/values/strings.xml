@@ -111,7 +111,7 @@
     <string name="conversations_arca_banner_title">Attachments open in Arca</string>
     <string name="conversations_arca_banner_body">PharosMessages opens attachments through Arca, an isolated viewer with no permissions. Install Arca from PharosSuite.</string>
     <string name="conversations_arca_untrusted_banner_title">Unofficial Arca version</string>
-    <string name="conversations_arca_untrusted_banner_body">Arca wasn\'t installed from PharosSuite. Reinstall it to open attachments.</string>
+    <string name="conversations_arca_untrusted_banner_body">The Arca attachment viewer wasn\'t installed from PharosSuite. Reinstall it to open files safely.</string>
     <string name="conversations_default_banner_exclusive_body">Reading works now. Set PharosMessages as default so SMS and MMS arrive only here, with local spam filtering and Arca attachment handoff.</string>
 
     <string name="settings_section_safe_attachments">Safe attachment opening</string>

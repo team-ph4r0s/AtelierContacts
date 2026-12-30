@@ -410,7 +410,6 @@ fun ConversationsScreen(
                 ) {
                     ArcaInboxBanner(
                         untrustedSignature = uiState.arcaStatus is ArcaInstallStatus.InstalledUntrustedSignature,
-                        isRu = isRu,
                         onInstallArca = {
                             runNavGuarded {
                                 haptics.confirm()
@@ -840,7 +839,6 @@ private fun DefaultSmsBanner(
 @Composable
 private fun ArcaInboxBanner(
     untrustedSignature: Boolean,
-    isRu: Boolean,
     onInstallArca: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -856,11 +854,23 @@ private fun ArcaInboxBanner(
     } else {
         PharosTheme.colors.hairline
     }
-    val actionLabel = if (untrustedSignature) {
-        if (isRu) "Переустановить Arca" else "Reinstall Arca"
+    val buttonContainerColor = if (untrustedSignature) {
+        MaterialTheme.colorScheme.errorContainer
     } else {
-        stringResource(R.string.arca_install_short)
+        MaterialTheme.colorScheme.primaryContainer
     }
+    val buttonContentColor = if (untrustedSignature) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val actionLabel = stringResource(
+        if (untrustedSignature) {
+            R.string.arca_reinstall_short
+        } else {
+            R.string.arca_install_short
+        }
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -872,8 +882,8 @@ private fun ArcaInboxBanner(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = PharosSpacing.sm, top = PharosSpacing.xs, end = PharosSpacing.xxs, bottom = PharosSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xxs)
+                .padding(start = PharosSpacing.sm, top = PharosSpacing.sm, end = PharosSpacing.xxs, bottom = PharosSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(PharosSpacing.xs)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -881,7 +891,7 @@ private fun ArcaInboxBanner(
             ) {
                 Box(
                     modifier = Modifier
-                        .padding(top = 4.dp)
+                        .padding(top = 2.dp)
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(iconPlateColor),
@@ -939,15 +949,15 @@ private fun ArcaInboxBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = PharosSpacing.xs),
-                horizontalArrangement = Arrangement.End
+                    .padding(start = 32.dp + PharosSpacing.sm, end = PharosSpacing.sm),
+                horizontalArrangement = Arrangement.Start
             ) {
                 FilledTonalButton(
                     onClick = onInstallArca,
                     shape = ActionShape,
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        containerColor = buttonContainerColor,
+                        contentColor = buttonContentColor
                     ),
                     modifier = Modifier.defaultMinSize(minHeight = PharosSpacing.minTouchTarget)
                 ) {
